@@ -329,6 +329,56 @@
     makeTile(Math.floor(i2 / N), i2 % N, Math.random() < 0.9 ? 2 : 4, true);
   }
 
+  // ---------- the game in progress survives a reload ----------
+  // The board used to live only in this page's memory, so anything that
+  // reloaded the page threw the run away: a deploy pushing `reload` to every
+  // open desktop, a phone discarding the idle tab, closing the app's window.
+  // It is written after every change and read back at boot. Undo keeps its
+  // last SAVE_UNDO steps (a long game's full history is too much to rewrite on
+  // every move).
+  var SAVE_KEY = 'vt-2048-state', SAVE_UNDO = 20;
+  function okBoard(a) {
+    if (!Array.isArray(a) || a.length !== N * N) return false;
+    for (var i = 0; i < a.length; i++) {
+      var v = a[i];
+      if (v === 0) continue;
+      if (typeof v !== 'number' || v < 2 || v > 131072 || (v & (v - 1)) !== 0) return false;
+    }
+    return true;
+  }
+  function okScore(n) { return typeof n === 'number' && isFinite(n) && n >= 0 && Math.floor(n) === n; }
+  function save() {
+    lsSet(SAVE_KEY, JSON.stringify({
+      values: grid.map(function(t) { return t ? t.v : 0; }),
+      score: score, won: won, over: over, sess: sess, fin: finishRecorded,
+      history: history.slice(-SAVE_UNDO)
+    }));
+  }
+  // Returns false (and leaves everything untouched) unless the stored game is
+  // complete and well-formed — the caller then deals a fresh one.
+  function restore() {
+    var st;
+    try { st = JSON.parse(lsGet(SAVE_KEY) || 'null'); } catch (e) { st = null; }
+    if (!st || !okBoard(st.values) || !okScore(st.score)) return false;
+    if (!st.values.some(function(v) { return v; })) return false;
+    var hist = Array.isArray(st.history) ? st.history.filter(function(h) {
+      return h && okBoard(h.values) && okScore(h.score);
+    }).map(function(h) { return { values: h.values, score: h.score, won: !!h.won }; }) : [];
+    grid = new Array(N * N).fill(null);
+    layout();
+    st.values.forEach(function(v, i) {
+      if (v) makeTile(Math.floor(i / N), i % N, v, false);
+    });
+    score = st.score; won = !!st.won; finishRecorded = !!st.fin;
+    sess = typeof st.sess === 'string' && st.sess ? st.sess : vibeScores.session();
+    history = hist; undoBtn.disabled = !history.length;
+    scoreEl.textContent = score;
+    // Trust the board over the stored flag: a dead board is over, a live one is not.
+    over = !canMove();
+    if (over) loseTimer = setTimeout(showLose, 260);
+    return true;
+  }
+
   function newGame() {
     clearTimeout(winTimer); clearTimeout(loseTimer);
     history = []; undoBtn.disabled = true; finishRecorded = false;
@@ -342,6 +392,7 @@
     overlay.classList.remove('show');
     layout();
     spawn(); spawn();
+    save();
   }
 
   function undo() {
@@ -359,6 +410,7 @@
     scoreEl.parentNode.querySelectorAll('.plus').forEach(function(el) { el.remove(); });
     overlay.classList.remove('show');
     undoBtn.disabled = !history.length;
+    save();
   }
 
   function addScore(v) {
@@ -448,6 +500,7 @@
       spawn();
       if (gained > 0) showPlus(gained);
       if (!canMove()) { over = true; loseTimer = setTimeout(showLose, 260); }
+      save();
     }
     return moved;
   }
@@ -480,6 +533,7 @@
     if (!finishRecorded) {
       vibeScores.finish('2048', '', won, { tile: tile });
       finishRecorded = true;
+      save();
     }
     showScores();
     ovKeep.style.display = 'none';
@@ -589,7 +643,7 @@
     rsT = setTimeout(layout, 100);
   });
 
-  newGame();
+  if (!restore()) newGame();
   if (!lsGet('vt-2048-help')) { lsSet('vt-2048-help', '1'); helpOv.classList.add('show'); }
 })();
 </script>

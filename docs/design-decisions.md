@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_543 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_544 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [2048 lost the game in progress on every reload (2026-11-28)](#2048-lost-the-game-in-progress-on-every-reload-2026-11-28)
 - [Five visual fixes from a three-reviewer design pass (2026-11-27)](#five-visual-fixes-from-a-three-reviewer-design-pass-2026-11-27)
 - [Antigravity limits come from `agy -p /usage`, not from the account endpoint](#antigravity-limits-come-from-agy--p-usage-not-from-the-account-endpoint)
 - [The usage strips went from four lines to two: one row per provider on a shared grid](#the-usage-strips-went-from-four-lines-to-two-one-row-per-provider-on-a-shared-grid)
@@ -568,6 +569,34 @@ _543 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## 2048 lost the game in progress on every reload (2026-11-28)
+
+**Symptom:** after leaving 2048 idle for a while the board was a fresh deal; a
+long run was gone.
+
+**Cause:** the board, score and Undo history lived only in the page's memory.
+Only the best score was in `localStorage`. Anything that reloads the page
+therefore dealt a new game: the SSE `reload` every deploy pushes to open
+desktops (eight deploys on 2026-11-27 alone), a phone discarding the idle tab,
+closing the app's window. "Idle" was not the trigger; the reload that happened
+meanwhile was.
+
+**Fix:** `save()` writes `vt-2048-state` (board values, score, won, the score
+session id, whether the finish was already counted, the last 20 Undo steps)
+after every move, Undo and New Game; `restore()` reads it at boot and the page
+only deals a fresh game when there is no valid save. The session id is kept so
+the run still occupies one leaderboard row, and `finishRecorded` is kept so a
+reloaded dead board does not count a second finished game. `over` is recomputed
+from the board rather than trusted from storage.
+
+**Rejected:** saving on `pagehide`/`visibilitychange` only — iOS does not
+reliably fire either before discarding a tab, and a write per move is 16
+numbers. Saving the full Undo history — it grows without bound and would be
+rewritten on every move.
+
+**Not done:** Solitaire and Minesweeper have the same gap (their boards are
+memory-only too).
 
 ## Five visual fixes from a three-reviewer design pass (2026-11-27)
 

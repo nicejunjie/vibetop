@@ -9,7 +9,7 @@
 // would keep passing after the shipped one drifted, which is the whole point.
 //
 // The ONE piece of instrumentation is a single `window.__2048 = {…}` line
-// spliced in just before the IIFE's final newGame() call, exporting those
+// spliced in just before the IIFE's final `if (!restore()) newGame();` kickoff, exporting those
 // closure-bound functions unchanged. The splice asserts its anchor, so if the
 // page is restructured this test fails loudly instead of quietly testing air.
 //
@@ -51,11 +51,11 @@ function gameScript() {
   assert.strictEqual(blocks.length, 1, "exactly one inline block owns the game logic");
   const src = blocks[0];
   // Splice the export in. Anchored on the IIFE's own kickoff call.
-  const ANCHOR = "\n  newGame();\n";
+  const ANCHOR = "\n  if (!restore()) newGame();\n";
   const hits = src.split(ANCHOR).length - 1;
-  assert.strictEqual(hits, 1, "the newGame() kickoff anchor is still unique");
+  assert.strictEqual(hits, 1, "the boot kickoff anchor is still unique");
   return src.replace(ANCHOR, "\n  window.__2048 = { at: at, setAt: setAt, makeTile: makeTile," +
-    " move: move, canMove: canMove, newGame: newGame, spawn: spawn, each: each };\n  newGame();\n");
+    " move: move, canMove: canMove, newGame: newGame, spawn: spawn, each: each };\n  if (!restore()) newGame();\n");
 }
 const SRC = gameScript();
 
@@ -453,4 +453,83 @@ test("keys are ignored while a card is open", () => {
   assert.strictEqual(g.byId("helpOv").classList.contains("show"), false, "Escape closes it");
   g.key("ArrowLeft");
   assert.strictEqual(g.read()[0][0], 4, "and play resumes");
+});
+
+// --- the game in progress survives a reload ---------------------------------
+// The board lived only in the page's memory, so a deploy reload or a phone
+// discarding the idle tab dealt a fresh game. `reopen` boots a SECOND page on
+// the first one's storage, which is exactly what a reload is.
+const reopen = (g, opts = {}) => load(Object.assign({ storage: Object.fromEntries(g.store) }, opts));
+
+test("a reload brings back the same board, score, session and Undo", () => {
+  const g = load({ random: AWAY });
+  g.seed([[2, 2, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
+  const start = g.read();
+  g.T.move(0, -1);
+  g.flush();
+  const board = g.read();
+  assert.strictEqual(g.score(), 4);
+
+  const h = reopen(g, { random: () => 0 });
+  assert.deepStrictEqual(h.read(), board, "the board is the one that was left");
+  assert.strictEqual(h.score(), 4, "and so is the score");
+  assert.strictEqual(h.calls.session, 0, "the run keeps its leaderboard row, no new session");
+  assert.strictEqual(h.byId("undoBtn").disabled, false, "Undo still has the last move");
+  h.byId("undoBtn").listeners.click[0]();
+  assert.deepStrictEqual(h.read(), start, "and takes it back");
+  assert.strictEqual(h.score(), 0);
+  assert.deepStrictEqual(reopen(h).read(), start, "the undone board is what the next reload sees");
+});
+
+test("New Game replaces the saved run, so a reload does not resurrect the old one", () => {
+  const g = load({ random: AWAY });
+  g.seed([[64, 64, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
+  g.T.move(0, -1);
+  g.T.newGame();
+  const fresh = g.read();
+  const h = reopen(g);
+  assert.deepStrictEqual(h.read(), fresh);
+  assert.strictEqual(h.score(), 0);
+  assert.strictEqual(h.byId("undoBtn").disabled, true);
+});
+
+test("a damaged or missing save deals a fresh game instead of a broken board", () => {
+  const bad = [
+    "{not json",
+    "null",
+    JSON.stringify({ values: [2, 4], score: 0 }),
+    JSON.stringify({ values: new Array(16).fill(3), score: 0 }),
+    JSON.stringify({ values: new Array(16).fill(0), score: 0 }),
+    JSON.stringify({ values: [2].concat(new Array(15).fill(0)), score: "12" }),
+    JSON.stringify({ values: [2].concat(new Array(15).fill(0)), score: -4 }),
+  ];
+  bad.forEach((raw) => {
+    const g = load({ storage: { "vt-2048-state": raw } });
+    assert.strictEqual(g.tiles(), 2, "fresh deal for " + raw);
+    assert.strictEqual(g.score(), 0);
+    assert.strictEqual(g.calls.session, 1);
+  });
+});
+
+test("a finished game reloads as finished and is not counted a second time", () => {
+  const g = load({ random: () => 0 });
+  g.seed([[4, 2, 4, 2], [2, 4, 2, 4], [4, 2, 4, 2], [4, 8, 2, 2]]);
+  g.T.move(0, 1);
+  g.flush();
+  assert.strictEqual(g.calls.finish.length, 1);
+
+  const h = reopen(g);
+  assert.deepStrictEqual(h.read(), g.read());
+  assert.strictEqual(h.T.move(0, -1), false, "still over");
+  h.flush();
+  assert.ok(h.byId("overlay").classList.contains("show"), "the game-over card comes back");
+  assert.strictEqual(h.calls.finish.length, 0, "the stats already have this game");
+});
+
+test("only the last 20 Undo steps are written, so a long game stays cheap to save", () => {
+  const g = load({ random: () => 0 });
+  for (let i = 0; i < 60; i++) { g.T.move(0, i % 2 ? 1 : -1); g.T.move(i % 2 ? 1 : -1, 0); }
+  const st = JSON.parse(g.store.get("vt-2048-state"));
+  assert.ok(st.history.length <= 20 && st.history.length > 0, "history " + st.history.length);
+  assert.deepStrictEqual(st.values, g.read().flat());
 });
