@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_544 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_545 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Every game keeps the run in progress across a reload (2026-11-28)](#every-game-keeps-the-run-in-progress-across-a-reload-2026-11-28)
 - [2048 lost the game in progress on every reload (2026-11-28)](#2048-lost-the-game-in-progress-on-every-reload-2026-11-28)
 - [Five visual fixes from a three-reviewer design pass (2026-11-27)](#five-visual-fixes-from-a-three-reviewer-design-pass-2026-11-27)
 - [Antigravity limits come from `agy -p /usage`, not from the account endpoint](#antigravity-limits-come-from-agy--p-usage-not-from-the-account-endpoint)
@@ -570,6 +571,47 @@ _544 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 <!-- END TOC -->
 
+## Every game keeps the run in progress across a reload (2026-11-28)
+
+**Symptom:** the same loss as 2048 (entry below) in Solitaire, Minesweeper,
+Stack, Slice, Merge Drop and Circuit Runner: a deploy reload or a discarded
+phone tab dealt a fresh game.
+
+**Fix:** each page has a `save()`/`restore()` pair and boots with
+`if (!restore()) newGame();`. One key per game (`vt-sol-state`,
+`vt-mine-state`, `vt-stack-state`, `vt-slice-state`, `vt-merge-state`,
+`vibetop:circuit:state`), written at events (a move, a drop, a wave, a sector
+change) and on `visibilitychange`/`pagehide`, never per frame. Everything read
+back is validated; a damaged save gives a clean fresh game.
+
+Three rules hold in all of them:
+
+- **The score session id is saved**, so a restored run stays one leaderboard
+  row and no `vibeScores.session()` is opened on restore.
+- **A finished game is erased, not restored.** The save is deleted at game
+  over / win, before `finish()`/`record()`, so it can be neither resumed nor
+  counted twice. (2048 differs: it restores a dead board as finished, with a
+  saved "already counted" flag.)
+- **A restored game costs nothing until it is touched.** Solitaire and Stack
+  are idle by nature. Minesweeper's clock comes back stopped at the saved
+  second and restarts on the first touch. Merge Drop freezes the pile (and
+  resets the danger-line timer) until the first touch. Slice drops the fruit in
+  the air and shows "Paused — Tap to continue". Circuit Runner shows a
+  "Run in progress — Continue / New game" card in its `title` state.
+
+**Circuit Runner saves a checkpoint, not the frame:** sector, and score /
+coins / lives / power-up as they stood on entering the sector (plus a life a
+death just cost, and the mid-sector checkpoint flag). **Rejected:** saving the
+live score — a reload rebuilds the sector with every coin back and a full
+clock, which is what "Restart world" charges a life for, so it would make a
+reload a free coin farm. The cost is that a reload loses what was earned since
+the sector was entered.
+
+**Known and left:** in Stack, Slice and Merge Drop a reload inside the ~1 s
+between the game-over moment and its card keeps the played-count but loses the
+leaderboard row (`record()` runs in the card's timer; closing the page there
+always did this). Slice: reloading mid-wave skips the fruit in the air.
+
 ## 2048 lost the game in progress on every reload (2026-11-28)
 
 **Symptom:** after leaving 2048 idle for a while the board was a fresh deal; a
@@ -595,8 +637,7 @@ reliably fire either before discarding a tab, and a write per move is 16
 numbers. Saving the full Undo history — it grows without bound and would be
 rewritten on every move.
 
-**Not done:** Solitaire and Minesweeper have the same gap (their boards are
-memory-only too).
+**The other six games** got the same fix in v1.38.192 — see the next entry.
 
 ## Five visual fixes from a three-reviewer design pass (2026-11-27)
 

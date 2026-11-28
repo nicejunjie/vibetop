@@ -200,6 +200,52 @@
   // Upward speed that tops out `h` px above the launch point.
   function launchV(h) { return Math.sqrt(2 * G * h); }
 
+  // ---------- the game in progress survives a reload ----------
+  // The run used to live only in this page's memory, so anything that reloaded
+  // the page threw it away: a deploy pushing `reload` to every open desktop, a
+  // phone discarding the idle tab, closing the app's window. The run's numbers
+  // (never the fruit in the air) are written at each slice, miss and wave and
+  // when the page is hidden, and read back at boot. A restored run comes back
+  // HELD — nothing is thrown until the player taps — so a reload nobody is
+  // watching cannot cost a life. A finished run is erased rather than kept:
+  // the next visit deals a fresh game and nothing is counted twice.
+  var SAVE_KEY = 'vt-slice-state', MAX_WAVES = 100000;
+  var held = false;
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
+  function okInt(n, lo, hi) { return typeof n === 'number' && isFinite(n) && Math.floor(n) === n && n >= lo && n <= hi; }
+  function save() {
+    if (state !== 'play') return;
+    lsSet(SAVE_KEY, JSON.stringify({
+      score: score, lives: lives, waves: waves, sliced: sliced,
+      combo: combo, maxCombo: maxCombo, sess: sess
+    }));
+  }
+  // Returns false (and leaves everything untouched) unless the stored run is
+  // complete and self-consistent — the caller then deals a fresh one. Every
+  // fruit is 1 point and a combo's bonus is at most the fruit in it, so an
+  // honest score sits between `sliced` and twice that.
+  function restore() {
+    var st;
+    try { st = JSON.parse(lsGet(SAVE_KEY) || 'null'); } catch (e) { st = null; }
+    if (!st || typeof st !== 'object') return false;
+    if (!okInt(st.sliced, 0, 1e9) || !okInt(st.score, st.sliced, st.sliced * 2)) return false;
+    if (!okInt(st.lives, 1, LIVES) || !okInt(st.waves, 0, MAX_WAVES)) return false;
+    if (!okInt(st.maxCombo, 0, st.sliced) || !okInt(st.combo, 0, st.sliced)) return false;
+    items = []; halves = []; drops = []; texts = []; trail = [];
+    score = st.score; lives = st.lives; waves = st.waves; sliced = st.sliced;
+    maxCombo = st.maxCombo; combo = st.combo; comboT = 0; flash = 0;
+    clock = 0; nextWave = 0.6;
+    state = 'play';
+    sess = typeof st.sess === 'string' && st.sess && st.sess.length <= 64 ? st.sess : vibeScores.session();
+    scoreEl.textContent = score;
+    paintLives();
+    overlay.classList.remove('show');
+    endCombo();          // a combo cut short by the reload still pays its bonus
+    held = true; setPaused();
+    save();
+    return true;
+  }
+
   function newGame() {
     items = []; halves = []; drops = []; texts = []; trail = [];
     score = 0; lives = LIVES; clock = 0; nextWave = 0.6; waves = 0;
@@ -209,6 +255,8 @@
     scoreEl.textContent = '0';
     paintLives();
     overlay.classList.remove('show');
+    held = false; setPaused();
+    save();
   }
   function paintLives() {
     var s = '';
@@ -242,6 +290,7 @@
       it.y += i * 25;     // staggered so a wave doesn't arrive as one clump
     }
     nextWave = Math.max(0.9, 2.1 - waves * 0.03) + Math.random() * 0.5;
+    save();
   }
 
   // One swipe segment against everything in flight.
@@ -263,6 +312,7 @@
       buzz(8);
       scoreEl.textContent = score;
       if (score > best) { best = score; bestEl.textContent = best; lsSet('vt-slice-best', String(best)); }
+      save();
     }
     return n;
   }
@@ -276,7 +326,7 @@
       buzz(20);
     }
     if (combo > maxCombo) maxCombo = combo;
-    combo = 0;
+    if (combo) { combo = 0; save(); }
   }
   function split(it, ang) {
     var nx = Math.cos(ang + Math.PI / 2), ny = Math.sin(ang + Math.PI / 2);
@@ -304,11 +354,13 @@
     texts.push({ s: '❌', x: Math.max(20, Math.min(W - 20, it.x)), y: H - 30, t: 0 });
     buzz(25);
     if (lives <= 0) gameOver(false);
+    else save();
   }
   function gameOver(bomb) {
     if (state === 'over') return;
     endCombo();
     state = 'over';
+    lsDel(SAVE_KEY);     // a finished run is never restored
     buzz(bomb ? [60, 40, 120] : [30, 40, 60]);
     vibeScores.finish('slice', '', false, { combo: maxCombo, sliced: sliced });
     setTimeout(function() {
@@ -426,6 +478,14 @@
       ctx.font = '600 18px system-ui, sans-serif';
       ctx.fillText('Swipe to slice', W / 2, H * 0.4);
     }
+    if (held) {          // a restored run waits here until it is tapped
+      ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.font = '800 26px system-ui, sans-serif';
+      ctx.fillText('Paused', W / 2, H * 0.4);
+      ctx.font = '600 18px system-ui, sans-serif';
+      ctx.fillText('Tap to continue', W / 2, H * 0.4 + 34);
+    }
   }
 
   function resize() {
@@ -458,6 +518,7 @@
   cv.addEventListener('pointerdown', function(ev) {
     if (anyCard()) return;
     ev.preventDefault();
+    if (held) { held = false; setPaused(); }
     try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
     down = { id: ev.pointerId, p: pos(ev) };
     trail.push({ x: down.p.x, y: down.p.y, t: clock, brk: true });
@@ -487,8 +548,10 @@
 
   // Help and the leaderboard stop the clock — fruit must not fall unseen behind a card.
   var paused = false;
-  function setPaused() { paused = helpOv.classList.contains('show') || lbOv.classList.contains('show') || document.hidden; }
+  function setPaused() { paused = held || helpOv.classList.contains('show') || lbOv.classList.contains('show') || document.hidden; }
   document.addEventListener('visibilitychange', setPaused);
+  document.addEventListener('visibilitychange', function() { if (document.hidden) save(); });
+  window.addEventListener('pagehide', save);
   new MutationObserver(setPaused).observe(helpOv, { attributes: true, attributeFilter: ['class'] });
   new MutationObserver(setPaused).observe(lbOv, { attributes: true, attributeFilter: ['class'] });
 
@@ -515,7 +578,7 @@
 
   function boot() {
     resize();
-    newGame();
+    if (!restore()) newGame();
     requestAnimationFrame(frame);
   }
   boot();

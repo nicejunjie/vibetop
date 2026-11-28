@@ -2433,6 +2433,59 @@
       ? vibeScores.record({ game: 'circuit', value: score, session: sess, seed: 'vibetop:circuit:best' })
       : { entry: null };
   }
+  // ---------- the run in progress survives a reload ----------
+  // The run used to live only in this page's memory, so anything that reloaded
+  // the page threw it away: a deploy pushing `reload` to every open desktop, a
+  // phone discarding the idle tab, closing the app's window. Score, sector and
+  // lives were gone and the player was back on sector 01.
+  //
+  // What is kept is a CHECKPOINT, not the frame: the sector, and the score /
+  // coins / lives / power-up as they stood when the sector was last entered
+  // (level start, respawn, restart, warp), plus the life a death just cost and
+  // whether the mid-sector checkpoint was reached. Deliberately NOT the live
+  // score: a reload rebuilds the sector with every coin back and a full clock,
+  // exactly what "Restart world" charges a life for — saving the live score
+  // would make F5 a free coin farm. So a reload costs what was earned since
+  // entering the sector, and nothing else.
+  //
+  // It is written at those events only, never per frame, and re-flushed when
+  // the page is hidden. A finished run (game over, victory) deletes it, so it
+  // can be neither resumed nor counted twice.
+  var SAVE_KEY = 'vibetop:circuit:state';
+  var saved = null;
+  function okInt(n, lo, hi) {
+    return typeof n === 'number' && isFinite(n) && Math.floor(n) === n && n >= lo && n <= hi;
+  }
+  function flushRun() {
+    if (!saved) return;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(saved)); } catch (e) {}
+  }
+  function saveRun() {
+    // A death strips the power-up (afterDeath); the body is still wearing it
+    // while it falls, and that must not be what a reload hands back.
+    var alive = !!P && P.mode !== 'dead';
+    saved = { v: 1, level: levelIdx, score: score, coins: coins, lives: lives,
+              cp: !!fromCheckpoint, big: alive && !!P.big, fire: alive && !!P.fire, sess: sess };
+    flushRun();
+  }
+  function clearRun() {
+    saved = null;
+    try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+  }
+  // null unless the stored run is complete and in range — the caller then
+  // shows the ordinary title card. Nothing read here is trusted: the sector
+  // indexes LEVELS, and the rest lands on the leaderboard.
+  function readRun() {
+    var st;
+    try { st = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { st = null; }
+    if (!st || typeof st !== 'object' || st.v !== 1) return null;
+    if (!okInt(st.level, 0, LEVELS.length - 1) || !okInt(st.score, 0, 1e9) ||
+        !okInt(st.coins, 0, 99) || !okInt(st.lives, 0, 999)) return null;
+    return st;
+  }
+  document.addEventListener('visibilitychange', function () { if (document.hidden) flushRun(); });
+  window.addEventListener('pagehide', flushRun);
+
   // ---- this game's leaderboard ----
   // It belongs to Circuit Runner and opens over its own canvas, like the
   // How-to-play card — and pauses the run for the same reason.
@@ -3140,6 +3193,7 @@
     p.mode = 'dead'; p.modeT = 0; p.vy = -5.0; p.vx = 0;
     state = 'dead'; stateT = 0;
     lives--; updateHud();
+    saveRun();                  // the life is spent now, not when the fall ends
     stopMusic(); SFX.die();
   }
   function deadStep() {
@@ -3237,11 +3291,13 @@
     if (levelIdx + 1 < LEVELS.length) {
       fromCheckpoint = false;
       levelIdx++;
+      saveRun();                // a reload on this card resumes at the NEXT sector
       showCard('🚩', 'Sector ' + clearedName + ' clear',
                'Time bonus ' + bonusPaid + '. Next: sector ' + WORLD_NAMES[levelIdx] + '.',
                'Continue', null, function () { beginLevel(levelIdx, true); });
     } else {
       state = 'win';
+      clearRun();
       var rw = recordScore();
       vibeScores.finish('circuit', '', true, { sector: LEVELS.length });
       showCard('👑', 'The network is clean',
@@ -4422,6 +4478,7 @@
     state = 'intro'; stateT = 0;
     stopMusic();
     updateHud();
+    saveRun();
   }
 
   function newGame() {
@@ -4439,6 +4496,7 @@
 
   function gameOver() {
     state = 'over'; saveBest();
+    clearRun();                 // counted below, once: nothing left to resume
     // A continue, like the classic: same world, three fresh lives, score
     // back to zero. Without it, dying in world 1-4 sends you back to 1-1,
     // which is a punishment nobody asked for and the reason people stop.
@@ -4523,7 +4581,10 @@
         if (timeLeft <= 0) { timeLeft = 0; die(); }
         updateHud();
       }
-      if (P.x > (L.checkpoint || 1e9) * TS) fromCheckpoint = true;
+      if (!fromCheckpoint && P.x > (L.checkpoint || 1e9) * TS) {
+        fromCheckpoint = true;
+        if (saved) { saved.cp = true; flushRun(); }
+      }
       updatePlayer();
       updateEnts();
       if (P.onGround && P.mode === 'normal') P.stomps = 0;
@@ -4905,16 +4966,41 @@
     };
   };
 
-  loadLevel(0, false);
+  // A saved run comes back on a card, in the 'title' state step() ignores: the
+  // clock, the enemies and the music wait for Continue, so a reload nobody was
+  // looking at cannot cost a life. Continue re-enters the sector through the
+  // ordinary beginLevel (intro, then play), under the SAME score-table session.
+  var run = readRun();
+  if (run) {
+    score = run.score; coins = run.coins; lives = run.lives;
+    fromCheckpoint = run.cp === true;
+    sess = typeof run.sess === 'string' && run.sess && run.sess.length <= 64
+      ? run.sess : vibeScores.session();
+    P = newPlayer();
+    P.fire = run.fire === true; P.big = P.fire || run.big === true;
+    loadLevel(run.level, true);
+  } else loadLevel(0, false);
   state = 'title';
   resize();
   requestAnimationFrame(tick);
 
-  showCard('🤖', 'Circuit Runner',
-           best > 0 ? 'Best score so far: ' + best + '.' : 'Five sectors. Three units. Good luck.',
-           'Start', 'How to play', function () { newGame(); }, openHelp, true);
-  ovLb.hidden = false;
-  showPick(true);
+  if (run && lives <= 0) {
+    // Reloaded during the last death's fall: finish that run now, once.
+    gameOver();
+  } else if (run) {
+    showCard('⏸', 'Run in progress',
+             'Sector ' + L.name + ', score ' + score + ', ' +
+             lives + (lives === 1 ? ' unit left.' : ' units left.'),
+             'Continue', 'New game',
+             function () { beginLevel(levelIdx, true); },
+             function () { closeHelp(); newGame(); });
+  } else {
+    showCard('🤖', 'Circuit Runner',
+             best > 0 ? 'Best score so far: ' + best + '.' : 'Five sectors. Three units. Good luck.',
+             'Start', 'How to play', function () { newGame(); }, openHelp, true);
+    ovLb.hidden = false;
+    showPick(true);
+  }
 })();
 </script>
 </body>

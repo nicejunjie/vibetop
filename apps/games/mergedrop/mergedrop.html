@@ -191,6 +191,9 @@
   bestEl.textContent = best;
 
   var balls, pops, state, score, aimX, held, next, cool, danger, topLevel, sess, ids, clock;
+  // saveIn: seconds until the pile is written again after a merge (see save()).
+  // waiting: a restored game holds still until the player touches it.
+  var saveIn = 0, waiting = false;
 
   function randLevel() {
     // small ones mostly; never above the third rung or what the player has reached
@@ -216,6 +219,77 @@
     scoreEl.textContent = '0';
     nextEl.textContent = ICONS[next];
     overlay.classList.remove('show');
+    waiting = false;
+    save();                            // replaces the old run: a reload must not bring it back
+  }
+
+  // ---------- the game in progress survives a reload ----------
+  // The pile used to live only in this page's memory, so anything that
+  // reloaded the page threw the run away: a deploy pushing `reload` to every
+  // open desktop, a phone discarding the idle tab, closing the app's window.
+  // It is written at events, never per frame — on a drop, shortly after a
+  // merge (SAVE_SETTLE, so a chain of merges is one write), and when the page
+  // is hidden or unloaded, which is what catches the pile still in motion.
+  // A game that has ended is not kept: the save is dropped at game over, so a
+  // reload deals a fresh box and the finished run can never be counted twice.
+  var SAVE_KEY = 'vt-merge-state', SAVE_SETTLE = 0.4, MAX_BALLS = 300, MAX_V = 8;
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
+  function r4(n) { return Math.round(n * 1e4) / 1e4; }
+  function okInt(n, lo, hi) { return typeof n === 'number' && isFinite(n) && Math.floor(n) === n && n >= lo && n <= hi; }
+  function okNum(n) { return typeof n === 'number' && isFinite(n); }
+  function save() {
+    if (state !== 'play') return;
+    saveIn = 0;
+    lsSet(SAVE_KEY, JSON.stringify({
+      balls: balls.filter(function(b) { return !b.gone; }).map(function(b) {
+        return { x: r4(b.x), y: r4(b.y), px: r4(b.px), py: r4(b.py), l: b.l,
+                 age: r4(Math.min(10, Math.max(0, clock - b.born))) };
+      }),
+      score: score, held: held, next: next, topLevel: topLevel, ids: ids, sess: sess
+    }));
+  }
+  function okBall(b) {
+    if (!b || !okInt(b.l, 0, TOP)) return false;
+    if (!okNum(b.x) || !okNum(b.y) || !okNum(b.px) || !okNum(b.py)) return false;
+    var r = RADII[b.l];
+    // inside the walls and above the floor (the box has no lid, so a tall
+    // pile may poke out of the top — but not by more than the box itself)
+    return b.x >= r - 1 && b.x <= BOX_W - r + 1 && b.y <= BOX_H - r + 1 && b.y >= -BOX_H;
+  }
+  // Returns false (and leaves everything untouched) unless the stored game is
+  // complete and well-formed — the caller then deals a fresh one.
+  function restore() {
+    var st;
+    try { st = JSON.parse(lsGet(SAVE_KEY) || 'null'); } catch (e) { st = null; }
+    if (!st || typeof st !== 'object' || !Array.isArray(st.balls) || st.balls.length > MAX_BALLS) return false;
+    if (!st.balls.every(okBall)) return false;
+    if (!okInt(st.score, 0, 1e9) || !okInt(st.topLevel, 0, TOP)) return false;
+    if (!okInt(st.held, 0, 4) || !okInt(st.next, 0, 4)) return false;      // what randLevel can deal
+    balls = []; pops = []; cool = 0; ids = 0; clock = 0;
+    // The line's timer starts over: whatever was over the line when the page
+    // went away gets the full grace again instead of ending the game on load.
+    danger = 0;
+    st.balls.forEach(function(s) {
+      var b = addBall(s.x, s.y, s.l);
+      // velocity is (x - px) per substep; a wild one would fling the pile
+      b.px = s.x - Math.max(-MAX_V, Math.min(MAX_V, s.x - s.px));
+      b.py = s.y - Math.max(-MAX_V, Math.min(MAX_V, s.y - s.py));
+      b.born = -(okNum(s.age) && s.age >= 0 ? Math.min(10, s.age) : 10);
+    });
+    if (okInt(st.ids, ids, 1e9)) ids = st.ids;
+    score = st.score; topLevel = st.topLevel; held = st.held; next = st.next;
+    // the same id, so the run stays ONE leaderboard row — see gamescore.js
+    sess = typeof st.sess === 'string' && st.sess && st.sess.length <= 64 ? st.sess : vibeScores.session();
+    state = 'play';
+    aimX = BOX_W / 2;
+    scoreEl.textContent = score;
+    nextEl.textContent = ICONS[next];
+    overlay.classList.remove('show');
+    // Nothing moves, merges or counts against the line until the player's
+    // first touch: a pile that came back mid-fall must not play itself out
+    // (or end the game) behind a page they have not looked at yet.
+    waiting = true;
+    return true;
   }
 
   function drop() {
@@ -226,6 +300,7 @@
     held = next; next = randLevel();
     nextEl.textContent = ICONS[next];
     cool = COOLDOWN;
+    save();
     return true;
   }
 
@@ -245,6 +320,7 @@
       buzz(l >= 6 ? 25 : 8);
     }
     scoreEl.textContent = score;
+    saveIn = SAVE_SETTLE;              // written once the chain of merges has gone quiet
     if (score > best) { best = score; bestEl.textContent = best; lsSet('vt-merge-best', String(best)); }
   }
 
@@ -296,6 +372,7 @@
     physics(dt);
     for (var k = pops.length - 1; k >= 0; k--) { pops[k].t += dt; if (pops[k].t > 0.35) pops.splice(k, 1); }
     if (state !== 'play') return;
+    if (saveIn > 0) { saveIn -= dt; if (saveIn <= 0) save(); }
     // Over the line counts only for a ball that has had time to fall and is
     // nearly at rest — a fresh drop passes the line on its way down.
     var high = balls.some(function(b) {
@@ -307,6 +384,7 @@
 
   function gameOver() {
     state = 'over';
+    lsDel(SAVE_KEY);                   // an ended run is not kept — see save()
     buzz([30, 40, 80]);
     var won = topLevel >= TOP;
     vibeScores.finish('merge', '', won, { level: topLevel + 1 });
@@ -402,12 +480,14 @@
   function frame(ts) {
     var dt = last ? Math.min(1 / 30, (ts - last) / 1000) : 0;
     last = ts;
-    if (!paused && dt > 0) step(dt);
+    if (!paused && !waiting && dt > 0) step(dt);
     draw();
     requestAnimationFrame(frame);
   }
   function setPaused() { paused = helpOv.classList.contains('show') || lbOv.classList.contains('show') || document.hidden; }
   document.addEventListener('visibilitychange', setPaused);
+  document.addEventListener('visibilitychange', function() { if (document.hidden) save(); });
+  window.addEventListener('pagehide', save);
   new MutationObserver(setPaused).observe(helpOv, { attributes: true, attributeFilter: ['class'] });
   new MutationObserver(setPaused).observe(lbOv, { attributes: true, attributeFilter: ['class'] });
 
@@ -419,6 +499,7 @@
   var pid = null;
   cv.addEventListener('pointerdown', function(ev) {
     if (anyCard() || state !== 'play') return;
+    waiting = false;
     ev.preventDefault();
     try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
     pid = ev.pointerId; aimAt(ev);
@@ -439,6 +520,7 @@
       return;
     }
     if (anyCard()) return;
+    waiting = false;
     if (ev.key === 'ArrowLeft') { aimX = Math.max(0, aimX - 18); ev.preventDefault(); }
     else if (ev.key === 'ArrowRight') { aimX = Math.min(BOX_W, aimX + 18); ev.preventDefault(); }
     else if ((ev.key === ' ' || ev.key === 'Enter') && !(ev.target && ev.target.tagName === 'BUTTON')) {
@@ -469,7 +551,7 @@
 
   function boot() {
     resize();
-    newGame();
+    if (!restore()) newGame();
     requestAnimationFrame(frame);
   }
   boot();

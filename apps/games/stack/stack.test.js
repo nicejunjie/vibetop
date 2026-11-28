@@ -21,7 +21,9 @@ function loadGame(htmlPath, exportExpr, opts) {
   assert.strictEqual(blocks[0].split(ANCHOR).length - 1, 1, "the boot() kickoff anchor is unique");
   const src = blocks[0].replace(ANCHOR, "\n  window.__g = " + exportExpr + ";\n  boot();\n");
 
-  const store = new Map();
+  // opts.storage seeds localStorage BEFORE the page boots: booting a second
+  // page on the first one's storage is exactly what a reload is.
+  const store = new Map(Object.entries(opts.storage || {}));
   const noop = () => {};
   const ctx2d = new Proxy({}, {
     get(t, k) {
@@ -56,8 +58,10 @@ function loadGame(htmlPath, exportExpr, opts) {
     createElement: () => makeEl(""),
     addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
   };
+  const winListeners = {};
   const window = {
-    devicePixelRatio: 1, addEventListener: noop, parent: null,
+    devicePixelRatio: 1, parent: null,
+    addEventListener: (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); },
     localStorage: {
       getItem: (k) => (store.has(k) ? store.get(k) : null),
       setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k),
@@ -80,14 +84,21 @@ function loadGame(htmlPath, exportExpr, opts) {
   new vm.Script(GS, { filename: "gamescore.js" }).runInContext(sandbox);
   window.vibeScores = sandbox.window.vibeScores;
   sandbox.vibeScores = window.vibeScores;
+  // Count (never replace) the real leaderboard calls the page makes.
+  const calls = { session: 0, finish: 0, record: 0 };
+  ["session", "finish", "record"].forEach((k) => {
+    const real = window.vibeScores[k];
+    window.vibeScores[k] = function () { calls[k]++; return real.apply(this, arguments); };
+  });
   new vm.Script(src, { filename: path.basename(htmlPath) + " inline" }).runInContext(sandbox);
-  return { g: window.__g, els, store, sandbox, docListeners, runTimers() { const t = sandbox.__timers.splice(0); t.forEach((f) => f()); } };
+  return { g: window.__g, els, store, sandbox, document, docListeners, winListeners, calls, runTimers() { const t = sandbox.__timers.splice(0); t.forEach((f) => f()); } };
 }
 // --- end harness
 
 const PAGE = process.env.VTSTACK_SRC || path.join(__dirname, "stack.html");
 const EXPORT = "{ settle: settle, drop: drop, step: step, newGame: newGame," +
-  " st: function () { return { tower: tower, cur: cur, state: state, combo: combo, perfects: perfects }; } }";
+  " st: function () { return { tower: tower, cur: cur, state: state, combo: combo, perfects: perfects," +
+  " maxCombo: maxCombo, hue: hue0, sess: sess, debris: debris }; } }";
 
 test("settle: exact-ish is perfect, an offset is cut, no overlap is a miss", () => {
   const { g } = loadGame(PAGE, EXPORT);
@@ -167,4 +178,191 @@ test("the moving block bounces between its bounds", () => {
   let flipped = false;
   for (let i = 0; i < 400 && !flipped; i++) { g.step(0.016); if (s.cur.dir !== d0) flipped = true; }
   assert.ok(flipped, "it turned around");
+});
+
+// --- the game in progress survives a reload ---------------------------------
+// The tower lived only in the page's memory, so a deploy reload or a phone
+// discarding the idle tab started the player from the ground again. `reopen`
+// boots a SECOND page on the first one's storage, which is what a reload is.
+const KEY = "vt-stack-state";
+const reopen = (p) => loadGame(PAGE, EXPORT, { storage: Object.fromEntries(p.store) });
+const plain = (tower) => tower.map((b) => ({ x: b.x, w: b.w }));
+// Play a short run through the real drop(): one cut, then three perfects.
+function playRun(p) {
+  let s = p.g.st();
+  s.cur.x = s.tower[0].x + 30; p.g.drop();
+  for (let i = 0; i < 3; i++) { s = p.g.st(); s.cur.x = s.tower[s.tower.length - 1].x; p.g.drop(); }
+  return p.g.st();
+}
+
+test("a reload brings back the same tower, counters, colour and session", () => {
+  const a = loadGame(PAGE, EXPORT);
+  const was = playRun(a);
+  assert.equal(was.tower.length, 5);
+  assert.equal(a.calls.session, 1);
+
+  const b = reopen(a);
+  const now = b.g.st();
+  assert.deepEqual(plain(now.tower), plain(was.tower), "the tower is the one that was left");
+  assert.equal(b.els.score.textContent, 4, "the floor count is back on the bar");
+  assert.equal(now.combo, 3);
+  assert.equal(now.maxCombo, 3);
+  assert.equal(now.perfects, 3);
+  assert.equal(now.hue, was.hue, "same colours");
+  assert.equal(now.sess, was.sess, "the run keeps its leaderboard row");
+  assert.equal(b.calls.session, 0, "no new session was opened");
+  assert.equal(now.state, "play");
+  assert.ok(!b.els.overlay.classList.contains("show"));
+
+  // a fresh block is sliding, exactly as drop() would have spawned it
+  assert.equal(now.cur.w, now.tower[4].w);
+  assert.equal(now.cur.dir, was.cur.dir);
+  assert.equal(now.cur.v, was.cur.v);
+
+  // and the run carries on: the combo that was building still counts
+  now.cur.x = now.tower[4].x; b.g.drop();
+  assert.equal(b.g.st().combo, 4);
+  assert.equal(b.g.st().tower.length, 6);
+  assert.equal(reopen(b).g.st().tower.length, 6, "the next reload sees the newer tower");
+});
+
+test("a restored game costs nothing while nobody touches it", () => {
+  const a = loadGame(PAGE, EXPORT);
+  playRun(a);
+  const b = reopen(a);
+  const before = b.store.get(KEY);
+  for (let i = 0; i < 4000; i++) b.g.step(0.05);      // minutes of the block sliding unattended
+  b.runTimers();
+  const s = b.g.st();
+  assert.equal(s.state, "play");
+  assert.equal(s.tower.length, 5);
+  assert.equal(b.calls.finish, 0);
+  assert.equal(b.calls.record, 0);
+  assert.equal(b.store.get(KEY), before, "nothing is written per frame");
+});
+
+test("the tower is saved when the page is hidden or unloaded", () => {
+  const a = loadGame(PAGE, EXPORT);
+  playRun(a);
+  const saved = a.store.get(KEY);
+  a.store.delete(KEY);
+  a.document.hidden = true;
+  a.docListeners.visibilitychange.forEach((f) => f());
+  assert.equal(a.store.get(KEY), saved, "visibilitychange (hidden) writes it");
+  a.store.delete(KEY);
+  a.winListeners.pagehide.forEach((f) => f());
+  assert.equal(a.store.get(KEY), saved, "pagehide writes it");
+});
+
+test("New replaces the saved run, so a reload does not resurrect the old tower", () => {
+  const a = loadGame(PAGE, EXPORT);
+  const old = playRun(a).sess;
+  a.els.newBtn.listeners.click[0]();
+  const fresh = a.g.st();
+  assert.notEqual(fresh.sess, old);
+
+  const b = reopen(a);
+  const s = b.g.st();
+  assert.equal(s.tower.length, 1);
+  assert.equal(s.state, "ready");
+  assert.equal(s.perfects, 0);
+  assert.equal(b.els.score.textContent, 0);
+  assert.equal(s.sess, fresh.sess, "the new game's own session, not the old one");
+  assert.equal(s.hue, fresh.hue);
+});
+
+test("a damaged or missing save deals a fresh game instead of a broken tower", () => {
+  const good = { tower: [70, 160, 100, 130], combo: 0, maxCombo: 0, perfects: 0, hue: 10, sess: "g1-1" };
+  const ok = loadGame(PAGE, EXPORT, { storage: { [KEY]: JSON.stringify(good) } });
+  assert.equal(ok.g.st().tower.length, 2, "the control payload itself is accepted");
+  const w = (o) => JSON.stringify(Object.assign({}, good, o));
+  const bad = [
+    "", "{not json", "null", "7", "[]", "{}",
+    w({ tower: "nope" }),
+    w({ tower: [] }),
+    w({ tower: [70, 160, 100] }),                       // odd length
+    w({ tower: [0, 300, 0, 300] }),                     // not the real base
+    w({ tower: [70, 160, 100, 200] }),                  // wider than the base
+    w({ tower: [70, 160, 100, 0] }),                    // no width
+    w({ tower: [70, 160, 100, -5] }),
+    w({ tower: [70, 160, 100, "130"] }),
+    w({ tower: [70, 160, 100, null] }),
+    w({ tower: [70, 160, 260, 30] }),                   // hanging in mid-air
+    w({ tower: [70, 160, 100, 20, 100, 150] }),         // grew back far more than a combo allows
+    w({ tower: new Array(20004).fill(1) }),             // absurdly long
+    w({ combo: -1 }), w({ combo: 1.5 }), w({ combo: "2" }),
+    w({ perfects: 9 }),                                 // more perfects than floors
+    w({ perfects: 1, maxCombo: 1, combo: 1, tower: [70, 160] }),
+    w({ maxCombo: 1 }),                                 // a combo with no perfects behind it
+    w({ hue: 400 }), w({ hue: null }),
+  ];
+  bad.forEach((raw) => {
+    let p;
+    assert.doesNotThrow(() => { p = loadGame(PAGE, EXPORT, { storage: { [KEY]: raw } }); }, "boot survives " + raw.slice(0, 60));
+    const s = p.g.st();
+    assert.equal(s.tower.length, 1, "fresh deal for " + raw.slice(0, 60));
+    assert.deepEqual(plain(s.tower), [{ x: 70, w: 160 }]);
+    assert.equal(s.state, "ready");
+    assert.equal(s.combo, 0);
+    assert.equal(p.els.score.textContent, "0");
+    assert.equal(p.calls.session, 1);
+    assert.ok(s.cur && isFinite(s.cur.x) && s.cur.w === 160, "a sane block is sliding");
+  });
+  // a save without a usable session id is still a game; it just gets a new row
+  const noSess = loadGame(PAGE, EXPORT, { storage: { [KEY]: w({ sess: 5 }) } });
+  assert.equal(noSess.g.st().tower.length, 2);
+  assert.equal(noSess.calls.session, 1);
+});
+
+test("a fallen tower is counted once and a reload does not bring it back", () => {
+  const a = loadGame(PAGE, EXPORT);
+  let s = playRun(a);
+  assert.ok(a.store.has(KEY));
+  s.cur.x = s.tower[s.tower.length - 1].x + 400;      // nowhere near
+  a.g.drop();
+  assert.equal(a.g.st().state, "over");
+  assert.ok(!a.store.has(KEY), "the save goes the moment the tower falls");
+  a.document.hidden = true;                            // leaving on the game-over card writes nothing back
+  a.docListeners.visibilitychange.forEach((f) => f());
+  a.winListeners.pagehide.forEach((f) => f());
+  assert.ok(!a.store.has(KEY));
+  a.runTimers();
+  assert.equal(a.calls.finish, 1);
+  assert.equal(a.calls.record, 1);
+
+  const b = reopen(a);
+  b.runTimers();
+  s = b.g.st();
+  assert.equal(s.tower.length, 1, "a fresh tower, not the fallen one");
+  assert.equal(s.state, "ready");
+  assert.ok(!b.els.overlay.classList.contains("show"));
+  assert.equal(b.calls.finish, 0, "the stats already have that game");
+  assert.equal(b.calls.record, 0);
+  const VS = b.sandbox.window.vibeScores;
+  assert.equal(VS.stats("stack", "").n, 1);
+  assert.deepEqual(Array.from(VS.list({ game: "stack" }), (e) => e.v), [4]);
+  assert.equal(b.els.best.textContent, 4, "the best survives as before");
+});
+
+test("a restored run that then falls is still one leaderboard row", () => {
+  const a = loadGame(PAGE, EXPORT);
+  playRun(a);
+  const b = reopen(a);
+  const s = b.g.st();
+  s.cur.x = s.tower[4].x + 400;
+  b.g.drop();
+  b.runTimers();
+  const VS = b.sandbox.window.vibeScores;
+  assert.equal(VS.stats("stack", "").n, 1);
+  assert.deepEqual(Array.from(VS.list({ game: "stack" }), (e) => e.v), [4]);
+  assert.ok(b.els.overlay.classList.contains("show"));
+});
+
+test("the save is a flat list of numbers, two per floor", () => {
+  const a = loadGame(PAGE, EXPORT);
+  playRun(a);
+  const st = JSON.parse(a.store.get(KEY));
+  assert.equal(st.tower.length, 10);
+  assert.ok(st.tower.every((n) => typeof n === "number"));
+  assert.deepEqual(Object.keys(st).sort(), ["combo", "hue", "maxCombo", "perfects", "sess", "tower"]);
 });

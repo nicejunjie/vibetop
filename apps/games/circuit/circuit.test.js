@@ -93,7 +93,9 @@ function element(tag, doc) {
 }
 
 // Boot the real game. Returns the sandbox plus the hooks it publishes.
-function boot(src) {
+// `store` is the page's localStorage: hand a second boot() the Map the first
+// one wrote to and that second page IS a reload of the first.
+function boot(src, store) {
   const els = new Map();
   const doc = {
     hidden: false, fullscreenElement: null, _on: {},
@@ -111,7 +113,7 @@ function boot(src) {
   doc.body = element("body", doc);
   doc.head = element("head", doc);
 
-  const store = new Map();
+  store = store || new Map();
   const sandbox = {
     console: { log() {}, warn() {}, error() {}, info() {} },
     document: doc,
@@ -571,4 +573,299 @@ test("the player spawns on solid ground in every sector", () => {
     const wet = b.tiles.some((t) => t === b.T.WATER || t === b.T.SURF);
     assert.ok(under.length > 0 || wet, `sector ${i} start column has footing`);
   }
+});
+
+// --- the run in progress survives a reload --------------------------------
+// A reload is a second page booted on the first page's localStorage. Nothing
+// about the run is poked in: runs start from the title card's own Start button
+// and are played through the same hooks as above.
+
+const SAVE_KEY = "vibetop:circuit:state";
+const byId = (w, id) => w.document.getElementById(id);
+const savedRun = (store) => JSON.parse(store.get(SAVE_KEY) || "null");
+const cardShown = (w) => byId(w, "overlay").classList.contains("show");
+
+function toPlay(w) {
+  for (let i = 0; i < 300 && w.__cr().state !== "play"; i++) w.__crTest.step(1);
+  assert.strictEqual(w.__cr().state, "play", "the intro handed over to play");
+}
+// A page on `store`, as a visitor finds it: title card or Continue card.
+function page(store) {
+  const w = boot(SRC, store);
+  w.__crTest.silence();
+  return w;
+}
+// Press the card's primary button (Start / Continue) and play into the sector.
+function go(w) { byId(w, "ovGo").onclick(); toPlay(w); w.__crTest.clear(); return w; }
+// Earn points the way a player does: land on a goomba.
+function stomp(w) {
+  const T = w.__crTest, before = w.__cr().score;
+  T.place(8, 12); T.input({}); T.step(12);
+  const tx = Math.round(w.__cr().px / TS);
+  T.spawn("goomba", tx, 12);
+  T.place(tx, 9);
+  for (let i = 0; i < 90 && w.__cr().score === before; i++) T.step(1);
+  assert.ok(w.__cr().score > before, "the stomp scored");
+  T.step(30); T.clear();
+}
+// Lose a life the way a player does: walk into a goomba while small.
+function walkIntoGoomba(w) {
+  const T = w.__crTest;
+  T.place(8, 12); T.input({}); T.step(12);
+  T.spawn("goomba", Math.round(w.__cr().px / TS) + 3, 12);
+  T.input({ right: true });
+  for (let i = 0; i < 200 && w.__cr().state !== "dead"; i++) T.step(1);
+  T.input({});
+  assert.strictEqual(w.__cr().state, "dead", "the side hit killed the small player");
+}
+// Walk into the flagpole and let the clear sequence (slide, clock drain) run.
+function clearSector(w, i) {
+  const T = w.__crTest, b = w.__crBuild(i);
+  T.clear();
+  T.place(b.flagX - 3, GY - 1);
+  T.input({ right: true });
+  for (let k = 0; k < 4000 && !/^(cleared|win)$/.test(w.__cr().state); k++) T.step(1);
+  T.input({});
+  assert.match(w.__cr().state, /^(cleared|win)$/, "the sector was cleared");
+}
+
+test("a reload brings the run back: sector, score, lives, same score-table session", () => {
+  const store = new Map();
+  const a = go(page(store));
+  stomp(a);
+  walkIntoGoomba(a);                       // 3 -> 2 lives, written at once
+  const was = a.__cr(), run = savedRun(store);
+  assert.ok(was.score > 0 && was.lives === 2);
+  assert.ok(run && run.sess, "the run is in storage, with its session id");
+  assert.strictEqual(run.lives, 2, "the lost life is saved when it is lost, not after the fall");
+
+  const b = page(store);                   // the reload
+  const now = b.__cr();
+  assert.strictEqual(now.level, was.level);
+  assert.strictEqual(now.score, was.score);
+  assert.strictEqual(now.coins, was.coins);
+  assert.strictEqual(now.lives, 2);
+  assert.ok(cardShown(b), "it comes back behind a card");
+  assert.strictEqual(byId(b, "ovGo").textContent, "Continue");
+  assert.match(byId(b, "ovMsg").textContent, new RegExp("score " + was.score + ", 2 units left"));
+
+  go(b);
+  assert.strictEqual(b.__cr().score, was.score, "Continue keeps the score");
+  assert.strictEqual(b.__cr().lives, 2, "and the lives");
+  assert.strictEqual(savedRun(store).sess, run.sess, "the session was not reopened");
+
+  // ...so the run is still ONE row in the table when it ends on the new page.
+  b.__crTest.setLives(1);
+  walkIntoGoomba(b);
+  for (let i = 0; i < 200 && b.__cr().state !== "over"; i++) b.__crTest.step(1);
+  assert.strictEqual(b.__cr().state, "over");
+  const rows = b.vibeScores.list({ game: "circuit" }).filter((e) => e.s === run.sess);
+  assert.strictEqual(rows.length, 1, "one run, one row");
+  assert.strictEqual(rows[0].v, was.score);
+  assert.strictEqual(b.vibeScores.stats("circuit", "").n, 1, "one game played");
+});
+
+test("a restored run waits for Continue: no clock, no enemy, no lost life before the tap", () => {
+  const store = new Map();
+  const a = go(page(store));
+  a.__crTest.step(24 * 30);                // burn half a minute of sector clock
+  assert.ok(a.__cr().time < 400 - 25);
+  // the tab is hidden, then discarded
+  a.document.hidden = true; a.document.fire("visibilitychange");
+  (a._on.pagehide || []).forEach((fn) => fn({}));
+
+  const b = page(store);
+  const t0 = b.__cr();
+  b.__crTest.spawn("goomba", Math.round(t0.px / TS), 12);   // standing on the player
+  b.__crTest.step(24 * 500);               // longer than the whole sector clock
+  const t1 = b.__cr();
+  assert.strictEqual(t1.state, "title", "nothing runs behind the card");
+  assert.strictEqual(t1.time, t0.time, "the clock did not move");
+  assert.strictEqual(t1.lives, 3, "no life was lost");
+  assert.strictEqual(t1.px, t0.px);
+  // hiding the page again while the card is up changes nothing either
+  b.document.hidden = true; b.document.fire("visibilitychange");
+  assert.strictEqual(b.__cr().state, "title");
+  assert.strictEqual(savedRun(store).lives, 3);
+
+  b.__crTest.clear();
+  byId(b, "ovGo").onclick();
+  assert.strictEqual(b.__cr().state, "intro", "Continue enters the sector the ordinary way");
+  toPlay(b);
+  assert.strictEqual(b.__cr().time, 400, "with a full clock: the sector starts over");
+});
+
+test("a reload on the sector-clear card resumes at the NEXT sector with the bonus and the power-up", () => {
+  const store = new Map();
+  const a = go(page(store));
+  a.__crTest.give("fire");
+  clearSector(a, 0);
+  const was = a.__cr();
+  assert.strictEqual(was.state, "cleared");
+  assert.ok(was.score > 0, "the time bonus was paid");
+
+  const b = page(store);
+  assert.strictEqual(b.__cr().level, b.__crBuild(1).name, "sector 02 is loaded");
+  assert.strictEqual(b.__cr().score, was.score);
+  assert.ok(b.__cr().big && b.__cr().fire, "still carrying the power-up");
+  go(b);
+  assert.strictEqual(b.__cr().level, b.__crBuild(1).name);
+  assert.ok(b.__cr().fire);
+});
+
+test("a reload does not hand back points earned since the sector began, nor a power-up a death took", () => {
+  const store = new Map();
+  const a = go(page(store));
+  const start = savedRun(store).score;
+  stomp(a);
+  assert.ok(a.__cr().score > start);
+  assert.strictEqual(savedRun(store).score, start, "the live score is not what is saved");
+  assert.strictEqual(page(store).__cr().score, start, "so a reload cannot farm a rebuilt sector");
+
+  // run the clock out while big: the death strips the power-up
+  a.__crTest.give("fire"); a.__crTest.clear(); a.__crTest.input({});
+  for (let i = 0; i < 24 * 401 && a.__cr().state !== "dead"; i++) a.__crTest.step(1);
+  assert.strictEqual(a.__cr().state, "dead");
+  const b = page(store);
+  assert.strictEqual(b.__cr().lives, 2);
+  assert.ok(!b.__cr().big && !b.__cr().fire, "the reload comes back small");
+  assert.strictEqual(b.__cr().score, a.__cr().score, "a death keeps the score, as it does without a reload");
+});
+
+test("the mid-sector checkpoint survives a reload", () => {
+  const store = new Map();
+  const a = go(page(store));
+  const cp = a.__crBuild(0).checkpoint;
+  assert.ok(cp > 0, "sector 01 has a checkpoint");
+  assert.strictEqual(savedRun(store).cp, false);
+  a.__crTest.place(cp + 1, GY - 1);
+  a.__crTest.step(2);
+  assert.strictEqual(savedRun(store).cp, true, "written when it is crossed");
+  const b = page(store);
+  assert.strictEqual(Math.floor(b.__cr().px / TS), cp, "the reload respawns at the checkpoint");
+});
+
+test("New game replaces the save, so a reload cannot resurrect the old run", () => {
+  const store = new Map();
+  const a = go(page(store));
+  stomp(a);
+  walkIntoGoomba(a);
+  const old = a.__cr();
+
+  // from the Continue card's own "New game"
+  const b = page(store);
+  assert.strictEqual(byId(b, "ovAlt").textContent, "New game");
+  byId(b, "ovAlt").onclick();
+  assert.deepStrictEqual(
+    [savedRun(store).score, savedRun(store).lives, savedRun(store).level], [0, 3, 0]);
+  const c = page(store);
+  assert.strictEqual(c.__cr().score, 0);
+  assert.strictEqual(c.__cr().lives, 3);
+  assert.notStrictEqual(c.__cr().score, old.score);
+
+  // and from the toolbar's New button mid-run (it asks first)
+  go(c); stomp(c); walkIntoGoomba(c);
+  for (let i = 0; i < 400 && c.__cr().state !== "play"; i++) c.__crTest.step(1);
+  assert.ok(savedRun(store).score > 0 && savedRun(store).lives === 2);
+  byId(c, "newBtn").fire("click");
+  byId(c, "ovGo").onclick();               // "Start over"
+  assert.deepStrictEqual([savedRun(store).score, savedRun(store).lives], [0, 3]);
+  assert.strictEqual(page(store).__cr().score, 0);
+});
+
+test("a damaged or missing save gives the ordinary title screen and a clean new game", () => {
+  const good = { v: 1, level: 1, score: 500, coins: 3, lives: 2, cp: false, big: false, fire: false, sess: "g1-1" };
+  const bad = [
+    null, "", "not json", "{", "null", "[]", "42", "\"x\"", "{}",
+    JSON.stringify(Object.assign({}, good, { v: 2 })),
+    JSON.stringify(Object.assign({}, good, { level: 99 })),
+    JSON.stringify(Object.assign({}, good, { level: -1 })),
+    JSON.stringify(Object.assign({}, good, { level: 1.5 })),
+    JSON.stringify(Object.assign({}, good, { level: "1" })),
+    JSON.stringify(Object.assign({}, good, { level: "__proto__" })),
+    JSON.stringify(Object.assign({}, good, { score: -5 })),
+    JSON.stringify(Object.assign({}, good, { score: 1e300 })),
+    JSON.stringify(Object.assign({}, good, { score: null })),
+    JSON.stringify(Object.assign({}, good, { score: "500" })),
+    JSON.stringify(Object.assign({}, good, { coins: 5000 })),
+    JSON.stringify(Object.assign({}, good, { lives: 1e6 })),
+    JSON.stringify(Object.assign({}, good, { lives: -1 })),
+    JSON.stringify(Object.assign({}, good, { lives: [3] })),
+  ];
+  for (const payload of bad) {
+    const store = new Map();
+    if (payload !== null) store.set(SAVE_KEY, payload);
+    let w;
+    assert.doesNotThrow(() => { w = page(store); }, `boot survives ${payload}`);
+    const s = w.__cr();
+    assert.strictEqual(byId(w, "ovGo").textContent, "Start", `title card for ${payload}`);
+    assert.deepStrictEqual([s.state, s.score, s.coins, s.lives, s.level],
+                           ["title", 0, 0, 3, w.__crBuild(0).name], `fresh state for ${payload}`);
+    go(w);
+    assert.deepStrictEqual([w.__cr().score, w.__cr().lives], [0, 3]);
+  }
+  // The control: the same payload, undamaged, IS restored — so the list above
+  // fails on its damage and not on something else. Odd-typed optional fields
+  // degrade to safe values instead of spoiling the run.
+  const store = new Map([[SAVE_KEY, JSON.stringify(Object.assign({}, good, { cp: "yes", big: 1, fire: {}, sess: 7 }))]]);
+  const w = page(store);
+  const s = w.__cr();
+  assert.deepStrictEqual([s.score, s.coins, s.lives, s.level, s.big, s.fire],
+                         [500, 3, 2, w.__crBuild(1).name, false, false]);
+  go(w);
+  assert.ok(typeof savedRun(store).sess === "string" && savedRun(store).sess, "a bad session id is replaced");
+  assert.strictEqual(savedRun(store).cp, false);
+});
+
+test("a finished run is not resurrected and not counted twice", () => {
+  // game over
+  const store = new Map();
+  const a = go(page(store));
+  stomp(a);
+  a.__crTest.setLives(1);
+  walkIntoGoomba(a);
+  for (let i = 0; i < 200 && a.__cr().state !== "over"; i++) a.__crTest.step(1);
+  assert.strictEqual(a.__cr().state, "over");
+  assert.strictEqual(store.has(SAVE_KEY), false, "game over deletes the save");
+  assert.strictEqual(a.vibeScores.stats("circuit", "").n, 1);
+  const b = page(store);
+  assert.strictEqual(b.__cr().state, "title");
+  assert.strictEqual(byId(b, "ovGo").textContent, "Start", "the next visit is the title screen");
+  assert.strictEqual(b.__cr().score, 0);
+  assert.strictEqual(b.vibeScores.stats("circuit", "").n, 1, "still one game played");
+
+  // victory
+  const store2 = new Map();
+  const c = go(page(store2));
+  const last = c.__crLevelCount - 1;
+  c.__crTest.level(last); toPlay(c);
+  clearSector(c, last);
+  assert.strictEqual(c.__cr().state, "win");
+  assert.strictEqual(store2.has(SAVE_KEY), false, "winning deletes the save");
+  const d = page(store2);
+  assert.strictEqual(byId(d, "ovGo").textContent, "Start");
+  assert.deepStrictEqual([d.vibeScores.stats("circuit", "").n, d.vibeScores.stats("circuit", "").w], [1, 1]);
+});
+
+test("a reload during the last life's death ends the run once, on the new page", () => {
+  const store = new Map();
+  const a = go(page(store));
+  stomp(a);
+  a.__crTest.setLives(1);
+  walkIntoGoomba(a);                       // dead, 0 lives, game-over card not reached
+  const sess = savedRun(store).sess, score = a.__cr().score;
+  assert.strictEqual(savedRun(store).lives, 0);
+  assert.strictEqual(a.vibeScores.stats("circuit", "").n, 0, "not counted yet");
+
+  const b = page(store);
+  assert.strictEqual(b.__cr().state, "over", "no playable run with zero lives");
+  assert.strictEqual(byId(b, "ovTitle").textContent, "Game over");
+  assert.strictEqual(store.has(SAVE_KEY), false);
+  assert.strictEqual(b.vibeScores.stats("circuit", "").n, 1);
+  const rows = b.vibeScores.list({ game: "circuit" }).filter((e) => e.s === sess);
+  assert.deepStrictEqual(Array.from(rows, (e) => e.v), [score]);
+
+  const c = page(store);                   // and once more
+  assert.strictEqual(byId(c, "ovGo").textContent, "Start");
+  assert.strictEqual(c.vibeScores.stats("circuit", "").n, 1, "counted once");
 });

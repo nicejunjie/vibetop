@@ -171,7 +171,7 @@ function deckFor(spec) {
 }
 
 // ------------------------------------------------------------------- load ----
-function load(spec) {
+function load(spec, opts) {
   const ids = ["table", "toprow", "tabrow", "moves", "overlay", "confetti", "dragLayer", "helpOv",
     "ovMsg", "scores", "newBtn", "ovNew", "undoBtn", "lbOv", "lbBody", "lbBtn", "ovLb", "lbX",
     "lbReset", "helpBtn", "helpX"];
@@ -187,6 +187,10 @@ function load(spec) {
   const body = new El("body");
   const docEl = new El("html");
   const scores = [];
+  // What the browser already holds when the page boots. The help card has been
+  // seen unless a test says otherwise; a reload passes the previous page's store.
+  const store = new Map(Object.entries((opts && opts.storage) || { "vt-sol-help": "1" }));
+  let rafs = 0, sessN = 0;
   let clock = 1e6;
   const rands = randsFor(deckFor(spec || {}));
   let ri = 0;
@@ -195,11 +199,15 @@ function load(spec) {
     console: { log() {}, warn() {}, error() {} },
     setTimeout: (fn) => { timers.push([tid, fn]); return tid++; },
     clearTimeout: (id) => { const i = timers.findIndex((t) => t[0] === id); if (i >= 0) timers.splice(i, 1); },
-    requestAnimationFrame: (fn) => { timers.push([tid, fn]); return tid++; },
-    localStorage: { getItem: () => "1", setItem() {} },
+    requestAnimationFrame: (fn) => { rafs++; timers.push([tid, fn]); return tid++; },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+      removeItem: (k) => { store.delete(k); },
+    },
     vibeConfirm: () => Promise.resolve(false),
     vibeScores: {
-      session: () => { scores.push(["session"]); return "sess-1"; },
+      session: () => { scores.push(["session"]); return "sess-" + (++sessN); },
       record: (o) => { scores.push(["record", o]); return { rank: 1, entry: { v: o.value } }; },
       finish: (...a) => scores.push(["finish", ...a]),
       render: () => {}, panel: () => {}, reset: () => {}, seedOf: () => null,
@@ -276,7 +284,8 @@ function load(spec) {
   const drawStock = () => { tap(stockEl()); };
 
   return { byId, state, tabPile, tabEls, foundTop, wasteTop, wasteEl, stockEl, stockEmpty,
-           toTab, toFound, tap, dtap, click, drawStock, flush, scores, sandbox,
+           toTab, toFound, tap, dtap, click, drawStock, flush, scores, sandbox, store,
+           rafs: () => rafs,
            won: () => byId.overlay.classList.contains("show") };
 }
 
@@ -455,4 +464,216 @@ test("a deal opens a scoring session and a redeal closes the old one", () => {
   g.click("newBtn");
   assert.deepStrictEqual(g.scores[0], ["finish", "sol", "", false], "the abandoned deal is not a win");
   assert.deepStrictEqual(g.scores[1], ["session"], "and a new session starts");
+});
+
+// --- the deal in progress survives a reload ---------------------------------
+// The table lived only in the page's memory, so a deploy reload or a phone
+// discarding the tab threw the deal away. These boot a SECOND page on the first
+// one's storage, which is exactly what a reload is. The second page is always
+// given a different shuffle, so a page that deals instead of restoring shows.
+const KEY = "vt-sol-state";
+const reopen = (g, spec) => load(spec || {}, { storage: Object.fromEntries(g.store) });
+const saved = (g) => JSON.parse(g.store.get(KEY));
+const OTHER = { tab: [[c(13, CL)], , , , , , [c(12, DI)]] };   // not the deal any test below plays
+
+// The self-solving deal of the win test, and the player who solves it.
+function solvable() {
+  const order = [];
+  for (let r = 1; r <= 13; r++) for (let s = 0; s < 4; s++) order.push(c(r, s));
+  const tab = []; let n = 0;
+  for (let p = 0; p < 7; p++) { tab.push(order.slice(n, n + p + 1).reverse()); n += p + 1; }
+  return { tab, draw: order.slice(28) };
+}
+function autoplay(g, rounds) {
+  for (let i = 0; i < rounds && !g.won(); i++) {
+    const tops = [];
+    for (let p = 0; p < 7; p++) { const e = g.tabEls(p); if (e.length) tops.push(e[e.length - 1]); }
+    if (g.wasteEl()) tops.push(g.wasteEl());
+    let moved = false;
+    for (const el of tops) {
+      const b = g.state();
+      g.dtap(el);
+      if (g.state() !== b) { moved = true; break; }
+    }
+    if (!moved) {
+      if (g.stockEmpty() && !g.wasteEl()) break;
+      g.drawStock();
+    }
+  }
+}
+
+test("a reload brings back the same table, moves, session and Undo", () => {
+  const g = load({ tab: [[c(6, HE)], , , , , , [c(7, SP)]] });
+  const start = g.state();
+  g.toTab(g.tabEls(0)[0], 6);
+  g.drawStock(); g.drawStock();
+  assert.strictEqual(g.byId.moves.textContent, "3 moves");
+
+  const h = reopen(g, OTHER);
+  assert.strictEqual(h.state(), g.state(), "the same table and move count came back");
+  assert.deepStrictEqual(saved(h), saved(g), "every card, seen or face down, is where it was");
+  assert.strictEqual(saved(h).sess, "sess-1");
+  assert.deepStrictEqual(h.scores, [], "no new scoring session, nothing recounted");
+  assert.ok(!h.won());
+  assert.strictEqual(h.rafs(), 0, "a restored table is not dealt out again with the cascade");
+  assert.ok(g.rafs() > 0, "(a fresh deal does cascade)");
+
+  h.click("undoBtn"); h.click("undoBtn"); h.click("undoBtn");
+  assert.strictEqual(h.state(), start, "Undo still walks back to the start of the deal");
+  assert.strictEqual(reopen(h, OTHER).state(), start, "and the undone table is what the next reload sees");
+
+  // play carries on from the restored table under the page's own rules
+  const k = reopen(g, OTHER);
+  k.drawStock();
+  assert.strictEqual(k.byId.moves.textContent, "4 moves");
+});
+
+test("the saved Undo history is capped, and the save is written only on a change", () => {
+  const g = load({});
+  for (let i = 0; i < 40; i++) g.drawStock();
+  assert.strictEqual(saved(g).u.length, 30, "only the last 30 steps are kept");
+  assert.ok(g.store.get(KEY).length < 100000, "the save stays small: " + g.store.get(KEY).length);
+
+  const h = reopen(g, OTHER);
+  for (let i = 0; i < 40; i++) h.click("undoBtn");
+  assert.strictEqual(h.byId.moves.textContent, "10 moves", "30 steps undo after a reload, no more");
+
+  // a tap that only selects a card re-renders but changes nothing worth writing
+  let writes = 0;
+  const set = h.sandbox.localStorage.setItem;
+  h.sandbox.localStorage.setItem = (k, v) => { writes++; set(k, v); };
+  h.tap(h.tabEls(6).slice(-1)[0]);
+  assert.strictEqual(writes, 0, "selecting a card writes nothing");
+  h.drawStock();
+  assert.strictEqual(writes, 1, "a move writes once");
+});
+
+test("New game replaces the saved deal, so a reload does not resurrect the old one", () => {
+  const g = load({ tab: [[c(6, HE)], , , , , , [c(7, SP)]] });
+  g.toTab(g.tabEls(0)[0], 6);
+  const old = g.state();
+  g.click("newBtn");
+  const fresh = g.state();
+  assert.notStrictEqual(fresh, old);
+  assert.strictEqual(saved(g).sess, "sess-2", "the new deal has its own session");
+  assert.strictEqual(saved(g).u.length, 0);
+
+  const h = reopen(g, OTHER);
+  assert.strictEqual(h.state(), fresh, "the reload shows the new deal");
+  assert.strictEqual(h.byId.moves.textContent, "0 moves");
+});
+
+test("a restored deal that is then abandoned is counted exactly once", () => {
+  const g = load({});
+  g.drawStock();
+  assert.deepStrictEqual(g.scores, [["session"]]);
+  const h = reopen(g, OTHER);
+  assert.deepStrictEqual(h.scores, [], "the reload itself counts nothing");
+  h.click("newBtn");
+  assert.deepStrictEqual(h.scores, [["finish", "sol", "", false], ["session"]],
+    "abandoning it is one loss, then a new session");
+  const k = reopen(h, OTHER);
+  assert.deepStrictEqual(k.scores, []);
+  k.click("newBtn");
+  assert.strictEqual(k.scores.filter((s) => s[0] === "finish").length, 1, "one deal, one result");
+});
+
+test("a damaged or missing save gives a clean fresh deal", () => {
+  const spec = { tab: [[c(6, HE)], , , , , , [c(7, SP)]] };
+  const fresh = load(spec).state();
+  const g = load({});
+  g.drawStock(); g.drawStock();
+  g.toTab(g.wasteEl(), 0);                       // legal or not, the table stays valid
+  const good = g.store.get(KEY);
+  const edit = (fn) => { const o = JSON.parse(good); fn(o, o.g); return JSON.stringify(o); };
+  const bad = {
+    "nothing": undefined,
+    "empty": "",
+    "not JSON": "{\"g\":",
+    "the old harness value": "1",
+    "null": "null",
+    "an array": "[]",
+    "no table": "{}",
+    "a string table": "{\"g\":\"x\"}",
+    "a card missing": edit((o, t) => { t.s.pop(); }),
+    "a card twice": edit((o, t) => { t.s[0] = { r: t.s[1].r, s: t.s[1].s, up: false }; }),
+    "an extra card": edit((o, t) => { t.s.push({ r: 1, s: 0, up: false }); }),
+    "a rank out of range": edit((o, t) => { t.s[0].r = 14; }),
+    "a fractional rank": edit((o, t) => { t.s[0].r = 1.5; }),
+    "a suit out of range": edit((o, t) => { t.s[0].s = 4; }),
+    "a card that is not a card": edit((o, t) => { t.s[0] = null; }),
+    "a string rank": edit((o, t) => { t.s[0].r = String(t.s[0].r); }),
+    "a face-up stock card": edit((o, t) => { t.s[0].up = true; }),
+    "a face-down waste card": edit((o, t) => { t.w[0].up = false; }),
+    "a buried tableau top": edit((o, t) => { t.t[6][6].up = false; }),
+    "a face-down card over a face-up one": edit((o, t) => { t.t[6][0].up = true; }),
+    "a foundation that does not start at the Ace": edit((o, t) => { t.f[0].push(t.t[6].pop()); t.t[6][5].up = true; }),
+    "six tableau piles": edit((o, t) => { t.t.pop(); }),
+    "three foundations": edit((o, t) => { t.f.pop(); }),
+    "a pile that is not a list": edit((o, t) => { t.w = { length: 1 }; }),
+    "negative moves": edit((o, t) => { t.m = -1; }),
+    "fractional moves": edit((o, t) => { t.m = 2.5; }),
+    "moves as text": edit((o, t) => { t.m = "2"; }),
+    "absurd moves": edit((o, t) => { t.m = 1e9; }),
+    "every card already home": edit((o, t) => {
+      t.s = []; t.w = []; t.t = [[], [], [], [], [], [], []];
+      t.f = [0, 1, 2, 3].map((s) => RANK.slice(1).map((_, i) => ({ r: i + 1, s, up: true })));
+    }),
+  };
+  assert.strictEqual(reopen(g, spec).state(), g.state(), "(the untouched save does restore)");
+  for (const [what, raw] of Object.entries(bad)) {
+    const storage = { "vt-sol-help": "1" };
+    if (raw !== undefined) storage[KEY] = raw;
+    let h;
+    assert.doesNotThrow(() => { h = load(spec, { storage }); }, what);
+    assert.strictEqual(h.state(), fresh, what + ": a fresh deal");
+    assert.deepStrictEqual(h.scores, [["session"]], what + ": a new session, nothing else");
+    assert.strictEqual(saved(h).g.m, 0, what + ": the bad save was replaced");
+    assert.ok(!h.won(), what);
+  }
+
+  // A sound table with rubbish in its Undo history keeps the table and drops the rubbish.
+  const h = load(spec, { storage: { [KEY]: edit((o) => { o.u = [o.u[0], 7, { s: [] }, null]; }) } });
+  assert.strictEqual(h.state(), g.state());
+  assert.strictEqual(saved(h).u.length, 1, "only the sound step survives");
+  const noUndo = load(spec, { storage: { [KEY]: edit((o) => { o.u = "x"; o.sess = 5; }) } });
+  assert.strictEqual(noUndo.state(), g.state());
+  assert.deepStrictEqual(noUndo.scores, [["session"]], "a save without a usable session id gets one");
+});
+
+test("a deal restored mid-game is won once, and a won deal does not come back", () => {
+  const g = load(solvable());
+  autoplay(g, 20);
+  assert.ok(!g.won() && saved(g).g.m > 0, "part-way through");
+
+  const h = reopen(g, OTHER);
+  assert.strictEqual(h.state(), g.state());
+  autoplay(h, 300);
+  assert.ok(h.won(), "the restored deal is solved");
+  const recs = h.scores.filter((s) => s[0] === "record");
+  assert.strictEqual(recs.length, 1);
+  assert.strictEqual(recs[0][1].session, "sess-1", "under the session it was dealt with");
+  assert.deepStrictEqual(h.scores.filter((s) => s[0] === "finish"), [["finish", "sol", "", true]]);
+  assert.ok(!h.store.has(KEY), "a solved deal is not kept");
+
+  // the reload after the win: a fresh deal, the win neither shown again nor recounted
+  const k = reopen(h, OTHER);
+  assert.strictEqual(k.state(), load(OTHER).state(), "a fresh deal");
+  assert.ok(!k.won());
+  assert.deepStrictEqual(k.scores, [["session"]]);
+  k.click("newBtn");
+  assert.strictEqual(k.scores.filter((s) => s[0] === "record").length, 0);
+
+  // New game from the win card saves the new deal
+  h.click("ovNew");
+  assert.ok(!h.won());
+  assert.strictEqual(saved(h).g.m, 0);
+  assert.strictEqual(h.scores.filter((s) => s[0] === "finish").length, 1, "the won deal is not also a loss");
+});
+
+test("the first-run help card still shows once, on a restored table too", () => {
+  const first = load({}, { storage: {} });
+  assert.ok(first.byId.helpOv.classList.contains("show"));
+  assert.strictEqual(first.store.get("vt-sol-help"), "1");
+  assert.ok(!reopen(first, OTHER).byId.helpOv.classList.contains("show"));
 });

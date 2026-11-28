@@ -172,6 +172,7 @@
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
   function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {} }
 
   var best = parseInt(lsGet('vt-stack-best'), 10) || 0;
@@ -215,6 +216,69 @@
     scoreEl.textContent = '0';
     overlay.classList.remove('show');
     spawnMoving();
+    save();
+  }
+
+  // ---------- the game in progress survives a reload ----------
+  // The tower used to live only in this page's memory, so anything that
+  // reloaded the page threw the run away: a deploy pushing `reload` to every
+  // open desktop, a phone discarding the idle tab, closing the app's window.
+  // It is written after every landed block (and when the page is hidden) and
+  // read back at boot. Only what a drop decides is kept — the tower and the
+  // counters; the sliding block is respawned, and since it just bounces until
+  // tapped, a restored game costs nothing while nobody is looking.
+  // A tower that has fallen is counted on the spot and its save removed, so a
+  // reload deals a fresh game and can neither replay nor recount the old one.
+  var SAVE_KEY = 'vt-stack-state', SAVE_MAX = 5000, EPS = 1e-6;
+  function okNum(n) { return typeof n === 'number' && isFinite(n); }
+  function okCount(n, max) { return okNum(n) && n >= 0 && n <= max && Math.floor(n) === n; }
+  function save() {
+    if (state === 'over' || tower.length > SAVE_MAX) { lsDel(SAVE_KEY); return; }
+    var flat = [];
+    for (var i = 0; i < tower.length; i++) flat.push(tower[i].x, tower[i].w);
+    lsSet(SAVE_KEY, JSON.stringify({
+      tower: flat, combo: combo, maxCombo: maxCombo, perfects: perfects, hue: hue0, sess: sess
+    }));
+  }
+  // The stored tower as [{x,w}], or null unless every block is one drop() could
+  // have built: the real base, then each block within its floor's reach (a
+  // block is the overlap with the one below, at most GROW wider after a combo).
+  function readTower(flat) {
+    if (!Array.isArray(flat) || flat.length < 2 || flat.length % 2 || flat.length > SAVE_MAX * 2) return null;
+    var out = [];
+    for (var i = 0; i < flat.length; i += 2) {
+      var x = flat[i], w = flat[i + 1], below = out[out.length - 1];
+      if (!okNum(x) || !okNum(w)) return null;
+      if (!below) {
+        if (x !== (WORLD_W - BASE_W) / 2 || w !== BASE_W) return null;
+      } else if (w <= 0 || w > BASE_W + EPS || w > below.w + GROW + EPS || x < -EPS ||
+                 x < below.x - GROW - EPS || x + w > below.x + below.w + GROW + EPS) {
+        return null;
+      }
+      out.push({ x: x, w: w });
+    }
+    return out;
+  }
+  // Returns false (and leaves everything untouched) unless the stored game is
+  // complete and well-formed — the caller then deals a fresh one.
+  function restore() {
+    var st;
+    try { st = JSON.parse(lsGet(SAVE_KEY) || 'null'); } catch (e) { st = null; }
+    if (!st || typeof st !== 'object') return false;
+    var t = readTower(st.tower);
+    if (!t) return false;
+    var floors = t.length - 1;
+    if (!okCount(st.perfects, floors) || !okCount(st.maxCombo, st.perfects) ||
+        !okCount(st.combo, st.maxCombo) || !okCount(st.hue, 359)) return false;
+    tower = t; debris = []; fx = [];
+    combo = st.combo; maxCombo = st.maxCombo; perfects = st.perfects; hue0 = st.hue;
+    resetCam = true;
+    state = floors ? 'play' : 'ready';
+    sess = typeof st.sess === 'string' && st.sess ? st.sess : vibeScores.session();
+    scoreEl.textContent = score();
+    overlay.classList.remove('show');
+    spawnMoving();
+    return true;
   }
 
   function score() { return tower.length - 1; }
@@ -249,10 +313,12 @@
     scoreEl.textContent = score();
     if (score() > best) { best = score(); bestEl.textContent = best; lsSet('vt-stack-best', String(best)); }
     spawnMoving();
+    save();
   }
 
   function gameOver() {
     state = 'over';
+    save();                           // removes it: this tower is finished
     buzz([30, 40, 60]);
     vibeScores.finish('stack', '', false, { combo: maxCombo, perfects: perfects });
     setTimeout(function() {
@@ -418,10 +484,13 @@
   document.getElementById('ovClose').addEventListener('click', function() { overlay.classList.remove('show'); });
   overlay.addEventListener('click', function(ev) { ev.stopPropagation(); });
   window.addEventListener('resize', resize);
+  // Belt and braces for the last moment before the page can be discarded.
+  document.addEventListener('visibilitychange', function() { if (document.hidden) save(); });
+  window.addEventListener('pagehide', save);
 
   function boot() {
     resize();
-    newGame();
+    if (!restore()) newGame();
     requestAnimationFrame(frame);
   }
   boot();

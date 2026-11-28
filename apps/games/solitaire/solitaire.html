@@ -262,6 +262,7 @@
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
 
   // ---------- state ----------
   function snapshot() {
@@ -279,6 +280,87 @@
     render();
   }
   function setMoves(m) { moves = m; movesEl.textContent = moves + (moves === 1 ? ' move' : ' moves'); }
+
+  // ---------- the deal in progress survives a reload ----------
+  // The table used to live only in this page's memory, so anything that
+  // reloaded the page threw the deal away: a deploy pushing `reload` to every
+  // open desktop, a phone discarding the idle tab, closing the app's window.
+  // It is written by render() — which runs after every committed change — and
+  // read back at boot. Undo keeps its last SAVE_UNDO steps (300 snapshots of 52
+  // cards is far too much to rewrite on every move). A SOLVED deal is not kept:
+  // it was counted when it was won, so the save is dropped there and the next
+  // load simply deals — nothing can be recounted or resurrected.
+  var SAVE_KEY = 'vt-sol-state', SAVE_UNDO = 30;
+  var lastSaved = null;       // what storage holds, so a resize/selection render writes nothing
+  function save() {
+    // The undo entries are already JSON, so the save is spliced together
+    // rather than parsed and re-encoded on every move.
+    var raw = won ? '' : '{"sess":' + JSON.stringify(sess) + ',"g":' + snapshot() +
+      ',"u":[' + undoStack.slice(-SAVE_UNDO).join(',') + ']}';
+    if (raw === lastSaved) return;
+    lastSaved = raw;
+    if (raw) lsSet(SAVE_KEY, raw); else lsDel(SAVE_KEY);
+  }
+  // A stored table is only believed if it is a real, playable Klondike table:
+  // all 52 cards exactly once, the stock face down, the waste face up, each
+  // foundation one suit from the Ace up, each tableau pile face-down cards under
+  // face-up ones with a face-up top, and not already solved. Returns a clean
+  // copy ({s,w,f,t,m}, the snapshot() shape) or null.
+  function readTable(st) {
+    if (!st || typeof st !== 'object') return null;
+    if (!Array.isArray(st.f) || st.f.length !== 4 || !Array.isArray(st.t) || st.t.length !== 7) return null;
+    if (typeof st.m !== 'number' || !(st.m >= 0 && st.m <= 1e6) || Math.floor(st.m) !== st.m) return null;
+    var seen = {}, n = 0, bad = false;
+    function pile(a, ok) {
+      if (!Array.isArray(a)) { bad = true; return []; }
+      return a.map(function(c, i) {
+        if (!c || typeof c !== 'object' || typeof c.r !== 'number' || typeof c.s !== 'number' ||
+            typeof c.up !== 'boolean' || !(c.r >= 1 && c.r <= 13) || !(c.s >= 0 && c.s <= 3) ||
+            Math.floor(c.r) !== c.r || Math.floor(c.s) !== c.s) { bad = true; return null; }
+        var k = c.s * 13 + c.r;
+        if (seen[k] || !ok(c, i, a)) bad = true;
+        seen[k] = true; n++;
+        return { r: c.r, s: c.s, up: c.up };
+      });
+    }
+    var out = {
+      s: pile(st.s, function(c) { return !c.up; }),
+      w: pile(st.w, function(c) { return c.up; }),
+      f: st.f.map(function(a) {
+        return pile(a, function(c, i) { return c.up && c.r === i + 1 && (i === 0 || (a[i - 1] && a[i - 1].s === c.s)); });
+      }),
+      t: st.t.map(function(a) {
+        return pile(a, function(c, i) {
+          if (i === a.length - 1 && !c.up) return false;                 // a buried top can never be played
+          return c.up || i === 0 || (a[i - 1] && a[i - 1].up === false);  // no face-down card over a face-up one
+        });
+      }),
+      m: st.m
+    };
+    if (bad || n !== 52) return null;
+    if (out.f[0].length + out.f[1].length + out.f[2].length + out.f[3].length === 52) return null;
+    return out;
+  }
+  // Returns false (and leaves everything untouched) unless the stored deal is
+  // complete and well-formed — the caller then deals a fresh one. The restored
+  // deal keeps its scoring session and counts as `dealt`, so abandoning it
+  // later is still recorded exactly once; it is drawn in place, with no deal
+  // cascade, because nothing was just dealt.
+  function restore() {
+    var st, g;
+    try { st = JSON.parse(lsGet(SAVE_KEY) || 'null'); } catch (e) { st = null; }
+    g = st && typeof st === 'object' ? readTable(st.g) : null;
+    if (!g) return false;
+    stock = g.s; waste = g.w; found = g.f; tab = g.t; moves = g.m;
+    undoStack = (Array.isArray(st.u) ? st.u.slice(-SAVE_UNDO) : [])
+      .map(function(u) { return readTable(u); })
+      .filter(function(u) { return u; })
+      .map(function(u) { return JSON.stringify(u); });
+    sess = typeof st.sess === 'string' && st.sess ? st.sess : vibeScores.session();
+    dealt = true; won = false; sel = null; lastFlipped = null;
+    render();
+    return true;
+  }
 
   function deal() {
     if (dealt && !won) vibeScores.finish('sol', '', false);
@@ -416,6 +498,7 @@
       if (flEl) flEl.classList.add('flip');
       lastFlipped = null;
     }
+    save();
   }
 
   // deal cascade: FLIP-animate every tableau card out of the stock corner
@@ -878,7 +961,7 @@
   });
 
   computeSizes();
-  deal();
+  if (!restore()) deal();
   if (!lsGet('vt-sol-help')) { lsSet('vt-sol-help', '1'); helpOv.classList.add('show'); }
 })();
 </script>
