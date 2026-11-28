@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_545 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_546 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Phone taskbar: a background app is the icon alone, with no close button (2026-11-28)](#phone-taskbar-a-background-app-is-the-icon-alone-with-no-close-button-2026-11-28)
 - [Every game keeps the run in progress across a reload (2026-11-28)](#every-game-keeps-the-run-in-progress-across-a-reload-2026-11-28)
 - [2048 lost the game in progress on every reload (2026-11-28)](#2048-lost-the-game-in-progress-on-every-reload-2026-11-28)
 - [Five visual fixes from a three-reviewer design pass (2026-11-27)](#five-visual-fixes-from-a-three-reviewer-design-pass-2026-11-27)
@@ -570,6 +571,25 @@ _545 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Phone taskbar: a background app is the icon alone, with no close button (2026-11-28)
+
+**Symptom:** after v1.38.190 hid the names of background apps on a phone, the
+icons looked small and switching apps kept closing them.
+
+**Cause:** with the name gone, each background chip was a 22px icon with an
+18px × 3px to its right inside a ~44px chip, so the × was close to half of the
+target.
+
+**Fix (narrow screens only):** a background app is a 42px square holding a
+27px icon and nothing else — its `.close` is `display: none`, so a tap anywhere
+on it switches. Only the app in front has a ×, enlarged to 28px. Closing a
+background app is two taps: switch, then ×.
+
+**Rejected:** long-press to close (nothing on screen says it exists); an Undo
+toast after closing (Browser and Notes still reload); bringing the names back
+(the bar overflows at four or five apps, which is what v1.38.190 fixed).
+Desktop is unchanged: names and a × on every app.
 
 ## Every game keeps the run in progress across a reload (2026-11-28)
 

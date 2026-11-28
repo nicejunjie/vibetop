@@ -50,6 +50,12 @@ test('Monitor keeps the load average and the CPU average apart', () => {
 test('on a phone only the app in front keeps its taskbar name, and stays in view', () => {
   const narrow = shell.match(/=== Narrow screens: scrollable taskbar[\s\S]*?\n  \}/);
   assert.ok(narrow);
-  assert.match(narrow[0], /\.task-app:not\(\.active\) \.name \{ display: none; \}/);
+  // The name AND the close button go: an icon with a × pressed against it made
+  // switching apps close them. Only the app in front can be closed from the bar.
+  assert.match(narrow[0], /\.task-app:not\(\.active\) \.name, \.task-app:not\(\.active\) \.close \{ display: none; \}/);
+  const sq = narrow[0].match(/\.task-app:not\(\.active\) \{ width: (\d+)px;/);
+  assert.ok(sq && +sq[1] >= 40, 'a background app is a tap target of at least 40px');
+  const x = narrow[0].match(/\.task-app\.active \.close \{ width: (\d+)px; height: (\d+)px;/);
+  assert.ok(x && +x[1] >= 28 && +x[2] >= 28, 'the close button on the app in front is at least 28px');
   assert.equal((shell.match(/revealActiveTask\(\);/g) || []).length, 2, 'both render paths reveal the active button');
 });

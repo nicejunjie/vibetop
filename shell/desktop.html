@@ -1253,10 +1253,16 @@
     .task-apps { flex: 0 0 auto; min-width: auto; overflow: visible; }
     /* Only the app in front keeps its name. With three apps open the labels
        pushed the active one off the right edge of a 440px screen, so the bar
-       showed the names of the apps you were NOT in. Icon + close stays a 44px
-       target. */
-    .task-app:not(.active) { padding: 6px 6px 6px 9px; gap: 3px; }
-    .task-app:not(.active) .name { display: none; }
+       showed the names of the apps you were NOT in.
+       A background app is the ICON ALONE, in a 42px square: its close button is
+       gone too. Icon + × in one small chip made the × nearly half of the target,
+       so switching apps kept closing them. To close a background app you switch
+       to it first; the × on the app in front is a full 28px. */
+    .task-app:not(.active) { width: 42px; padding: 0; gap: 0; justify-content: center; }
+    .task-app:not(.active) .name, .task-app:not(.active) .close { display: none; }
+    .task-app:not(.active) .icon { font-size: 27px; }
+    .task-app.active .close { width: 28px; height: 28px; margin-left: 4px; font-size: 18px; }
+    .task-app.active { padding-right: 5px; }
     .tb-spacer { flex: 0 0 8px; }
     /* Keep the menu a comfortable width on phones (was full-width via right:8px)
        — capped so it never overflows a very narrow screen. */
