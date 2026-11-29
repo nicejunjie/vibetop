@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_556 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_557 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- ["I don't get the notification": receipts, and Safari's silent replace (2026-11-28)](#i-dont-get-the-notification-receipts-and-safaris-silent-replace-2026-11-28)
 - [The push contact address is set in the Notifications panel (2026-11-28)](#the-push-contact-address-is-set-in-the-notifications-panel-2026-11-28)
 - [One "Plan Limits" entry instead of a Start-menu switch per plan (2026-11-28)](#one-plan-limits-entry-instead-of-a-start-menu-switch-per-plan-2026-11-28)
 - [Token Stats was slow to open after every restart (2026-11-28)](#token-stats-was-slow-to-open-after-every-restart-2026-11-28)
@@ -581,6 +582,34 @@ _556 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## "I don't get the notification": receipts, and Safari's silent replace (2026-11-28)
+
+**Symptom:** the test said "Sent to Mac · Safari"; nothing appeared.
+
+**Ruled out, in order:** the push service refused it (Apple answered 201); the
+encryption is wrong (`webpush.encrypt` reproduces the RFC 8291 Appendix A
+vector byte for byte); the service worker lacks the handler (it does not).
+None of that could say whether the DEVICE had shown anything, so the worker now
+leaves a **receipt** for every push (`sw.js pushReceipt`: arrived, parsed,
+permission, whether `showNotification` resolved, how many it replaced). It goes
+to the trace ring, to an open desktop, and from there to `/api/clientlog`.
+
+**What the receipt said:** arrived in 2 s, permission granted,
+`showNotification` resolved. So the push path works end to end and the loss is
+at display.
+
+**Cause found on our side:** every notice about a terminal uses one tag
+(`vt-term-N`, `vt-test`) with `renotify: true` so a newer one replaces the
+older AND alerts. Safari does not implement `renotify`: a same-tag notification
+replaces the old one silently — no banner, no sound. After the first, nothing
+visible ever happened. **Fix:** close any notification with that tag first
+(`getNotifications({tag})`), then show; a new notification alerts everywhere.
+
+**Also now in the product:** the test button waits for this device's own
+receipt and says which of three things happened — not received (system is
+holding it back), received and shown (system is hiding it), or received and
+failed with the browser's reason.
 
 ## The push contact address is set in the Notifications panel (2026-11-28)
 

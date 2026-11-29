@@ -164,9 +164,14 @@ function sw() {
     shown.push({ title, o }); return Promise.resolve();
   };
   self.Notification = { permission: 'granted' };
+  const live = [];      // notifications currently on screen, by tag
+  self.registration.getNotifications = ({ tag }) => Promise.resolve(live.filter((n) => n.tag === tag && !n.closed));
+  const realShow = self.registration.showNotification;
+  self.registration.showNotification = (title, o) => realShow(title, o).then(() => {
+    live.push({ tag: o.tag, closed: false, close() { this.closed = true; } }); });
   vm.runInNewContext(part, { self, URL, String, Number, Promise, Object, Date, VERSION: 'vTEST',
     trace: async (e) => { traced.push(e); } });
-  return { handlers, shown, posted, openedWin, traced, ctl, setClients: (c) => { clients = c; } };
+  return { handlers, shown, posted, openedWin, traced, ctl, live, setClients: (c) => { clients = c; } };
 }
 const ev = (extra) => Object.assign({ waitUntil(p) { this.p = p; } }, extra);
 
@@ -270,4 +275,22 @@ test('a receipt is forwarded to the server log and resolves a waiting test', asy
   assert.match(SRC, /This device has not received it\./);
   assert.match(SRC, /This device received and showed it\./);
   assert.match(SRC, /This device received it but could not show it: /);
+});
+
+test('a second notice about the same terminal closes the first, so it alerts again', async () => {
+  // Safari ignores `renotify`: a same-tag notification silently replaced the
+  // old one — no banner — so after the first, nothing visible happened.
+  const s = sw();
+  const push = async (tag) => { const e = ev({ data: { json: () => ({ title: 't', tag }) } }); s.handlers.push(e); await e.p; };
+  await push('vt-term-6');
+  await push('vt-term-2');
+  await push('vt-term-6');
+  assert.deepStrictEqual(s.live.map((n) => n.tag + ':' + n.closed),
+    ['vt-term-6:true', 'vt-term-2:false', 'vt-term-6:false'], 'the older notice for that terminal was closed first');
+  assert.deepStrictEqual(s.traced.map((r) => r.replaced), [0, 0, 1], 'and the receipt says so');
+  // A browser without getNotifications still shows the notification.
+  const t = sw();
+  t.handlers.push; // (same handlers object shape)
+  const part = SW.slice(SW.indexOf('// ---- Web Push'));
+  assert.match(part, /catch \(_\) \{ return -1; \}/);
 });

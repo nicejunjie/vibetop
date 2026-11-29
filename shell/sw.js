@@ -16,7 +16,7 @@
  * caches. sw.js itself is served no-store (nginx `location /`), so the browser
  * re-checks it on navigation and picks up the new VERSION.
  */
-const VERSION = 'v862';
+const VERSION = 'v863';
 const CACHE = 'shell-' + VERSION;
 // A ring of the last navigations this worker answered (path, how it was
 // served, status, elapsed). It outlives VERSION so the shell can read it after
@@ -254,7 +254,19 @@ self.addEventListener('push', (e) => {
   let d = {}, parsed = true;
   try { d = e.data ? e.data.json() : {}; } catch (_) { parsed = false; }
   const tag = String(d.tag || 'vibetop');
-  e.waitUntil(self.registration.showNotification(String(d.title || 'Vibetop'), {
+  // One notice per terminal, but each one must ALERT. `renotify` is how the
+  // standard asks for that and Safari does not implement it: there, a second
+  // notification with the same tag silently replaces the first — no banner, no
+  // sound — so after the first test nothing visible ever happened again.
+  // Closing the old one first makes the new one a new notification everywhere.
+  const closeOld = (async () => {
+    try {
+      const old = await self.registration.getNotifications({ tag });
+      old.forEach((n) => { try { n.close(); } catch (_) {} });
+      return old.length;
+    } catch (_) { return -1; }
+  })();
+  e.waitUntil(closeOld.then((replaced) => self.registration.showNotification(String(d.title || 'Vibetop'), {
     body: String(d.body || ''),
     tag,
     renotify: true,
@@ -262,10 +274,10 @@ self.addEventListener('push', (e) => {
     badge: '/icons/icon-192.png',
     data: { n: Number(d.n) | 0 },
   }).then(
-    () => pushReceipt({ ok: true, tag, kind: String(d.kind || ''), data: !!e.data, parsed }),
-    (err) => pushReceipt({ ok: false, tag, kind: String(d.kind || ''), data: !!e.data, parsed,
+    () => pushReceipt({ ok: true, tag, kind: String(d.kind || ''), data: !!e.data, parsed, replaced }),
+    (err) => pushReceipt({ ok: false, tag, kind: String(d.kind || ''), data: !!e.data, parsed, replaced,
                            why: String((err && err.message) || err).slice(0, 200) })
-  ));
+  )));
 });
 
 // Tapping it brings the desktop forward on that terminal: an open desktop is
