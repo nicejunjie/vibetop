@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_550 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_551 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Notifications: the manager watches, Web Push delivers (2026-11-28)](#notifications-the-manager-watches-web-push-delivers-2026-11-28)
 - [Work Board: terminal states are read from the kernel, not from the daemon (2026-11-28)](#work-board-terminal-states-are-read-from-the-kernel-not-from-the-daemon-2026-11-28)
 - [The usage bars show the pace, not a second history chart (2026-11-28)](#the-usage-bars-show-the-pace-not-a-second-history-chart-2026-11-28)
 - [Deleted pages kept being served: the installer never removed anything (2026-11-28)](#deleted-pages-kept-being-served-the-installer-never-removed-anything-2026-11-28)
@@ -575,6 +576,55 @@ _550 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Notifications: the manager watches, Web Push delivers (2026-11-28)
+
+**Asked for:** hear about it when a long command finishes or an agent session
+is waiting for input — on the phone, with no desktop open.
+
+**What shipped.** A manager thread (`_work_watch_loop`, every 10 s) takes the
+Work Board snapshot of every user with running terminals and diffs it against
+the last one (`server/work_events.py`). Two changes are notices: an agent CLI
+going working → waiting, and a plain command that ran ≥ 30 s returning to the
+prompt. They are logged per user (`/var/lib/vibetop/events/<user>.json`, last
+50) and delivered two ways:
+
+- **an open, visible desktop** shows a toast — the heartbeat carries
+  `event_seq`, `shell/notify.js` fetches anything newer than the last id this
+  browser showed (`GET /api/work/events?after=N`);
+- **otherwise** a Web Push goes to each browser the user subscribed with the
+  Start ▸ Utilities ▸ **Notifications** switch (`server/webpush.py`,
+  `sw.js` `push` / `notificationclick`). Tapping it opens that terminal tab.
+
+**Why the server decides push-or-toast.** The heartbeat now sends
+`vis: !document.hidden`; the watcher skips the push while some desktop of that
+user is live (≤ 20 s) and visible. Deciding in the service worker instead is
+not possible: a push that shows nothing gets the subscription revoked, so every
+push must become a notification.
+
+**No new dependency.** Web Push is ~150 lines over `cryptography`, which the
+manager already imports: RFC 8291 `aes128gcm` to the browser's key, RFC 8292
+VAPID (ES256) so the push service accepts it. The test decrypts with an
+independent implementation of the browser's side.
+
+**The endpoint is client-supplied and this process is root**, so
+`webpush.endpoint_ok` only accepts https on the known push hosts (Google,
+Apple, Mozilla, Windows), default port, no credentials, and redirects are not
+followed. A 404/410 answer deletes the subscription.
+
+**What leaves the host:** ciphertext, plus the VAPID token (the push service's
+own origin, an expiry, and a contact address ONLY if `VIBETOP_PUSH_CONTACT` is
+set in `/etc/vibetop/manager.env`). Apple requires that contact; Google and
+Mozilla accept its absence. It is not invented.
+
+**Not events, on purpose:** the first look after a manager restart (nine
+"waiting" notices about nothing new), a command under 30 s, a job whose start
+is unknown, an agent exiting, a terminal closing.
+
+**Limits:** the switch is per device (a subscription belongs to one browser);
+iOS only offers Web Push to a site added to the Home Screen; "finished" carries
+no exit status (the kernel does not keep it for us); a notice is detected up to
+10 s late, and "waiting" needs 60 s of silence first.
 
 ## Work Board: terminal states are read from the kernel, not from the daemon (2026-11-28)
 

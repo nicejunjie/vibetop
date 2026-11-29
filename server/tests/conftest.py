@@ -153,6 +153,12 @@ def home(mgr, monkeypatch, tmp_path):
         except Exception:
             pass
     monkeypatch.setattr(mgr, "_hist", None)
+    # Notices and push subscriptions: fresh per test, and nothing leaves the host.
+    monkeypatch.setattr(mgr, "_events", mgr.work_events.EventLog(str(h / "vibetop-events")))
+    _p = mgr.webpush.Push(str(h / "vibetop-push"))
+    _p._post = lambda endpoint, body, headers: 201
+    monkeypatch.setattr(mgr, "_push", _p)
+    monkeypatch.setattr(mgr, "_work_prev", {})
     # Plan-usage readings: a fresh store per test, never /var/lib/vibetop.
     monkeypatch.setattr(mgr, "USAGE_HISTORY_DIR", str(h / "vibetop-usage-history"))
     monkeypatch.setattr(mgr, "_usage_hist",

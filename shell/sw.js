@@ -16,7 +16,7 @@
  * caches. sw.js itself is served no-store (nginx `location /`), so the browser
  * re-checks it on navigation and picks up the new VERSION.
  */
-const VERSION = 'v854';
+const VERSION = 'v855';
 const CACHE = 'shell-' + VERSION;
 // A ring of the last navigations this worker answered (path, how it was
 // served, status, elapsed). It outlives VERSION so the shell can read it after
@@ -74,7 +74,7 @@ const PRECACHE = [
   '/',
   '/vibe-modal.js',
   '/coach.js',
-  '/system-tray.js', '/appreg.js', '/deskstate.js', '/usage-strips.js', '/winmgr.js',
+  '/system-tray.js', '/appreg.js', '/deskstate.js', '/usage-strips.js', '/winmgr.js', '/notify.js',
   '/keybar.js',
   '/apph.js',
   '/landing.html',
@@ -226,5 +226,41 @@ self.addEventListener('fetch', (e) => {
       return res;
     }).catch(() => cached);
     return cached || network;
+  })());
+});
+
+// ---- Web Push ---------------------------------------------------------------
+// The manager sends a push when a terminal needs its owner and no desktop is
+// open to say so (server/webpush.py; the payload is {title, body, tag, n}).
+// A push MUST end in a visible notification: browsers revoke a subscription
+// that receives pushes and shows nothing. `tag` is one per terminal, so a newer
+// notice about the same tab replaces the older one instead of stacking.
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch (_) {}
+  e.waitUntil(self.registration.showNotification(String(d.title || 'Vibetop'), {
+    body: String(d.body || ''),
+    tag: String(d.tag || 'vibetop'),
+    renotify: true,
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    data: { n: Number(d.n) | 0 },
+  }));
+});
+
+// Tapping it brings the desktop forward on that terminal: an open desktop is
+// focused and told which tab; otherwise one is opened with ?term=N.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const n = Number(e.notification.data && e.notification.data.n) | 0;
+  e.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const shell = all.find((c) => { try { return new URL(c.url).pathname === '/'; } catch (_) { return false; } });
+    if (shell) {
+      try { await shell.focus(); } catch (_) {}
+      if (n > 0) shell.postMessage({ type: 'vt-open-terminal', n });
+      return;
+    }
+    await self.clients.openWindow(n > 0 ? '/?term=' + n : '/');
   })());
 });

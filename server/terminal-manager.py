@@ -59,6 +59,8 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import system_status  # sibling module: /api/system/status data collection
 import metrics_history  # sibling module: the 7-day system-metrics ring
 import usage_history    # sibling module: plan-usage readings over time + pace
+import work_events      # sibling module: which terminal changes are worth a notice
+import webpush          # sibling module: Web Push (VAPID + aes128gcm)
 import stats_worker   # transcript analytics run in separate spawned processes
 import terminal_transport
 import service_discovery  # sibling module: /api/services/discover network-service scan
@@ -2769,6 +2771,113 @@ def _work_snapshot(user, running, now=None):
     items = [_work_item(user, n, running, now, names) for n in tabs]
     items.sort(key=lambda it: (order.get(it["n"], len(order)), it["n"]))
     return {"now": int(now), "quietSec": WORK_QUIET_SEC, "items": items}
+
+
+# ---- Notifications: the Work Board, pushed ----------------------------------
+# A background look at every user's terminals every WORK_WATCH_STEP seconds.
+# Changes worth telling someone about (work_events.diff: an agent CLI gone
+# silent, a long command finished) are logged per user and sent as Web Push to
+# the browsers that user subscribed (webpush.py).
+#
+# It has to be the manager doing the looking: the whole point is the moment when
+# NO desktop is open, so nothing client-side can be the trigger.
+#
+# A push is skipped while a desktop of that user is open AND on screen (its
+# heartbeat says `vis`): that desktop shows the notice as a toast, and the same
+# thing arriving twice is how notifications get switched off. The event is
+# logged either way.
+WORK_WATCH_STEP = 10.0
+WORK_WATCH_SEEN_SEC = 20          # a heartbeat this recent means "a desktop is open"
+EVENTS_DIR = os.environ.get("VIBETOP_EVENTS_DIR") or "/var/lib/vibetop/events"
+PUSH_DIR = os.environ.get("VIBETOP_PUSH_DIR") or "/var/lib/vibetop/push"
+_events = work_events.EventLog(EVENTS_DIR)
+_push = webpush.Push(PUSH_DIR, contact=os.environ.get("VIBETOP_PUSH_CONTACT"))
+_work_prev = {}                   # user -> the previous snapshot's items
+_UTERM_UNIT = re.compile(r"^vibetop-uterm-(.+)-(\d+)\.service$")
+
+
+def _work_running_by_user():
+    """{user: [n, ...]} for every running terminal unit, from the cgroup tree
+    (a directory listing, no fork). Unit names carry the SANITIZED username, so
+    they are matched back against the users this manager knows."""
+    try:
+        names = os.listdir(os.path.join(CGROUP_ROOT, "system.slice"))
+    except OSError:
+        return {}
+    known = {_sanitize_unit(u): u for u in _read_users_registry()}
+    out = {}
+    for name in names:
+        m = _UTERM_UNIT.match(name)
+        if m and m.group(1) in known:
+            out.setdefault(known[m.group(1)], []).append(int(m.group(2)))
+    return out
+
+
+def _desktop_watching(user, now):
+    """A desktop of `user` reported, within WORK_WATCH_SEEN_SEC, that it is on
+    screen -- it will show the notice as a toast, so a push would be a
+    duplicate. Root reads a file in the user's home, so: no symlink, regular
+    files only, a size cap."""
+    path = os.path.join(_user_home(user), ".local/share/desktop-state.json")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        data = json.loads(os.read(fd, 1 << 20))
+    except (OSError, ValueError):
+        return False
+    finally:
+        os.close(fd)
+    inst = data.get("instances") if isinstance(data, dict) else None
+    if not isinstance(inst, dict):
+        return False
+    for ent in inst.values():
+        try:
+            if (isinstance(ent, dict) and ent.get("vis") is True
+                    and now - float(ent.get("ts", 0)) <= WORK_WATCH_SEEN_SEC):
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def _push_message(event):
+    return {"title": event["title"], "body": event.get("body") or "",
+            "tag": "vt-term-%d" % event["n"], "n": event["n"], "kind": event["kind"]}
+
+
+def _work_watch_once(now=None):
+    """One look at everybody's terminals. Returns the events it logged."""
+    now = time.time() if now is None else now
+    logged = []
+    by_user = _work_running_by_user()
+    for user in [u for u in _work_prev if u not in by_user]:
+        del _work_prev[user]                      # nothing running: forget, do not diff
+    for user, running in by_user.items():
+        try:
+            items = _work_snapshot(user, running, now)["items"]
+            events = _events.add(user, work_events.diff(_work_prev.get(user), items, now))
+            _work_prev[user] = items
+            if events and _push.subscriptions(user) and not _desktop_watching(user, now):
+                for e in events:
+                    threading.Thread(target=_push.send, args=(user, _push_message(e)),
+                                     name="push", daemon=True).start()
+            logged += events
+        except Exception as e:
+            log.warning("work watch (%s): %s", user, e)
+    return logged
+
+
+def _work_watch_loop():
+    while True:
+        time.sleep(WORK_WATCH_STEP)
+        try:
+            _work_watch_once()
+        except Exception as e:
+            log.warning("work watch: %s", e)
 
 
 # Terminals this manager started, by (user, n) -> monotonic time: a terminal
@@ -6786,6 +6895,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._handle_desktop_close()
         if self.path == "/api/desktop/ui":
             return self._handle_desktop_ui()
+        if self.path in ("/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test"):
+            return self._handle_push(self.path.rsplit("/", 1)[1])
         if self.path == "/api/reset":
             return self._handle_reset()
         if self.path == "/api/config/idle":
@@ -7212,6 +7323,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             state = _read_desktop_state()
             state["instances"][instance] = {
                 "open": open_apps, "active": active, "ts": now,
+                # Is that desktop on screen? Absent from older clients.
+                "vis": data.get("vis") is True,
             }
             _desktop_cap(state)
             _desktop_prune_targets(state, now)
@@ -7227,6 +7340,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "agy_usage": want_agy,
                     "claude_usage": cu,
                     "hostname": socket.gethostname(),   # the tab title; not tied to sys_stats
+                    "event_seq": _events.seq(_ctx_user()),   # newest notice id; see /api/work/events
                     "terminals_running": nterm}
         if want_sys:   # taskbar stats only when the shared toggle is on
             resp["system"] = self._get_system_status(WALL_POWER_STRIP_FRESH, want_procs=False)
@@ -7275,6 +7389,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             resp = {"ok": True, "close_targets": state["close_targets"]}
         log.info("desktop close %r on %d instance(s)", app, len(holders))
         self._json(200, resp)
+
+    def _handle_push(self, action):
+        # subscribe   {subscription: PushSubscription.toJSON()} -- this browser wants notices
+        # unsubscribe {endpoint}                                -- and no longer does
+        # test        {}                                        -- send one now, report per service
+        body = self._read_body(8192)
+        if body is None:
+            return self._json(400, {"error": "invalid or too-large body"})
+        try:
+            data = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            return self._json(400, {"error": "invalid json"})
+        if not isinstance(data, dict):
+            return self._json(400, {"error": "invalid json"})
+        user = _ctx_user()
+        if action == "subscribe":
+            err = _push.subscribe(user, data.get("subscription"), self.headers.get("User-Agent", ""))
+            if err:
+                return self._json(400, {"error": err})
+        elif action == "unsubscribe":
+            _push.unsubscribe(user, str(data.get("endpoint") or ""))
+        else:
+            sent = _push.send(user, {"title": "Vibetop notifications are on",
+                                     "body": "You will hear when a terminal needs you.",
+                                     "tag": "vt-test", "n": 0, "kind": "test"})
+            return self._json(200, {"ok": True, "sent": [{"service": h, "status": st} for h, st in sent]})
+        return self._json(200, {"ok": True, "subscriptions": len(_push.subscriptions(user))})
 
     def _handle_desktop_ui(self):
         # POST {sysStats: bool} — a SHARED, cross-instance UI preference (whether
@@ -10118,6 +10259,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              "order": _read_tab_order(),
                              "schedules": self._schedules_payload()})
             return
+        if self.path.split("?")[0] == "/api/work/events":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                after = max(0, int(q.get("after", ["0"])[0]))
+            except ValueError:
+                after = 0
+            user = _ctx_user()
+            return self._json(200, {"seq": _events.seq(user), "events": _events.after(user, after)})
+        if self.path == "/api/push":
+            user = _ctx_user()
+            return self._json(200, {"key": _push.public_key(),
+                                    "subscriptions": len(_push.subscriptions(user)),
+                                    "contact": bool(_push.contact)})
         if self.path == "/api/work":
             user = _ctx_user()
             running = list(self._get_running_terminals())
@@ -10296,6 +10450,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "claude_usage": cu,
                     "terminals_running": nterm,
                     "hostname": socket.gethostname(),   # the tab title; not tied to sys_stats
+                    "event_seq": _events.seq(_ctx_user()),   # newest notice id; see /api/work/events
                 }
             if want_sys:   # taskbar stats folded onto the heartbeat
                 resp["system"] = self._get_system_status(WALL_POWER_STRIP_FRESH, want_procs=False)
@@ -10652,6 +10807,7 @@ if __name__ == "__main__":
     threading.Thread(target=_watchdog_loop, args=(port,), daemon=True).start()
     threading.Thread(target=_reaper_loop, daemon=True).start()  # idle reaper (opt-in)
     threading.Thread(target=_restore_terminals_at_start, daemon=True).start()
+    threading.Thread(target=_work_watch_loop, name="work-watch", daemon=True).start()
     threading.Thread(target=_video_cache_sweep_loop, daemon=True).start()  # bound the video cache
     threading.Thread(target=_schedule_loop, daemon=True).start()  # scheduled terminal messages
     threading.Thread(target=_hist_loop, daemon=True).start()  # 7-day metrics ring

@@ -1,0 +1,205 @@
+// notify.js through the real module in a vm sandbox, plus the service worker's
+// push handlers run for real against stubbed registration/clients.
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const SRC = fs.readFileSync(path.join(__dirname, 'notify.js'), 'utf8');
+const SW = fs.readFileSync(path.join(__dirname, 'sw.js'), 'utf8');
+const SHELL = fs.readFileSync(path.join(__dirname, 'desktop.html'), 'utf8');
+
+function el(tag) {
+  const e = { tag, className: '', textContent: '', children: [], listeners: {}, attrs: {},
+    classList: { _s: new Set(), toggle(c, on) { on ? this._s.add(c) : this._s.delete(c); }, contains(c) { return this._s.has(c); } },
+    appendChild(c) { c.parent = e; e.children.push(c); return c; },
+    remove() { if (e.parent) e.parent.children = e.parent.children.filter((x) => x !== e); },
+    setAttribute(k, v) { e.attrs[k] = v; },
+    addEventListener(t, fn) { e.listeners[t] = fn; },
+    querySelector: () => e.desc,
+  };
+  return e;
+}
+function load(opts = {}) {
+  const store = new Map(Object.entries(opts.storage || {}));
+  const row = el('row'); row.desc = el('desc');
+  const body = el('body');
+  const fetched = [];
+  const timers = [];
+  const sandbox = {
+    console, Promise, JSON, Number, String, Date, Math, isFinite, URL, Uint8Array,
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    setTimeout: (fn, ms) => { timers.push([fn, ms]); return timers.length; },
+    localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) },
+    location: { href: opts.href || 'https://host.example/', origin: 'https://host.example' },
+    history: { replaced: null, replaceState(_a, _b, u) { this.replaced = u; } },
+    isSecureContext: opts.secure !== false,
+    navigator: Object.assign({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)', platform: 'Linux', maxTouchPoints: 0 },
+      opts.navigator || {}),
+    document: { hidden: !!opts.hidden, readyState: 'complete', body, addEventListener() {},
+      createElement: (t) => el(t), querySelector: (s) => (s.includes('"notify"') ? row : null) },
+    fetch: (url) => { fetched.push(url); return Promise.resolve({ ok: true, json: () => Promise.resolve(opts.events || { seq: 0, events: [] }) }); },
+    opened: [],
+  };
+  if (opts.push !== false) {
+    sandbox.PushManager = function() {};
+    sandbox.Notification = { permission: opts.permission || 'default', requestPermission: () => Promise.resolve('granted') };
+    sandbox.navigator.serviceWorker = { addEventListener(t, fn) { sandbox.swListener = fn; },
+      ready: Promise.resolve({ pushManager: { getSubscription: () => Promise.resolve(opts.sub || null) } }) };
+  }
+  sandbox.window = sandbox;
+  sandbox.vtOpenTerminal = (n) => sandbox.opened.push(n);
+  vm.runInNewContext(SRC, sandbox, { filename: 'notify.js' });
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r)); };
+  return { sandbox, row, body, store, fetched, timers, settle, api: sandbox.vtNotify };
+}
+const toasts = (g) => (g.body.children[0] ? g.body.children[0].children : []);
+
+test('the row says what state this device is in', async () => {
+  const state = async (opts) => { const g = load(opts); await g.api.refresh(); return [g.row.desc.textContent, g.row.classList.contains('cu-on')]; };
+  assert.deepStrictEqual(await state({}), ['Off', false]);
+  assert.deepStrictEqual(await state({ permission: 'granted', sub: { endpoint: 'x' } }), ['On — this device', true]);
+  assert.deepStrictEqual(await state({ permission: 'default', sub: { endpoint: 'x' } }), ['Off', false],
+    'a leftover subscription without permission is not "on"');
+  assert.deepStrictEqual(await state({ permission: 'denied' }), ['Blocked — allow in browser settings', false]);
+  assert.deepStrictEqual(await state({ push: false }), ['Not supported in this browser', false]);
+  assert.deepStrictEqual(await state({ secure: false }), ['Not supported in this browser', false]);
+  assert.deepStrictEqual(await state({ push: false, navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' } }),
+    ['Add to Home Screen first', false], 'iOS only offers push to an installed app');
+});
+
+test('a new notice is fetched once and shown as a toast that opens its terminal', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const g = load({ storage: { 'vibetop:event-seen': '4' }, events: { seq: 6, events: [
+    { id: 5, kind: 'done', n: 2, t: now - 5, title: 'build finished', body: 'make — after 12m' },
+    { id: 6, kind: 'waiting', n: 6, t: now - 1, title: 'vibetop is waiting for you', body: 'claude' }] } });
+  g.api.onHeartbeat(6);
+  g.api.onHeartbeat(6);                     // a second beat while the first is in flight
+  await g.settle();
+  assert.deepStrictEqual(g.fetched, ['/api/work/events?after=4']);
+  assert.strictEqual(g.store.get('vibetop:event-seen'), '6');
+  const t = toasts(g);
+  assert.deepStrictEqual(t.map((x) => x.className), ['vt-toast done', 'vt-toast waiting']);
+  assert.strictEqual(t[1].children[0].textContent, 'vibetop is waiting for you');
+  t[1].listeners.click();
+  assert.deepStrictEqual(g.sandbox.opened, [6]);
+  assert.strictEqual(toasts(g).length, 1, 'a tapped toast goes away');
+  g.api.onHeartbeat(6);
+  await g.settle();
+  assert.strictEqual(g.fetched.length, 1, 'nothing new, nothing fetched');
+});
+
+test('what is not shown', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const old = { seq: 9, events: [{ id: 9, kind: 'done', n: 1, t: now - 3600, title: 'x', body: '' }] };
+  // A browser that has never looked starts from now: the backlog is not news.
+  let g = load({ events: old });
+  g.api.onHeartbeat(9); await g.settle();
+  assert.deepStrictEqual(g.fetched, []); assert.strictEqual(g.store.get('vibetop:event-seen'), '9');
+  // An hour-old notice is marked seen without a toast.
+  g = load({ storage: { 'vibetop:event-seen': '8' }, events: old });
+  g.api.onHeartbeat(9); await g.settle();
+  assert.strictEqual(toasts(g).length, 0); assert.strictEqual(g.store.get('vibetop:event-seen'), '9');
+  // A hidden desktop shows no toast (the server sends the push instead).
+  g = load({ hidden: true, storage: { 'vibetop:event-seen': '8' },
+    events: { seq: 9, events: [{ id: 9, kind: 'done', n: 1, t: now, title: 'x', body: '' }] } });
+  g.api.onHeartbeat(9); await g.settle();
+  assert.strictEqual(toasts(g).length, 0);
+  // The server's log was reset (its counter is behind ours): resynchronise.
+  g = load({ storage: { 'vibetop:event-seen': '50' } });
+  g.api.onHeartbeat(3); await g.settle();
+  assert.strictEqual(g.store.get('vibetop:event-seen'), '3'); assert.deepStrictEqual(g.fetched, []);
+});
+
+test('toast text is set as text, never as markup', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const g = load({ storage: { 'vibetop:event-seen': '0' }, events: { seq: 1, events: [
+    { id: 1, kind: 'done', n: 1, t: now, title: '<img src=x onerror=alert(1)>', body: '<b>x</b>' }] } });
+  g.api.onHeartbeat(1); await g.settle();
+  const t = toasts(g)[0];
+  assert.strictEqual(t.children[0].textContent, '<img src=x onerror=alert(1)>');
+  assert.ok(!/innerHTML/.test(SRC), 'notify.js builds nodes; it never assigns innerHTML');
+});
+
+test('arriving from a notification opens that terminal', async () => {
+  let g = load({ href: 'https://host.example/?term=6&x=1' });
+  assert.deepStrictEqual(g.sandbox.opened, [6]);
+  assert.strictEqual(g.sandbox.history.replaced, '/?x=1', 'the parameter is removed from the address');
+  g = load({ href: 'https://host.example/?term=abc' });
+  assert.deepStrictEqual(g.sandbox.opened, []);
+  g = load({});
+  g.sandbox.swListener({ data: { type: 'vt-open-terminal', n: 3 } });
+  g.sandbox.swListener({ data: { type: 'vt-open-terminal', n: 'x' } });
+  g.sandbox.swListener({ data: { type: 'other', n: 4 } });
+  assert.deepStrictEqual(g.sandbox.opened, [3]);
+});
+
+test('turning it on asks for permission inside the click, before anything asynchronous', () => {
+  const body = SRC.match(/function enable\(\) \{([\s\S]*?)\n  \}/)[1];
+  const first = body.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('//'))[0];
+  assert.strictEqual(first, 'var asked = Notification.requestPermission();');
+  const tog = SRC.match(/function toggle\(\) \{([\s\S]*?)\n  \}/)[1];
+  assert.match(tog, /if \(Notification\.permission !== 'granted'\) \{ enable\(\)/,
+    'without permission, toggle() reaches enable() with no await in between');
+});
+
+// ---- the service worker ---------------------------------------------------
+function sw() {
+  const handlers = {};
+  const shown = [], posted = [], openedWin = [];
+  let clients = [];
+  const self = {
+    addEventListener: (t, fn) => { handlers[t] = fn; },
+    registration: { showNotification: (title, o) => { shown.push({ title, o }); return Promise.resolve(); } },
+    clients: { matchAll: () => Promise.resolve(clients), openWindow: (u) => { openedWin.push(u); return Promise.resolve(); } },
+    location: { origin: 'https://host.example' },
+  };
+  const part = SW.slice(SW.indexOf('// ---- Web Push'));
+  assert.ok(part.length > 200);
+  vm.runInNewContext(part, { self, URL, String, Number, Promise });
+  return { handlers, shown, posted, openedWin, setClients: (c) => { clients = c; } };
+}
+const ev = (extra) => Object.assign({ waitUntil(p) { this.p = p; } }, extra);
+
+test('a push always becomes a visible notification, even a malformed one', async () => {
+  const s = sw();
+  const good = ev({ data: { json: () => ({ title: 'T6 is waiting for you', body: 'claude', tag: 'vt-term-6', n: 6 }) } });
+  s.handlers.push(good); await good.p;
+  assert.strictEqual(s.shown[0].title, 'T6 is waiting for you');
+  assert.strictEqual(s.shown[0].o.body, 'claude');
+  assert.strictEqual(s.shown[0].o.tag, 'vt-term-6');
+  assert.strictEqual(s.shown[0].o.data.n, 6);
+  for (const data of [null, { json: () => { throw new Error('not json'); } }, { json: () => ({}) }]) {
+    const e = ev({ data }); s.handlers.push(e); await e.p;
+  }
+  assert.strictEqual(s.shown.length, 4, 'a push with nothing to show still shows something');
+  assert.strictEqual(s.shown[3].title, 'Vibetop');
+});
+
+test('tapping a notification focuses an open desktop on that tab, or opens one', async () => {
+  const s = sw();
+  const note = (n) => ({ closed: false, close() { this.closed = true; }, data: { n } });
+  const win = { url: 'https://host.example/', focused: 0, msgs: [], focus() { this.focused++; return Promise.resolve(); }, postMessage(m) { this.msgs.push(m); } };
+  s.setClients([{ url: 'https://host.example/t3/', focus() {}, postMessage() {} }, win]);
+  let e = ev({ notification: note(6) }); s.handlers.notificationclick(e); await e.p;
+  assert.ok(e.notification.closed);
+  assert.strictEqual(win.focused, 1);
+  assert.deepStrictEqual(JSON.parse(JSON.stringify(win.msgs)), [{ type: 'vt-open-terminal', n: 6 }]);
+  assert.deepStrictEqual(s.openedWin, []);
+  s.setClients([]);
+  e = ev({ notification: note(6) }); s.handlers.notificationclick(e); await e.p;
+  e = ev({ notification: note(0) }); s.handlers.notificationclick(e); await e.p;
+  assert.deepStrictEqual(s.openedWin, ['/?term=6', '/']);
+});
+
+test('the shell loads notify.js, precaches it, routes the switch and reports visibility', () => {
+  assert.match(SHELL, /<script src="\/notify\.js"><\/script>/);
+  assert.match(SW, /'\/notify\.js'/);
+  assert.match(SHELL, /else if \(id === 'notify'\) \{ if \(window\.vtNotify\) window\.vtNotify\.toggle\(\); \}/);
+  assert.match(SHELL, /window\.vtNotify\.onHeartbeat\(d\.event_seq\)/);
+  assert.match(SHELL, /active: active, vis: !document\.hidden \}\)/);
+  assert.match(SHELL, /window\.vtOpenTerminal = openTerminalTab;/);
+  const reg = fs.readFileSync(path.join(__dirname, 'appreg.js'), 'utf8');
+  assert.match(reg, /notify:\s+\{ label: 'Notifications', [^}]*toggle: true \}/);
+});

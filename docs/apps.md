@@ -62,6 +62,19 @@ A card shows the tab name, the foreground command, the folder, and a duration
 when one is known. Tapping it opens that tab in Terminal. How the states are
 derived, and why no daemon change: `docs/design-decisions.md`.
 
+## Notifications
+
+Start ▸ Utilities ▸ **Notifications** (a per-device switch) subscribes this
+browser to Web Push. The manager then notifies when an agent CLI in any of your
+terminals goes silent waiting for you, or a command that ran 30 s or more
+finishes; tapping the notification opens that tab. A desktop that is open and
+on screen shows the same notice as a toast instead. Endpoints: `GET /api/push`,
+`POST /api/push/{subscribe,unsubscribe,test}`, `GET /api/work/events?after=N`.
+State: `/var/lib/vibetop/push/` (signing key, subscriptions) and
+`/var/lib/vibetop/events/`. For iPhone delivery set `VIBETOP_PUSH_CONTACT`
+(`mailto:…` or `https://…`) in `/etc/vibetop/manager.env`. Design and limits:
+`docs/design-decisions.md`.
+
 ## Usage pace (all three strips)
 
 Each strip payload carries `pace: {session, weekly}` when the server can work
