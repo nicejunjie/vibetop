@@ -220,6 +220,7 @@
     sw.addEventListener('click', function() { toggle(); });
     test.addEventListener('click', function() {
       test.disabled = true; tnote.textContent = 'Sending…';
+      var sentAt = Date.now();
       post('/api/push/test').then(function(res) {
         var sent = res.sent || [];
         var bad = sent.filter(function(s) { return s.status < 200 || s.status >= 300; });
@@ -233,6 +234,20 @@
           : !bad.length ? 'Sent to ' + join(names(good))
           : (good.length ? 'Sent to ' + join(names(good)) + '. ' : '') +
             'Refused for ' + join(bad.map(function(x) { return (x.device || 'a device') + ' (' + x.status + ')'; }));
+        // "Sent" only means the push service took it. If THIS device is
+        // subscribed, wait for its own receipt and say what really happened.
+        if (good.length && last.state === 'on') {
+          var base = tnote.textContent;
+          awaitReceipt(sentAt, 12000).then(function(r) {
+            if (!panel || panel.ov !== ov) return;
+            tnote.textContent = base + '. ' + (
+              !r ? 'This device has not received it. The push service took it, so the system is holding it back: ' +
+                   'check that notifications for this site are allowed in the system settings and that Focus / Do Not Disturb is off.'
+              : r.ok ? 'This device received and showed it. If nothing appeared, the system is hiding it: ' +
+                       'check the notification style and Focus / Do Not Disturb in the system settings.'
+              : 'This device received it but could not show it: ' + (r.why || 'unknown error') + '.');
+          });
+        }
       }, function(e) { tnote.textContent = 'Failed: ' + (e && e.message || e); })
         .then(function() { test.disabled = last.state !== 'on'; });
     });
@@ -301,6 +316,37 @@
       .then(function() { fetching = false; });
   }
 
+  // ---- receipts ---------------------------------------------------------------
+  // The service worker reports every push it handles (sw.js pushReceipt). Each
+  // is forwarded to the server log, so "did it arrive, did it show" can be read
+  // there without asking anyone to open a console; and the test button waits
+  // for the one its own push produces.
+  var receipts = [], waiters = [];
+  function onReceipt(r) {
+    if (!r || typeof r !== 'object') return;
+    receipts.push(r);
+    if (receipts.length > 20) receipts.shift();
+    waiters.slice().forEach(function(w) { w(r); });
+    try {
+      fetch('/api/clientlog', { method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guard: [{ k: 'push-receipt', hid: !!document.hidden }], sw: [r],
+                               ua: navigator.userAgent, at: Date.now() }) }).catch(function() {});
+    } catch (e) {}
+  }
+  // The first receipt newer than `since`, or null after `ms`.
+  function awaitReceipt(since, ms) {
+    return new Promise(function(resolve) {
+      var had = receipts.filter(function(r) { return (r.t || 0) >= since - 2000; })[0];
+      if (had) { resolve(had); return; }
+      var done = false;
+      function w(r) { if (done || (r.t || 0) < since - 2000) return; finish(r); }
+      function finish(r) { done = true; waiters.splice(waiters.indexOf(w), 1); resolve(r); }
+      waiters.push(w);
+      setTimeout(function() { if (!done) finish(null); }, ms);
+    });
+  }
+
   // ---- arriving from a notification ----------------------------------------
   function openWhenReady(n, tries) {
     if (window.vtOpenTerminal) { window.vtOpenTerminal(n); return; }
@@ -309,6 +355,7 @@
   if (navigator.serviceWorker) {
     navigator.serviceWorker.addEventListener('message', function(e) {
       if (e.data && e.data.type === 'vt-open-terminal' && (e.data.n | 0) > 0) openWhenReady(e.data.n | 0, 20);
+      if (e.data && e.data.type === 'vt-push-receipt') onReceipt(e.data.receipt);
     });
   }
   try {

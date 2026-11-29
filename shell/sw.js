@@ -16,7 +16,7 @@
  * caches. sw.js itself is served no-store (nginx `location /`), so the browser
  * re-checks it on navigation and picks up the new VERSION.
  */
-const VERSION = 'v861';
+const VERSION = 'v862';
 const CACHE = 'shell-' + VERSION;
 // A ring of the last navigations this worker answered (path, how it was
 // served, status, elapsed). It outlives VERSION so the shell can read it after
@@ -235,17 +235,37 @@ self.addEventListener('fetch', (e) => {
 // A push MUST end in a visible notification: browsers revoke a subscription
 // that receives pushes and shows nothing. `tag` is one per terminal, so a newer
 // notice about the same tab replaces the older one instead of stacking.
+//
+// Every push leaves a RECEIPT: what arrived, and whether showing it worked. It
+// goes into the trace ring and to any open desktop (notify.js), because "the
+// push service accepted it" and "this device showed it" are different facts and
+// only this worker knows the second one. Without it a silent failure here
+// looked exactly like a notification the system chose to hide.
+async function pushReceipt(entry) {
+  const full = Object.assign({ how: 'push', t: Date.now(), v: VERSION,
+    perm: (self.Notification && self.Notification.permission) || '?' }, entry);
+  await trace(full);
+  try {
+    const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    all.forEach((c) => { try { c.postMessage({ type: 'vt-push-receipt', receipt: full }); } catch (_) {} });
+  } catch (_) {}
+}
 self.addEventListener('push', (e) => {
-  let d = {};
-  try { d = e.data ? e.data.json() : {}; } catch (_) {}
+  let d = {}, parsed = true;
+  try { d = e.data ? e.data.json() : {}; } catch (_) { parsed = false; }
+  const tag = String(d.tag || 'vibetop');
   e.waitUntil(self.registration.showNotification(String(d.title || 'Vibetop'), {
     body: String(d.body || ''),
-    tag: String(d.tag || 'vibetop'),
+    tag,
     renotify: true,
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
     data: { n: Number(d.n) | 0 },
-  }));
+  }).then(
+    () => pushReceipt({ ok: true, tag, kind: String(d.kind || ''), data: !!e.data, parsed }),
+    (err) => pushReceipt({ ok: false, tag, kind: String(d.kind || ''), data: !!e.data, parsed,
+                           why: String((err && err.message) || err).slice(0, 200) })
+  ));
 });
 
 // Tapping it brings the desktop forward on that terminal: an open desktop is

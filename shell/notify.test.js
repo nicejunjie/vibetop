@@ -157,8 +157,16 @@ function sw() {
   };
   const part = SW.slice(SW.indexOf('// ---- Web Push'));
   assert.ok(part.length > 200);
-  vm.runInNewContext(part, { self, URL, String, Number, Promise });
-  return { handlers, shown, posted, openedWin, setClients: (c) => { clients = c; } };
+  const traced = [];
+  const ctl = { failShow: null };
+  self.registration.showNotification = (title, o) => {
+    if (ctl.failShow) return Promise.reject(new Error(ctl.failShow));
+    shown.push({ title, o }); return Promise.resolve();
+  };
+  self.Notification = { permission: 'granted' };
+  vm.runInNewContext(part, { self, URL, String, Number, Promise, Object, Date, VERSION: 'vTEST',
+    trace: async (e) => { traced.push(e); } });
+  return { handlers, shown, posted, openedWin, traced, ctl, setClients: (c) => { clients = c; } };
 }
 const ev = (extra) => Object.assign({ waitUntil(p) { this.p = p; } }, extra);
 
@@ -209,7 +217,8 @@ test('the test button says WHICH devices it reached, by name', () => {
   // the browser that subscribed; a site is never told a hostname).
   const body = SRC.slice(SRC.indexOf("post('/api/push/test').then(function(res) {"));
   const fn = body.slice(body.indexOf('{') + 1, body.indexOf("}, function(e) { tnote.textContent = 'Failed: '"));
-  const run = (sent) => { const tnote = {}; new Function('res', 'tnote', fn)({ sent }, tnote); return tnote.textContent; };
+  const run = (sent) => { const tnote = {}; new Function('res', 'tnote', 'last', 'awaitReceipt', 'panel', 'ov', 'sentAt', fn)(
+    { sent }, tnote, { state: 'off' }, () => new Promise(() => {}), null, null, 0); return tnote.textContent; };
   assert.strictEqual(run([{ status: 201, device: 'iPhone' }]), 'Sent to iPhone');
   assert.strictEqual(run([{ status: 201, device: 'iPhone' }, { status: 201, device: 'Mac · Chrome' }]),
     'Sent to iPhone and Mac · Chrome');
@@ -220,4 +229,45 @@ test('the test button says WHICH devices it reached, by name', () => {
   assert.strictEqual(run([{ status: 403, device: 'iPhone' }]), 'Refused for iPhone (403)');
   assert.strictEqual(run([{ status: 201 }]), 'Sent to a device', 'an older server that sends no name');
   assert.strictEqual(run([]), 'No device is subscribed');
+});
+
+// ---- receipts: "the push service took it" is not "this device showed it" ----
+
+test('every push leaves a receipt saying whether it could be shown', async () => {
+  const s = sw();
+  const win = { url: 'https://host.example/', msgs: [], postMessage(m) { this.msgs.push(JSON.parse(JSON.stringify(m))); }, focus() {} };
+  s.setClients([win]);
+  let e = ev({ data: { json: () => ({ title: 't', tag: 'vt-test', kind: 'test', n: 0 }) } });
+  s.handlers.push(e); await e.p;
+  assert.strictEqual(s.traced.length, 1);
+  const r = s.traced[0];
+  assert.deepStrictEqual([r.how, r.ok, r.tag, r.kind, r.perm, r.data, r.parsed, r.v],
+    ['push', true, 'vt-test', 'test', 'granted', true, true, 'vTEST']);
+  assert.ok(Math.abs(r.t - Date.now()) < 5000);
+  assert.deepStrictEqual(win.msgs.map((m) => m.type), ['vt-push-receipt'], 'an open desktop is told');
+  assert.strictEqual(win.msgs[0].receipt.ok, true);
+  // The browser refuses to show it: that is recorded with the reason, not lost.
+  s.ctl.failShow = 'No notification permission has been granted for this origin.';
+  e = ev({ data: { json: () => ({ title: 't', tag: 'vt-term-6', kind: 'waiting' }) } });
+  s.handlers.push(e); await e.p;
+  assert.strictEqual(s.traced[1].ok, false);
+  assert.match(s.traced[1].why, /No notification permission/);
+  assert.strictEqual(win.msgs[1].receipt.ok, false);
+});
+
+test('a receipt is forwarded to the server log and resolves a waiting test', async () => {
+  const g = load({ permission: 'granted', sub: { endpoint: 'x' } });
+  const posted = [];
+  g.sandbox.fetch = (url, opt) => { posted.push({ url, body: opt && opt.body && JSON.parse(opt.body) }); return Promise.resolve({ ok: true, json: () => Promise.resolve({}) }); };
+  g.sandbox.swListener({ data: { type: 'vt-push-receipt', receipt: { how: 'push', ok: true, t: Date.now(), tag: 'vt-test' } } });
+  g.sandbox.swListener({ data: { type: 'vt-push-receipt', receipt: 'junk' } });
+  await g.settle();
+  assert.strictEqual(posted.length, 1);
+  assert.strictEqual(posted[0].url, '/api/clientlog');
+  assert.strictEqual(posted[0].body.guard[0].k, 'push-receipt');
+  assert.deepStrictEqual([posted[0].body.sw[0].how, posted[0].body.sw[0].ok], ['push', true]);
+  assert.match(SRC, /awaitReceipt\(sentAt, 12000\)/, 'the test button waits for this device\'s own receipt');
+  assert.match(SRC, /This device has not received it\./);
+  assert.match(SRC, /This device received and showed it\./);
+  assert.match(SRC, /This device received it but could not show it: /);
 });
