@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_546 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_547 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Stack, Slice and Merge Drop were removed (2026-11-28)](#stack-slice-and-merge-drop-were-removed-2026-11-28)
 - [Phone taskbar: a background app is the icon alone, with no close button (2026-11-28)](#phone-taskbar-a-background-app-is-the-icon-alone-with-no-close-button-2026-11-28)
 - [Every game keeps the run in progress across a reload (2026-11-28)](#every-game-keeps-the-run-in-progress-across-a-reload-2026-11-28)
 - [2048 lost the game in progress on every reload (2026-11-28)](#2048-lost-the-game-in-progress-on-every-reload-2026-11-28)
@@ -571,6 +572,24 @@ _546 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Stack, Slice and Merge Drop were removed (2026-11-28)
+
+**Why:** the owner found the three one-finger games (added v1.38.166) boring:
+each is one mechanic with no progression. Asked whether to deepen, replace or
+remove them, the answer was remove.
+
+**What went:** `apps/games/{stack,slice,mergedrop}/`, their `APPS` rows and
+Start-menu tile colours, the `stack`/`slice`/`merge` rows in
+`shared/gamescore.js`, the e2e page lists, and the README phone screenshot
+(now 2048). Entries below that describe those games are history, not current
+behaviour.
+
+**Left behind on purpose:** each browser's `vt-stack-*`, `vt-slice-*`,
+`vt-merge-*` and `vibetop:scores:*` localStorage keys. They are a few hundred
+bytes, nothing reads them, and deleting them would need code that exists only
+to clean up. A saved desktop that still lists one of the three ids is ignored
+on load (`APPS[id]` is undefined).
 
 ## Phone taskbar: a background app is the icon alone, with no close button (2026-11-28)
 

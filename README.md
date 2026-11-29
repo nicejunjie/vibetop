@@ -148,8 +148,8 @@ change; the architecture, health checks, and operational commands live in
 
 **iPhone**
 
-| Start menu | Terminal | Files | Merge Drop | Terminal + iOS keyboard |
+| Start menu | Terminal | Files | 2048 | Terminal + iOS keyboard |
 |---|---|---|---|---|
-| ![The Start menu on an iPhone-sized screen, as a grid of large touch targets; running apps carry a green dot and a ⏻ button.](docs/images/mobile-start.png) | ![The Terminal on an iPhone-sized screen with two tabs, showing a directory listing, a CSV table and a short Python file.](docs/images/mobile-terminal.png) | ![The Files app on an iPhone-sized screen, listing a project folder with its toolbar and address bar.](docs/images/mobile-files.png) | ![Merge Drop, one of the one-finger games: animal balls dropped into a box merge into bigger animals.](docs/images/mobile-game.png) | ![On a real iPhone, tapping the Terminal raises the iOS keyboard; the terminal fits the visible area above it.](docs/images/mobile-keyboard.jpg) |
+| ![The Start menu on an iPhone-sized screen, as a grid of large touch targets; running apps carry a green dot and a ⏻ button.](docs/images/mobile-start.png) | ![The Terminal on an iPhone-sized screen with two tabs, showing a directory listing, a CSV table and a short Python file.](docs/images/mobile-terminal.png) | ![The Files app on an iPhone-sized screen, listing a project folder with its toolbar and address bar.](docs/images/mobile-files.png) | ![2048 on an iPhone-sized screen, one of the built-in games.](docs/images/mobile-game.png) | ![On a real iPhone, tapping the Terminal raises the iOS keyboard; the terminal fits the visible area above it.](docs/images/mobile-keyboard.jpg) |
 
 The iPhone images except the last were taken in WebKit at iPhone 14 Pro Max size with touch emulated; the last is from a real device.
