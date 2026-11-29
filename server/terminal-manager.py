@@ -7332,23 +7332,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             want_sys = state.get("sys_stats", True)
             want_codex = state.get("codex_usage", False)
             want_agy = state.get("agy_usage", False)
+            show_usage = state.get("usage_show", True)
             resp = {"ok": True, "running": _desktop_union(state, now),
                     "reset_epoch": state["reset_epoch"],
                     "close_targets": state["close_targets"],
                     "sys_stats": want_sys,
                     "codex_usage": want_codex,
                     "agy_usage": want_agy,
+                    "usage_show": show_usage,
                     "claude_usage": cu,
                     "hostname": socket.gethostname(),   # the tab title; not tied to sys_stats
                     "event_seq": _events.seq(_ctx_user()),   # newest notice id; see /api/work/events
                     "terminals_running": nterm}
         if want_sys:   # taskbar stats only when the shared toggle is on
             resp["system"] = self._get_system_status(WALL_POWER_STRIP_FRESH, want_procs=False)
-        if cu:         # Claude-Usage numbers folded on too (retires the 30s poll)
+        # With the master switch off nobody is looking at the bars, so the
+        # readings are not fetched either (the flags above still say which
+        # plans are switched on, for the panel).
+        if cu and show_usage:         # Claude-Usage numbers folded on too (retires the 30s poll)
             _usage_fold(resp, "claude", _claude_usage_payload(cu))
-        if want_codex:
+        if want_codex and show_usage:
             _usage_fold(resp, "codex", _codex_usage_payload(_office_home(), True))
-        if want_agy:
+        if want_agy and show_usage:
             _usage_fold(resp, "agy", _agy_usage_payload(_ctx_user(), True))
         # System-health warnings ride the heartbeat too, ALWAYS (independent of the
         # stats toggle) — a red banner must show even with the stats readout off.
@@ -7436,10 +7441,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 state["codex_usage"] = bool(data["codexUsage"])
             if "agyUsage" in data:
                 state["agy_usage"] = bool(data["agyUsage"])
+            if "usageShow" in data:
+                # The master switch over every plan's bar. It hides them; it
+                # does not change which plans are switched on.
+                state["usage_show"] = bool(data["usageShow"])
             _write_desktop_state(state)
             resp = {"ok": True, "sys_stats": state.get("sys_stats", True),
                     "codex_usage": state.get("codex_usage", False),
-                    "agy_usage": state.get("agy_usage", False)}
+                    "agy_usage": state.get("agy_usage", False),
+                    "usage_show": state.get("usage_show", True)}
         self._json(200, resp)
 
     def _handle_reset(self):
@@ -10438,6 +10448,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 want_sys = state.get("sys_stats", True)
                 want_codex = state.get("codex_usage", False)
                 want_agy = state.get("agy_usage", False)
+                show_usage = state.get("usage_show", True)
                 resp = {
                     "open": (ent or {}).get("open", []),
                     "active": (ent or {}).get("active"),
@@ -10447,6 +10458,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "sys_stats": want_sys,
                     "codex_usage": want_codex,
                     "agy_usage": want_agy,
+                    "usage_show": show_usage,
                     "claude_usage": cu,
                     "terminals_running": nterm,
                     "hostname": socket.gethostname(),   # the tab title; not tied to sys_stats
@@ -10454,11 +10466,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 }
             if want_sys:   # taskbar stats folded onto the heartbeat
                 resp["system"] = self._get_system_status(WALL_POWER_STRIP_FRESH, want_procs=False)
-            if cu:         # Claude-Usage numbers folded on too (retires the 30s poll)
+            # With the master switch off nobody is looking at the bars, so the
+            # readings are not fetched either (the flags above still say which
+            # plans are switched on, for the panel).
+            if cu and show_usage:         # Claude-Usage numbers folded on too (retires the 30s poll)
                 _usage_fold(resp, "claude", _claude_usage_payload(cu))
-            if want_codex:
+            if want_codex and show_usage:
                 _usage_fold(resp, "codex", _codex_usage_payload(_office_home(), True))
-            if want_agy:
+            if want_agy and show_usage:
                 _usage_fold(resp, "agy", _agy_usage_payload(_ctx_user(), True))
             resp["warnings"] = _cached("sys_warnings", 5.0, _system_warnings)   # red-banner alerts (always)
             resp["hints"] = _cached("hints_enabled", 5.0, _read_hints_enabled)   # feature-tip kill-switch

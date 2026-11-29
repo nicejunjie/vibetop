@@ -99,7 +99,8 @@ function load(source, opts) {
     'cu-strip': el('cu-strip'), 'cx-strip': el('cx-strip'), 'ag-strip': el('ag-strip'),
     'cu-x': el('cu-x'), 'cx-x': el('cx-x'), 'ag-x': el('ag-x'), 'sm-util-parent': el('sm-util-parent'),
   };
-  const rows = { claudeusage: el('row-claude'), codexusage: el('row-codex'), agyusage: el('row-agy') };
+  const rows = { planlimits: el('row-plans') };
+  const plan = (id) => sandbox.vtPlans.find((p) => p.id === id);
   const posted = [];
   const document = {
     getElementById: (id) => nodes[id] || null,
@@ -125,7 +126,7 @@ function load(source, opts) {
   sandbox.addEventListener = () => {};
   sandbox.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
   vm.runInNewContext(source, sandbox, { filename: 'usage-strips.js' });
-  return { sandbox, nodes, rows, posted };
+  return { sandbox, nodes, rows, posted, plan };
 }
 
 test('loading the module defines all four shell callbacks and throws nothing', () => {
@@ -220,10 +221,12 @@ test('the server state drives the strip and the Start-menu row accent', () => {
   sandbox.applyServerClaudeUsage(true, {
     enabled: true, session: { pct: .42, reset: now + 3600 }, weekly: { pct: .1, reset: now + 86400 },
   });
-  assert.ok(rows.claudeusage.classList.contains('cu-on'), 'the menu row must show it is on');
+  assert.ok(rows.planlimits.classList.contains('cu-on'), 'the menu row must show a plan is on');
+  assert.equal(rows.planlimits.querySelector('.sm-desc').textContent, '1 on', 'and count it');
   assert.match(nodes['cu-strip'].innerHTML, /42/, 'the session percentage must render');
   sandbox.applyServerClaudeUsage(false, { enabled: false });
-  assert.ok(!rows.claudeusage.classList.contains('cu-on'), 'turning it off must clear the accent');
+  assert.ok(!rows.planlimits.classList.contains('cu-on'), 'turning it off must clear the accent');
+  assert.equal(rows.planlimits.querySelector('.sm-desc').textContent, 'Off');
 });
 
 // THE REGRESSION TEST — and note what it does NOT do. The original defect was a
@@ -302,36 +305,38 @@ test('every window.* function the module calls is published by the shell', () =>
 // row back OFF. The user saw a switch that does not stick; the reason was in the
 // status code the code never read.
 for (const [name, toggle, rowId] of [
-  ['Claude', 'toggleClaudeUsage', 'claudeusage'],
-  ['Codex', 'toggleCodexUsage', 'codexusage'],
-  ['Agy', 'toggleAgyUsage', 'agyusage'],
+  ['Claude', 'toggleClaudeUsage', 'claude'],
+  ['Codex', 'toggleCodexUsage', 'codex'],
+  ['Agy', 'toggleAgyUsage', 'agy'],
 ]) {
   test(`a refused ${name} toggle reverts at once and says why`, async () => {
-    const { sandbox, rows } = load(src, { reply: { ok: false, status: 403 } });
+    const { sandbox, plan } = load(src, { reply: { ok: false, status: 403 } });
     sandbox.pushDesktop = () => {};
     sandbox[`applyServer${name}Usage`](false, { enabled: false });   // starts OFF
-    assert.equal(rows[rowId].classList.contains('cu-on'), false);
+    assert.equal(plan(rowId).isOn(), false);
 
-    sandbox[toggle]();                                               // user turns it ON
-    assert.equal(rows[rowId].classList.contains('cu-on'), true, 'optimistic while in flight');
+    plan(rowId).toggle();                                            // the panel's switch
+    assert.equal(plan(rowId).isOn(), true, 'optimistic while in flight');
+    assert.equal(plan(rowId).note, '');
     await new Promise((r) => setTimeout(r, 10));
 
-    assert.equal(rows[rowId].classList.contains('cu-on'), false,
+    assert.equal(plan(rowId).isOn(), false,
       'the server refused, so the switch must go back NOW — not silently 5s later ' +
       'when a heartbeat happens to contradict it');
-    assert.match(rows[rowId].querySelector('.sm-desc').textContent, /operator/i,
-      'and a 403 must be reported as what it is: this feature is operator-only');
+    assert.match(plan(rowId).note, /admin only/i,
+      'and a 403 must be reported as what it is: this plan is admin-only');
+    assert.equal(typeof sandbox[toggle], 'function');
   });
 
   test(`an unreachable server also reverts the ${name} toggle`, async () => {
-    const { sandbox, rows } = load(src, { reply: { ok: false, status: 500 } });
+    const { sandbox, plan } = load(src, { reply: { ok: false, status: 500 } });
     sandbox.pushDesktop = () => {};
     sandbox[`applyServer${name}Usage`](false, { enabled: false });
     sandbox[toggle]();
     await new Promise((r) => setTimeout(r, 10));
-    assert.equal(rows[rowId].classList.contains('cu-on'), false, 'a 500 is not a yes');
-    assert.match(rows[rowId].querySelector('.sm-desc').textContent, /\S/,
-      'and it must say something rather than leave the row looking idle');
+    assert.equal(plan(rowId).isOn(), false, 'a 500 is not a yes');
+    assert.match(plan(rowId).note, /Could not change \(500\)/,
+      'and it must say something rather than leave the switch looking idle');
   });
 }
 
@@ -454,7 +459,7 @@ test('the Antigravity strip renders the same row and names its quota group', () 
     weekly: { pct: .6, reset: now + 3 * 86400, group: 'Gemini Models' } });
   const html = nodes['ag-strip'].innerHTML;
   assert.equal(nodes['ag-strip'].hidden, false);
-  assert.ok(rows.agyusage.classList.contains('cu-on'));
+  assert.ok(rows.planlimits.classList.contains('cu-on'));
   assert.match(html, /cu-long">Antigravity<\/span><span class="cu-short">Agy</);
   assert.match(html, /title="session \(5h\), Claude and GPT models 25%/);
   assert.match(html, /title="week \(7d\), Gemini Models 60%/);
@@ -504,8 +509,7 @@ test('each row carries its product mark inside the name cell', () => {
 
 test('the shell wires the Antigravity toggle end to end', () => {
   const appreg = fs.readFileSync(path.join(__dirname, 'appreg.js'), 'utf8');
-  assert.match(appreg, /agyusage: \{ label: 'Antigravity Limit'[^}]*section: 'utilities', toggle: true \}/);
-  assert.match(shell, /else if \(id === 'agyusage'\) \{ toggleAgyUsage\(\); \}/);
+  assert.ok(!/agyusage|codexusage|claudeusage/.test(appreg + shell), 'the per-plan Start-menu entries are gone');
   assert.match(shell, /window\.applyServerAgyUsage\(d\.agy_usage, d\.agy\)/);
 });
 
@@ -809,4 +813,92 @@ test('a pace is ignored when it cannot be right', () => {
 test('an old reading shows no projection', () => {
   assert.match(shell, /\.cu-strip\.cu-old \.cu-proj \{ display: none; \}/);
   assert.match(shell, /\.cu-strip \.cu-bar \{ position: relative;/, 'the projection is positioned inside the bar');
+});
+
+// ---- one Start-menu entry, one panel ---------------------------------------
+// Claude Limit / Codex Limit / Antigravity Limit were three Start-menu switches.
+// They are rows of one panel now, under a master switch.
+
+test('every plan registers itself, in the order the bars are shown', () => {
+  const { sandbox } = load(src);
+  assert.deepStrictEqual([...sandbox.vtPlans.map((p) => p.id + ':' + p.label + ':' + p.logo)],
+    ['claude:Claude:claude', 'codex:Codex:codex', 'agy:Antigravity:agy']);
+  const appreg = fs.readFileSync(path.join(__dirname, 'appreg.js'), 'utf8');
+  assert.match(appreg, /planlimits: \{ label: 'Plan Limits'[^}]*section: 'utilities', toggle: true \}/);
+  assert.match(shell, /else if \(id === 'planlimits'\) \{ closeMenu\(\); if \(window\.openPlanLimits\) window\.openPlanLimits\(\); \}/);
+  assert.match(shell, /window\.applyServerUsageShow\(d\.usage_show\)/);
+});
+
+test('the Start-menu row counts the plans that are on', () => {
+  const { sandbox, rows } = load(src);
+  const now = Math.floor(Date.now() / 1000);
+  const desc = () => rows.planlimits.querySelector('.sm-desc').textContent;
+  const d = { enabled: true, session: { pct: .1, reset: now + 3600 }, weekly: { pct: .1, reset: now + 86400 } };
+  sandbox.applyServerCodexUsage(true, d);
+  assert.equal(desc(), '1 on');
+  sandbox.applyServerClaudeUsage(true, d);
+  sandbox.applyServerAgyUsage(true, d);
+  assert.equal(desc(), '3 on');
+  sandbox.applyServerUsageShow(false);
+  assert.equal(desc(), 'Hidden');
+  assert.equal(rows.planlimits.classList.contains('cu-on'), false, 'hidden bars are not "on"');
+  sandbox.applyServerUsageShow(true);
+  assert.equal(desc(), '3 on', 'the same set comes back');
+});
+
+test('the master switch hides every bar without changing any plan', async () => {
+  const { sandbox, nodes, posted, plan } = load(src);
+  sandbox.pushDesktop = () => { sandbox.pushed = (sandbox.pushed || 0) + 1; };
+  nodes['cu-strips'] = el('cu-strips');
+  nodes['cu-strips'].querySelector = () => ({});          // "some strip is visible"
+  const now = Math.floor(Date.now() / 1000);
+  sandbox.applyServerCodexUsage(true, { enabled: true, session: { pct: .1, reset: now + 3600 }, weekly: { pct: .1, reset: now + 86400 } });
+  assert.equal(nodes['cu-strips'].hidden, false);
+  sandbox.toggleUsageShow();
+  assert.equal(nodes['cu-strips'].hidden, true, 'hidden at once');
+  assert.equal(plan('codex').isOn(), true, 'the plan itself is still switched on');
+  assert.equal(nodes['cx-strip'].hidden, false, 'and its strip is untouched inside the hidden wrapper');
+  assert.deepStrictEqual(JSON.parse(posted[0].opt.body), { usageShow: false });
+  assert.equal(posted[0].url, '/api/desktop/ui');
+  // A heartbeat that still carries the OLD value must not flip it back mid-POST.
+  sandbox.applyServerUsageShow(true);
+  assert.equal(nodes['cu-strips'].hidden, true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(sandbox.pushed, 1, 'then the server is asked for the confirmed state');
+  sandbox.applyServerUsageShow(true);
+  assert.equal(nodes['cu-strips'].hidden, false, 'and after the POST the server is believed again');
+});
+
+test('a refused master switch goes back and says why', async () => {
+  const { sandbox, nodes } = load(src, { reply: { ok: false, status: 500 } });
+  nodes['cu-strips'] = el('cu-strips');
+  nodes['cu-strips'].querySelector = () => ({});
+  nodes['pl-body'] = el('pl-body');
+  sandbox.toggleUsageShow();
+  assert.equal(nodes['cu-strips'].hidden, true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(nodes['cu-strips'].hidden, false);
+  assert.match(nodes['pl-body'].innerHTML, /Could not change \(500\)/);
+});
+
+test('the panel shows the master switch first, then a switch per plan with its state in words', () => {
+  const { sandbox, nodes, plan } = load(src);
+  nodes['pl-body'] = el('pl-body');
+  const now = Math.floor(Date.now() / 1000);
+  sandbox.applyServerCodexUsage(true, { enabled: true, session: { pct: .1, reset: now + 3600 }, weekly: { pct: .1, reset: now + 86400 } });
+  const html = nodes['pl-body'].innerHTML;
+  const sw = [...html.matchAll(/aria-checked="(true|false)" aria-label="([^"]+)" data-plan="([^"]+)"><span class="pl-knob"><\/span><span class="pl-state">(On|Off)</g)]
+    .map((m) => m[3] + '=' + m[1] + '/' + m[4]);
+  assert.deepStrictEqual(sw, ['*=true/On', 'claude=false/Off', 'codex=true/On', 'agy=false/Off']);
+  assert.ok(html.indexOf('pl-master') < html.indexOf('pl-plans'), 'the master switch is on top');
+  assert.match(html, /role="switch"/);
+  // A plan's refusal note is shown on its own row.
+  plan('claude').note = 'Admin only — not changed';
+  sandbox.vtPlanChanged();
+  assert.match(nodes['pl-body'].innerHTML, /Claude<\/span><span class="pl-note">Admin only — not changed</);
+  // With the master off the plan rows are dimmed but keep their own state.
+  sandbox.applyServerUsageShow(false);
+  assert.match(nodes['pl-body'].innerHTML, /class="pl-plans pl-dim"/);
+  assert.match(nodes['pl-body'].innerHTML, /Hidden — your choices below are kept/);
+  assert.match(nodes['pl-body'].innerHTML, /aria-checked="true" aria-label="Codex"/);
 });

@@ -82,3 +82,28 @@ def test_close_records_targets_for_live_holders(client):
 def test_close_requires_app(client):
     status, _ = client.post("/api/desktop/close", {})
     assert status == 400
+
+
+def test_master_usage_switch_hides_the_readings_but_keeps_each_plan(client, mgr, monkeypatch):
+    calls = []
+    monkeypatch.setattr(mgr, "_agy_usage_payload",
+                        lambda user=None, enabled=True: calls.append("agy") or {"enabled": True, "weekly": {"pct": .5}})
+    monkeypatch.setattr(mgr, "_codex_usage_payload",
+                        lambda home=None, enabled=True: calls.append("codex") or {"enabled": True})
+    client.post("/api/desktop/ui", {"agyUsage": True, "codexUsage": True})
+    _, hb = client.get("/api/desktop?instance=master")
+    assert hb["usage_show"] is True, "on by default"
+    assert "agy" in hb and "codex" in hb
+    status, body = client.post("/api/desktop/ui", {"usageShow": False})
+    assert status == 200 and body["usage_show"] is False and body["agy_usage"] is True
+    calls.clear()
+    for hb in (client.get("/api/desktop?instance=master")[1],
+               client.post("/api/desktop", {"instance": "master", "open": [], "active": None})[1]):
+        assert hb["usage_show"] is False
+        assert hb["agy_usage"] is True and hb["codex_usage"] is True, "each plan's own switch is untouched"
+        assert "agy" not in hb and "codex" not in hb, "no readings while nobody can see them"
+    assert calls == [], "and nothing was fetched to produce them"
+    client.post("/api/desktop/ui", {"usageShow": True})
+    _, hb = client.get("/api/desktop?instance=master")
+    assert hb["usage_show"] is True and "agy" in hb and "codex" in hb
+    client.post("/api/desktop/ui", {"agyUsage": False, "codexUsage": False})

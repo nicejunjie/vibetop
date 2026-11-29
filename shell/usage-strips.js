@@ -188,9 +188,118 @@ function vtFitUsage() {
 }
 // The wrapper carries the background and the bottom rule, so it has to go when
 // both strips are off; and one strip changing can change what fits in the other.
+// ---- one Start-menu entry for every plan ------------------------------------
+// Each plan used to be its own Start-menu switch (Claude Limit, Codex Limit,
+// Antigravity Limit): three near-identical tiles, and a fourth plan would have
+// meant a fourth. They are now rows in one "Plan Limits" panel. A strip
+// REGISTERS itself in vtPlans; the panel, the Start-menu row and the master
+// switch are all driven from that list, so adding a plan adds no menu wiring.
+//   id / label / logo   what the panel row shows
+//   isOn()              the plan's own switch
+//   toggle()            flip it (optimistic, reverts if the server refuses)
+//   note                why the last toggle did not take ("" when it did)
+var vtPlans = [];
+// The master switch: hide or show every bar at once WITHOUT touching the
+// per-plan switches, so turning it back on restores the same set. Shared across
+// devices like the per-plan switches (heartbeat `usage_show`).
+var vtUsageShow = true, vtUsageShowGuard = 0, vtUsageShowNote = '';
+
+function vtPlansOn() { return vtPlans.filter(function(p) { return p.isOn(); }); }
+// Called by every strip whenever its state or note changes.
+function vtPlanChanged() {
+  var on = vtPlansOn();
+  var row = document.querySelector('.sm-item[data-id="planlimits"]');
+  if (row) {
+    row.classList.toggle('cu-on', vtUsageShow && on.length > 0);
+    var desc = row.querySelector('.sm-desc');
+    if (desc) desc.textContent = !on.length ? 'Off'
+      : !vtUsageShow ? 'Hidden'
+      : on.length + ' on';              // a grid tile has room for two words, not three names
+  }
+  var parent = document.getElementById('sm-util-parent');
+  if (parent) parent.classList.toggle('has-active', vtUsageShow && on.length > 0);
+  vtPlanPanelPaint();
+}
+function vtPlanRowHtml(id, name, logo, on, note, cls) {
+  return '<div class="pl-row' + (cls ? ' ' + cls : '') + '">' +
+    '<span class="pl-name">' + (logo ? vtUsageLogo(logo) : '') + name + '</span>' +
+    '<span class="pl-note">' + (note || '') + '</span>' +
+    '<button type="button" class="pl-sw" role="switch" aria-checked="' + (on ? 'true' : 'false') +
+    '" aria-label="' + name + '" data-plan="' + id + '"><span class="pl-knob"></span>' +
+    '<span class="pl-state">' + (on ? 'On' : 'Off') + '</span></button></div>';
+}
+function vtPlanPanelPaint() {
+  var body = document.getElementById('pl-body');
+  if (!body) return;
+  var any = vtPlansOn().length > 0;
+  body.innerHTML =
+    vtPlanRowHtml('*', 'Show the bars', '', vtUsageShow,
+      vtUsageShowNote || (vtUsageShow ? (any ? '' : 'No plan is switched on below')
+                                      : 'Hidden — your choices below are kept'), 'pl-master') +
+    '<div class="pl-plans' + (vtUsageShow ? '' : ' pl-dim') + '">' +
+    vtPlans.map(function(p) { return vtPlanRowHtml(p.id, p.label, p.logo, p.isOn(), p.note); }).join('') +
+    '</div>';
+}
+function vtPlanPanelClose() {
+  var ov = document.getElementById('pl-ov');
+  if (ov) ov.remove();
+  document.removeEventListener('keydown', vtPlanPanelKey, true);
+}
+function vtPlanPanelKey(e) {
+  if (e.key === 'Escape') { e.stopPropagation(); vtPlanPanelClose(); }
+}
+function vtPlanPanelOpen() {
+  if (document.getElementById('pl-ov')) return;
+  var ov = document.createElement('div');
+  ov.className = 'pl-ov'; ov.id = 'pl-ov';
+  ov.innerHTML = '<div class="pl-card" role="dialog" aria-modal="true" aria-label="Plan limits">' +
+    '<div class="pl-head"><span>Plan limits</span>' +
+    '<button type="button" class="pl-x" aria-label="Close">✕</button></div>' +
+    '<div id="pl-body"></div>' +
+    '<div class="pl-foot">Shown as bars above the desktop, on all your devices.</div></div>';
+  ov.addEventListener('click', function(e) {
+    var t = e.target;
+    if (t === ov || (t.closest && t.closest('.pl-x'))) { vtPlanPanelClose(); return; }
+    var sw = t.closest ? t.closest('.pl-sw') : null;
+    if (!sw) return;
+    var id = sw.getAttribute('data-plan');
+    if (id === '*') { window.toggleUsageShow(); return; }
+    for (var i = 0; i < vtPlans.length; i++) if (vtPlans[i].id === id) { vtPlans[i].toggle(); return; }
+  });
+  document.body.appendChild(ov);
+  document.addEventListener('keydown', vtPlanPanelKey, true);
+  vtPlanPanelPaint();
+  var first = ov.querySelector('.pl-sw');
+  if (first && first.focus) first.focus();
+}
+window.openPlanLimits = vtPlanPanelOpen;
+window.applyServerUsageShow = function(on) {
+  if (Date.now() < vtUsageShowGuard || on === vtUsageShow) return;
+  vtUsageShow = on;
+  vtUsageSync(); vtPlanChanged();
+};
+window.toggleUsageShow = function() {
+  var want = !vtUsageShow;
+  vtUsageShow = want; vtUsageShowNote = '';
+  vtUsageShowGuard = Date.now() + 8000;       // a heartbeat mid-POST must not undo it
+  vtUsageSync(); vtPlanChanged();
+  function refused(status) {
+    vtUsageShowGuard = 0; vtUsageShow = !want;
+    vtUsageShowNote = status ? 'Could not change (' + status + ')' : 'Could not reach the server — not changed';
+    vtUsageSync(); vtPlanChanged();
+  }
+  fetch('/api/desktop/ui', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ usageShow: want }) })
+    .then(function(r) {
+      if (!r.ok) { refused(r.status); return; }
+      vtUsageShowGuard = 0; if (window.pushDesktop) window.pushDesktop();
+    })
+    .catch(function() { refused(0); });
+};
+
 function vtUsageSync() {
   var wrap = document.getElementById('cu-strips');
-  if (wrap) wrap.hidden = !wrap.querySelector('.cu-strip:not([hidden])');
+  if (wrap) wrap.hidden = !vtUsageShow || !wrap.querySelector('.cu-strip:not([hidden])');
   vtFitUsage();
 }
 (function usageChrome() {
@@ -219,24 +328,11 @@ function vtUsageSync() {
   var enabled = false;
   var lastData = null;
   var localOverrideUntil = 0;   // ignore heartbeat reconcile briefly after a local toggle
-  function updateToggleRow() {
-    // Look the row up via document (NOT the outer `menuEl` closure var — this
-    // IIFE lives in a nested scope; referencing menuEl here once threw a
-    // ReferenceError that a render-path .catch swallowed, silently killing every
-    // render — the "toggle does nothing / strip never shows" bug).
-    var it = document.querySelector('.sm-item[data-id="claudeusage"]');
-    if (it) {
-      it.classList.toggle('cu-on', enabled);
-      var ds = it.querySelector('.sm-desc');
-      if (ds) ds.textContent = enabled ? 'On — plan usage strip' : 'Off';
-    }
-    // Mirror the active state onto the collapsed "Utilities" parent so you can
-    // see something inside is on without expanding it.
-    var parent = document.getElementById('sm-util-parent');
-    if (parent) parent.classList.toggle('has-active',
-      !!document.querySelector('.sm-item[data-id="claudeusage"].cu-on, .sm-item[data-id="codexusage"].cu-on, ' +
-                               '.sm-item[data-id="agyusage"].cu-on'));
-  }
+  var plan = { id: 'claude', label: 'Claude', logo: 'claude', note: '',
+               isOn: function() { return enabled; },
+               toggle: function() { window.toggleClaudeUsage(); } };
+  vtPlans.push(plan);
+  function updateToggleRow() { vtPlanChanged(); }
   function render(d) {
     if (d) lastData = d;
     enabled = !!(d && d.enabled);
@@ -290,6 +386,7 @@ function vtUsageSync() {
   };
   window.toggleClaudeUsage = function() {
     var want = !enabled;
+    plan.note = '';
     // Optimistic: reflect the new state instantly (the POST runs systemctl, so
     // it's not immediate). Guard against a mid-`systemctl` heartbeat until the
     // POST confirms; then clear the guard and kick a heartbeat to pull the real
@@ -309,12 +406,10 @@ function vtUsageSync() {
       localOverrideUntil = 0;
       var back = {}; for (var k2 in (lastData || {})) back[k2] = lastData[k2];
       back.enabled = !want;                 // the server's state, not the one we hoped for
-      render(back);                         // ...which re-renders the row, so the note comes after
-      var it = document.querySelector('.sm-item[data-id="claudeusage"]');
-      var ds = it && it.querySelector('.sm-desc');
-      if (ds) ds.textContent = status === 403 ? 'Operator only — not changed'
-                            : status ? 'Could not change (' + status + ')'
-                                     : 'Could not reach the server — not changed';
+      plan.note = status === 403 ? 'Admin only — not changed'
+                : status ? 'Could not change (' + status + ')'
+                         : 'Could not reach the server — not changed';
+      render(back);                         // ...which repaints the panel row, note included
     }
     fetch('/api/claude/usage', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -340,18 +435,11 @@ function vtDisplayStrip(cfg) {
   var strip = document.getElementById(cfg.strip);
   if (!strip) return;
   var enabled = false, lastData = null, localOverrideUntil = 0;
-  var ROWS = '.sm-item[data-id="claudeusage"].cu-on, .sm-item[data-id="codexusage"].cu-on, ' +
-             '.sm-item[data-id="agyusage"].cu-on';
-  function updateRow() {
-    var row = document.querySelector('.sm-item[data-id="' + cfg.row + '"]');
-    if (row) {
-      row.classList.toggle('cu-on', enabled);
-      var desc = row.querySelector('.sm-desc');
-      if (desc) desc.textContent = enabled ? 'On — plan usage strip' : 'Off';
-    }
-    var parent = document.getElementById('sm-util-parent');
-    if (parent) parent.classList.toggle('has-active', !!document.querySelector(ROWS));
-  }
+  var plan = { id: cfg.id, label: cfg.brand, logo: cfg.logo, note: '',
+               isOn: function() { return enabled; },
+               toggle: function() { toggle(); } };
+  vtPlans.push(plan);
+  function updateRow() { vtPlanChanged(); }
   // "5h: Claude and GPT models" — Antigravity has several quota groups and each
   // slot shows the one closest to its limit, so the tooltip has to say which.
   function named(name, w) { return w && w.group ? name + ', ' + w.group : name; }
@@ -401,6 +489,7 @@ function vtDisplayStrip(cfg) {
   }
   function toggle() {
     var want = !enabled;
+    plan.note = '';
     localOverrideUntil = Date.now() + 8000;
     render(Object.assign({}, lastData || {}, {enabled: want}));
     // Same refusal rule as the Claude strip above — see the comment there. This
@@ -409,12 +498,10 @@ function vtDisplayStrip(cfg) {
     // success path and then be silently undone by the heartbeat.
     function refused(status) {
       localOverrideUntil = 0;
+      plan.note = status === 403 ? 'Admin only — not changed'
+                : status ? 'Could not change (' + status + ')'
+                         : 'Could not reach the server — not changed';
       render(Object.assign({}, lastData || {}, {enabled: !want}));
-      var row = document.querySelector('.sm-item[data-id="' + cfg.row + '"]');
-      var desc = row && row.querySelector('.sm-desc');
-      if (desc) desc.textContent = status === 403 ? 'Operator only — not changed'
-                                : status ? 'Could not change (' + status + ')'
-                                         : 'Could not reach the server — not changed';
     }
     var body = {};
     body[cfg.key] = want;
@@ -429,10 +516,10 @@ function vtDisplayStrip(cfg) {
   return { apply: apply, toggle: toggle };
 }
 (function displayStrips() {
-  var cx = vtDisplayStrip({ strip: 'cx-strip', x: 'cx-x', row: 'codexusage', key: 'codexUsage',
+  var cx = vtDisplayStrip({ strip: 'cx-strip', x: 'cx-x', id: 'codex', key: 'codexUsage',
     brand: 'Codex', logo: 'codex', waiting: 'waiting for first Codex response…' });
   if (cx) { window.applyServerCodexUsage = cx.apply; window.toggleCodexUsage = cx.toggle; }
-  var ag = vtDisplayStrip({ strip: 'ag-strip', x: 'ag-x', row: 'agyusage', key: 'agyUsage',
+  var ag = vtDisplayStrip({ strip: 'ag-strip', x: 'ag-x', id: 'agy', key: 'agyUsage',
     brand: 'Antigravity', short: 'Agy', logo: 'agy', waiting: 'asking the Antigravity CLI…' });
   if (ag) { window.applyServerAgyUsage = ag.apply; window.toggleAgyUsage = ag.toggle; }
 })();

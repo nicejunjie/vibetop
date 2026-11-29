@@ -314,12 +314,43 @@
     .cu-strip .cu-seg ~ .cu-seg { margin-left: 8px; }
     .cu-strip .cu-bar { width: 46px; }   /* pays for the logos: three pills still fit 1440px */
   }
-  .sm-item[data-id="claudeusage"].cu-on .sm-name::after,
-  .sm-item[data-id="codexusage"].cu-on .sm-name::after,
-  .sm-item[data-id="agyusage"].cu-on .sm-name::after,
+  .sm-item[data-id="planlimits"].cu-on .sm-name::after,
   .sm-item[data-id="notify"].cu-on .sm-name::after {
     content: "\25CF"; color: #34a853; font-size: 9px; margin-left: 8px;
   }
+
+  /* The Plan Limits panel (usage-strips.js vtPlanPanelOpen): a master switch,
+     then one switch per plan. Above the menu, below toasts. */
+  .pl-ov {
+    position: fixed; inset: 0; z-index: 300; display: flex; align-items: center; justify-content: center;
+    background: rgba(6,9,14,0.6); padding: 16px;
+  }
+  .pl-card {
+    width: min(420px, 100%); max-height: 100%; overflow-y: auto;
+    background: #161b22; border: 1px solid #2a3040; border-radius: 12px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.5); color: #d4d8de; font-size: 14px;
+  }
+  .pl-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px 10px 16px; font-weight: 600; font-size: 15px; }
+  .pl-x { font: inherit; color: #8a9aaa; background: none; border: 0; cursor: pointer; width: 32px; height: 32px; border-radius: 8px; }
+  .pl-x:hover { background: #232b38; color: #fff; }
+  .pl-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 2px 12px; padding: 10px 16px; min-height: 52px; }
+  .pl-master { background: #1b2230; border-top: 1px solid #2a3040; border-bottom: 1px solid #2a3040; }
+  .pl-name { display: flex; align-items: center; gap: 8px; font-weight: 600; color: #e6edf5; }
+  .pl-name .cu-logo { width: 16px; height: 16px; flex-shrink: 0; }
+  .pl-note { grid-column: 1; font-size: 12px; color: #8a9aaa; }
+  .pl-note:empty { display: none; }
+  .pl-sw {
+    grid-column: 2; grid-row: 1 / span 2; position: relative; cursor: pointer; font: inherit;
+    width: 76px; height: 30px; border-radius: 15px; border: 1px solid #3a4658; background: #232b38; color: #9fb0c3;
+    font-size: 12px; font-weight: 600; text-align: right; padding: 0 10px 0 0;
+  }
+  .pl-knob { position: absolute; left: 3px; top: 3px; width: 22px; height: 22px; border-radius: 50%; background: #7d8a99; transition: left .15s, background .15s; }
+  /* On/Off is written on the switch, so the state is never colour alone. */
+  .pl-sw[aria-checked="true"] { background: #1f4a2c; border-color: #2f7a45; color: #cfeeda; text-align: left; padding: 0 0 0 12px; }
+  .pl-sw[aria-checked="true"] .pl-knob { left: 49px; background: #5cc47c; }
+  .pl-sw:focus-visible { outline: 2px solid #66afff; outline-offset: 2px; }
+  .pl-plans.pl-dim .pl-name, .pl-plans.pl-dim .pl-sw { opacity: .55; }
+  .pl-foot { padding: 10px 16px 14px; font-size: 12px; color: #6a7a8a; border-top: 1px solid #2a3040; }
 
   /* Notices from the terminal watcher (notify.js). Above every app frame and
      the menu; a toast is a button — tapping it opens that terminal. */
@@ -708,7 +739,7 @@
   .sm-parent.has-active .sm-parent-name::after {
     content: "\25CF"; color: #34a853; font-size: 9px; margin-left: 8px; vertical-align: middle;
   }
-  .sm-item[data-id="claudeusage"] .sm-icon { background: #234a2f; }
+  .sm-item[data-id="planlimits"] .sm-icon { background: #234a2f; }
   .sm-item[data-id="tokenstats"] .sm-icon { background: #1f3350; }
   .sm-item[data-id="sysstats"] .sm-icon { background: #3a2340; }
   /* Build tag — lets you confirm whether a fresh shell loaded (vs a stale
@@ -840,8 +871,6 @@
      tile in the grid has one. */
   body.sm-grid #sm-games-parent .sm-icon { background: #4a2a5c; }
   body.sm-grid #sm-util-parent .sm-icon { background: #3a3320; }
-  body.sm-grid .sm-item[data-id="codexusage"] .sm-icon { background: #2a3a4a; }
-  body.sm-grid .sm-item[data-id="agyusage"] .sm-icon { background: #3a2f52; }
   body.sm-grid .sm-item[data-id="board"] .sm-icon { background: #1f4a4a; }
   body.sm-grid .sm-item[data-id="notify"] .sm-icon { background: #5c4a1a; }
   body.sm-grid .sm-item[data-id="minesweeper"] .sm-icon { background: #3a3a4a; }
@@ -2933,6 +2962,7 @@
     if (!d) return;
     // Shared shell-level toggles, converged across all clients via this heartbeat.
     if (typeof d.sys_stats === 'boolean' && window.applyServerSysStats) window.applyServerSysStats(d.sys_stats);
+    if (typeof d.usage_show === 'boolean' && window.applyServerUsageShow) window.applyServerUsageShow(d.usage_show);
     if (typeof d.claude_usage === 'boolean' && window.applyServerClaudeUsage) window.applyServerClaudeUsage(d.claude_usage, d.claude);
     if (typeof d.codex_usage === 'boolean' && window.applyServerCodexUsage) window.applyServerCodexUsage(d.codex_usage, d.codex);
     if (typeof d.agy_usage === 'boolean' && window.applyServerAgyUsage) window.applyServerAgyUsage(d.agy_usage, d.agy);
@@ -3597,10 +3627,9 @@
     var id = item.dataset.id;
     if (APPS[id] && APPS[id].toggle) {   // a toggle row, not an app
       if (id === 'sysstats') { toggleSysStats(); }
-      else if (id === 'codexusage') { toggleCodexUsage(); }
-      else if (id === 'agyusage') { toggleAgyUsage(); }
       else if (id === 'notify') { if (window.vtNotify) window.vtNotify.toggle(); }
-      else { toggleClaudeUsage(); }
+      // Plan Limits is not itself a switch: it opens the panel that holds them.
+      else if (id === 'planlimits') { closeMenu(); if (window.openPlanLimits) window.openPlanLimits(); }
       return;
     }
     if (e.target.closest('.sm-close')) { closeEverywhere(id); return; }  // close-everywhere, not launch

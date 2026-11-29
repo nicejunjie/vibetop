@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_554 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_555 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [One "Plan Limits" entry instead of a Start-menu switch per plan (2026-11-28)](#one-plan-limits-entry-instead-of-a-start-menu-switch-per-plan-2026-11-28)
 - [Token Stats was slow to open after every restart (2026-11-28)](#token-stats-was-slow-to-open-after-every-restart-2026-11-28)
 - [The usage bar's "⚠ full in 2h 32m" was removed (2026-11-28)](#the-usage-bars-full-in-2h-32m-was-removed-2026-11-28)
 - [Antigravity on the Token Stats page (2026-11-28)](#antigravity-on-the-token-stats-page-2026-11-28)
@@ -579,6 +580,34 @@ _554 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## One "Plan Limits" entry instead of a Start-menu switch per plan (2026-11-28)
+
+**Problem:** Claude Limit, Codex Limit and Antigravity Limit were three
+near-identical switches in Utilities, each with its own `APPS` row, icon, tile
+colour, click branch and row-update code. A fourth plan meant a fourth of each.
+
+**Now:** one `planlimits` entry opens a panel (`vtPlanPanelOpen` in
+`shell/usage-strips.js`) with a master switch on top and a switch per plan.
+Each strip registers itself in `vtPlans` (`id`, `label`, `logo`, `isOn()`,
+`toggle()`, `note`); the panel, the Start-menu row ("3 on" / "Hidden" / "Off")
+and the Utilities dot are all drawn from that list. Adding a plan is a strip
+plus its registration — no menu wiring.
+
+**The master switch is a separate setting, not "all plans off".** It is
+`usage_show` in the shared desktop state (`POST /api/desktop/ui {usageShow}`),
+and it only hides the bars: each plan keeps its own switch, so turning the
+master back on restores the same set. While it is off the manager does not
+attach — or fetch — the readings (the per-plan flags still ride the heartbeat
+for the panel).
+
+**Unchanged:** the ✕ on a bar still turns that one plan off; Claude's switch is
+still admin-only and still routes Claude Code through the local proxy; a
+refused toggle still reverts at once, and its reason now shows on that plan's
+row in the panel instead of in the Start-menu description.
+
+**Existing settings carry over** — the server keys (`codex_usage`, `agy_usage`,
+the Claude proxy setting) did not change, only where the switches live.
 
 ## Token Stats was slow to open after every restart (2026-11-28)
 
