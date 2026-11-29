@@ -65,10 +65,9 @@
     x11launcher: { label: 'X11 Launcher', icon: '🚀', src: '/x11launcher.html',     desc: 'Launch GUI apps' },
     files:    { label: 'Files',    icon: '📁', src: '/files.html',           desc: 'File manager' },
     office:   { label: 'Office',   icon: '📄', src: '/office-editor.html',   desc: 'Edit Office docs' },
-    // Every terminal, what it runs, and whether it is waiting for you (GET /api/work).
-    board:    { label: 'Work Board', icon: '🗂', src: '/board.html',        desc: 'What every terminal is doing' },
     notes:    { label: 'Notes',    icon: '📝', src: '/notes.html',           desc: 'Persistent scratchpad' },
     monitor:  { label: 'System Monitor', icon: '📊', src: '/monitor.html',  desc: 'Live CPU, memory and GPU', section: 'utilities' },
+    board:    { label: 'Work Board', icon: '🗂', src: '/board.html', desc: 'What every terminal is doing', section: 'utilities' },
     upload:   { label: 'Upload',   icon: '⬆',  src: '/upload.html',          desc: 'Quick upload to ~/Uploads' },
     update:   { label: 'Update',   icon: '🔄', src: '/update.html',          desc: 'Pull latest & redeploy', section: 'system' },
     // System administration (idle-timeout policy + user management). Shown only

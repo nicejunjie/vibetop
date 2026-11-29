@@ -63,7 +63,7 @@ The third row (Start ▸ Utilities ▸ **Plan Limits** ▸ Antigravity; `Antigra
 
 ## Work Board
 
-Start ▸ Work Board (`/board.html`, `apps/everyday/board/`): every terminal of
+Start ▸ Utilities ▸ Work Board (`/board.html`, `apps/everyday/board/`): every terminal of
 the signed-in user as a card, grouped **Needs you** (an agent CLI silent for
 2 min) / **Busy** / **Idle** / **Other** (saved but not running). Polls `GET /api/work` every 5 s while visible.
 A card shows the tab name, the foreground command, the folder, and a duration
