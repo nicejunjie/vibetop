@@ -6897,6 +6897,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._handle_desktop_ui()
         if self.path in ("/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test"):
             return self._handle_push(self.path.rsplit("/", 1)[1])
+        if self.path == "/api/push/contact":
+            # One sender identity for the whole host, so it is the admin's.
+            if not self._require_admin():
+                return
+            body = self._read_body(1024)
+            try:
+                data = json.loads(body) if body else {}
+            except (json.JSONDecodeError, TypeError):
+                data = None
+            if not isinstance(data, dict):
+                return self._json(400, {"error": "invalid json"})
+            saved = _push.set_contact(data.get("contact"))
+            if saved is None:
+                return self._json(400, {"error": "Enter an email address"})
+            return self._json(200, {"ok": True, "contactValue": saved})
         if self.path == "/api/reset":
             return self._handle_reset()
         if self.path == "/api/config/idle":
@@ -10279,9 +10294,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(200, {"seq": _events.seq(user), "events": _events.after(user, after)})
         if self.path == "/api/push":
             user = _ctx_user()
-            return self._json(200, {"key": _push.public_key(),
-                                    "subscriptions": len(_push.subscriptions(user)),
-                                    "contact": bool(_push.contact)})
+            admin = _is_admin(self._session_user()) if self._session_user() else False
+            out = {"key": _push.public_key(),
+                   "subscriptions": len(_push.subscriptions(user)),
+                   "contact": bool(_push.contact), "admin": admin}
+            if admin:      # the address itself is the admin's to see and change
+                out["contactValue"] = _push.contact or ""
+            return self._json(200, out)
         if self.path == "/api/work":
             user = _ctx_user()
             running = list(self._get_running_terminals())

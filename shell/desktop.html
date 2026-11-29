@@ -350,6 +350,15 @@
   .pl-sw[aria-checked="true"] .pl-knob { left: 49px; background: #5cc47c; }
   .pl-sw:focus-visible { outline: 2px solid #66afff; outline-offset: 2px; }
   .pl-plans.pl-dim .pl-name, .pl-plans.pl-dim .pl-sw { opacity: .55; }
+  /* The Notifications panel reuses the card and switch above (notify.js open()). */
+  .nt-btn { grid-column: 2; grid-row: 1 / span 2; font: inherit; font-size: 13px; color: #d4d8de; background: #1f2733; border: 1px solid #2f3a4a; border-radius: 8px; padding: 7px 14px; cursor: pointer; min-width: 76px; }
+  .nt-btn:hover:not(:disabled) { background: #283242; }
+  .nt-btn:disabled { opacity: .45; cursor: default; }
+  .nt-contact { padding: 12px 16px; border-top: 1px solid #2a3040; display: flex; flex-direction: column; gap: 6px; }
+  .nt-label { font-weight: 600; color: #e6edf5; }
+  .nt-line { display: flex; gap: 8px; }
+  .nt-input { flex: 1; min-width: 0; font: inherit; font-size: 16px; color: #e6edf5; background: #0e1117; border: 1px solid #3a4658; border-radius: 8px; padding: 7px 10px; }
+  .nt-input:focus { outline: 2px solid #66afff; outline-offset: 1px; }
   .pl-foot { padding: 10px 16px 14px; font-size: 12px; color: #6a7a8a; border-top: 1px solid #2a3040; }
 
   /* Notices from the terminal watcher (notify.js). Above every app frame and
@@ -3627,7 +3636,8 @@
     var id = item.dataset.id;
     if (APPS[id] && APPS[id].toggle) {   // a toggle row, not an app
       if (id === 'sysstats') { toggleSysStats(); }
-      else if (id === 'notify') { if (window.vtNotify) window.vtNotify.toggle(); }
+      // Notifications opens its panel: this device's switch, a test, the contact address.
+      else if (id === 'notify') { closeMenu(); if (window.vtNotify) window.vtNotify.open(); }
       // Plan Limits is not itself a switch: it opens the panel that holds them.
       else if (id === 'planlimits') { closeMenu(); if (window.openPlanLimits) window.openPlanLimits(); }
       return;

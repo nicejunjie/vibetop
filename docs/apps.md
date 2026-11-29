@@ -72,15 +72,17 @@ derived, and why no daemon change: `docs/design-decisions.md`.
 
 ## Notifications
 
-Start ▸ Utilities ▸ **Notifications** (a per-device switch) subscribes this
-browser to Web Push. The manager then notifies when an agent CLI in any of your
+Start ▸ Utilities ▸ **Notifications** opens a panel whose per-device switch
+subscribes this browser to Web Push. The manager then notifies when an agent CLI in any of your
 terminals goes silent waiting for you, or a command that ran 30 s or more
 finishes; tapping the notification opens that tab. A desktop that is open and
 on screen shows the same notice as a toast instead. Endpoints: `GET /api/push`,
 `POST /api/push/{subscribe,unsubscribe,test}`, `GET /api/work/events?after=N`.
 State: `/var/lib/vibetop/push/` (signing key, subscriptions) and
-`/var/lib/vibetop/events/`. For iPhone delivery set `VIBETOP_PUSH_CONTACT`
-(`mailto:…` or `https://…`) in `/etc/vibetop/manager.env`. Design and limits:
+`/var/lib/vibetop/events/`. iPhone delivery needs a contact address: an admin
+sets it in the same panel (**Contact email**; `POST /api/push/contact`, saved to
+`/var/lib/vibetop/push/config.json`, which wins over the older
+`VIBETOP_PUSH_CONTACT` in `/etc/vibetop/manager.env`). Design and limits:
 `docs/design-decisions.md`.
 
 ## Usage pace (all three strips)

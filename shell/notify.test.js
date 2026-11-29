@@ -196,7 +196,7 @@ test('tapping a notification focuses an open desktop on that tab, or opens one',
 test('the shell loads notify.js, precaches it, routes the switch and reports visibility', () => {
   assert.match(SHELL, /<script src="\/notify\.js"><\/script>/);
   assert.match(SW, /'\/notify\.js'/);
-  assert.match(SHELL, /else if \(id === 'notify'\) \{ if \(window\.vtNotify\) window\.vtNotify\.toggle\(\); \}/);
+  assert.match(SHELL, /else if \(id === 'notify'\) \{ closeMenu\(\); if \(window\.vtNotify\) window\.vtNotify\.open\(\); \}/);
   assert.match(SHELL, /window\.vtNotify\.onHeartbeat\(d\.event_seq\)/);
   assert.match(SHELL, /active: active, vis: !document\.hidden \}\)/);
   assert.match(SHELL, /window\.vtOpenTerminal = openTerminalTab;/);

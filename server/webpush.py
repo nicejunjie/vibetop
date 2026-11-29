@@ -71,6 +71,17 @@ def contact_ok(text):
     return isinstance(text, str) and bool(_CONTACT_OK.match(text)) and len(text) < 200
 
 
+def normalise_contact(text):
+    """What a person types -> a VAPID contact, or None if it is not one.
+    A bare email address is the usual input; it becomes a mailto: URL."""
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    if text and ":" not in text and "@" in text:
+        text = "mailto:" + text
+    return text if contact_ok(text) else None
+
+
 def _ec():
     from cryptography.hazmat.primitives.asymmetric import ec
     return ec
@@ -112,10 +123,37 @@ def encrypt(payload, p256dh, auth, _as_private=None, _salt=None):
 class Push:
     def __init__(self, root, contact=None):
         self.root = root
-        self.contact = contact if contact_ok(contact) else None
+        # The contact saved from the Notifications panel wins; the environment
+        # value (VIBETOP_PUSH_CONTACT) is the pre-UI default and the fallback.
+        saved = self._saved_contact()
+        self.contact = saved if saved else (contact if contact_ok(contact) else None)
         self._lock = threading.Lock()
         self._key = None
         self._subs = None
+
+    def _saved_contact(self):
+        try:
+            with open(os.path.join(self.root, "config.json")) as f:
+                got = json.load(f).get("contact")
+            return got if contact_ok(got) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def set_contact(self, text):
+        """Save the contact (an email address, mailto: or https: URL). Returns
+        the stored value, or None when `text` is not a usable contact. It takes
+        effect on the next notification; no restart."""
+        contact = normalise_contact(text)
+        if contact is None:
+            return None
+        os.makedirs(self.root, mode=0o700, exist_ok=True)
+        path = os.path.join(self.root, "config.json")
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"contact": contact}, f)
+        os.replace(path + ".tmp", path)
+        self.contact = contact
+        return contact
 
     # ---- the signing key -------------------------------------------------
     def _load_key(self):

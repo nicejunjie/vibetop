@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_555 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_556 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [The push contact address is set in the Notifications panel (2026-11-28)](#the-push-contact-address-is-set-in-the-notifications-panel-2026-11-28)
 - [One "Plan Limits" entry instead of a Start-menu switch per plan (2026-11-28)](#one-plan-limits-entry-instead-of-a-start-menu-switch-per-plan-2026-11-28)
 - [Token Stats was slow to open after every restart (2026-11-28)](#token-stats-was-slow-to-open-after-every-restart-2026-11-28)
 - [The usage bar's "⚠ full in 2h 32m" was removed (2026-11-28)](#the-usage-bars-full-in-2h-32m-was-removed-2026-11-28)
@@ -580,6 +581,27 @@ _555 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## The push contact address is set in the Notifications panel (2026-11-28)
+
+**Before:** the VAPID contact (Apple will not deliver Web Push without one) was
+`VIBETOP_PUSH_CONTACT` in root-owned `/etc/vibetop/manager.env`: somebody with
+sudo had to edit a file and restart the manager, and nothing in the product
+said the setting existed.
+
+**Now:** Start ▸ Utilities ▸ Notifications opens a panel (`notify.js open()`)
+with this device's switch, a "Send a test" button that reports what each push
+service answered, and — for an admin — a **Contact email** field.
+`POST /api/push/contact` (admin-only) saves it to
+`/var/lib/vibetop/push/config.json`; it applies from the next notification, no
+restart. A bare address becomes `mailto:…`.
+
+**Precedence:** the saved file wins; the environment variable stays as the
+pre-UI default and fallback (the same arrangement as the wall-power meter).
+
+**Who sees it:** it is one sender identity for the whole host, so only an admin
+is sent the address or may change it. Everyone else is told whether one is set
+— enough to explain a refused iPhone notification — and nothing more.
 
 ## One "Plan Limits" entry instead of a Start-menu switch per plan (2026-11-28)
 

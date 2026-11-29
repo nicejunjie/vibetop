@@ -23,6 +23,8 @@
   'use strict';
   var SEEN_KEY = 'vibetop:event-seen', FRESH_SEC = 120, TOAST_MS = 9000;
   var busy = false, toastHost = null;
+  var last = { state: 'off', text: 'Off' };     // what paint() last said, for the panel
+  var panel = null;                            // the open panel's live nodes, or null
 
   function ls(k, v) {
     try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) {}
@@ -57,7 +59,7 @@
   // ---- the Start-menu row ------------------------------------------------
   function paint(state, detail) {
     var row = document.querySelector('.sm-item[data-id="notify"]');
-    if (!row) return;
+    if (!row) { last = { state: state, text: detail || state }; panelPaint(); return; }
     var text = {
       on: 'On — this device', off: 'Off', busy: 'Working…',
       denied: 'Blocked — allow in browser settings',
@@ -67,6 +69,8 @@
     row.classList.toggle('cu-on', state === 'on');
     var desc = row.querySelector('.sm-desc');
     if (desc) desc.textContent = detail || text;
+    last = { state: state, text: detail || text };
+    panelPaint();
   }
   function refresh() {
     if (!supported()) { paint(needsInstall() ? 'install' : 'unsupported'); return Promise.resolve('unsupported'); }
@@ -122,6 +126,120 @@
     var done = function() { busy = false; };
     if (Notification.permission !== 'granted') { enable().then(done, done); return; }
     currentSub().then(function(sub) { return sub ? disable() : enable(); }).then(done, done);
+  }
+
+  // ---- the panel ------------------------------------------------------------
+  // Start ▸ Utilities ▸ Notifications opens this: the switch for THIS device, a
+  // test button, and — for an admin — the contact address. That address is sent
+  // to the push service (Apple, Google, Mozilla) with every notification; Apple
+  // refuses to deliver without one. It used to be a line in a root-owned env
+  // file that somebody had to edit by hand; it is a field here instead.
+  function mk(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function panelPaint() {
+    if (!panel) return;
+    var on = last.state === 'on';
+    panel.sw.setAttribute('aria-checked', on ? 'true' : 'false');
+    panel.swState.textContent = on ? 'On' : 'Off';
+    panel.note.textContent = last.state === 'on' || last.state === 'off' ? (on ? 'This device will be notified' : '') : last.text;
+    if (last.text && last.text.indexOf('On — but') === 0) panel.note.textContent = last.text;
+    panel.test.disabled = !on;
+  }
+  function panelClose() {
+    if (!panel) return;
+    panel.ov.remove();
+    panel = null;
+    document.removeEventListener('keydown', panelKey, true);
+  }
+  function panelKey(e) { if (e.key === 'Escape') { e.stopPropagation(); panelClose(); } }
+  function contactSection(info) {
+    var box = mk('div', 'nt-contact');
+    if (!info.admin) {
+      box.appendChild(mk('div', 'pl-note', info.contact
+        ? 'Contact address: set by the admin.'
+        : 'No contact address is set, so iPhone notifications will be refused. Ask the admin to set one here.'));
+      return box;
+    }
+    var label = mk('label', 'nt-label', 'Contact email');
+    var input = mk('input', 'nt-input');
+    input.type = 'email'; input.id = 'nt-contact'; input.autocomplete = 'email';
+    input.placeholder = 'you@example.com';
+    input.value = String(info.contactValue || '').replace(/^mailto:/, '');
+    label.htmlFor = 'nt-contact';
+    var save = mk('button', 'nt-btn', 'Save'); save.type = 'button';
+    var note = mk('div', 'pl-note',
+      'Sent to the push service (Apple, Google or Mozilla) with each notification. Apple requires it; without one, iPhone notifications are refused.');
+    function submit() {
+      save.disabled = true;
+      post('/api/push/contact', { contact: input.value })
+        .then(function(d) {
+          input.value = String(d.contactValue || '').replace(/^mailto:/, '');
+          note.textContent = 'Saved. It is used from the next notification on.';
+        }, function(e) { note.textContent = 'Not saved: ' + (e && e.message || e); })
+        .then(function() { save.disabled = false; });
+    }
+    save.addEventListener('click', submit);
+    input.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+    var line = mk('div', 'nt-line');
+    line.appendChild(input); line.appendChild(save);
+    box.appendChild(label); box.appendChild(line); box.appendChild(note);
+    return box;
+  }
+  function open() {
+    if (panel) return;
+    var ov = mk('div', 'pl-ov'); ov.id = 'nt-ov';
+    var card = mk('div', 'pl-card');
+    card.setAttribute('role', 'dialog'); card.setAttribute('aria-modal', 'true'); card.setAttribute('aria-label', 'Notifications');
+    var head = mk('div', 'pl-head'); head.appendChild(mk('span', null, 'Notifications'));
+    var x = mk('button', 'pl-x', '✕'); x.type = 'button'; x.setAttribute('aria-label', 'Close');
+    head.appendChild(x);
+    var row = mk('div', 'pl-row pl-master');
+    row.appendChild(mk('span', 'pl-name', 'Notify this device'));
+    var note = mk('span', 'pl-note');
+    var sw = mk('button', 'pl-sw'); sw.type = 'button';
+    sw.setAttribute('role', 'switch'); sw.setAttribute('aria-label', 'Notify this device');
+    sw.appendChild(mk('span', 'pl-knob'));
+    var swState = mk('span', 'pl-state'); sw.appendChild(swState);
+    row.appendChild(note); row.appendChild(sw);
+    var trow = mk('div', 'pl-row');
+    trow.appendChild(mk('span', 'pl-name', 'Send a test'));
+    var tnote = mk('span', 'pl-note');
+    var test = mk('button', 'nt-btn', 'Send'); test.type = 'button';
+    trow.appendChild(tnote); trow.appendChild(test);
+    var extra = mk('div', 'nt-extra');
+    card.appendChild(head); card.appendChild(row); card.appendChild(trow); card.appendChild(extra);
+    card.appendChild(mk('div', 'pl-foot',
+      'You are told when an agent in a terminal is waiting for you, or a long command finishes.'));
+    ov.appendChild(card);
+    // The switch calls toggle() directly in the click: the permission prompt
+    // only appears for a user gesture.
+    sw.addEventListener('click', function() { toggle(); });
+    test.addEventListener('click', function() {
+      test.disabled = true; tnote.textContent = 'Sending…';
+      post('/api/push/test').then(function(res) {
+        var sent = res.sent || [];
+        var bad = sent.filter(function(s) { return s.status < 200 || s.status >= 300; });
+        tnote.textContent = !sent.length ? 'No device is subscribed'
+          : bad.length ? 'Refused by ' + bad[0].service + ' (' + bad[0].status + ')'
+          : 'Sent to ' + sent.length + (sent.length === 1 ? ' device' : ' devices');
+      }, function(e) { tnote.textContent = 'Failed: ' + (e && e.message || e); })
+        .then(function() { test.disabled = last.state !== 'on'; });
+    });
+    x.addEventListener('click', panelClose);
+    ov.addEventListener('click', function(e) { if (e.target === ov) panelClose(); });
+    document.body.appendChild(ov);
+    document.addEventListener('keydown', panelKey, true);
+    panel = { ov: ov, sw: sw, swState: swState, note: note, test: test };
+    panelPaint();
+    refresh();
+    fetch('/api/push', { cache: 'no-store' }).then(function(r) { return r.json(); })
+      .then(function(info) { if (panel && panel.ov === ov) extra.appendChild(contactSection(info)); })
+      .catch(function() {});
+    if (sw.focus) sw.focus();
   }
 
   // ---- toasts on an open desktop -------------------------------------------
@@ -187,7 +305,7 @@
     }
   } catch (e) {}
 
-  window.vtNotify = { toggle: toggle, refresh: refresh, onHeartbeat: onHeartbeat };
+  window.vtNotify = { open: open, toggle: toggle, refresh: refresh, onHeartbeat: onHeartbeat };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refresh);
   else setTimeout(refresh, 0);
 })();

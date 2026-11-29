@@ -149,3 +149,27 @@ def test_the_heartbeat_records_whether_the_desktop_is_on_screen(client, mgr):
     assert mgr._desktop_watching(user, time.time()) is False
     client.post("/api/desktop", {"instance": "v1", "open": [], "active": None, "vis": "yes"})
     assert mgr._desktop_watching(user, time.time()) is False, "only a real true counts"
+
+
+def test_the_contact_is_the_admins_to_see_and_set(client, mgr, monkeypatch):
+    # The default test session is the operator (an admin).
+    status, body = client.get("/api/push")
+    assert status == 200 and body["admin"] is True and body["contactValue"] == "" and body["contact"] is False
+    status, body = client.post("/api/push/contact", {"contact": "ops@example.com"})
+    assert status == 200 and body["contactValue"] == "mailto:ops@example.com"
+    _, body = client.get("/api/push")
+    assert body["contact"] is True and body["contactValue"] == "mailto:ops@example.com"
+    status, body = client.post("/api/push/contact", {"contact": "nonsense"})
+    assert status == 400 and body["error"] == "Enter an email address"
+    assert mgr._push.contact == "mailto:ops@example.com"
+    status, _ = client.post("/api/push/contact", ["not", "an", "object"])
+    assert status == 400
+
+    # Anyone else: told whether one is set, never what it is, and cannot change it.
+    monkeypatch.setattr(mgr, "_is_admin", lambda user: False)
+    status, body = client.get("/api/push")
+    assert status == 200 and body["admin"] is False and body["contact"] is True
+    assert "contactValue" not in body
+    status, _ = client.post("/api/push/contact", {"contact": "other@example.com"})
+    assert status == 403
+    assert mgr._push.contact == "mailto:ops@example.com"

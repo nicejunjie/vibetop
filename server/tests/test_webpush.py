@@ -148,3 +148,29 @@ def test_send_posts_ciphertext_and_drops_a_dead_subscription(tmp_path):
         "410 Gone removes the subscription"
     assert len(p.subscriptions("alice")) == 1, "and nobody else's"
     assert p.send("nobody", {"x": 1}) == []
+
+
+def test_the_contact_can_be_saved_and_wins_over_the_environment(tmp_path):
+    p = wp.Push(str(tmp_path), contact="mailto:env@example.com")
+    assert p.contact == "mailto:env@example.com", "the environment value is the default"
+    # A person types an address, not a URL.
+    assert p.set_contact("  ops@example.com ") == "mailto:ops@example.com"
+    assert p.contact == "mailto:ops@example.com", "and it applies at once, no restart"
+    claims = json.loads(wp.unb64u(p.vapid_header("https://web.push.apple.com/x").split(".")[1]))
+    assert claims["sub"] == "mailto:ops@example.com"
+    assert oct((tmp_path / "config.json").stat().st_mode & 0o777) == "0o600"
+    again = wp.Push(str(tmp_path), contact="mailto:env@example.com")
+    assert again.contact == "mailto:ops@example.com", "the saved value survives a restart and wins"
+    assert again.set_contact("https://example.com/contact") == "https://example.com/contact"
+    for bad in ("", "   ", "not an address", "a@b", "mailto:", "http://x.example", None, 5, "a b@c.de"):
+        assert again.set_contact(bad) is None, bad
+    assert again.contact == "https://example.com/contact", "a refused value changes nothing"
+    (tmp_path / "config.json").write_text("{broken")
+    assert wp.Push(str(tmp_path), contact="mailto:env@example.com").contact == "mailto:env@example.com"
+
+
+def test_normalise_contact():
+    assert wp.normalise_contact("a@b.co") == "mailto:a@b.co"
+    assert wp.normalise_contact("mailto:a@b.co") == "mailto:a@b.co"
+    assert wp.normalise_contact("javascript:alert(1)@x.y") is None
+    assert wp.normalise_contact("a" * 300 + "@b.co") is None
