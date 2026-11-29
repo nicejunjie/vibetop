@@ -33,9 +33,9 @@ test('terminals are grouped by what you would do about them, waiting first', () 
     item({ n: 2, state: 'running', cmd: 'make -j8', since: NOW - 725 }),
     item({ n: 3, state: 'waiting', cmd: 'claude', agent: true, quiet: 300 }),
     item({ n: 4, state: 'waiting', cmd: 'codex', agent: true, quiet: 1900 }),
-    item({ n: 5, state: 'working', cmd: 'claude', agent: true }),
-    item({ n: 6, state: 'stopped' }),
-    item({ n: 7, state: 'untracked' }),
+    item({ n: 5, state: 'working', cmd: 'claude', agent: true, since: NOW - 86400 * 18 }),
+    item({ n: 6, state: 'stopped', cmd: 'claude --resume abc' }),
+    item({ n: 7, state: 'unknown' }),
   ] });
   const heads = [...out.matchAll(/<h2>([^<]+)<span class="n">(\d+)/g)].map((m) => m[1] + ':' + m[2]);
   assert.deepStrictEqual(heads, ['Needs you:2', 'Busy:2', 'Idle:1', 'Other:2']);
@@ -44,14 +44,16 @@ test('terminals are grouped by what you would do about them, waiting first', () 
   assert.match(out, /Waiting for you<\/span><span class="cmd">codex<\/span>[\s\S]*?silent 31m/);
   assert.match(out, /Running<\/span><span class="cmd">make -j8<\/span>[\s\S]*?for 12m/);
   assert.match(out, /class="cmd none">At the prompt<[\s\S]*?quiet 6m/);
-  assert.match(out, /Saved — resumes when you open it/);
-  assert.match(out, /close and reopen the tab/);
+  assert.match(out, /class="cmd none">Saved — resumes claude --resume abc when you open it</);
+  assert.ok(!/for 18d/.test(out), 'an agent session\'s age is not shown as work time');
+  assert.match(out, /its state could not be read/);
 });
 
-test('a job whose start was never seen shows no duration instead of a guess', () => {
+test('a duration is only shown where it means something', () => {
   const b = load();
   assert.strictEqual(b.when(item({ state: 'running', cmd: 'x', since: null, quiet: 9000 }), NOW), '');
-  assert.strictEqual(b.when(item({ state: 'working', cmd: 'x', since: null }), NOW), '');
+  assert.strictEqual(b.when(item({ state: 'working', cmd: 'x', since: NOW - 500 }), NOW), '');
+  assert.strictEqual(b.when(item({ state: 'running', cmd: 'x', since: NOW - 500 }), NOW), 'for 8m');
   assert.strictEqual(b.when(item({ state: 'idle', quiet: 20 }), NOW), '', 'a prompt used seconds ago is just idle');
 });
 

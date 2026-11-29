@@ -23,7 +23,7 @@ and why it lost).
 
 _550 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
-- [Work Board: terminal states come from what the daemons already save (2026-11-28)](#work-board-terminal-states-come-from-what-the-daemons-already-save-2026-11-28)
+- [Work Board: terminal states are read from the kernel, not from the daemon (2026-11-28)](#work-board-terminal-states-are-read-from-the-kernel-not-from-the-daemon-2026-11-28)
 - [The usage bars show the pace, not a second history chart (2026-11-28)](#the-usage-bars-show-the-pace-not-a-second-history-chart-2026-11-28)
 - [Deleted pages kept being served: the installer never removed anything (2026-11-28)](#deleted-pages-kept-being-served-the-installer-never-removed-anything-2026-11-28)
 - [Stack, Slice and Merge Drop were removed (2026-11-28)](#stack-slice-and-merge-drop-were-removed-2026-11-28)
@@ -576,7 +576,7 @@ _550 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 <!-- END TOC -->
 
-## Work Board: terminal states come from what the daemons already save (2026-11-28)
+## Work Board: terminal states are read from the kernel, not from the daemon (2026-11-28)
 
 **Asked for:** one screen showing every terminal — what it runs, whether it is
 idle or waiting for you, for how long — with a tap to jump in.
@@ -587,29 +587,34 @@ idle or waiting for you, for how long — with a tap to jump in.
 `terminal-activate {n}`, which the Terminals page honours only for a tab that
 exists.
 
-**No daemon change, on purpose.** Session daemons never restart, so anything
-new in `vibetop-session` would only apply to tabs opened after the deploy and
-the board would be half empty for weeks. Everything comes from `meta.json`,
-which v2 daemons already write: `job` (foreground argv) and `cwd`, and the
-file's **mtime**, which moves whenever the terminal printed (the daemon
-rewrites it with the scrollback, at most once a minute).
+**First version (v1.38.197), wrong source:** it read each daemon's `meta.json`
+(`job`, `cwd`, and the file's mtime as "last printed"). On the live host five of
+nine tabs came back "Not tracked": session daemons never restart, those tabs
+predate the daemon saving its job, and the only remedy on offer was "close and
+reopen the tab" — i.e. kill the session you wanted to watch.
+
+**Fix (v1.38.198):** a running terminal is read from the kernel
+(`_term_proc_state`), which needs nothing from the daemon and so covers every
+tab regardless of its age: the unit's `cgroup.procs` gives the processes; the
+shell's `/proc/<pid>/stat` gives its tty and the process group holding it
+(`tpgid`); that group's `cmdline` is the command (none = at the prompt) and its
+start time is how long it has run; `/dev/pts/N`'s mtime is when the terminal
+last printed; `/proc/<shell>/cwd` is the folder. ~4 ms for nine terminals, no
+fork. `meta.json` is now only used for a saved terminal that is not running.
 
 **"Waiting for you" is silence, for agent CLIs only.** A working Claude/Codex
 prints its spinner continuously; one sitting at its prompt or a permission
-question prints nothing. Silent for `WORK_QUIET_SEC` (120 s) ⇒ waiting. The
-threshold must clear the daemon's own cadence (20 s check + 60 s scrollback
-interval = a busy file up to 80 s old) or the state flaps. It is not applied to
-other commands: a silent compile is still a compile.
+question prints nothing. Silent for `WORK_QUIET_SEC` (60 s) ⇒ waiting. The
+kernel advances a pty's mtime in 8-second steps, so the threshold must stay
+well above that. It is not applied to other commands: a silent compile is still
+a compile.
 
-**Durations are never guessed.** The daemon does not record when a job began,
-so "for 12m" counts from when the manager first saw that job replace another;
-a job already running at first sight (or after a manager restart) shows no
-duration. "silent 16m" / "quiet 2h" come from the mtime and are always known.
+**Durations:** "for 12m" is the foreground command's own start time, shown for
+plain commands only — an agent session can be weeks old, which says nothing
+about the work in front of you. "silent 16m" / "quiet 2h" come from the pty.
 
-**Limits:** a v1 daemon (tabs opened before command tracking) reports no job
-and is listed as "Not tracked" with the fix (close and reopen). An agent that
-is thinking silently for over two minutes would read as waiting; none of the
-supported CLIs do that today (they animate).
+**Rejected:** adding a status file to `vibetop-session` — same staleness
+problem as `meta.json`, plus a change to the most fragile part of the stack.
 
 ## The usage bars show the pace, not a second history chart (2026-11-28)
 

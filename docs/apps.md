@@ -57,8 +57,7 @@ The third row (Start ▸ Utilities ▸ **Antigravity Limit**; `Antigravity` on a
 
 Start ▸ Work Board (`/board.html`, `apps/everyday/board/`): every terminal of
 the signed-in user as a card, grouped **Needs you** (an agent CLI silent for
-2 min) / **Busy** / **Idle** / **Other** (saved-but-not-running, and tabs too
-old to report their command). Polls `GET /api/work` every 5 s while visible.
+2 min) / **Busy** / **Idle** / **Other** (saved but not running). Polls `GET /api/work` every 5 s while visible.
 A card shows the tab name, the foreground command, the folder, and a duration
 when one is known. Tapping it opens that tab in Terminal. How the states are
 derived, and why no daemon change: `docs/design-decisions.md`.

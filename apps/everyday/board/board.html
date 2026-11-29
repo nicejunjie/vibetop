@@ -63,7 +63,7 @@
   .card.waiting .state { color: #e0a23c; }
   .card.working, .card.running { border-left-color: #34a853; }
   .card.working .state, .card.running .state { color: #5cc47c; }
-  .card.stopped, .card.untracked { opacity: .78; }
+  .card.stopped, .card.unknown { opacity: .78; }
   .empty { margin: 18vh auto 0; max-width: 340px; text-align: center; color: #8a9aaa; line-height: 1.5; }
   .empty .big { font-size: 34px; margin-bottom: 8px; }
   .empty .btn { margin-top: 14px; }
@@ -94,11 +94,11 @@
     { key: 'needs', title: 'Needs you', states: ['waiting'] },
     { key: 'busy',  title: 'Busy',      states: ['working', 'running'] },
     { key: 'idle',  title: 'Idle',      states: ['idle'] },
-    { key: 'other', title: 'Other',     states: ['stopped', 'untracked'] }
+    { key: 'other', title: 'Other',     states: ['stopped', 'unknown'] }
   ];
   var LABEL = {
     waiting: 'Waiting for you', working: 'Working', running: 'Running', idle: 'Idle',
-    stopped: 'Not running', untracked: 'Not tracked'
+    stopped: 'Not running', unknown: 'Unknown'
   };
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
@@ -114,20 +114,21 @@
     if (h > 0) return h + 'h ' + (m % 60 < 10 ? '0' : '') + (m % 60) + 'm';
     return m + 'm';
   }
-  // What the right-hand corner of a card says about time. A running job's
-  // start is only known if the server saw it start (`since`); otherwise say
-  // nothing rather than guess. `quiet` is time since the terminal last printed.
+  // What the right-hand corner of a card says about time. `since` is when the
+  // foreground command started; `quiet` is time since the terminal last printed.
   function when(it, now) {
     if (it.state === 'waiting' && it.quiet != null) return 'silent ' + dur(it.quiet);
-    if ((it.state === 'working' || it.state === 'running') && it.since) return 'for ' + dur(now - it.since);
+    // An agent session can be weeks old; how long it has existed says nothing
+    // about the work in front of you, so only a plain command gets a duration.
+    if (it.state === 'running' && it.since) return 'for ' + dur(now - it.since);
     if (it.state === 'idle' && it.quiet != null && it.quiet >= 60) return 'quiet ' + dur(it.quiet);
     return '';
   }
   function detail(it) {
+    if (it.state === 'stopped') return { text: it.cmd ? 'Saved — resumes ' + it.cmd + ' when you open it' : 'Saved — resumes when you open it', none: true };
     if (it.cmd) return { text: it.cmd, none: false };
     if (it.state === 'idle') return { text: 'At the prompt', none: true };
-    if (it.state === 'stopped') return { text: 'Saved — resumes when you open it', none: true };
-    if (it.state === 'untracked') return { text: 'Opened before command tracking — close and reopen the tab to see what it runs', none: true };
+    if (it.state === 'unknown') return { text: 'Running, but its state could not be read', none: true };
     return { text: '', none: true };
   }
   function card(it, now) {
