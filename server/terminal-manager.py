@@ -10348,8 +10348,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # Unchanged transcript files are cached by each stats module. A cold
         # start still reads the entire corpus, which can take many seconds, so
         # let the already-supported pending UI wait without holding a request.
-        if self.path in ("/api/claude/stats", "/api/codex/stats"):
-            provider = "claude" if "claude" in self.path else "codex"
+        if self.path in ("/api/claude/stats", "/api/codex/stats", "/api/agy/stats"):
+            provider = self.path.split("/")[2]
             home = _office_home()
             try:
                 val, have = _bg_cached(f"{provider}_stats:{home}", 45.0,

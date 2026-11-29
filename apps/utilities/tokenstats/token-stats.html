@@ -128,6 +128,7 @@
     <button class="on" data-provider="combined">Combined</button>
     <button data-provider="claude">Claude</button>
     <button data-provider="codex">Codex</button>
+    <button data-provider="agy">Antigravity</button>
   </div>
 
   <div class="cards" id="cards"></div>
@@ -139,7 +140,7 @@
 
   <div class="panel">
     <h2>Per day (last 30 days)
-      <span class="legend" id="dayLegend" hidden><span><b style="background:#d2902a"></b>Claude</span><span><b style="background:#34a8a0"></b>Codex</span></span>
+      <span class="legend" id="dayLegend" hidden><span><b style="background:#d2902a"></b>Claude</span><span><b style="background:#34a8a0"></b>Codex</span><span><b style="background:#3186ff"></b>Antigravity</span></span>
       <span class="seg" id="daymode"><button data-m="cost" class="on">Cost</button><button data-m="tokens">Tokens</button></span>
     </h2>
     <div class="chart-box">
@@ -152,7 +153,7 @@
   </div>
 
   <div class="panel">
-    <h2>Per hour (last 48 h) <span class="legend" id="hourLegend" hidden><span><b style="background:#d2902a"></b>Claude</span><span><b style="background:#34a8a0"></b>Codex</span></span></h2>
+    <h2>Per hour (last 48 h) <span class="legend" id="hourLegend" hidden><span><b style="background:#d2902a"></b>Claude</span><span><b style="background:#34a8a0"></b>Codex</span><span><b style="background:#3186ff"></b>Antigravity</span></span></h2>
     <div class="chart-box">
       <div class="chart-y" id="hourY"></div>
       <div class="chart-main">
@@ -184,7 +185,18 @@ function tier(m){ m=(m||'').toLowerCase();
   if (m.indexOf('sonnet')>=0) return 'sonnet';
   if (m.indexOf('fable')>=0||m.indexOf('mythos')>=0) return 'fable';
   return 'opus'; }
-function color(m){ m=m||''; return (m.indexOf('Codex ·')===0 || m.toLowerCase().indexOf('gpt-')===0) ? '#34a8a0' : MODEL_COLOR[tier(m)] || '#3a7adb'; }
+// The three tools, in the order they stack in the combined charts. A colour
+// belongs to the tool, not to its position: Claude amber, Codex teal,
+// Antigravity blue (checked for colour-blind separation as a set).
+var PROVIDERS = [
+  { id: 'claude', label: 'Claude',      color: '#d2902a' },
+  { id: 'codex',  label: 'Codex',       color: '#34a8a0' },
+  { id: 'agy',    label: 'Antigravity', color: '#3186ff' }
+];
+function providerOf(id){ for (var i=0;i<PROVIDERS.length;i++) if (PROVIDERS[i].id===id) return PROVIDERS[i]; return null; }
+function color(m){ m=m||''; var l=m.toLowerCase();
+  if (m.indexOf('Antigravity ·')===0 || l.indexOf('gemini')===0) return '#3186ff';
+  return (m.indexOf('Codex ·')===0 || l.indexOf('gpt-')===0) ? '#34a8a0' : MODEL_COLOR[tier(m)] || '#3a7adb'; }
 function fmtTok(n){
   if (n >= 1e9) return (n/1e9).toFixed(2)+'B';
   if (n >= 1e6) return (n/1e6).toFixed(1)+'M';
@@ -216,23 +228,60 @@ function addRows(a,b){
   var out={}; ['in','out','cw','cr','tokens','cost','req'].forEach(function(k){ out[k]=(a[k]||0)+(b[k]||0); });
   out.cost=Math.round(out.cost*10000)/10000; return out;
 }
-function combine(claude,codex){
+// A tool with nothing recorded (not installed, never used) still has to take
+// part in the sum, as zeros.
+function emptyStats(){
+  var z=function(){ return {in:0,out:0,cw:0,cr:0,tokens:0,cost:0,req:0}; };
+  return {updated:Math.floor(Date.now()/1000),windows:{today:z(),yesterday:z(),d7:z(),d30:z(),all:z()},
+    byDay:[],byHour:[],byModel:[],sessions:0,activeDays:0,firstDay:null,spanDays:0,cacheHitRate:0};
+}
+// Sum the tools into one view, keeping each one's share per day and per hour
+// (`claudeCost`, `codexTokens`, `agyCost`, …) so the combined charts can stack.
+function combine(claude,codex,agy){
+  var src={claude:claude||emptyStats(),codex:codex||emptyStats(),agy:agy||emptyStats()};
+  var list=PROVIDERS.map(function(p){ return src[p.id]; });
   var keys=['today','yesterday','d7','d30','all'], windows={};
-  keys.forEach(function(k){ windows[k]=addRows(claude.windows[k]||{},codex.windows[k]||{}); });
-  var days=claude.byDay.map(function(x,i){ var y=codex.byDay[i]||{};
-    return Object.assign(addRows(x,y),{date:x.date,claudeCost:x.cost||0,codexCost:y.cost||0,
-      claudeTokens:x.tokens||0,codexTokens:y.tokens||0}); });
-  var hours=claude.byHour.map(function(x,i){ var y=codex.byHour[i]||{}; return {h:x.h,tokens:(x.tokens||0)+(y.tokens||0),cost:(x.cost||0)+(y.cost||0),
-    claudeCost:x.cost||0,codexCost:y.cost||0,claudeTokens:x.tokens||0,codexTokens:y.tokens||0}; });
-  var models=claude.byModel.map(function(x){ return Object.assign({},x,{model:'Claude · '+x.model}); })
-    .concat(codex.byModel.map(function(x){ return Object.assign({},x,{model:'Codex · '+x.model}); }))
-    .sort(function(a,b){ return b.cost-a.cost; });
-  var weight=(claude.windows.all.tokens||0)+(codex.windows.all.tokens||0);
-  var hit=weight ? ((claude.cacheHitRate||0)*(claude.windows.all.tokens||0)+(codex.cacheHitRate||0)*(codex.windows.all.tokens||0))/weight : 0;
-  return {updated:Math.min(claude.updated,codex.updated),provider:'combined',windows:windows,byDay:days,byHour:hours,
-    byModel:models,sessions:claude.sessions+codex.sessions,activeDays:Math.max(claude.activeDays,codex.activeDays),
-    firstDay:[claude.firstDay,codex.firstDay].filter(Boolean).sort()[0]||null,
-    spanDays:Math.max(claude.spanDays,codex.spanDays),cacheHitRate:hit};
+  keys.forEach(function(k){ windows[k]=list.reduce(function(acc,d){ return addRows(acc,(d.windows||{})[k]||{}); },{}); });
+  // Every tool reports the same 30 days and 48 hours; the longest list sets
+  // the axis so a tool with no history does not shorten it.
+  function series(field, extra){
+    var base=list.reduce(function(a,d){ return (d[field]||[]).length>a.length ? d[field] : a; },[]);
+    return base.map(function(x,i){
+      var row=PROVIDERS.reduce(function(acc,p){ return addRows(acc,(src[p.id][field]||[])[i]||{}); },{});
+      var out=extra(x,row);
+      PROVIDERS.forEach(function(p){ var y=(src[p.id][field]||[])[i]||{};
+        out[p.id+'Cost']=y.cost||0; out[p.id+'Tokens']=y.tokens||0; });
+      return out;
+    });
+  }
+  var days=series('byDay',function(x,row){ return Object.assign(row,{date:x.date}); });
+  var hours=series('byHour',function(x,row){ return {h:x.h,tokens:row.tokens,cost:row.cost}; });
+  var models=[];
+  PROVIDERS.forEach(function(p){ (src[p.id].byModel||[]).forEach(function(x){
+    models.push(Object.assign({},x,{model:p.label+' · '+x.model})); }); });
+  models.sort(function(a,b){ return b.cost-a.cost; });
+  var weight=0, hit=0;
+  list.forEach(function(d){ var t=(d.windows.all||{}).tokens||0; weight+=t; hit+=(d.cacheHitRate||0)*t; });
+  return {updated:Math.min.apply(null,list.map(function(d){ return d.updated; })),provider:'combined',
+    windows:windows,byDay:days,byHour:hours,byModel:models,
+    sessions:list.reduce(function(a,d){ return a+(d.sessions||0); },0),
+    activeDays:Math.max.apply(null,list.map(function(d){ return d.activeDays||0; })),
+    firstDay:list.map(function(d){ return d.firstDay; }).filter(Boolean).sort()[0]||null,
+    spanDays:Math.max.apply(null,list.map(function(d){ return d.spanDays||0; })),
+    cacheHitRate:weight ? hit/weight : 0};
+}
+// One bar: a single segment in a tool's own view, one per tool when combined.
+// `value(p)` is that tool's share; `total` the bar's whole height in a single view.
+function barSegments(max, total, value){
+  if (currentProvider !== 'combined') {
+    var own = providerOf(currentProvider) || PROVIDERS[0];
+    return '<i style="height:'+Math.max(1, Math.round(total/max*100))+'%;background:'+own.color+'"></i>';
+  }
+  return PROVIDERS.map(function(p){ var v=value(p)||0;
+    return '<i style="height:'+Math.max(v ? .5 : 0, v/max*100)+'%;background:'+p.color+'"></i>'; }).join('');
+}
+function barTip(head, fmt, value){
+  return head+'<br>'+PROVIDERS.map(function(p){ return p.label+' '+fmt(value(p)||0); }).join(' · ');
 }
 
 // Round a raw data max up to a "nice" axis with natural tick steps
@@ -327,19 +376,12 @@ function renderDayBars(days){
   var max = setY('dayY', 'dayBars', raw, dayMode==='cost'? axisCost : fmtTok);
   document.getElementById('dayBars').innerHTML = days.map(function(d){
     var v = dayMode==='cost'? d.cost : d.tokens;
-    var h = Math.max(1, Math.round(v/max*100));
     var lbl = dayMode==='cost'? fmtCostFull(d.cost) : fmtTok(d.tokens)+' tok';
     var dim = v>0? '' : ' dim';
     var stack = currentProvider === 'combined';
-    var a = stack ? (dayMode==='cost' ? d.claudeCost : d.claudeTokens) : v;
-    var b = stack ? (dayMode==='cost' ? d.codexCost : d.codexTokens) : 0;
-    var ah = stack ? Math.max(a ? .5 : 0, a/max*100) : h;
-    var bh = stack ? Math.max(b ? .5 : 0, b/max*100) : 0;
-    var tip = stack ? d.date+'<br>Claude '+(dayMode==='cost'?fmtCostFull(a):fmtTok(a)+' tok')+' · Codex '+(dayMode==='cost'?fmtCostFull(b):fmtTok(b)+' tok') : lbl;
-    var singleColor = currentProvider === 'codex' ? '#34a8a0' : '#d2902a';
-    return '<div class="bar'+dim+'"><span class="tip">'+tip+'</span>'
-         + '<i style="height:'+ah+'%;background:'+(stack?'#d2902a':singleColor)+'"></i>'
-         + (stack ? '<i style="height:'+bh+'%;background:#34a8a0"></i>' : '') + '</div>';
+    var share = function(p){ return dayMode==='cost' ? d[p.id+'Cost'] : d[p.id+'Tokens']; };
+    var tip = stack ? barTip(d.date, function(x){ return dayMode==='cost' ? fmtCostFull(x) : fmtTok(x)+' tok'; }, share) : lbl;
+    return '<div class="bar'+dim+'"><span class="tip">'+tip+'</span>' + barSegments(max, v, share) + '</div>';
   }).join('');
   buildXAxis('dayAxis', days.length, 7, function(i){ return days[i].date.slice(5); }, false, 52);
 }
@@ -349,18 +391,13 @@ function renderHourBars(hours){
   hours.forEach(function(h){ if (h.tokens>raw) raw=h.tokens; });
   var max = setY('hourY', 'hourBars', raw, fmtTok);
   document.getElementById('hourBars').innerHTML = hours.map(function(h){
-    var height = Math.max(1, Math.round(h.tokens/max*100));
     var d = new Date(h.h*3600*1000);
     var label = d.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric'});
     var dim = h.tokens>0? '' : ' dim';
     var stack = currentProvider === 'combined';
-    var ah = stack ? Math.max(h.claudeTokens ? .5 : 0, h.claudeTokens/max*100) : height;
-    var bh = stack ? Math.max(h.codexTokens ? .5 : 0, h.codexTokens/max*100) : 0;
-    var tip = stack ? label+'<br>Claude '+fmtTok(h.claudeTokens)+' tok · Codex '+fmtTok(h.codexTokens)+' tok' : label+'<br>'+fmtTok(h.tokens)+' tok · '+fmtCostFull(h.cost);
-    var singleColor = currentProvider === 'codex' ? '#34a8a0' : '#d2902a';
-    return '<div class="bar'+dim+'"><span class="tip">'+tip+'</span>'
-         + '<i style="height:'+ah+'%;background:'+(stack?'#d2902a':singleColor)+'"></i>'
-         + (stack ? '<i style="height:'+bh+'%;background:#34a8a0"></i>' : '') + '</div>';
+    var share = function(p){ return h[p.id+'Tokens']; };
+    var tip = stack ? barTip(label, function(x){ return fmtTok(x)+' tok'; }, share) : label+'<br>'+fmtTok(h.tokens)+' tok · '+fmtCostFull(h.cost);
+    return '<div class="bar'+dim+'"><span class="tip">'+tip+'</span>' + barSegments(max, h.tokens, share) + '</div>';
   }).join('');
   var last = hours.length - 1;
   buildXAxis('hourAxis', hours.length, 7, function(i){
@@ -403,8 +440,8 @@ function render(d){
   document.getElementById('cacheStat').textContent =
     '· cache hit ' + Math.round((d.cacheHitRate||0)*100) + '% · ' + d.sessions + ' sessions';
   var ago = Math.max(0, Math.round((Date.now()/1000) - d.updated));
-  document.getElementById('pageTitle').textContent = currentProvider === 'combined' ? 'Combined usage' :
-    (currentProvider === 'claude' ? 'Claude usage' : 'Codex usage');
+  document.getElementById('pageTitle').textContent =
+    (currentProvider === 'combined' ? 'Combined' : (providerOf(currentProvider) || {}).label) + ' usage';
   document.getElementById('sub').innerHTML =
     'Local transcripts · costs are <b>API-equivalent estimates</b>, not subscription charges · updated '
     + (ago<60? ago+'s' : Math.round(ago/60)+'m') + ' ago.';
@@ -419,7 +456,7 @@ window.addEventListener('resize', function(){
 
 function load(){
   document.getElementById('refresh').textContent = '↻ …';
-  Promise.all([fetch('/api/claude/stats', {cache:'no-store'}),fetch('/api/codex/stats', {cache:'no-store'})])
+  Promise.all(PROVIDERS.map(function(p){ return fetch('/api/'+p.id+'/stats', {cache:'no-store'}); }))
     .then(function(rs){ return Promise.all(rs.map(function(r){ if(!r.ok) throw Error(r.status); return r.json(); })); })
     .then(function(ds){
       // A cold worker needs time to read the transcripts. Wait for that first
@@ -430,7 +467,7 @@ function load(){
         load._pendT = setTimeout(load, 1500);
         return;
       }
-      providerData={claude:ds[0],codex:ds[1]}; providerData.combined=combine(ds[0],ds[1]); render(providerData[currentProvider]); })
+      providerData={claude:ds[0],codex:ds[1],agy:ds[2]}; providerData.combined=combine(ds[0],ds[1],ds[2]); render(providerData[currentProvider]); })
     .catch(function(){ document.getElementById('sub').textContent = 'Failed to load stats.'; })
     .then(function(){ document.getElementById('refresh').textContent = '↻ refresh'; });
 }

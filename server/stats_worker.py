@@ -8,4 +8,7 @@ def compute(provider, home):
     if provider == "codex":
         import codex_stats
         return codex_stats.get_stats(home)
+    if provider == "agy":
+        import agy_stats
+        return agy_stats.get_stats(home)
     raise ValueError("unknown stats provider")

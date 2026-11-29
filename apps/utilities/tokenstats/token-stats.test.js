@@ -236,14 +236,14 @@ test("combine survives a provider with no history at all", () => {
 
 // ---- the page as it actually runs ----------------------------------------
 
-test("the page loads both providers read-only and renders the combined view", async () => {
+test("the page loads all three providers read-only and renders the combined view", async () => {
   const seen = [];
   const { S, byId, calls } = load({
     responder: (url) => { seen.push(url); return okJson(emptyStats()); },
   });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  assert.deepStrictEqual(calls.map((c) => c.url).sort(), ["/api/claude/stats", "/api/codex/stats"]);
+  assert.deepStrictEqual(calls.map((c) => c.url).sort(), ["/api/agy/stats", "/api/claude/stats", "/api/codex/stats"]);
   assert.ok(calls.every((c) => c.method === "GET"), "reading stats must never POST");
   assert.ok(calls.every((c) => c.opt.cache === "no-store"), "stats must not come from cache");
   assert.strictEqual(byId.pageTitle.textContent, "Combined usage");
@@ -301,4 +301,72 @@ test("no usage at all renders an empty-state row, not an empty table", () => {
   const { S, byId } = load();
   S.renderModels([]);
   assert.ok(/No usage recorded yet/.test(byId.modelRows.innerHTML));
+});
+
+// ---- Antigravity, the third tool ------------------------------------------
+
+function stats(cost, tokens, model, date) {
+  const row = { in: tokens, out: 0, cw: 0, cr: 0, tokens, cost, req: 1 };
+  return {
+    updated: 1700000000, windows: { today: { ...row }, yesterday: { ...row, cost: 0, tokens: 0, req: 0 }, d7: { ...row }, d30: { ...row }, all: { ...row } },
+    byDay: [{ ...row, date }], byHour: [{ h: 7, tokens, cost }], byModel: [{ ...row, model }],
+    sessions: 1, activeDays: 1, firstDay: date, spanDays: 1, cacheHitRate: 0,
+  };
+}
+
+test("combine adds Antigravity as a third share, and still works without it", () => {
+  const { S } = load();
+  const c = S.combine(stats(1, 10, "claude-opus-5", "2026-11-28"), stats(4, 40, "gpt-6", "2026-11-28"),
+                      stats(2, 20, "gemini-4-hydrogen-high", "2026-11-28"));
+  assert.strictEqual(c.windows.today.cost, 7);
+  assert.strictEqual(c.windows.all.tokens, 70);
+  const d = c.byDay[0];
+  assert.deepStrictEqual([d.claudeCost, d.codexCost, d.agyCost, d.cost], [1, 4, 2, 7]);
+  assert.deepStrictEqual([d.claudeTokens, d.codexTokens, d.agyTokens, d.tokens], [10, 40, 20, 70]);
+  const h = c.byHour[0];
+  assert.deepStrictEqual([h.h, h.tokens, h.agyTokens], [7, 70, 20]);
+  assert.deepStrictEqual([...c.byModel.map((m) => m.model)],
+    ["Codex · gpt-6", "Antigravity · gemini-4-hydrogen-high", "Claude · claude-opus-5"]);
+  assert.strictEqual(c.sessions, 3);
+  // Called the old way (two tools), the third share is zero, not NaN or missing.
+  const two = S.combine(stats(1, 10, "claude-opus-5", "2026-11-28"), stats(4, 40, "gpt-6", "2026-11-28"));
+  assert.deepStrictEqual([two.byDay[0].agyCost, two.byDay[0].agyTokens, two.byDay[0].cost], [0, 0, 5]);
+  // A tool with no history at all does not shorten the axis the others set.
+  const lone = S.combine(emptyStats(), emptyStats(), stats(2, 20, "gemini-4-hydrogen-high", "2026-11-28"));
+  assert.strictEqual(lone.byDay.length, 1);
+  assert.deepStrictEqual([lone.byDay[0].date, lone.byDay[0].agyCost, lone.byDay[0].claudeCost], ["2026-11-28", 2, 0]);
+});
+
+test("each tool keeps one colour everywhere: Gemini and Antigravity rows are blue", () => {
+  const { S } = load();
+  assert.strictEqual(S.color("gemini-4-hydrogen-high"), "#3186ff");
+  assert.strictEqual(S.color("Antigravity · claude-opus-5"), "#3186ff", "the combined table colours by tool");
+  assert.strictEqual(S.color("Codex · gpt-6"), "#34a8a0");
+  assert.strictEqual(S.color("claude-opus-5"), "#d2902a");
+  assert.deepStrictEqual([...S.PROVIDERS.map((p) => p.id + p.color)], ["claude#d2902a", "codex#34a8a0", "agy#3186ff"]);
+  // The legends name every stacked colour.
+  const legends = [...HTML.matchAll(/class="legend"[^>]*>(.*?)<\/span><\/span>/g)].map((m) => m[0]);
+  assert.strictEqual(legends.length, 2);
+  legends.forEach((l) => { assert.match(l, /#3186ff"><\/b>Antigravity/); assert.match(l, /#34a8a0"><\/b>Codex/); });
+});
+
+test("the combined chart stacks one segment per tool; a single tool's view draws one in its colour", async () => {
+  const payload = { "/api/claude/stats": stats(1, 10, "claude-opus-5", "2026-11-28"),
+                    "/api/codex/stats": stats(4, 40, "gpt-6", "2026-11-28"),
+                    "/api/agy/stats": stats(2, 20, "gemini-4-hydrogen-high", "2026-11-28") };
+  const { byId } = load({ responder: (url) => okJson(payload[url]) });
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const segs = (html) => [...html.matchAll(/<i style="height:([\d.]+)%;background:(#[0-9a-f]+)"><\/i>/g)].map((m) => m[2]);
+  assert.deepStrictEqual(segs(byId.dayBars.innerHTML), ["#d2902a", "#34a8a0", "#3186ff"]);
+  assert.match(byId.dayBars.innerHTML, /2026-11-28<br>Claude \$1\.00 · Codex \$4\.00 · Antigravity \$2\.00/);
+  assert.match(byId.hourBars.innerHTML, /Claude 10 tok · Codex 40 tok · Antigravity 20 tok/);
+  const tabs = byId.providerTabs;
+  const btn = el("button"); btn.dataset.provider = "agy"; btn.closest = () => btn;
+  tabs.querySelectorAll = () => [btn];
+  tabs.fire("click", { target: btn });
+  assert.strictEqual(byId.pageTitle.textContent, "Antigravity usage");
+  assert.deepStrictEqual(segs(byId.dayBars.innerHTML), ["#3186ff"]);
+  assert.match(byId.modelRows.innerHTML, /gemini-4-hydrogen-high/);
+  assert.ok(!/gpt-6/.test(byId.modelRows.innerHTML));
 });

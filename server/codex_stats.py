@@ -114,14 +114,28 @@ def _parse_file(path):
     return {"by_day": by_day, "by_hour": by_hour, "by_model": by_model}
 
 
-def _compute(home):
-    by_day, by_hour, by_model, sessions = {}, {}, {}, set()
-    files = glob.glob(os.path.join(home, ".codex", "sessions", "**", "*.jsonl"),
-                      recursive=True)
-    cache = _file_cache.setdefault(home, {})
-    live = set()
+def merge_parts(parts):
+    """Sum per-file aggregates ({"by_day","by_hour","by_model"}) into one."""
+    by_day, by_hour, by_model = {}, {}, {}
+    for part in parts:
+        for src, dst in ((part["by_day"], by_day), (part["by_hour"], by_hour),
+                         (part["by_model"], by_model)):
+            for k, e in src.items():
+                d = dst.get(k)
+                if d is None:
+                    dst[k] = dict(e)
+                else:
+                    for fld in d:
+                        d[fld] += e[fld]
+    return by_day, by_hour, by_model
+
+
+def cached_parts(home, files, parse, cache_root):
+    """Each file's aggregate, re-parsed only when its (mtime, size) changed.
+    `cache_root` is the caller's own {home: {path: entry}} dict."""
+    cache = cache_root.setdefault(home, {})
+    live, parts = set(), []
     for path in files:
-        sessions.add(os.path.basename(path))
         try:
             st = os.stat(path)
             sig = (st.st_mtime_ns, st.st_size)
@@ -130,22 +144,26 @@ def _compute(home):
         live.add(path)
         ent = cache.get(path)
         if ent is None or ent["sig"] != sig:
-            ent = cache[path] = {"sig": sig, "part": _parse_file(path)}
-        for src, dst in ((ent["part"]["by_day"], by_day),
-                         (ent["part"]["by_hour"], by_hour),
-                         (ent["part"]["by_model"], by_model)):
-            for k, e in src.items():
-                d = dst.get(k)
-                if d is None:
-                    dst[k] = dict(e)
-                else:
-                    for fld in d:
-                        d[fld] += e[fld]
+            ent = cache[path] = {"sig": sig, "part": parse(path)}
+        parts.append(ent["part"])
     for gone in [k for k in cache if k not in live]:
         cache.pop(gone, None)
     if len(cache) > _FILE_CACHE_MAX:
         cache.clear()
+    return parts
 
+
+def _compute(home):
+    files = glob.glob(os.path.join(home, ".codex", "sessions", "**", "*.jsonl"),
+                      recursive=True)
+    sessions = {os.path.basename(p) for p in files}
+    by_day, by_hour, by_model = merge_parts(cached_parts(home, files, _parse_file, _file_cache))
+    return summarise(by_day, by_hour, by_model, len(sessions), "codex")
+
+
+def summarise(by_day, by_hour, by_model, sessions, provider):
+    """The Token Stats response shape from merged aggregates. Shared with
+    agy_stats: the page reads the same fields whichever tool produced them."""
     today = datetime.now().astimezone().date()
     def sum_days(n):
         out = _blank()
@@ -173,8 +191,8 @@ def _compute(home):
         row = _fmt(raw); row["model"] = name; models.append(row)
     models.sort(key=lambda x: -x["cost"])
     first = min(by_day) if by_day else None
-    return {"updated": int(time.time()), "estimate": True, "provider": "codex",
-            "sessions": len(sessions), "activeDays": len(by_day), "firstDay": first,
+    return {"updated": int(time.time()), "estimate": True, "provider": provider,
+            "sessions": sessions, "activeDays": len(by_day), "firstDay": first,
             "spanDays": ((today - datetime.strptime(first, "%Y-%m-%d").date()).days + 1) if first else 0,
             "cacheHitRate": round(total["cr"] / total["in"], 4) if total["in"] else 0,
             "windows": {"today": _fmt(day(0)), "yesterday": _fmt(day(1)),

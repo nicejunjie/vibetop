@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_551 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_552 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Antigravity on the Token Stats page (2026-11-28)](#antigravity-on-the-token-stats-page-2026-11-28)
 - [Notifications: the manager watches, Web Push delivers (2026-11-28)](#notifications-the-manager-watches-web-push-delivers-2026-11-28)
 - [Work Board: terminal states are read from the kernel, not from the daemon (2026-11-28)](#work-board-terminal-states-are-read-from-the-kernel-not-from-the-daemon-2026-11-28)
 - [The usage bars show the pace, not a second history chart (2026-11-28)](#the-usage-bars-show-the-pace-not-a-second-history-chart-2026-11-28)
@@ -576,6 +577,36 @@ _551 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Antigravity on the Token Stats page (2026-11-28)
+
+**Asked for:** Antigravity (`agy`) beside Claude and Codex on Token Stats.
+
+**Where the numbers come from.** Each conversation keeps
+`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`,
+and every model turn in it carries `model`, `input_tokens`,
+`cache_read_tokens`, `output_tokens` and `created_at`. `server/agy_stats.py`
+reads those; `GET /api/agy/stats` serves the same shape as the other two
+(the aggregation is now shared: `codex_stats.summarise`).
+
+**Two traps in that data:**
+- `input_tokens` EXCLUDES the cached part (a turn reads 4,533 fresh + 10,122
+  cached), where Codex's includes it. The page's Input column is total input,
+  so the two are added; treating it like Codex would have under-counted input
+  by ~95% and billed the cached tokens at the fresh rate.
+- The same turns exist four times on disk (`transcript.jsonl`, the `chunks/`
+  copies, the conversation `.db`). Only `transcript_full.jsonl` is read.
+
+**Prices** are the public API rates per million tokens as of 2026-11:
+Gemini 4 Hydrogen 1.50 / 0.075 cached / 7.50; Carbon and Argon at their
+2026-12-01 rate (4 / 0.20 / 20). Claude and GPT models served through
+Antigravity are priced by `claude_stats` / `codex_stats`. An unknown model is
+estimated at the Hydrogen rate rather than dropped. Like the rest of the page
+these are API-equivalent estimates, not what the plan costs.
+
+**Page:** the two-tool `combine()` became N-tool over a `PROVIDERS` list; the
+combined charts stack three segments (Claude amber, Codex teal, Antigravity
+blue — the set passes the colour-blind separation check).
 
 ## Notifications: the manager watches, Web Push delivers (2026-11-28)
 
