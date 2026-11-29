@@ -53,6 +53,18 @@ The Codex counterpart of the strip above (Start ▸ Utilities ▸ **Codex Limit*
 
 The third row (Start ▸ Utilities ▸ **Antigravity Limit**; `Antigravity` on a desktop, `Agy` on a phone), for Google's Antigravity CLI (`agy`). Same client implementation as Codex (`vtDisplayStrip` in `shell/usage-strips.js`), toggled by `POST /api/desktop/ui {agyUsage}`, carried on the heartbeat as `agy_usage` + `agy`. **Source:** the CLI's own non-interactive `agy -p /usage`, which prints one tab-separated record per limit (`group · limit name · NN% remaining · reset ISO time`) without starting a conversation or spending quota. The manager runs it **as the requesting user** (the binary lives in their `~/.local/bin` — never executed as root), with `--log-file /dev/null`, in a background thread, single-flight, at most once per `AGY_USAGE_TTL` (120s) while the strip is on (`_agy_usage_payload`). **Mapping:** the CLI reports what *remains*, the strip shows what is *used*. Antigravity has several quota groups ("Gemini Models", "Claude and GPT models"); the `5h` and `wk` slots each show the group **closest to its limit** for that window, named in the tooltip. An **idle** five-hour limit (nothing used, no window running) is left out and shows a dash — Gemini has no five-hour limit, so the only one is the Claude/GPT pool's. `groups` carries all records. A `1970-01-01` reset means "no window running" (untouched bucket) and renders a percentage with no countdown. Notes: `agy` missing → "Antigravity CLI not found", not signed in → "signed out — run agy to sign in", anything else → "Antigravity unreachable"; the last good reading stays up meanwhile.
 
+## Usage pace (all three strips)
+
+Each strip payload carries `pace: {session, weekly}` when the server can work
+one out (`server/usage_history.py`; readings kept in
+`/var/lib/vibetop/usage-history/<user>/<provider>.jsonl`). `end` is the fraction
+the window reaches at its reset at the current rate — drawn as a faint extension
+of the bar. `full` is set only when the limit is reached before the reset; the
+segment then shows "⚠ full in 48m" instead of the reset countdown. No pace is
+sent for a stale reading, a window with no reset time, or too short a span
+(15 min of a 5-hour window, 12 h of a weekly one). Why there is no history
+chart: `docs/design-decisions.md`.
+
 ## Token consumption stats (`apps/utilities/tokenstats/token-stats.html`, `server/claude_stats.py`, `server/codex_stats.py`)
 
 A **Token Stats** app (Start ▸ Utilities ▸ Token Stats) — a read-only analytics dashboard with **Combined**, **Claude**, and **Codex** tabs. Claude is reconstructed from `~/.claude/projects/**/*.jsonl`; Codex is reconstructed from each `event_msg.payload.info.last_token_usage` snapshot in `~/.codex/sessions/**/*.jsonl`, using the active `turn_context.payload.model`. `GET /api/claude/stats` and `GET /api/codex/stats` return the same aggregation shape and are memoized per user for ~45s. The Combined tab adds their matching time buckets client-side. Costs are explicitly **API-equivalent estimates**, not subscription charges: each provider's public per-token pricing is applied to local input/output/cache counts. The response aggregates into `windows` (`today`/`d7`/`d30`/`all`), `byDay`, `byHour`, and `byModel`, plus sessions, active days, retained span, and cache-hit rate. The page renders concise cards, averages, cost/token charts, and a model breakdown. Purely local; no API or admin key is required.

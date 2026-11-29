@@ -11,8 +11,8 @@ const shell = fs.readFileSync(path.join(__dirname, 'desktop.html'), 'utf8');
 test('every reset text carries its shorter forms, countdown last to go', () => {
   // One renderer for both strips (v1.38.183): the fit step picks among these,
   // and the tightest one is still the countdown, never the clock time.
-  assert.match(src, /data-full="' \+ full \+ '" data-mid="' \+ rin \+\s*'" data-min="' \+ min/);
-  assert.match(src, /var min = rin\.replace\(\/ \/g, ''\);/);
+  assert.match(src, /data-full="' \+ full \+ '" data-mid="' \+ mid \+\s*'" data-min="' \+ min/);
+  assert.match(src, /min = rin\.replace\(\/ \/g, ''\)/);
   assert.equal((src.match(/vtUsageSeg\('5h'/g) || []).length, 2, 'Claude and the display strips share the renderer');
   assert.equal((src.match(/vtUsageSeg\('wk'/g) || []).length, 2);
 });
@@ -746,4 +746,67 @@ test('a refused System-Stats toggle goes back and says why', async () => {
     'the server refused: the switch must return to the state the server is actually in, ' +
     'now — not be contradicted by a heartbeat 5s later, which reads as a broken toggle');
   assert.equal(h.stats.style.display, '', 'and the stats it hid must come back');
+});
+
+// -- the pace ---------------------------------------------------------------
+// The server sends, per window, where the current rate of use leads
+// (usage_history.pace): `end` = the fraction at the reset, `full` = when the
+// limit is reached, only if that is before the reset.
+
+test('a pace that stays under the limit draws a projection and keeps the reset text', () => {
+  const { sandbox, nodes } = load(src);
+  const now = Math.floor(Date.now() / 1000);
+  sandbox.applyServerCodexUsage(true, { enabled: true, updated: now,
+    session: { pct: .26, reset: now + 3 * 3600 }, weekly: { pct: .5, reset: now + 3 * 86400 },
+    pace: { session: { perHour: .16, end: .74, full: null, basis: 'recent' } } });
+  const html = nodes['cx-strip'].innerHTML;
+  assert.match(html, /<span class="cu-proj" style="width:74%"><\/span><span class="cu-fill " style="width:26%">/,
+    'the projection sits behind the fill, out to where the window ends');
+  assert.ok(!html.includes('cu-hot') && !html.includes('⚠'), 'nothing to warn about');
+  assert.match(html, /At this pace: about 74% at the reset/);
+  assert.match(html, /data-mid="\d+h \d+m"/, 'the reset countdown is still what the row shows');
+  assert.equal((html.match(/cu-proj/g) || []).length, 1, 'the weekly window had no pace and draws none');
+});
+
+test('a pace that reaches the limit before the reset says when, in place of the reset', () => {
+  const { sandbox, nodes } = load(src);
+  const now = Math.floor(Date.now() / 1000);
+  sandbox.applyServerClaudeUsage(true, { enabled: true, updated: now,
+    session: { pct: .6, reset: now + 2 * 3600 }, weekly: { pct: .5, reset: now + 3 * 86400 },
+    pace: { session: { perHour: .5, end: 1, full: now + 48 * 60, basis: 'recent' },
+            weekly: { perHour: .001, end: .57, full: null, basis: 'average' } } });
+  const html = nodes['cu-strip'].innerHTML;
+  const segs = html.split('<span class="cu-seg').slice(1);
+  assert.equal(segs.length, 2);
+  assert.ok(segs[0].startsWith(' cu-hot"'), 'the 5h window is the one flagged');
+  assert.ok(!segs[1].startsWith(' cu-hot"'), 'the weekly one is not');
+  assert.match(segs[0], /data-full="⚠ full in 4[78]m \([^)]+\)" data-mid="⚠ full in 4[78]m" data-min="⚠ 4[78]m" data-at="⚠ full [^"]+"/,
+    'every width the fitter can choose still carries the warning sign');
+  assert.match(segs[0], /resets in \d+h \d+m, at [^.]+\. At this pace the limit is reached in 4[78]m \([^)]+\), 1h 1[12]m before the reset/,
+    'the tooltip keeps the reset and adds the margin');
+  assert.match(segs[0], /cu-proj" style="width:100%"/);
+  assert.match(segs[1], /cu-proj" style="width:57%"/);
+});
+
+test('a pace is ignored when it cannot be right', () => {
+  const { sandbox, nodes } = load(src);
+  const now = Math.floor(Date.now() / 1000);
+  sandbox.applyServerCodexUsage(true, { enabled: true, updated: now,
+    session: { pct: .6, reset: now + 3600 }, weekly: { pct: 1, reset: now + 86400 },
+    pace: { session: { end: .9, full: now + 7200 },                 // "full" AFTER the reset
+            weekly: { end: 1, full: null, basis: 'limit' } } });    // already at the limit
+  const html = nodes['cx-strip'].innerHTML;
+  assert.ok(!html.includes('cu-hot') && !html.includes('⚠'));
+  assert.ok(!/limit is reached/.test(html));
+  assert.ok(!/about 100% at the reset/.test(html), 'a window at its limit has no "at this pace" to report');
+  // No pace at all (the server had too little to go on) changes nothing.
+  sandbox.applyServerCodexUsage(true, { enabled: true, updated: now,
+    session: { pct: .6, reset: now + 3600 }, weekly: { pct: .2, reset: now + 86400 } });
+  assert.ok(!nodes['cx-strip'].innerHTML.includes('cu-proj'));
+});
+
+test('an old reading shows no projection and no amber', () => {
+  assert.match(shell, /\.cu-strip\.cu-old \.cu-proj \{ display: none; \}/);
+  assert.match(shell, /\.cu-strip \.cu-hot \.cu-dim \{ color: #e0a23c; \}/);
+  assert.match(shell, /\.cu-strip \.cu-bar \{ position: relative;/, 'the projection is positioned inside the bar');
 });

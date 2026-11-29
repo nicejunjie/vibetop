@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_548 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_549 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [The usage bars show the pace, not a second history chart (2026-11-28)](#the-usage-bars-show-the-pace-not-a-second-history-chart-2026-11-28)
 - [Deleted pages kept being served: the installer never removed anything (2026-11-28)](#deleted-pages-kept-being-served-the-installer-never-removed-anything-2026-11-28)
 - [Stack, Slice and Merge Drop were removed (2026-11-28)](#stack-slice-and-merge-drop-were-removed-2026-11-28)
 - [Phone taskbar: a background app is the icon alone, with no close button (2026-11-28)](#phone-taskbar-a-background-app-is-the-icon-alone-with-no-close-button-2026-11-28)
@@ -573,6 +574,40 @@ _548 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## The usage bars show the pace, not a second history chart (2026-11-28)
+
+**Asked for:** "usage history" — keep the Claude / Codex / Antigravity readings
+so the rate of use is visible and there is a warning before a limit is hit.
+
+**What shipped:** `server/usage_history.py` keeps each reading that says
+something new (one JSON line per user and provider, in
+`/var/lib/vibetop/usage-history/`, capped and rewritten, never in a home
+directory) and `pace()` turns the current window's readings into a rate. The
+heartbeat attaches `pace: {session, weekly}` to each strip payload; the bar
+draws a faint extension out to where that rate leaves the window at its reset,
+and when the limit would be reached BEFORE the reset the reset text is replaced
+by "⚠ full in 48m" in amber (the reset stays in the tooltip).
+
+**Rejected: a history chart panel.** It was planned and then dropped when the
+owner asked whether it was not just the Token Stats page. For the chart, it
+largely was: Token Stats already plots use per hour and per day. What Token
+Stats cannot say is how close a plan limit is — it counts tokens, the limits
+are in opaque percent, and Antigravity has no transcripts to count — so the
+part worth building was the projection, and it belongs on the bar that already
+shows the limit.
+
+**The rate.** Recent first (last hour for the 5-hour window, last day for the
+weekly one), else the average since the window opened. It refuses to answer
+from under 15 minutes of a 5-hour window or 12 hours of a weekly one: a weekly
+rate measured over one afternoon and extended across six nights would warn
+every Monday. A window at 0% whose reset slides forward on every reading
+(Codex before first use) is not treated as rolling over.
+
+**Limits:** readings are only produced for the desktop heartbeat, so they are
+recorded while a desktop is open with that strip on; after a long gap the pace
+falls back to the average. Claude's history is filed under `OPERATOR` (it is
+the operator's account, admin-gated like the strip itself).
 
 ## Deleted pages kept being served: the installer never removed anything (2026-11-28)
 

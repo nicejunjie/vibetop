@@ -75,6 +75,10 @@ function vtResetIn(ts) {
   if (h > 0) return h + 'h ' + (m < 10 ? '0' : '') + m + 'm';
   return m + 'm';
 }
+// A plain duration: "1h 20m", "45m", "2d 3h".
+function vtSpan(sec) {
+  return vtResetIn(Math.floor(Date.now() / 1000) + Math.max(0, Math.round(sec)));
+}
 // The exact wall-clock of the reset. A reset a day or more out only needs the
 // day and the hour — "Thu 10 AM"; minutes matter when it is minutes away.
 function vtResetAt(ts) {
@@ -91,7 +95,7 @@ function vtResetAt(ts) {
 // with a dash rather than dropping it, so "wk" never slides into "5h"'s place.
 // The reset text carries every form it can be shown in, longest first; which
 // one is on screen is vtFitUsage()'s decision, never this function's.
-function vtUsageSeg(label, name, value) {
+function vtUsageSeg(label, name, value, pace) {
   if (!value || value.pct == null) {
     return '<span class="cu-seg" title="' + name + ': no current reading">' +
       '<span class="cu-lbl">' + label + '</span><span class="cu-bar"></span>' +
@@ -101,13 +105,35 @@ function vtUsageSeg(label, name, value) {
   var cls = p >= 90 ? 'crit' : p >= 70 ? 'warn' : '';
   var rin = vtResetIn(value.reset), rat = vtResetAt(value.reset);
   var full = rin + (rat ? ' (' + rat + ')' : '');   // "2h 10m (2:30 PM)"
-  var min = rin.replace(/ /g, '');                  // "2h10m" — the countdown always wins
-  var dim = rin ? '<span class="cu-dim" data-full="' + full + '" data-mid="' + rin +
-                  '" data-min="' + min + '" data-at="' + (rat || rin) + '">' + full + '</span>'
-                : '<span class="cu-dim"></span>';
+  var mid = rin, min = rin.replace(/ /g, ''), at = rat || rin;   // "2h10m" — the countdown always wins
   var title = name + ' ' + p + '%' + (rin ? ' — resets in ' + rin + (rat ? ', at ' + rat : '') : '');
-  return '<span class="cu-seg" title="' + title + '"><span class="cu-lbl">' + label + '</span>' +
-    '<span class="cu-bar"><span class="cu-fill ' + cls + '" style="width:' + p + '%"></span></span>' +
+  // The pace (server: usage_history.pace). `end` is where this rate leaves the
+  // window at its reset — drawn as a faint extension of the bar. `full` is set
+  // only when the limit is reached BEFORE the reset; then running out is the
+  // news, so it takes the reset text's place (the reset stays in the tooltip).
+  var proj = '', hot = false;
+  var now = Math.floor(Date.now() / 1000);
+  if (pace && value.reset && value.reset > now) {
+    var e = Math.round(Math.max(0, Math.min(1, Number(pace.end) || 0)) * 100);
+    hot = !!(pace.full && pace.full > now && pace.full < value.reset);
+    if (e > p) proj = '<span class="cu-proj" style="width:' + e + '%"></span>';
+    if (hot) {
+      var fin = vtResetIn(pace.full), fat = vtResetAt(pace.full);
+      full = '⚠ full in ' + fin + ' (' + fat + ')';
+      mid = '⚠ full in ' + fin;
+      min = '⚠ ' + fin.replace(/ /g, '');
+      at = '⚠ full ' + fat;
+      title += '. At this pace the limit is reached in ' + fin + ' (' + fat + '), ' +
+               vtSpan(value.reset - pace.full) + ' before the reset';
+    } else if (pace.basis !== 'limit') {
+      title += '. At this pace: about ' + e + '% at the reset';
+    }
+  }
+  var dim = rin ? '<span class="cu-dim" data-full="' + full + '" data-mid="' + mid +
+                  '" data-min="' + min + '" data-at="' + at + '">' + full + '</span>'
+                : '<span class="cu-dim"></span>';
+  return '<span class="cu-seg' + (hot ? ' cu-hot' : '') + '" title="' + title + '"><span class="cu-lbl">' + label + '</span>' +
+    '<span class="cu-bar">' + proj + '<span class="cu-fill ' + cls + '" style="width:' + p + '%"></span></span>' +
     '<span class="cu-pct">' + p + '%</span>' + dim + '</span>';
 }
 // How old the reading is, for the row's tooltip — and whether it is too old to
@@ -236,8 +262,8 @@ function vtUsageSync() {
     }
     var hasSession = current(d.session), hasWeekly = current(d.weekly);
     if (hasSession || hasWeekly) {
-      html += vtUsageSeg('5h', 'session (5h)', hasSession ? d.session : null) +
-              vtUsageSeg('wk', 'week (7d)', hasWeekly ? d.weekly : null);
+      html += vtUsageSeg('5h', 'session (5h)', hasSession ? d.session : null, d.pace && d.pace.session) +
+              vtUsageSeg('wk', 'week (7d)', hasWeekly ? d.weekly : null, d.pace && d.pace.weekly);
     } else {
       var hadReading = d.updated || d.session || d.weekly;
       html += '<span class="cu-msg">' + (hadReading
@@ -351,8 +377,10 @@ function vtDisplayStrip(cfg) {
     }
     var hasSession = current(data.session), hasWeekly = current(data.weekly);
     if (hasSession || hasWeekly) {
-      html += vtUsageSeg('5h', named('session (5h)', data.session), hasSession ? data.session : null) +
-              vtUsageSeg('wk', named('week (7d)', data.weekly), hasWeekly ? data.weekly : null);
+      html += vtUsageSeg('5h', named('session (5h)', data.session), hasSession ? data.session : null,
+                         data.pace && data.pace.session) +
+              vtUsageSeg('wk', named('week (7d)', data.weekly), hasWeekly ? data.weekly : null,
+                         data.pace && data.pace.weekly);
     } else {
       var hadReading = data.updated || data.session || data.weekly;
       html += '<span class="cu-msg">' + (data.note || (hadReading

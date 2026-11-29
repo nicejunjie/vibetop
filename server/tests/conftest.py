@@ -153,6 +153,10 @@ def home(mgr, monkeypatch, tmp_path):
         except Exception:
             pass
     monkeypatch.setattr(mgr, "_hist", None)
+    # Plan-usage readings: a fresh store per test, never /var/lib/vibetop.
+    monkeypatch.setattr(mgr, "USAGE_HISTORY_DIR", str(h / "vibetop-usage-history"))
+    monkeypatch.setattr(mgr, "_usage_hist",
+                        mgr.usage_history.History(str(h / "vibetop-usage-history")))
     # Scheduled-terminal-message registry (normally root-owned in /var/lib/vibetop).
     monkeypatch.setattr(mgr, "SCHEDULES_FILE", str(h / "vibetop-schedules.json"))
     (h / ".local" / "share").mkdir(parents=True, exist_ok=True)
