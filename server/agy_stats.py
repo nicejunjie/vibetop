@@ -102,7 +102,7 @@ def _files(home):
 
 def _compute(home):
     files = _files(home)
-    parts = codex_stats.cached_parts(home, files, _parse_file, _file_cache)
+    parts = codex_stats.cached_parts(home, files, _parse_file, _file_cache, "agy")
     by_day, by_hour, by_model = codex_stats.merge_parts(parts)
     # A conversation that never reached a model turn is not a session of use.
     sessions = sum(1 for p in parts if p["by_model"])

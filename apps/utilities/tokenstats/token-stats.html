@@ -444,8 +444,56 @@ function render(d){
     (currentProvider === 'combined' ? 'Combined' : (providerOf(currentProvider) || {}).label) + ' usage';
   document.getElementById('sub').innerHTML =
     'Local transcripts · costs are <b>API-equivalent estimates</b>, not subscription charges · updated '
-    + (ago<60? ago+'s' : Math.round(ago/60)+'m') + ' ago.';
+    + fmtAgo(ago) + ' ago' + (showingLast ? ' · refreshing…' : '.');
 }
+
+function fmtAgo(sec){
+  if (sec < 60) return sec + 's';
+  if (sec < 3600) return Math.round(sec/60) + 'm';
+  if (sec < 86400) return Math.round(sec/3600) + 'h';
+  return Math.round(sec/86400) + 'd';
+}
+
+// ---- the last figures, shown at once ---------------------------------------
+// After a server restart the first answer takes a moment (the server reads
+// what changed), and until it came the page was an empty frame saying
+// "Reading transcripts…". The figures from the previous visit are kept in this
+// browser and painted immediately, marked with their age and "refreshing…",
+// then replaced when the fresh ones arrive.
+// They are kept per USER: a browser two people sign in to must never show one
+// person's spend to the other, so nothing is painted until /api/me has said who
+// this is, and another user's copy is deleted on sight.
+var LAST_KEY = 'vibetop:tokenstats:last';
+var me = null, showingLast = false;
+function readLast(){
+  try {
+    var o = JSON.parse(localStorage.getItem(LAST_KEY) || 'null');
+    return (o && typeof o.user === 'string' && o.data && o.data.claude && o.data.codex) ? o : null;
+  } catch (e) { return null; }
+}
+function saveLast(data){
+  if (!me) return;
+  try { localStorage.setItem(LAST_KEY, JSON.stringify({ user: me, data: data })); } catch (e) {}
+}
+function paintLast(){
+  if (providerData || !me) return;
+  var last = readLast();
+  if (!last) return;
+  if (last.user !== me) { try { localStorage.removeItem(LAST_KEY); } catch (e) {} return; }
+  showingLast = true;
+  try {
+    var d = last.data;
+    var view = {claude:d.claude, codex:d.codex, agy:d.agy};
+    view.combined = combine(d.claude, d.codex, d.agy);
+    render(view[currentProvider]);
+    lastView = view;
+  } catch (e) { showingLast = false; }
+}
+var lastView = null;
+fetch('/api/me', {cache:'no-store'})
+  .then(function(r){ return r.ok ? r.json() : null; })
+  .then(function(d){ if (d && typeof d.user === 'string') { me = d.user; paintLast(); if (providerData) saveLast({claude:providerData.claude,codex:providerData.codex,agy:providerData.agy}); } })
+  .catch(function(){});
 
 // The tick count is measured, so a rotation or a resized window has to re-measure.
 var reT = null;
@@ -462,13 +510,16 @@ function load(){
       // A cold worker needs time to read the transcripts. Wait for that first
       // result instead of drawing the pending response as real zeros.
       if (ds.some(function(d){ return d && d.pending; })) {
-        document.getElementById('sub').textContent = 'Reading transcripts…';
+        if (!showingLast) document.getElementById('sub').textContent = 'Reading transcripts…';
         clearTimeout(load._pendT);
         load._pendT = setTimeout(load, 1500);
         return;
       }
-      providerData={claude:ds[0],codex:ds[1],agy:ds[2]}; providerData.combined=combine(ds[0],ds[1],ds[2]); render(providerData[currentProvider]); })
-    .catch(function(){ document.getElementById('sub').textContent = 'Failed to load stats.'; })
+      providerData={claude:ds[0],codex:ds[1],agy:ds[2]}; providerData.combined=combine(ds[0],ds[1],ds[2]);
+      showingLast=false; lastView=null;
+      render(providerData[currentProvider]);
+      saveLast({claude:ds[0],codex:ds[1],agy:ds[2]}); })
+    .catch(function(){ if (!showingLast) document.getElementById('sub').textContent = 'Failed to load stats.'; })
     .then(function(){ document.getElementById('refresh').textContent = '↻ refresh'; });
 }
 
@@ -482,7 +533,8 @@ document.getElementById('refresh').addEventListener('click', load);
 document.getElementById('providerTabs').addEventListener('click',function(e){
   var b=e.target.closest('button'); if(!b)return; currentProvider=b.dataset.provider;
   [].forEach.call(this.querySelectorAll('button'),function(x){x.classList.toggle('on',x===b);});
-  if(providerData) render(providerData[currentProvider]);
+  var view = providerData || lastView;
+  if(view) render(view[currentProvider]);
 });
 document.addEventListener('visibilitychange', function(){ if (!document.hidden) load(); });
 

@@ -6,6 +6,8 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+import stats_disk_cache
+
 # USD per million tokens: input, cached input, output. Subscription usage is not
 # billed this way; this is the equivalent public API value for comparison.
 PRICING = {
@@ -130,11 +132,16 @@ def merge_parts(parts):
     return by_day, by_hour, by_model
 
 
-def cached_parts(home, files, parse, cache_root):
+def cached_parts(home, files, parse, cache_root, provider):
     """Each file's aggregate, re-parsed only when its (mtime, size) changed.
-    `cache_root` is the caller's own {home: {path: entry}} dict."""
-    cache = cache_root.setdefault(home, {})
-    live, parts = set(), []
+    `cache_root` is the caller's own {home: {path: entry}} dict; a home seen for
+    the first time in this process starts from what an earlier one saved
+    (stats_disk_cache), so a restart does not re-read the whole corpus."""
+    cache = cache_root.get(home)
+    cold = cache is None
+    if cold:
+        cache = cache_root[home] = stats_disk_cache.load(provider, home)
+    live, parts, dirty = set(), [], False
     for path in files:
         try:
             st = os.stat(path)
@@ -145,11 +152,17 @@ def cached_parts(home, files, parse, cache_root):
         ent = cache.get(path)
         if ent is None or ent["sig"] != sig:
             ent = cache[path] = {"sig": sig, "part": parse(path)}
+            dirty = True
         parts.append(ent["part"])
     for gone in [k for k in cache if k not in live]:
         cache.pop(gone, None)
+        dirty = True
     if len(cache) > _FILE_CACHE_MAX:
         cache.clear()
+    if dirty:
+        # Right after a cold start that had to parse, save at once: that is the
+        # work the next restart must not repeat. Otherwise at most periodically.
+        stats_disk_cache.save(provider, home, cache, force=cold)
     return parts
 
 
@@ -157,7 +170,7 @@ def _compute(home):
     files = glob.glob(os.path.join(home, ".codex", "sessions", "**", "*.jsonl"),
                       recursive=True)
     sessions = {os.path.basename(p) for p in files}
-    by_day, by_hour, by_model = merge_parts(cached_parts(home, files, _parse_file, _file_cache))
+    by_day, by_hour, by_model = merge_parts(cached_parts(home, files, _parse_file, _file_cache, "codex"))
     return summarise(by_day, by_hour, by_model, len(sessions), "codex")
 
 

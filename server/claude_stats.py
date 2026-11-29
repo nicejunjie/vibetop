@@ -20,6 +20,8 @@ import threading
 import time
 from datetime import datetime, timedelta
 
+import stats_disk_cache
+
 # ---- Pricing (USD per 1M tokens) -------------------------------------------
 # Base input/output from the model catalog; cache-write 5m = 1.25x input, cache-
 # write 1h = 2x input, cache-read = 0.1x input (standard Anthropic multipliers).
@@ -178,7 +180,13 @@ def _parse_file(path):
 def _compute(home):
     pattern = os.path.join(home, ".claude", "projects", "**", "*.jsonl")
     files = glob.glob(pattern, recursive=True)
-    cache = _file_cache.setdefault(home, {})
+    # A home seen for the first time in this process starts from what an
+    # earlier one saved, so a restart does not re-read the whole corpus.
+    cache = _file_cache.get(home)
+    cold = cache is None
+    if cold:
+        cache = _file_cache[home] = stats_disk_cache.load("claude", home)
+    dirty = False
     seen = set()
     by_day = {}
     by_hour = {}
@@ -196,6 +204,7 @@ def _compute(home):
         ent = cache.get(f)
         if ent is None or ent["sig"] != sig:
             ent = cache[f] = {"sig": sig, "recs": _parse_file(f)}
+            dirty = True
         # Replay through the ORIGINAL global-dedup loop, in glob order, so the
         # result is identical to the single-pass version it replaces.
         for key, sid, day, hour, model, tin, tout, cwtot, cr, cost in ent["recs"]:
@@ -211,8 +220,11 @@ def _compute(home):
             _add(by_model, model, tin, tout, cwtot, cr, cost)
     for gone in [k for k in cache if k not in live]:      # deleted transcripts
         cache.pop(gone, None)
+        dirty = True
     if len(cache) > _FILE_CACHE_MAX:
         cache.clear()
+    if dirty:
+        stats_disk_cache.save("claude", home, cache, force=cold)
 
     today = datetime.now().astimezone().date()
 

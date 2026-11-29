@@ -768,7 +768,7 @@ test('a pace that stays under the limit draws a projection and keeps the reset t
   assert.equal((html.match(/cu-proj/g) || []).length, 1, 'the weekly window had no pace and draws none');
 });
 
-test('a pace that reaches the limit before the reset says when, in place of the reset', () => {
+test('a pace that reaches the limit first never replaces the reset text or adds a warning sign', () => {
   const { sandbox, nodes } = load(src);
   const now = Math.floor(Date.now() / 1000);
   sandbox.applyServerClaudeUsage(true, { enabled: true, updated: now,
@@ -778,14 +778,15 @@ test('a pace that reaches the limit before the reset says when, in place of the 
   const html = nodes['cu-strip'].innerHTML;
   const segs = html.split('<span class="cu-seg').slice(1);
   assert.equal(segs.length, 2);
-  assert.ok(segs[0].startsWith(' cu-hot"'), 'the 5h window is the one flagged');
-  assert.ok(!segs[1].startsWith(' cu-hot"'), 'the weekly one is not');
-  assert.match(segs[0], /data-full="⚠ full in 4[78]m \([^)]+\)" data-mid="⚠ full in 4[78]m" data-min="⚠ 4[78]m" data-at="⚠ full [^"]+"/,
-    'every width the fitter can choose still carries the warning sign');
-  assert.match(segs[0], /resets in \d+h \d+m, at [^.]+\. At this pace the limit is reached in 4[78]m \([^)]+\), 1h 1[12]m before the reset/,
-    'the tooltip keeps the reset and adds the margin');
+  // The row still says when it RESETS, in every width the fitter can pick.
+  assert.match(segs[0], /data-full="\d+h \d+m \([^)]+\)" data-mid="\d+h \d+m" data-min="\d+h\d+m" data-at="[^"⚠]+"/);
+  assert.ok(!html.includes('⚠') && !html.includes('cu-hot') && !/>[^<]*full in/.test(html),
+    'no warning sign, no amber, no "full in" on the row');
+  // The projection bar and the tooltip carry it instead.
   assert.match(segs[0], /cu-proj" style="width:100%"/);
+  assert.match(segs[0], /title="[^"]*resets in \d+h \d+m, at [^.]+\. At this pace the limit is reached in 4[78]m \([^)]+\), 1h 1[12]m before the reset"/);
   assert.match(segs[1], /cu-proj" style="width:57%"/);
+  assert.ok(!/cu-hot/.test(shell) && !/cu-hot/.test(src));
 });
 
 test('a pace is ignored when it cannot be right', () => {
@@ -805,8 +806,7 @@ test('a pace is ignored when it cannot be right', () => {
   assert.ok(!nodes['cx-strip'].innerHTML.includes('cu-proj'));
 });
 
-test('an old reading shows no projection and no amber', () => {
+test('an old reading shows no projection', () => {
   assert.match(shell, /\.cu-strip\.cu-old \.cu-proj \{ display: none; \}/);
-  assert.match(shell, /\.cu-strip \.cu-hot \.cu-dim \{ color: #e0a23c; \}/);
   assert.match(shell, /\.cu-strip \.cu-bar \{ position: relative;/, 'the projection is positioned inside the bar');
 });

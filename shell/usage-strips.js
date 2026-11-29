@@ -107,32 +107,27 @@ function vtUsageSeg(label, name, value, pace) {
   var full = rin + (rat ? ' (' + rat + ')' : '');   // "2h 10m (2:30 PM)"
   var mid = rin, min = rin.replace(/ /g, ''), at = rat || rin;   // "2h10m" — the countdown always wins
   var title = name + ' ' + p + '%' + (rin ? ' — resets in ' + rin + (rat ? ', at ' + rat : '') : '');
-  // The pace (server: usage_history.pace). `end` is where this rate leaves the
-  // window at its reset — drawn as a faint extension of the bar. `full` is set
-  // only when the limit is reached BEFORE the reset; then running out is the
-  // news, so it takes the reset text's place (the reset stays in the tooltip).
-  var proj = '', hot = false;
+  // The pace (server: usage_history.pace). `end` is where this rate of use
+  // leaves the window at its reset, drawn as a faint extension of the bar and
+  // spelled out in the tooltip. The reset text itself is never replaced: a
+  // version that swapped it for "⚠ full in 2h 32m" when the limit would be hit
+  // first read as noise, and took away the one number the row is there for.
+  var proj = '';
   var now = Math.floor(Date.now() / 1000);
-  if (pace && value.reset && value.reset > now) {
+  if (pace && value.reset && value.reset > now && pace.basis !== 'limit') {
     var e = Math.round(Math.max(0, Math.min(1, Number(pace.end) || 0)) * 100);
-    hot = !!(pace.full && pace.full > now && pace.full < value.reset);
     if (e > p) proj = '<span class="cu-proj" style="width:' + e + '%"></span>';
-    if (hot) {
-      var fin = vtResetIn(pace.full), fat = vtResetAt(pace.full);
-      full = '⚠ full in ' + fin + ' (' + fat + ')';
-      mid = '⚠ full in ' + fin;
-      min = '⚠ ' + fin.replace(/ /g, '');
-      at = '⚠ full ' + fat;
-      title += '. At this pace the limit is reached in ' + fin + ' (' + fat + '), ' +
-               vtSpan(value.reset - pace.full) + ' before the reset';
-    } else if (pace.basis !== 'limit') {
+    if (pace.full && pace.full > now && pace.full < value.reset) {
+      title += '. At this pace the limit is reached in ' + vtResetIn(pace.full) + ' (' + vtResetAt(pace.full) +
+               '), ' + vtSpan(value.reset - pace.full) + ' before the reset';
+    } else {
       title += '. At this pace: about ' + e + '% at the reset';
     }
   }
   var dim = rin ? '<span class="cu-dim" data-full="' + full + '" data-mid="' + mid +
                   '" data-min="' + min + '" data-at="' + at + '">' + full + '</span>'
                 : '<span class="cu-dim"></span>';
-  return '<span class="cu-seg' + (hot ? ' cu-hot' : '') + '" title="' + title + '"><span class="cu-lbl">' + label + '</span>' +
+  return '<span class="cu-seg" title="' + title + '"><span class="cu-lbl">' + label + '</span>' +
     '<span class="cu-bar">' + proj + '<span class="cu-fill ' + cls + '" style="width:' + p + '%"></span></span>' +
     '<span class="cu-pct">' + p + '%</span>' + dim + '</span>';
 }

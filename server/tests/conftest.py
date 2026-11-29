@@ -403,3 +403,12 @@ def client(mgr, home, stubs):
         yield _Client(f"http://127.0.0.1:{srv.server_address[1]}", mgr)
     finally:
         srv.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def _stats_cache_is_never_the_real_one(tmp_path, monkeypatch):
+    """The stats modules persist parsed transcripts (stats_disk_cache). No test
+    may read or write /var/lib/vibetop/stats-cache, whoever runs the suite."""
+    import stats_disk_cache
+    monkeypatch.setattr(stats_disk_cache, "CACHE_DIR", str(tmp_path / "stats-cache-default"))
+    stats_disk_cache._saved_at.clear()

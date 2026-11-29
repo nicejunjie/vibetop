@@ -81,11 +81,10 @@ Each strip payload carries `pace: {session, weekly}` when the server can work
 one out (`server/usage_history.py`; readings kept in
 `/var/lib/vibetop/usage-history/<user>/<provider>.jsonl`). `end` is the fraction
 the window reaches at its reset at the current rate — drawn as a faint extension
-of the bar. `full` is set only when the limit is reached before the reset; the
-segment then shows "⚠ full in 48m" instead of the reset countdown. No pace is
-sent for a stale reading, a window with no reset time, or too short a span
-(15 min of a 5-hour window, 12 h of a weekly one). Why there is no history
-chart: `docs/design-decisions.md`.
+of the bar, and described in the tooltip. The row's text is unchanged by it: it
+always shows the reset. No pace is sent for a stale reading, a window with no
+reset time, or too short a span (15 min of a 5-hour window, 12 h of a weekly
+one).
 
 ## Token consumption stats (`apps/utilities/tokenstats/token-stats.html`, `server/claude_stats.py`, `server/codex_stats.py`)
 

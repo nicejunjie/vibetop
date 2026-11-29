@@ -99,11 +99,14 @@ function load(opts) {
     addEventListener(t, fn) { (sandbox._on[t] || (sandbox._on[t] = [])).push(fn); },
     _on: {},
   };
+  const store = opts.store || new Map();
+  sandbox.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); }, removeItem: (k) => { store.delete(k); } };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   new vm.Script(SRC, { filename: "token-stats.html" }).runInContext(sandbox);
-  return { S: sandbox, byId, calls, timers, doc };
+  return { S: sandbox, byId, calls, timers, doc, store };
 }
 
 const okJson = (obj) => ({ ok: true, status: 200, json: () => Promise.resolve(obj) });
@@ -243,7 +246,7 @@ test("the page loads all three providers read-only and renders the combined view
   });
   await new Promise((r) => setImmediate(r));
   await new Promise((r) => setImmediate(r));
-  assert.deepStrictEqual(calls.map((c) => c.url).sort(), ["/api/agy/stats", "/api/claude/stats", "/api/codex/stats"]);
+  assert.deepStrictEqual(calls.map((c) => c.url).sort(), ["/api/agy/stats", "/api/claude/stats", "/api/codex/stats", "/api/me"]);
   assert.ok(calls.every((c) => c.method === "GET"), "reading stats must never POST");
   assert.ok(calls.every((c) => c.opt.cache === "no-store"), "stats must not come from cache");
   assert.strictEqual(byId.pageTitle.textContent, "Combined usage");
@@ -369,4 +372,76 @@ test("the combined chart stacks one segment per tool; a single tool's view draws
   assert.deepStrictEqual(segs(byId.dayBars.innerHTML), ["#3186ff"]);
   assert.match(byId.modelRows.innerHTML, /gemini-4-hydrogen-high/);
   assert.ok(!/gpt-6/.test(byId.modelRows.innerHTML));
+});
+
+// ---- the previous figures, painted at once ---------------------------------
+// After a server restart the first answer takes seconds; the page used to sit
+// on "Reading transcripts…" for all of it.
+
+const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
+const LAST = "vibetop:tokenstats:last";
+function threeTools() {
+  return { "/api/claude/stats": stats(1, 10, "claude-opus-5", "2026-11-28"),
+           "/api/codex/stats": stats(4, 40, "gpt-6", "2026-11-28"),
+           "/api/agy/stats": stats(2, 20, "gemini-4-hydrogen-high", "2026-11-28") };
+}
+
+test("fresh figures are remembered for this user, and shown at once on the next visit", async () => {
+  const payload = threeTools();
+  const first = load({ responder: (url) => okJson(url === "/api/me" ? { user: "bob" } : payload[url]) });
+  await settle();
+  const saved = JSON.parse(first.store.get(LAST));
+  assert.strictEqual(saved.user, "bob");
+  assert.strictEqual(saved.data.agy.windows.today.cost, 2);
+
+  // Next visit: the server is still reading (every stats call says pending).
+  const second = load({ store: first.store,
+    responder: (url) => okJson(url === "/api/me" ? { user: "bob" } : { pending: true }) });
+  await settle();
+  assert.match(second.byId.cards.innerHTML, /\$7\.00/, "the remembered combined total is on screen");
+  assert.match(second.byId.sub.innerHTML, /refreshing…/);
+  assert.ok(!/Reading transcripts/.test(second.byId.sub.textContent + second.byId.sub.innerHTML),
+    "the waiting message does not replace real figures");
+  assert.ok(second.timers.some(([, ms]) => ms === 1500), "and it keeps asking for the fresh ones");
+  // Tabs work on the remembered figures too.
+  const btn = el("button"); btn.dataset.provider = "agy"; btn.closest = () => btn;
+  second.byId.providerTabs.querySelectorAll = () => [btn];
+  second.byId.providerTabs.fire("click", { target: btn });
+  assert.strictEqual(second.byId.pageTitle.textContent, "Antigravity usage");
+  assert.match(second.byId.cards.innerHTML, /\$2\.00/);
+});
+
+test("fresh figures replace the remembered ones and drop the 'refreshing' note", async () => {
+  const old = threeTools();
+  const store = new Map([[LAST, JSON.stringify({ user: "bob", data: { claude: old["/api/claude/stats"], codex: old["/api/codex/stats"], agy: old["/api/agy/stats"] } })]]);
+  const now = threeTools();
+  now["/api/claude/stats"] = stats(10, 100, "claude-opus-5", "2026-11-28");
+  const g = load({ store, responder: (url) => okJson(url === "/api/me" ? { user: "bob" } : now[url]) });
+  await settle();
+  assert.match(g.byId.cards.innerHTML, /\$16\.00/);
+  assert.ok(!/refreshing/.test(g.byId.sub.innerHTML));
+  assert.strictEqual(JSON.parse(store.get(LAST)).data.claude.windows.today.cost, 10);
+});
+
+test("one person's remembered figures are never shown to another", async () => {
+  const old = threeTools();
+  const mk = () => new Map([[LAST, JSON.stringify({ user: "bob", data: { claude: old["/api/claude/stats"], codex: old["/api/codex/stats"], agy: old["/api/agy/stats"] } })]]);
+  // Amy signs in on the browser Bob used: nothing of Bob's is painted, and his copy is deleted.
+  let store = mk();
+  let g = load({ store, responder: (url) => okJson(url === "/api/me" ? { user: "amy" } : { pending: true }) });
+  await settle();
+  assert.ok(!/\$7\.00/.test((g.byId.cards || {}).innerHTML || ""));
+  assert.strictEqual(g.byId.sub.textContent, "Reading transcripts…");
+  assert.strictEqual(store.has(LAST), false);
+  // Nobody identified (the identity call failed): nothing is painted either.
+  store = mk();
+  g = load({ store, responder: (url) => (url === "/api/me" ? { ok: false, status: 401, json: () => Promise.resolve({}) } : okJson({ pending: true })) });
+  await settle();
+  assert.ok(!/\$7\.00/.test((g.byId.cards || {}).innerHTML || ""));
+  // A damaged copy is ignored, not thrown on.
+  for (const junk of ["{not json", "null", JSON.stringify({ user: "bob" }), JSON.stringify({ user: 5, data: {} })]) {
+    g = load({ store: new Map([[LAST, junk]]), responder: (url) => okJson(url === "/api/me" ? { user: "bob" } : { pending: true }) });
+    await settle();
+    assert.strictEqual(g.byId.sub.textContent, "Reading transcripts…", junk);
+  }
 });

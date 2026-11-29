@@ -250,15 +250,10 @@
   .cu-strip .cu-fill.warn { background: #d2902a; }
   .cu-strip .cu-fill.crit { background: #d24b3a; }
   /* The pace: where this rate of use leaves the window at its reset, as a faint
-     extension behind the fill. When the limit would be reached BEFORE the reset
-     the segment is .cu-hot: the extension and the text turn amber, and the
-     text says when (with a ⚠, so it is not colour alone). */
+     extension behind the fill. Nothing else on the row changes for it. */
   .cu-strip .cu-fill { position: relative; }
   .cu-strip .cu-proj { position: absolute; left: 0; top: 0; height: 100%; background: #4a5a70; transition: width .4s; }
-  .cu-strip .cu-hot .cu-proj { background: #7a5a22; }
-  .cu-strip .cu-hot .cu-dim { color: #e0a23c; }
   .cu-strip.cu-old .cu-proj { display: none; }   /* an old reading has no pace worth drawing */
-  .cu-strip.cu-old .cu-hot .cu-dim { color: #6a7a8a; }
   .cu-strip .cu-dim, .cu-strip .cu-msg, .cu-strip .cu-note { color: #6a7a8a; font-variant-numeric: tabular-nums; }
   /* ✕ pinned to the LEFT edge (out of flow). Left, not right, because every
      floating window closes at its top-right: a ✕ there on a full-width strip

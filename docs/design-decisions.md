@@ -21,8 +21,10 @@ and why it lost).
 
 ## Contents
 
-_552 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_554 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Token Stats was slow to open after every restart (2026-11-28)](#token-stats-was-slow-to-open-after-every-restart-2026-11-28)
+- [The usage bar's "⚠ full in 2h 32m" was removed (2026-11-28)](#the-usage-bars-full-in-2h-32m-was-removed-2026-11-28)
 - [Antigravity on the Token Stats page (2026-11-28)](#antigravity-on-the-token-stats-page-2026-11-28)
 - [Notifications: the manager watches, Web Push delivers (2026-11-28)](#notifications-the-manager-watches-web-push-delivers-2026-11-28)
 - [Work Board: terminal states are read from the kernel, not from the daemon (2026-11-28)](#work-board-terminal-states-are-read-from-the-kernel-not-from-the-daemon-2026-11-28)
@@ -577,6 +579,54 @@ _552 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Token Stats was slow to open after every restart (2026-11-28)
+
+**Symptom:** opening Token Stats "cold" sat on "Reading transcripts…" for
+several seconds.
+
+**Cause, measured:** 4.3 s for Claude and 3.0 s for Codex after a manager
+restart (1.6 GB of transcripts, disk cache warm; worse cold). The stats modules
+already skip a transcript whose (mtime, size) is unchanged — but that map lived
+only in the worker process, which dies with the manager. Every deploy that
+restarts the manager (eight on 2026-11-28) re-read the entire corpus, and the
+page drew nothing until all three tools had answered.
+
+**Fix, two parts:**
+- `server/stats_disk_cache.py` writes that per-file map to
+  `/var/lib/vibetop/stats-cache/` (one pickle per provider and home). A cold
+  start loads it and parses only what changed: 3.6 s → 0.05 s for Claude here,
+  with byte-identical output. It is saved at once after a cold start that had
+  to parse, otherwise at most every 10 minutes (the live transcript changes
+  constantly; an 11 MB rewrite per refresh would be waste).
+- The page keeps the last figures in `localStorage` and paints them
+  immediately, marked "updated 3h ago · refreshing…", then replaces them.
+
+**What invalidates the disk cache:** a changed transcript (as before), and any
+change to the stats modules' source (`code_version()` hashes them) — costs are
+baked into the cached records, so a price edit must not leave old costs behind.
+
+**Safety:** pickle is loaded only from a regular file owned by the loading
+user and not group/world-writable, never through a symlink — on a host, root's
+own file in root's 0700 directory. The remembered figures in the browser are
+keyed by username and not painted until `/api/me` confirms who is signed in;
+another user's copy is deleted.
+
+**Rejected:** warming the stats at manager start — it does the full read for
+every user whether or not anyone opens the page, and is still slow the first
+time. JSON instead of pickle — the Claude records carry tuple keys the dedup
+hashes on and the Codex aggregates have integer keys; converting both ways on
+11 MB bought nothing given who can write the file.
+
+## The usage bar's "⚠ full in 2h 32m" was removed (2026-11-28)
+
+v1.38.196 replaced a window's reset countdown with "⚠ full in 2h 32m" when the
+projected pace would hit the limit first. The owner's reaction the same day:
+"wtf the 'full' mean, why replace 'reset' … the warning sign … is useless."
+The reset time is the one number the row exists to show, "full" was not a
+word anyone would guess, and a weekly bar warned for days on end from an
+average. The row now always shows the reset. The pace remains only as the
+faint bar extension and a sentence in the tooltip.
 
 ## Antigravity on the Token Stats page (2026-11-28)
 
