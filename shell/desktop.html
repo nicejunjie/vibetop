@@ -436,6 +436,7 @@
   .task-app.active[data-id="files"]    { border-bottom-color: #8a4adb; }
   .task-app.active[data-id="office"]   { border-bottom-color: #d2691e; }
   .task-app.active[data-id="notes"]    { border-bottom-color: #1ab3a6; }
+  .task-app.active[data-id="board"]    { border-bottom-color: #2aa3a3; }
   .task-app.active[data-id="monitor"]  { border-bottom-color: #d2902a; }
   .task-app.active[data-id="upload"]   { border-bottom-color: #3ab36a; }
   .task-app.active[data-id="update"]   { border-bottom-color: #8a8a9a; }
@@ -827,6 +828,7 @@
   body.sm-grid #sm-util-parent .sm-icon { background: #3a3320; }
   body.sm-grid .sm-item[data-id="codexusage"] .sm-icon { background: #2a3a4a; }
   body.sm-grid .sm-item[data-id="agyusage"] .sm-icon { background: #3a2f52; }
+  body.sm-grid .sm-item[data-id="board"] .sm-icon { background: #1f4a4a; }
   body.sm-grid .sm-item[data-id="minesweeper"] .sm-icon { background: #3a3a4a; }
   body.sm-grid .sm-item[data-id="solitaire"] .sm-icon { background: #1a4a2a; }
   body.sm-grid .sm-item[data-id="game2048"] .sm-icon { background: #5c4410; }
@@ -4121,7 +4123,20 @@
     }
     // Files asks for a terminal already sitting in the folder you are looking
     // at (the manager started it and typed the cd).
-    if (e.data.type === 'open-terminal') { launch('terminal'); }
+    // The Work Board adds `n`: bring THAT tab forward. The Terminals page may
+    // still be loading, so post a few times; activating a tab is idempotent.
+    if (e.data.type === 'open-terminal') {
+      launch('terminal');
+      var tn = Number(e.data.n) | 0;
+      var tf = tn > 0 && frameOf('terminal');
+      if (tf) {
+        var tpost = function() { try { tf.contentWindow.postMessage({ type: 'terminal-activate', n: tn }, location.origin); } catch (_) {} };
+        tpost();
+        tf.addEventListener('load', tpost, { once: true });
+        setTimeout(tpost, 600);
+        setTimeout(tpost, 1800);
+      }
+    }
     // The Browser renders into a GPU-composited canvas, so a click there reaches
     // xpra instead of the #menu-scrim (normal-HTML apps are caught by the scrim).
     // xpra-patches posts this from inside the iframe so the menu still closes.

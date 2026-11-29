@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_549 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_550 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Work Board: terminal states come from what the daemons already save (2026-11-28)](#work-board-terminal-states-come-from-what-the-daemons-already-save-2026-11-28)
 - [The usage bars show the pace, not a second history chart (2026-11-28)](#the-usage-bars-show-the-pace-not-a-second-history-chart-2026-11-28)
 - [Deleted pages kept being served: the installer never removed anything (2026-11-28)](#deleted-pages-kept-being-served-the-installer-never-removed-anything-2026-11-28)
 - [Stack, Slice and Merge Drop were removed (2026-11-28)](#stack-slice-and-merge-drop-were-removed-2026-11-28)
@@ -574,6 +575,41 @@ _549 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Work Board: terminal states come from what the daemons already save (2026-11-28)
+
+**Asked for:** one screen showing every terminal — what it runs, whether it is
+idle or waiting for you, for how long — with a tap to jump in.
+
+**What shipped:** `GET /api/work` (`_work_snapshot`) and the Work Board app
+(`apps/everyday/board/board.html`). Tapping a card posts
+`open-terminal {n}`; the shell launches Terminal and forwards
+`terminal-activate {n}`, which the Terminals page honours only for a tab that
+exists.
+
+**No daemon change, on purpose.** Session daemons never restart, so anything
+new in `vibetop-session` would only apply to tabs opened after the deploy and
+the board would be half empty for weeks. Everything comes from `meta.json`,
+which v2 daemons already write: `job` (foreground argv) and `cwd`, and the
+file's **mtime**, which moves whenever the terminal printed (the daemon
+rewrites it with the scrollback, at most once a minute).
+
+**"Waiting for you" is silence, for agent CLIs only.** A working Claude/Codex
+prints its spinner continuously; one sitting at its prompt or a permission
+question prints nothing. Silent for `WORK_QUIET_SEC` (120 s) ⇒ waiting. The
+threshold must clear the daemon's own cadence (20 s check + 60 s scrollback
+interval = a busy file up to 80 s old) or the state flaps. It is not applied to
+other commands: a silent compile is still a compile.
+
+**Durations are never guessed.** The daemon does not record when a job began,
+so "for 12m" counts from when the manager first saw that job replace another;
+a job already running at first sight (or after a manager restart) shows no
+duration. "silent 16m" / "quiet 2h" come from the mtime and are always known.
+
+**Limits:** a v1 daemon (tabs opened before command tracking) reports no job
+and is listed as "Not tracked" with the fix (close and reopen). An agent that
+is thinking silently for over two minutes would read as waiting; none of the
+supported CLIs do that today (they animate).
 
 ## The usage bars show the pace, not a second history chart (2026-11-28)
 

@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Work Board — Vibetop</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    background: #0e1117; color: #d4d8de;
+    font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; font-size: 14px;
+    -webkit-tap-highlight-color: transparent;
+    display: flex; flex-direction: column;
+  }
+  .bar {
+    display: flex; align-items: center; gap: 10px; flex-shrink: 0; min-height: 44px;
+    padding: 6px 12px; background: #161b22; border-bottom: 1px solid #2a3040;
+  }
+  .bar .title { font-weight: 600; }
+  html.embedded .bar .title { display: none; }
+  .bar .sum { color: #8a9aaa; font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .spacer { flex: 1; }
+  .btn {
+    font: inherit; font-size: 13px; color: #d4d8de; background: #1f2733; cursor: pointer;
+    border: 1px solid #2f3a4a; border-radius: 8px; padding: 7px 12px; white-space: nowrap;
+  }
+  .btn:hover { background: #283242; }
+  #err {
+    display: none; padding: 8px 12px; background: #3a2a14; color: #f0c070;
+    border-bottom: 1px solid #5a4420; font-size: 13px;
+  }
+  #err.show { display: block; }
+  #list { flex: 1; overflow-y: auto; padding: 10px 12px 24px; -webkit-overflow-scrolling: touch; }
+  .sec { margin-top: 14px; }
+  .sec:first-child { margin-top: 2px; }
+  .sec h2 {
+    font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+    color: #8a9aaa; padding: 0 2px 6px;
+  }
+  .sec h2 .n { color: #5d6b7a; font-weight: 500; margin-left: 6px; }
+  .cards { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .card {
+    display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: baseline;
+    text-align: left; width: 100%; font: inherit; color: inherit; cursor: pointer;
+    background: #161b22; border: 1px solid #2a3040; border-left: 3px solid #3a4658;
+    border-radius: 10px; padding: 10px 12px; min-height: 64px;
+  }
+  .card:hover, .card:focus-visible { background: #1b2230; outline: none; border-color: #3a4a62; }
+  .card .name { font-weight: 600; color: #e6edf5; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card .name .num { color: #6a7a8a; font-weight: 500; margin-left: 6px; font-size: 12px; }
+  .card .state { font-size: 12px; font-weight: 600; white-space: nowrap; color: #8a9aaa; }
+  .card .cmd {
+    grid-column: 1 / -1; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px; color: #c0cad6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  /* An explanation, not a command: let it wrap rather than cut it mid-sentence. */
+  .card .cmd.none { font-family: inherit; color: #6a7a8a; white-space: normal; }
+  .card .cwd { font-size: 12px; color: #6a7a8a; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+  .card .when { font-size: 12px; color: #8a9aaa; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  /* State is said in words on every card; the edge colour only repeats it. */
+  .card.waiting { border-left-color: #e0a23c; }
+  .card.waiting .state { color: #e0a23c; }
+  .card.working, .card.running { border-left-color: #34a853; }
+  .card.working .state, .card.running .state { color: #5cc47c; }
+  .card.stopped, .card.untracked { opacity: .78; }
+  .empty { margin: 18vh auto 0; max-width: 340px; text-align: center; color: #8a9aaa; line-height: 1.5; }
+  .empty .big { font-size: 34px; margin-bottom: 8px; }
+  .empty .btn { margin-top: 14px; }
+  @media (max-width: 520px) { .cards { grid-template-columns: 1fr; } .bar .sum { display: none; } }
+</style>
+<script>try{if(window.parent!==window)document.documentElement.classList.add('embedded');}catch(e){}</script>
+</head>
+<body>
+  <div class="bar">
+    <span class="title">Work Board</span>
+    <span class="sum" id="sum"></span>
+    <span class="spacer"></span>
+    <button class="btn" id="openTerm" type="button">Open Terminal</button>
+  </div>
+  <div id="err" role="status"></div>
+  <div id="list"></div>
+<script>
+// The Work Board: every terminal, what it is running, and whether it wants you.
+//
+// It exists because the only way to learn that a Claude session in tab 4 had
+// been waiting on a question for twenty minutes was to open tab 4. The server
+// (GET /api/work, terminal-manager.py _work_snapshot) already knows each
+// terminal's foreground job and when it last printed; this page is that list,
+// grouped by what you would do about it.
+(function() {
+  'use strict';
+  var SECTIONS = [
+    { key: 'needs', title: 'Needs you', states: ['waiting'] },
+    { key: 'busy',  title: 'Busy',      states: ['working', 'running'] },
+    { key: 'idle',  title: 'Idle',      states: ['idle'] },
+    { key: 'other', title: 'Other',     states: ['stopped', 'untracked'] }
+  ];
+  var LABEL = {
+    waiting: 'Waiting for you', working: 'Working', running: 'Running', idle: 'Idle',
+    stopped: 'Not running', untracked: 'Not tracked'
+  };
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  // "45s", "12m", "3h 05m", "2d 4h" — the largest two units that matter.
+  function dur(sec) {
+    sec = Math.max(0, Math.floor(Number(sec) || 0));
+    if (sec < 60) return sec + 's';
+    var m = Math.floor(sec / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    if (d > 0) return d + 'd ' + (h % 24) + 'h';
+    if (h > 0) return h + 'h ' + (m % 60 < 10 ? '0' : '') + (m % 60) + 'm';
+    return m + 'm';
+  }
+  // What the right-hand corner of a card says about time. A running job's
+  // start is only known if the server saw it start (`since`); otherwise say
+  // nothing rather than guess. `quiet` is time since the terminal last printed.
+  function when(it, now) {
+    if (it.state === 'waiting' && it.quiet != null) return 'silent ' + dur(it.quiet);
+    if ((it.state === 'working' || it.state === 'running') && it.since) return 'for ' + dur(now - it.since);
+    if (it.state === 'idle' && it.quiet != null && it.quiet >= 60) return 'quiet ' + dur(it.quiet);
+    return '';
+  }
+  function detail(it) {
+    if (it.cmd) return { text: it.cmd, none: false };
+    if (it.state === 'idle') return { text: 'At the prompt', none: true };
+    if (it.state === 'stopped') return { text: 'Saved — resumes when you open it', none: true };
+    if (it.state === 'untracked') return { text: 'Opened before command tracking — close and reopen the tab to see what it runs', none: true };
+    return { text: '', none: true };
+  }
+  function card(it, now) {
+    var d = detail(it), w = when(it, now);
+    var name = it.name ? esc(it.name) + '<span class="num">T' + it.n + '</span>' : 'Terminal ' + it.n;
+    return '<button type="button" class="card ' + esc(it.state) + '" data-n="' + (it.n | 0) + '"' +
+      ' title="' + esc(d.text) + '">' +
+      '<span class="name">' + name + '</span>' +
+      '<span class="state">' + esc(LABEL[it.state] || it.state) + '</span>' +
+      '<span class="cmd' + (d.none ? ' none' : '') + '">' + esc(d.text) + '</span>' +
+      '<span class="cwd">' + (it.cwd ? '<bdi>' + esc(it.cwd) + '</bdi>' : '') + '</span>' +
+      '<span class="when">' + esc(w) + '</span></button>';
+  }
+  function html(data) {
+    var items = (data && Array.isArray(data.items)) ? data.items : [];
+    var now = (data && data.now) || Math.floor(Date.now() / 1000);
+    if (!items.length) {
+      return '<div class="empty"><div class="big">🗂</div>No terminals are open.<br>' +
+             'Each terminal you open shows up here with what it is running.' +
+             '<br><button class="btn" type="button" data-open="1">Open Terminal</button></div>';
+    }
+    var out = '';
+    SECTIONS.forEach(function(sec) {
+      var mine = items.filter(function(it) { return sec.states.indexOf(it.state) >= 0; });
+      if (!mine.length) return;
+      // Longest-silent first where someone is waiting on you.
+      if (sec.key === 'needs') mine.sort(function(a, b) { return (b.quiet || 0) - (a.quiet || 0); });
+      out += '<section class="sec ' + sec.key + '"><h2>' + sec.title + '<span class="n">' + mine.length +
+             '</span></h2><div class="cards">' + mine.map(function(it) { return card(it, now); }).join('') +
+             '</div></section>';
+    });
+    return out;
+  }
+  function summary(data) {
+    var items = (data && Array.isArray(data.items)) ? data.items : [];
+    var c = { waiting: 0, busy: 0 };
+    items.forEach(function(it) {
+      if (it.state === 'waiting') c.waiting++;
+      else if (it.state === 'working' || it.state === 'running') c.busy++;
+    });
+    if (!items.length) return '';
+    var parts = [];
+    if (c.waiting) parts.push(c.waiting + ' waiting for you');
+    if (c.busy) parts.push(c.busy + ' busy');
+    if (!parts.length) parts.push('nothing running');
+    return parts.join(' · ');
+  }
+  window.vtBoard = { dur: dur, when: when, html: html, summary: summary, esc: esc };
+
+  var listEl = document.getElementById('list');
+  if (!listEl) return;                       // loaded by the test harness
+  var sumEl = document.getElementById('sum'), errEl = document.getElementById('err');
+  var last = null, timer = null, fails = 0;
+  function openTerminal(n) {
+    try { if (n) localStorage.setItem('active-terminal', n); } catch (e) {}
+    try {
+      if (window.parent !== window) { window.parent.postMessage({ type: 'open-terminal', n: n || null }, location.origin); return; }
+    } catch (e) {}
+    location.href = '/terminals/';
+  }
+  function paint(data) {
+    last = data;
+    var h = html(data);
+    if (listEl.__html !== h) { listEl.innerHTML = h; listEl.__html = h; }
+    sumEl.textContent = summary(data);
+  }
+  function load() {
+    fetch('/api/work', { cache: 'no-store', credentials: 'same-origin' })
+      .then(function(r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function(d) { fails = 0; errEl.classList.remove('show'); paint(d); })
+      .catch(function() {
+        // One missed poll is noise; say so only once it is a pattern, and keep
+        // the last list on screen rather than blanking it.
+        if (++fails >= 2) {
+          errEl.textContent = last ? 'Can’t reach the server — showing the last update.' : 'Can’t reach the server.';
+          errEl.classList.add('show');
+        }
+      });
+  }
+  function start() { stop(); load(); timer = setInterval(load, 5000); }
+  function stop() { if (timer) { clearInterval(timer); timer = null; } }
+  document.addEventListener('visibilitychange', function() { if (document.hidden) stop(); else start(); });
+  listEl.addEventListener('click', function(ev) {
+    var t = ev.target.closest ? ev.target.closest('.card, [data-open]') : null;
+    if (!t) return;
+    openTerminal(t.dataset.n ? +t.dataset.n : 0);
+  });
+  document.getElementById('openTerm').addEventListener('click', function() { openTerminal(0); });
+  start();
+})();
+</script>
+</body>
+</html>

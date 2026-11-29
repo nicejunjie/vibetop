@@ -1408,6 +1408,12 @@
       syncStatus();                 // app just activated → reconcile the set now
       if (active) { frameHealth.activate(); focusTerminal(active); showLatest(active); }
     }
+    // The Work Board asks for one specific tab. A tab that is not here (closed
+    // meanwhile) is ignored rather than opened: the board lists, it does not create.
+    if (e.data.type === 'terminal-activate') {
+      var want = Number(e.data.n) | 0;
+      if (want > 0 && want !== active && tabs.querySelector('.tab[data-n="' + want + '"]')) activate(want);
+    }
     // Relay the desktop's system key bar (arrows/Esc/Tab/^C) DOWN to the active
     // terminal's /tN/ iframe, where terminal-kbd.js turns it into PTY bytes.
     if (e.data.type === 'kbd-key' && active) {

@@ -61,7 +61,7 @@ Six sub-projects deliver a unified "mini-OS" desktop experience on the host (ref
 
 | Start-menu section | Apps |
 |---|---|
-| Everyday (un-sectioned) | Terminal, Browser, X11 Launcher, Files, Office, Notes, Upload |
+| Everyday (un-sectioned) | Terminal, Browser, X11 Launcher, Files, Office, Work Board, Notes, Upload |
 | **Games** flyout | Minesweeper, Solitaire, 2048, Circuit Runner (self-contained pages, `apps/games/<item>/`) + **Iron Frontier** (RTS) only when the optional `rts-war` sibling is deployed |
 | **Utilities** flyout | Services (`home`), Monitor, Token Stats + the Claude-Usage / System-Stats **toggles** |
 | **System** | Update, Config (sudo-gated) |

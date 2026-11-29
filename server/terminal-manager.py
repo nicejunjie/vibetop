@@ -2583,6 +2583,113 @@ def _read_term_meta(user, n):
         os.close(fd)
 
 
+# ---- Work board: what every terminal is doing -------------------------------
+# One row per terminal for GET /api/work (the Work Board app, and later the
+# notifier). Nothing new is collected: each session daemon already saves its
+# foreground job and cwd to meta.json, and rewrites that file whenever the
+# terminal has produced output (at most once a minute). So:
+#
+#     job          -> something is running, and what
+#     no job       -> the shell is at its prompt
+#     file's mtime -> roughly when the terminal last printed anything
+#
+# The last one is what tells an agent CLI that is WORKING (its spinner prints
+# continuously) from one that is WAITING for the user (a prompt or a permission
+# question sits silent). It is deliberately only applied to agent CLIs: a silent
+# compile is still a compile.
+#
+# WORK_QUIET_SEC must clear the daemon's own cadence: it checks every 20s and
+# rewrites the scrollback at most every 60s, so a busy terminal's file can be
+# 80s old. Below that, "quiet" would flap.
+WORK_AGENT_CLIS = {"claude", "codex", "agy", "aider", "gemini", "opencode", "cursor-agent"}
+WORK_QUIET_SEC = 120
+WORK_CMD_LIMIT = 160
+
+# (user, n) -> (job key, epoch first seen). The daemon does not record when a
+# job started, so a running job's duration is "since this manager first saw
+# it" and is absent until then -- never a guess.
+_work_seen = {}
+_work_lock = threading.Lock()
+
+
+def _work_cmd(job):
+    """A one-line display of a saved job, and whether it is an agent CLI."""
+    argvs = job.get("argv") if isinstance(job, dict) else None
+    if not isinstance(argvs, list) or not argvs:
+        return None, False
+    parts = []
+    for argv in argvs:
+        if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv):
+            return None, False
+        parts.append(" ".join([os.path.basename(argv[0]) or argv[0]] + argv[1:]))
+    cmd = " | ".join(parts)
+    if len(cmd) > WORK_CMD_LIMIT:
+        cmd = cmd[:WORK_CMD_LIMIT - 1] + "…"
+    agent = len(argvs) == 1 and os.path.basename(argvs[0][0]) in WORK_AGENT_CLIS
+    return cmd, agent
+
+
+def _work_item(user, n, running, now, names):
+    """One terminal's row. `state` is one of:
+       waiting  an agent CLI that has been silent for WORK_QUIET_SEC
+       working  an agent CLI that is printing
+       running  any other foreground command
+       idle     the shell is at its prompt
+       stopped  saved, not running (it resumes when its tab is opened)
+       untracked  a session daemon too old to report its command"""
+    meta = _read_term_meta(user, n)
+    try:
+        mtime = os.lstat(os.path.join(_term_state_dir(user, n), "meta.json")).st_mtime
+    except OSError:
+        mtime = None
+    home = _user_home(user)
+    cwd = meta.get("cwd") if isinstance(meta, dict) and isinstance(meta.get("cwd"), str) else None
+    if cwd and (cwd == home or cwd.startswith(home + "/")):
+        cwd = "~" + cwd[len(home):]
+    item = {"n": n, "name": names.get(str(n)) if isinstance(names.get(str(n)), str) else None,
+            "cwd": cwd, "cmd": None, "agent": False,
+            "quiet": max(0, int(now - mtime)) if mtime else None, "since": None}
+    if n not in running:
+        item["state"] = "stopped"
+    elif not isinstance(meta, dict) or not isinstance(meta.get("v"), int) or meta["v"] < 2:
+        item["state"] = "untracked"
+    else:
+        cmd, agent = _work_cmd(meta.get("job"))
+        item["cmd"], item["agent"] = cmd, agent
+        if cmd is None:
+            item["state"] = "idle"
+        elif agent:
+            item["state"] = ("waiting" if item["quiet"] is not None
+                             and item["quiet"] >= WORK_QUIET_SEC else "working")
+        else:
+            item["state"] = "running"
+    key = (item["state"] in ("running", "working", "waiting"), item["cmd"])
+    with _work_lock:
+        seen = _work_seen.get((user, n))
+        if seen is None or seen[0] != key:
+            # First sight of a job says nothing about when it began; a job that
+            # replaced another one began just now.
+            seen = (key, int(now) if seen is not None else None)
+            _work_seen[(user, n)] = seen
+    if key[0]:
+        item["since"] = seen[1]
+    return item
+
+
+def _work_snapshot(user, running, now=None):
+    now = time.time() if now is None else now
+    running = set(running)
+    tabs = sorted(running | set(_restorable_terminals(user)))
+    names = _read_tab_names(user)
+    order = {n: i for i, n in enumerate(_read_tab_order(user))}
+    with _work_lock:
+        for k in [k for k in _work_seen if k[0] == user and k[1] not in tabs]:
+            del _work_seen[k]
+    items = [_work_item(user, n, running, now, names) for n in tabs]
+    items.sort(key=lambda it: (order.get(it["n"], len(order)), it["n"]))
+    return {"now": int(now), "quietSec": WORK_QUIET_SEC, "items": items}
+
+
 # Terminals this manager started, by (user, n) -> monotonic time: a terminal
 # opened a moment ago has not made its first save yet, and must not be called
 # unprotected for it.
@@ -9929,6 +10036,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                              "unprotected": [n for n in unprotected if n in running],
                              "order": _read_tab_order(),
                              "schedules": self._schedules_payload()})
+            return
+        if self.path == "/api/work":
+            user = _ctx_user()
+            running = list(self._get_running_terminals())
+            self._json(200, _cached("work:" + user, 3.0,
+                                    lambda: _work_snapshot(user, running)))
             return
         if self.path == "/api/terminals/schedules":
             self._json(200, {"schedules": self._schedules_payload()})

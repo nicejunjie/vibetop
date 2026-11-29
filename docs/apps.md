@@ -53,6 +53,16 @@ The Codex counterpart of the strip above (Start ▸ Utilities ▸ **Codex Limit*
 
 The third row (Start ▸ Utilities ▸ **Antigravity Limit**; `Antigravity` on a desktop, `Agy` on a phone), for Google's Antigravity CLI (`agy`). Same client implementation as Codex (`vtDisplayStrip` in `shell/usage-strips.js`), toggled by `POST /api/desktop/ui {agyUsage}`, carried on the heartbeat as `agy_usage` + `agy`. **Source:** the CLI's own non-interactive `agy -p /usage`, which prints one tab-separated record per limit (`group · limit name · NN% remaining · reset ISO time`) without starting a conversation or spending quota. The manager runs it **as the requesting user** (the binary lives in their `~/.local/bin` — never executed as root), with `--log-file /dev/null`, in a background thread, single-flight, at most once per `AGY_USAGE_TTL` (120s) while the strip is on (`_agy_usage_payload`). **Mapping:** the CLI reports what *remains*, the strip shows what is *used*. Antigravity has several quota groups ("Gemini Models", "Claude and GPT models"); the `5h` and `wk` slots each show the group **closest to its limit** for that window, named in the tooltip. An **idle** five-hour limit (nothing used, no window running) is left out and shows a dash — Gemini has no five-hour limit, so the only one is the Claude/GPT pool's. `groups` carries all records. A `1970-01-01` reset means "no window running" (untouched bucket) and renders a percentage with no countdown. Notes: `agy` missing → "Antigravity CLI not found", not signed in → "signed out — run agy to sign in", anything else → "Antigravity unreachable"; the last good reading stays up meanwhile.
 
+## Work Board
+
+Start ▸ Work Board (`/board.html`, `apps/everyday/board/`): every terminal of
+the signed-in user as a card, grouped **Needs you** (an agent CLI silent for
+2 min) / **Busy** / **Idle** / **Other** (saved-but-not-running, and tabs too
+old to report their command). Polls `GET /api/work` every 5 s while visible.
+A card shows the tab name, the foreground command, the folder, and a duration
+when one is known. Tapping it opens that tab in Terminal. How the states are
+derived, and why no daemon change: `docs/design-decisions.md`.
+
 ## Usage pace (all three strips)
 
 Each strip payload carries `pace: {session, weekly}` when the server can work
