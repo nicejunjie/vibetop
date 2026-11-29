@@ -82,6 +82,25 @@ def normalise_contact(text):
     return text if contact_ok(text) else None
 
 
+def device_label(ua):
+    """A name a person recognises for the browser that subscribed, from the
+    User-Agent it sent then: "iPhone", "Mac · Chrome", "Android · Firefox".
+    A browser never tells a site its hostname, so this is the most that can be
+    said about which device a notification went to."""
+    ua = ua if isinstance(ua, str) else ""
+    system = next((name for token, name in (
+        ("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android"), ("CrOS", "Chromebook"),
+        ("Macintosh", "Mac"), ("Windows", "Windows"), ("Linux", "Linux")) if token in ua), "")
+    # Order matters: Edge and Opera also say Chrome, and Chrome also says Safari.
+    browser = next((name for token, name in (
+        ("Edg/", "Edge"), ("EdgiOS/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"),
+        ("FxiOS/", "Firefox"), ("CriOS/", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari")) if token in ua), "")
+    # An iPhone/iPad Home Screen app has no browser token at all: it is the app.
+    if system in ("iPhone", "iPad") and browser in ("", "Safari"):
+        return system
+    return " · ".join(x for x in (system, browser) if x) or "Unknown device"
+
+
 def _ec():
     from cryptography.hazmat.primitives.asymmetric import ec
     return ec
@@ -283,7 +302,7 @@ class Push:
     def send(self, user, message, ttl=3600):
         """Send `message` (a JSON-able dict) to every browser `user` subscribed.
         A subscription the service says is gone (404/410) is dropped. Returns
-        [(endpoint host, status)]."""
+        [(endpoint host, status, device label)]."""
         payload = json.dumps(message, separators=(",", ":")).encode()
         results = []
         for sub in self.subscriptions(user):
@@ -300,5 +319,6 @@ class Push:
                 status = -1
             if status in (404, 410):
                 self.unsubscribe(user, endpoint)
-            results.append((urllib.parse.urlsplit(endpoint).hostname, status))
+            results.append((urllib.parse.urlsplit(endpoint).hostname, status,
+                            device_label(sub.get("ua"))))
         return results

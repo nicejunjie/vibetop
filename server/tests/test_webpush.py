@@ -137,7 +137,8 @@ def test_send_posts_ciphertext_and_drops_a_dead_subscription(tmp_path):
         return 410 if endpoint.endswith("/gone") else 201
     p._post = post
     got = p.send("bob", {"title": "T6 is waiting for you", "n": 6})
-    assert sorted(got) == [("fcm.googleapis.com", 201), ("web.push.apple.com", 410)]
+    assert sorted(got) == [("fcm.googleapis.com", 201, "Unknown device"),
+                           ("web.push.apple.com", 410, "Unknown device")]
     assert [e for e, _, _ in sent] == ["https://fcm.googleapis.com/fcm/send/live", "https://web.push.apple.com/gone"]
     for endpoint, body, headers in sent:
         assert json.loads(_decrypt(body, key, point, auth)) == {"title": "T6 is waiting for you", "n": 6}
@@ -174,3 +175,28 @@ def test_normalise_contact():
     assert wp.normalise_contact("mailto:a@b.co") == "mailto:a@b.co"
     assert wp.normalise_contact("javascript:alert(1)@x.y") is None
     assert wp.normalise_contact("a" * 300 + "@b.co") is None
+
+
+def test_a_subscription_is_named_by_the_browser_that_made_it(tmp_path):
+    ua = {
+        "iPhone": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+        "iPhone ": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+        "iPhone · Chrome": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0 Mobile/15E148 Safari/604.1",
+        "Mac · Safari": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15",
+        "Mac · Chrome": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+        "Windows · Edge": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0",
+        "Android · Chrome": "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+        "Linux · Firefox": "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+    }
+    for want, text in ua.items():
+        assert wp.device_label(text) == want.strip(), text
+    for junk in ("", None, 5, "curl/8.0"):
+        assert wp.device_label(junk) == "Unknown device"
+    # send() reports the name with each result.
+    p = wp.Push(str(tmp_path))
+    _, point, auth = _browser()
+    p.subscribe("bob", _sub(point, auth, "https://web.push.apple.com/a"), ua=ua["iPhone"])
+    p.subscribe("bob", _sub(point, auth, "https://fcm.googleapis.com/fcm/send/b"), ua=ua["Mac · Chrome"])
+    p._post = lambda endpoint, body, headers: 201
+    assert sorted(p.send("bob", {"x": 1})) == [("fcm.googleapis.com", 201, "Mac · Chrome"),
+                                               ("web.push.apple.com", 201, "iPhone")]

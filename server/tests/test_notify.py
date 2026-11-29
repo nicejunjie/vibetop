@@ -125,7 +125,10 @@ def test_push_and_event_endpoints(client, mgr):
     status, body = client.post("/api/push/subscribe", {"subscription": _sub("https://127.0.0.1:7680/api/update")})
     assert status == 400 and body["error"] == "not a known push service"
     status, body = client.post("/api/push/test", {})
-    assert status == 200 and body["sent"] == [{"service": "fcm.googleapis.com", "status": 201}]
+    assert status == 200 and len(body["sent"]) == 1
+    assert body["sent"][0]["service"] == "fcm.googleapis.com" and body["sent"][0]["status"] == 201
+    assert isinstance(body["sent"][0]["device"], str) and body["sent"][0]["device"]
+    assert client.get("/api/push")[1]["devices"] == [body["sent"][0]["device"]]
     status, body = client.post("/api/push/unsubscribe", {"endpoint": "https://fcm.googleapis.com/fcm/send/abc"})
     assert status == 200 and body["subscriptions"] == 0
 

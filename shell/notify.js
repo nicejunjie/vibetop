@@ -223,9 +223,16 @@
       post('/api/push/test').then(function(res) {
         var sent = res.sent || [];
         var bad = sent.filter(function(s) { return s.status < 200 || s.status >= 300; });
+        // Say WHICH devices: "Sent to iPhone and Mac · Chrome". The name comes
+        // from the browser each one subscribed with; a site is never told a
+        // device's hostname.
+        var names = function(list) { return list.map(function(x) { return x.device || 'a device'; }); };
+        var join = function(a) { return a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1]; };
+        var good = sent.filter(function(x) { return x.status >= 200 && x.status < 300; });
         tnote.textContent = !sent.length ? 'No device is subscribed'
-          : bad.length ? 'Refused by ' + bad[0].service + ' (' + bad[0].status + ')'
-          : 'Sent to ' + sent.length + (sent.length === 1 ? ' device' : ' devices');
+          : !bad.length ? 'Sent to ' + join(names(good))
+          : (good.length ? 'Sent to ' + join(names(good)) + '. ' : '') +
+            'Refused for ' + join(bad.map(function(x) { return (x.device || 'a device') + ' (' + x.status + ')'; }));
       }, function(e) { tnote.textContent = 'Failed: ' + (e && e.message || e); })
         .then(function() { test.disabled = last.state !== 'on'; });
     });
@@ -237,7 +244,15 @@
     panelPaint();
     refresh();
     fetch('/api/push', { cache: 'no-store' }).then(function(r) { return r.json(); })
-      .then(function(info) { if (panel && panel.ov === ov) extra.appendChild(contactSection(info)); })
+      .then(function(info) {
+        if (!panel || panel.ov !== ov) return;
+        var devs = info.devices || [];
+        var line = mk('div', 'nt-devices pl-note', devs.length
+          ? 'Your subscribed devices: ' + devs.join(', ') + '.'
+          : 'None of your devices is subscribed yet.');
+        extra.appendChild(line);
+        extra.appendChild(contactSection(info));
+      })
       .catch(function() {});
     if (sw.focus) sw.focus();
   }

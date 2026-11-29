@@ -7434,7 +7434,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             sent = _push.send(user, {"title": "Vibetop notifications are on",
                                      "body": "You will hear when a terminal needs you.",
                                      "tag": "vt-test", "n": 0, "kind": "test"})
-            return self._json(200, {"ok": True, "sent": [{"service": h, "status": st} for h, st in sent]})
+            return self._json(200, {"ok": True, "sent": [
+                {"service": h, "status": st, "device": dev} for h, st, dev in sent]})
         return self._json(200, {"ok": True, "subscriptions": len(_push.subscriptions(user))})
 
     def _handle_desktop_ui(self):
@@ -10295,8 +10296,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/push":
             user = _ctx_user()
             admin = _is_admin(self._session_user()) if self._session_user() else False
+            subs = _push.subscriptions(user)
             out = {"key": _push.public_key(),
-                   "subscriptions": len(_push.subscriptions(user)),
+                   "subscriptions": len(subs),
+                   # Which of YOUR browsers are subscribed, newest last.
+                   "devices": [webpush.device_label(x.get("ua")) for x in subs],
                    "contact": bool(_push.contact), "admin": admin}
             if admin:      # the address itself is the admin's to see and change
                 out["contactValue"] = _push.contact or ""

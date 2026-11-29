@@ -203,3 +203,21 @@ test('the shell loads notify.js, precaches it, routes the switch and reports vis
   const reg = fs.readFileSync(path.join(__dirname, 'appreg.js'), 'utf8');
   assert.match(reg, /notify:\s+\{ label: 'Notifications', [^}]*toggle: true \}/);
 });
+
+test('the test button says WHICH devices it reached, by name', () => {
+  // The message is built from each result's `device` (the server names it from
+  // the browser that subscribed; a site is never told a hostname).
+  const body = SRC.slice(SRC.indexOf("post('/api/push/test').then(function(res) {"));
+  const fn = body.slice(body.indexOf('{') + 1, body.indexOf("}, function(e) { tnote.textContent = 'Failed: '"));
+  const run = (sent) => { const tnote = {}; new Function('res', 'tnote', fn)({ sent }, tnote); return tnote.textContent; };
+  assert.strictEqual(run([{ status: 201, device: 'iPhone' }]), 'Sent to iPhone');
+  assert.strictEqual(run([{ status: 201, device: 'iPhone' }, { status: 201, device: 'Mac · Chrome' }]),
+    'Sent to iPhone and Mac · Chrome');
+  assert.strictEqual(run([{ status: 201, device: 'A' }, { status: 201, device: 'B' }, { status: 201, device: 'C' }]),
+    'Sent to A, B and C');
+  assert.strictEqual(run([{ status: 201, device: 'Mac · Chrome' }, { status: 403, device: 'iPhone' }]),
+    'Sent to Mac · Chrome. Refused for iPhone (403)');
+  assert.strictEqual(run([{ status: 403, device: 'iPhone' }]), 'Refused for iPhone (403)');
+  assert.strictEqual(run([{ status: 201 }]), 'Sent to a device', 'an older server that sends no name');
+  assert.strictEqual(run([]), 'No device is subscribed');
+});

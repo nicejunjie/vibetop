@@ -599,6 +599,12 @@ restart. A bare address becomes `mailto:…`.
 **Precedence:** the saved file wins; the environment variable stays as the
 pre-UI default and fallback (the same arrangement as the wall-power meter).
 
+**The test names the devices.** "Sent to one device" did not say which. Each
+subscription keeps the User-Agent it was made with, and `webpush.device_label`
+turns that into "iPhone", "Mac · Chrome", "Android · Firefox"; the test result
+and a "Your subscribed devices" line use it. A hostname is not available: a
+browser never tells a site its machine's name.
+
 **Who sees it:** it is one sender identity for the whole host, so only an admin
 is sent the address or may change it. Everyone else is told whether one is set
 — enough to explain a refused iPhone notification — and nothing more.
