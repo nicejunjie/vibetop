@@ -56,7 +56,7 @@ vt_ensure_dirs() {
 # reverts is worse than one that never worked, because nothing connects the
 # symptom to the cause weeks later. Anything documented as hand-settable in the
 # generated file below belongs in this list.
-VT_ENV_PRESERVE="${VT_ENV_PRESERVE:-VIBETOP_POWER_PLUG}"
+VT_ENV_PRESERVE="${VT_ENV_PRESERVE:-VIBETOP_POWER_PLUG VIBETOP_PUSH_CONTACT}"
 
 # vt_write_manager_env <admins> — read by vibetop-manager.service via
 # EnvironmentFile=-. `admins` may be empty: with no admin named, the
@@ -94,6 +94,11 @@ SESSION_SECRET_FILE=$VT_ETC/session.secret
 #       NOTE: this is the pre-UI default. Config ▸ Vibetop ▸ Wall power meter
 #       sets the same thing without a restart, and once it has been saved there
 #       (/var/lib/vibetop/power.json) that file wins and this line is ignored.
+#   VIBETOP_PUSH_CONTACT=mailto:you@example.com   (or an https:// address)
+#       The contact sent to a push service with each notification. Apple
+#       refuses Web Push without one, so iPhone notifications need it; Google
+#       and Mozilla do not. Unset = no contact is sent. Restart the manager
+#       after changing it.
 EOF
     [ -n "$carry" ] && printf '%s' "$carry" >> "$VT_ENV_FILE"
     chmod 0644 "$VT_ENV_FILE"
