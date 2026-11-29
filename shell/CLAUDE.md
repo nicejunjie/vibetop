@@ -49,6 +49,11 @@ a different destination name (`shell/desktop.html` → `index.html`,
 `apps/utilities/services/index.html` → `landing.html`) or a `@TOKEN@` to stamp
 (`@VERSION@`/`@SW_VERSION@`, `@APP_HOME@`).
 
+It also **removes** what it deployed last time and no longer does: the names it
+wrote are recorded in `<web root>/.shell-deployed`, and a name on that record
+but not in today's plan is deleted (`shell/install-prune.test.js`). Deleting a
+page from the repo therefore deletes its URL on the next deploy.
+
 Nothing is built — the installer only copies. The RTS game (Iron Frontier) is
 **not in this repo**: it is the `rts-war` project, an optional sibling checkout
 (`$RTS_WAR_DIR`, default `$(dirname repo)/rts-war` — `~/vibe-coding/rts-war` on a

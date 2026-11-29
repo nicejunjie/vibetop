@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_547 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_548 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Deleted pages kept being served: the installer never removed anything (2026-11-28)](#deleted-pages-kept-being-served-the-installer-never-removed-anything-2026-11-28)
 - [Stack, Slice and Merge Drop were removed (2026-11-28)](#stack-slice-and-merge-drop-were-removed-2026-11-28)
 - [Phone taskbar: a background app is the icon alone, with no close button (2026-11-28)](#phone-taskbar-a-background-app-is-the-icon-alone-with-no-close-button-2026-11-28)
 - [Every game keeps the run in progress across a reload (2026-11-28)](#every-game-keeps-the-run-in-progress-across-a-reload-2026-11-28)
@@ -572,6 +573,29 @@ _547 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Deleted pages kept being served: the installer never removed anything (2026-11-28)
+
+**Symptom:** after v1.38.194 deleted Stack, Slice and Merge Drop and the Update
+reported success, `/stack.html`, `/slice.html` and `/mergedrop.html` still
+answered 200.
+
+**Cause:** `shell/install.sh` walks the tree and copies; it only adds and
+overwrites. The walk fixed "forgot to add a page to the list" but not the other
+half its own comment names (`mario.html` served for months): a page gone from
+the repo is simply never visited, so its old copy stays.
+
+**Fix:** the installer writes the names it deployed to
+`<web root>/.shell-deployed` and, on the next run, deletes names that are on
+that record and not in today's plan. `FIRST_RUN_ORPHANS` seeds a web root that
+predates the record with the three game pages. `--dry-run` prints the removals.
+
+**Rejected:** deleting everything in the web root that is not in the plan — the
+root also holds `services.json` (user data), `icons/`, and the optional
+`rts.html` + `rts/` tree, none of which are in the plan. Emptying the root
+before each deploy — the same problem, plus a window where every page 404s.
+A hand-kept tombstone list — the kind of list the walk was written to end.
+Only plain names are honoured from the record (no `/`, no leading dot).
 
 ## Stack, Slice and Merge Drop were removed (2026-11-28)
 

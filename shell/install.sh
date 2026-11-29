@@ -159,6 +159,33 @@ printf '%s' "$PLAN" | while IFS='|' read -r src dst mode; do
 done
 
 # ---------------------------------------------------------------------------
+# Remove what this installer deployed LAST time and no longer does.
+#
+# The walk above only ever adds and overwrites, so a page deleted from the repo
+# stayed in the web root and kept answering at its URL (mario.html for months;
+# stack/slice/mergedrop.html after v1.38.194 removed those games). The web root
+# is shared — the terminal, browser and files installers write here too, and
+# services.json is user data — so it cannot simply be emptied or diffed against
+# the plan. Instead this installer records the names IT wrote and, next run,
+# deletes only names that are on that record and not in today's plan.
+#
+# FIRST_RUN_ORPHANS seeds a web root that predates the record with the pages
+# already known to be orphaned there.
+# ---------------------------------------------------------------------------
+MANIFEST="$DST_DIR/.shell-deployed"
+FIRST_RUN_ORPHANS="stack.html slice.html mergedrop.html"
+NOW_NAMES="$(printf '%s' "$PLAN" | awk -F'|' 'NF{print $2}' | sort)"
+if [ -f "$MANIFEST" ]; then WAS_NAMES="$(cat "$MANIFEST")"; else WAS_NAMES="$FIRST_RUN_ORPHANS"; fi
+for f in $WAS_NAMES; do
+  case "$f" in */*|.*) continue ;; esac                 # plain web-root names only
+  printf '%s\n' "$NOW_NAMES" | grep -qxF -- "$f" && continue
+  [ -f "$DST_DIR/$f" ] || continue
+  echo "Removing $f from the web root (no longer in the repo)"
+  run rm -f -- "$DST_DIR/$f"
+done
+if [ "$DRY_RUN" != 1 ]; then printf '%s\n' "$NOW_NAMES" > "$MANIFEST"; chmod 644 "$MANIFEST"; fi
+
+# ---------------------------------------------------------------------------
 # Iron Frontier, the RTS game, is its OWN project (rts-war), linked as an
 # OPTIONAL SIBLING CHECKOUT: deployed if it is there, absent otherwise. It still
 # lands at the URLs it always had (/rts.html + /rts/**), and the Start menu shows
