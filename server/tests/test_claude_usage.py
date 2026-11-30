@@ -163,3 +163,109 @@ def test_toggle_ordering_and_proxy_left_running(cu, monkeypatch):
     assert any(c[:2] == ["systemctl", "disable"] for c in calls)
     assert all("--now" not in c for c in calls), \
         "disable must not stop the proxy out from under pinned sessions"
+
+
+# ---- the account reading (asked only when the proxy has gone quiet) --------
+
+_ACCOUNT = {"five_hour": {"utilization": 45.0, "resets_at": "2026-11-30T16:50:00.234167+00:00"},
+            "seven_day": {"utilization": 96.0, "resets_at": "2026-12-03T15:00:00+00:00"},
+            "seven_day_opus": None}
+
+
+@pytest.fixture
+def acct(cu, monkeypatch):
+    """Enabled feature, empty account cache, refresh run inline (no threads)."""
+    import time
+    mgr, settings, usage = cu
+    _write(settings, {"env": {"ANTHROPIC_BASE_URL": mgr.CLAUDE_PROXY_URL}})
+    mgr._claude_api_cache.clear()
+    calls = []
+
+    pending = []
+
+    class Deferred:
+        """Queued, then run once the caller has released its lock, like a thread."""
+        def __init__(self, target=None, **kw):
+            self.target = target
+
+        def start(self):
+            calls.append(1)
+            pending.append(self.target)
+    monkeypatch.setattr(mgr.threading, "Thread", Deferred)
+    real = mgr._claude_usage_payload
+
+    def payload(*a, **kw):
+        real(*a, **kw)
+        while pending:
+            pending.pop()()
+        return real(*a, **kw)
+    monkeypatch.setattr(mgr, "_claude_usage_payload", payload)
+    return mgr, usage, calls, time
+
+
+def test_the_account_answer_is_shaped_like_the_proxy_capture(mgr):
+    got = mgr._claude_usage_from_api(_ACCOUNT)
+    assert got["session"] == {"pct": 0.45, "reset": pytest.approx(1796057400.234, abs=0.01)}
+    assert got["weekly"]["pct"] == 0.96
+    assert mgr._claude_usage_from_api({"five_hour": None, "seven_day": None}) is None
+    assert mgr._claude_usage_from_api("nope") is None
+
+
+def test_a_fresh_proxy_reading_never_asks_the_account(acct, monkeypatch):
+    mgr, usage, calls, time = acct
+    monkeypatch.setattr(mgr, "_claude_usage_fetch", lambda: _ACCOUNT)
+    _write(usage, {"session": {"pct": 0.1}, "weekly": {"pct": 0.2}, "updated": int(time.time()) - 5})
+    got = mgr._claude_usage_payload()
+    assert got["source"] == "proxy" and got["session"]["pct"] == 0.1 and not calls
+
+
+def test_an_idle_proxy_reading_is_replaced_by_the_account(acct, monkeypatch):
+    mgr, usage, calls, time = acct
+    monkeypatch.setattr(mgr, "_claude_usage_fetch", lambda: _ACCOUNT)
+    _write(usage, {"session": {"pct": 0.1}, "weekly": {"pct": 0.2},
+                   "updated": int(time.time()) - 3600})
+    got = mgr._claude_usage_payload()
+    assert got["source"] == "api" and got["session"]["pct"] == 0.45
+    assert got["stale"] is False and got["ageSec"] < 5
+    mgr._claude_usage_payload()
+    assert len(calls) == 1                     # one call per CLAUDE_USAGE_API_TTL
+
+
+def test_no_proxy_capture_at_all_still_gets_a_reading(acct, monkeypatch):
+    mgr, usage, calls, time = acct
+    monkeypatch.setattr(mgr, "_claude_usage_fetch", lambda: _ACCOUNT)
+    assert mgr._claude_usage_payload()["weekly"]["pct"] == 0.96
+
+
+def test_a_failed_fetch_leaves_the_proxy_reading_and_a_429_backs_off(acct, monkeypatch):
+    mgr, usage, calls, time = acct
+
+    def throttled():
+        e = OSError("HTTP Error 429")
+        e.code = 429
+        raise e
+    monkeypatch.setattr(mgr, "_claude_usage_fetch", throttled)
+    _write(usage, {"session": {"pct": 0.1}, "weekly": {"pct": 0.2},
+                   "updated": int(time.time()) - 3600})
+    got = mgr._claude_usage_payload()
+    assert got["source"] == "proxy" and got["stale"] is True
+    assert mgr._claude_api_cache["wait"] == mgr.CLAUDE_USAGE_API_BACKOFF
+
+
+def test_the_feature_being_off_asks_nobody(cu, monkeypatch):
+    mgr, settings, usage = cu
+    mgr._claude_api_cache.clear()
+    monkeypatch.setattr(mgr, "_claude_usage_fetch", lambda: pytest.fail("asked while off"))
+    assert mgr._claude_usage_payload() == {"enabled": False}
+
+
+def test_an_expired_or_missing_login_sends_no_token(cu, monkeypatch, tmp_path):
+    import time
+    mgr, _, _ = cu
+    cred = tmp_path / "cred.json"
+    monkeypatch.setattr(mgr, "CLAUDE_CREDENTIALS_FILE", str(cred))
+    assert mgr._claude_token() is None
+    _write(cred, {"claudeAiOauth": {"accessToken": "t", "expiresAt": (time.time() - 60) * 1000}})
+    assert mgr._claude_token() is None and mgr._claude_usage_fetch() is None
+    _write(cred, {"claudeAiOauth": {"accessToken": "t", "expiresAt": (time.time() + 3600) * 1000}})
+    assert mgr._claude_token() == "t"

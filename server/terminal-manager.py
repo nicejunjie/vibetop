@@ -770,7 +770,22 @@ CLAUDE_USAGE_FILE = (os.environ.get("CLAUDE_USAGE_FILE")
 CLAUDE_SETTINGS_FILE = os.path.expanduser(f"~{OPERATOR}/.claude/settings.json")
 CLAUDE_PROXY_URL = "http://127.0.0.1:7690"
 CLAUDE_PROXY_SERVICE = "vibetop-claude-proxy.service"
-CLAUDE_USAGE_STALE_SEC = 15 * 60   # usage only refreshes on a real API call
+CLAUDE_USAGE_STALE_SEC = 15 * 60
+# THE ACCOUNT, WHEN THE PROXY HAS GONE QUIET. The proxy only sees a reading when
+# Claude Code makes a request on this host, so an idle desktop greyed the Claude
+# row after 15 minutes while Codex and Antigravity (both asked directly) stayed
+# live -- and it could never see usage from another device. Claude Code's own
+# /usage reads this endpoint with the login it keeps in ~/.claude/.credentials.json,
+# so the strip asks it too, but ONLY while the proxy's reading is older than
+# CLAUDE_USAGE_API_TTL: an active session costs Anthropic no extra calls. The
+# endpoint is undocumented, so every failure falls back to the proxy's reading.
+CLAUDE_CREDENTIALS_FILE = (os.environ.get("CLAUDE_CREDENTIALS_FILE")
+                           or os.path.expanduser(f"~{OPERATOR}/.claude/.credentials.json"))
+CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+CLAUDE_USAGE_API_TTL = 120
+CLAUDE_USAGE_API_BACKOFF = 15 * 60  # after a 429: the endpoint throttles hard
+_claude_api_cache = {}             # {"tried", "wait", "epoch", "payload", "err", "inflight"}
+_claude_api_lock = threading.Lock()
 _claude_lock = threading.Lock()
 
 
@@ -798,23 +813,130 @@ def _read_claude_usage():
         return None
 
 
+def _claude_token():
+    """Claude Code's OAuth access token, or None when there is no subscription
+    login or it has expired. Read only: the token is never refreshed or written
+    back -- Claude Code owns that file, and a refresh here would rotate the
+    refresh token out from under it."""
+    try:
+        with open(CLAUDE_CREDENTIALS_FILE) as f:
+            o = json.load(f).get("claudeAiOauth") or {}
+        tok, exp = o.get("accessToken"), o.get("expiresAt")
+        if tok and (not exp or float(exp) / 1000.0 > time.time() + 30):
+            return tok
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    return None
+
+
+def _claude_usage_fetch():
+    """One GET to the account usage endpoint. Returns the decoded JSON, None when
+    there is no live token to send, or raises on any failure."""
+    tok = _claude_token()
+    if not tok:
+        return None
+    import urllib.request
+    req = urllib.request.Request(CLAUDE_USAGE_URL, headers={
+        "Authorization": "Bearer " + tok,
+        "anthropic-beta": "oauth-2025-04-20",
+        "Accept": "application/json",
+        "User-Agent": "vibetop-claude-usage"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _claude_usage_from_api(raw):
+    """Shape the endpoint's answer like the proxy's capture: {session, weekly},
+    each {pct 0..1, reset epoch} or None. None when neither window is there
+    (an answer we do not understand must not blank a good reading)."""
+    if not isinstance(raw, dict):
+        return None
+
+    def window(w):
+        if not isinstance(w, dict) or w.get("utilization") is None:
+            return None
+        try:
+            pct = float(w["utilization"]) / 100.0
+        except (TypeError, ValueError):
+            return None
+        reset = None
+        try:
+            reset = datetime.fromisoformat(str(w.get("resets_at")).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            pass
+        return {"pct": max(0.0, min(1.0, pct)), "reset": reset}
+    out = {"session": window(raw.get("five_hour")), "weekly": window(raw.get("seven_day"))}
+    return out if (out["session"] or out["weekly"]) else None
+
+
+def _claude_usage_refresh():
+    """Synchronous fetch + cache update. Keeps the last good answer across
+    failures; a 429 holds further attempts off for CLAUDE_USAGE_API_BACKOFF."""
+    wait = CLAUDE_USAGE_API_TTL
+    try:
+        raw = _claude_usage_fetch()
+        if raw is None:
+            shaped, err = None, "no Claude login"
+        else:
+            shaped = _claude_usage_from_api(raw)
+            err = None if shaped is not None else "unexpected reply"
+    except Exception as e:                       # network, 401, 429, JSON -- "not now"
+        shaped, err = None, str(e)[:120]
+        if getattr(e, "code", None) == 429:
+            wait = CLAUDE_USAGE_API_BACKOFF
+    with _claude_api_lock:
+        ent = _claude_api_cache
+        ent["tried"], ent["wait"] = time.monotonic(), wait
+        ent["inflight"], ent["err"] = False, err
+        if shaped is not None:
+            ent["epoch"], ent["payload"] = int(time.time()), shaped
+    return shaped
+
+
+def _claude_usage_api():
+    """(payload, epoch) of the cached account reading, kicking a background
+    refresh when one is due -- the 5s heartbeat never waits on the network."""
+    now = time.monotonic()
+    with _claude_api_lock:
+        ent = _claude_api_cache
+        due = now - ent.get("tried", -1e9) >= ent.get("wait", CLAUDE_USAGE_API_TTL)
+        if due and not ent.get("inflight"):
+            ent["inflight"], ent["tried"] = True, now
+            threading.Thread(target=_claude_usage_refresh,
+                             name="claude-usage", daemon=True).start()
+        return ent.get("payload"), ent.get("epoch")
+
+
 def _claude_usage_payload(enabled=None):
-    """The `/api/claude/usage` response shape: {enabled} + the latest captured
-    numbers (session/weekly/status/stale/ageSec). Shared by the GET endpoint and
-    the desktop heartbeat (which folds these numbers in when enabled), so both
-    stay in lock-step. Pass `enabled` to avoid a redundant settings read when the
-    caller already computed it."""
+    """The `/api/claude/usage` response shape: {enabled} + the latest numbers
+    (session/weekly/status/stale/ageSec). Shared by the GET endpoint and the
+    desktop heartbeat, so both stay in lock-step. Pass `enabled` to avoid a
+    redundant settings read when the caller already computed it.
+
+    The proxy's capture serves while it is fresh (`source: proxy`); once it is
+    older than CLAUDE_USAGE_API_TTL the account is asked and the NEWER of the
+    two readings is reported (`source: api`)."""
     out = {"enabled": _claude_usage_enabled() if enabled is None else enabled}
+    now = int(time.time())
     u = _read_claude_usage()
+    updated = int((u or {}).get("updated") or 0)
     if u:
-        age = int(time.time()) - int(u.get("updated") or 0)
         out.update({
             "session": u.get("session"), "weekly": u.get("weekly"),
             "status": u.get("status"),
             "representative": u.get("representative"),
-            "updated": u.get("updated"),
-            "ageSec": age, "stale": age > CLAUDE_USAGE_STALE_SEC,
+            "updated": updated, "source": "proxy",
         })
+    if out["enabled"] and now - updated > CLAUDE_USAGE_API_TTL:
+        api, epoch = _claude_usage_api()
+        if api is not None and epoch > updated:
+            updated = epoch
+            out.update(api)
+            out.update({"status": None, "representative": None,
+                        "updated": epoch, "source": "api"})
+    if updated:
+        age = max(0, now - updated)
+        out.update({"ageSec": age, "stale": age > CLAUDE_USAGE_STALE_SEC})
     return out
 
 

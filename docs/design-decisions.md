@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_557 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_558 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [The Claude usage row greyed when idle; Codex and Antigravity never did (2026-11-30)](#the-claude-usage-row-greyed-when-idle-codex-and-antigravity-never-did-2026-11-30)
 - ["I don't get the notification": receipts, and Safari's silent replace (2026-11-28)](#i-dont-get-the-notification-receipts-and-safaris-silent-replace-2026-11-28)
 - [The push contact address is set in the Notifications panel (2026-11-28)](#the-push-contact-address-is-set-in-the-notifications-panel-2026-11-28)
 - [One "Plan Limits" entry instead of a Start-menu switch per plan (2026-11-28)](#one-plan-limits-entry-instead-of-a-start-menu-switch-per-plan-2026-11-28)
@@ -582,6 +583,40 @@ _557 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## The Claude usage row greyed when idle; Codex and Antigravity never did (2026-11-30)
+
+**Symptom.** With a desktop open and nobody typing, the Claude row went grey
+after 15 minutes. The Codex and Antigravity rows beside it stayed live for hours.
+
+**Cause.** All three share one rule (a reading older than 15 min is grey), but
+they get readings differently. Codex is asked directly (`wham/usage`, 60s) and
+Antigravity by running its CLI (120s). Claude was only ever *observed*: the
+proxy captures `anthropic-ratelimit-unified-*` headers from Claude Code's own
+requests, so no request meant no reading. It also meant usage from another
+device was invisible until the next local request.
+
+**Fix (v1.38.209).** When the proxy's capture is older than
+`CLAUDE_USAGE_API_TTL` (120s) the manager asks the account:
+`GET api.anthropic.com/api/oauth/usage` with Claude Code's own OAuth token from
+`~/.claude/.credentials.json` and `anthropic-beta: oauth-2025-04-20` (the call
+behind Claude Code's `/usage`; verified live, `five_hour`/`seven_day` carry
+`utilization` 0-100 and `resets_at` ISO). Background thread, single flight, the
+newer of the two readings wins, payload says `source: proxy|api`.
+
+- **While Claude is in use the account is not asked at all** - the proxy's
+  reading is fresher and free.
+- **The token is read, never refreshed.** A refresh rotates the refresh token
+  and would log Claude Code out. An expired token just means no call; the row
+  then greys as before until Claude Code next runs.
+- **A 429 holds off for 15 minutes** (`CLAUDE_USAGE_API_BACKOFF`); any failure
+  leaves the proxy's reading in place.
+- Only while the feature is enabled; off asks nobody.
+
+**Rejected.** Never greying Claude on age alone: cheaper, but a reading that
+cannot see other devices is exactly the one that needs the warning. Dropping
+the proxy for the endpoint: the endpoint is undocumented, the headers are not.
+
 
 ## "I don't get the notification": receipts, and Safari's silent replace (2026-11-28)
 

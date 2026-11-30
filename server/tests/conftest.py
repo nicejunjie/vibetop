@@ -90,6 +90,7 @@ _HOME_PATHS = {
     "SW_FILE": "vibetop-www/sw.js",
     "CLAUDE_USAGE_FILE": ".local/share/vibetop-claude-usage.json",
     "CLAUDE_SETTINGS_FILE": ".claude/settings.json",
+    "CLAUDE_CREDENTIALS_FILE": ".claude/.credentials.json",
     "ONLYOFFICE_SECRET_FILE": ".config/vibetop/onlyoffice.secret",
     # Share registry is a single GLOBAL file (owner recorded per entry); redirect
     # it into the tmp HOME so share tests stay hermetic.
