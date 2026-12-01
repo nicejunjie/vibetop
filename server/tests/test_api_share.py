@@ -349,3 +349,40 @@ def test_a_location_outside_home_needs_the_allowlist(client, home, tmp_path, mon
     assert _create(client, "/etc")[0] == 400
     monkeypatch.setenv("VIBETOP_SHARE_ROOTS", "")       # allowlist withdrawn -> link dies
     assert _raw(client, base + "/")[0] == 404
+
+
+# --- changing a link's lifetime -------------------------------------------------
+
+def test_a_links_lifetime_can_be_changed_without_changing_the_link(client, home, mgr):
+    _mkfile(home, "keep.txt", b"x")
+    _, resp = _create(client, "keep.txt", ttl=7)
+    tok = resp["token"]
+    st, upd = client.post("/api/share/update", {"token": tok, "ttl": 1 / 24})
+    assert st == 200 and upd["token"] == tok
+    assert 3500 < upd["expires"] - time.time() < 3700          # an hour from NOW
+    assert _raw(client, "/s/" + tok)[0] == 200                  # same URL still serves
+    st, upd = client.post("/api/share/update", {"token": tok, "ttl": 30})
+    assert 29.9 * 86400 < upd["expires"] - time.time() < 30.1 * 86400
+    listed = [s for s in client.get("/api/share/list")[1]["shares"] if s["token"] == tok]
+    assert listed and listed[0]["expires"] == upd["expires"]
+
+
+def test_lifetime_update_refuses_bad_input_and_unknown_links(client, home):
+    _mkfile(home, "keep.txt", b"x")
+    _, resp = _create(client, "keep.txt")
+    for body in ({"token": resp["token"]}, {"token": resp["token"], "ttl": "soon"},
+                 {"token": resp["token"], "ttl": 99999}):
+        assert client.post("/api/share/update", body)[0] == 400
+    assert client.post("/api/share/update", {"token": "nope-nope-nope", "ttl": 1})[0] == 404
+
+
+def test_only_the_owner_can_change_a_links_lifetime(client, home, mgr, users):
+    (_, alice), (_, bob) = users["alice"], users["bob"]
+    p = users["alice"][0] / "Documents" / "a.txt"
+    p.write_bytes(b"x")
+    st, resp = client.post("/api/share", {"path": "Documents/a.txt"}, cookie=alice)
+    assert st == 200
+    before = mgr._read_shares()[resp["token"]]["expires"]
+    assert client.post("/api/share/update", {"token": resp["token"], "ttl": 30}, cookie=bob)[0] == 404
+    assert mgr._read_shares()[resp["token"]]["expires"] == before
+    assert client.post("/api/share/update", {"token": resp["token"], "ttl": 30}, cookie=alice)[0] == 200

@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_560 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_561 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [A share link's lifetime is changed in place, not by re-minting (2026-11-30)](#a-share-links-lifetime-is-changed-in-place-not-by-re-minting-2026-11-30)
 - [A shared folder is a browsable site, not a zip (2026-11-30)](#a-shared-folder-is-a-browsable-site-not-a-zip-2026-11-30)
 - ["Open in Browser" asked for a vibetop login; web pages opened as source (2026-11-30)](#open-in-browser-asked-for-a-vibetop-login-web-pages-opened-as-source-2026-11-30)
 - [The Claude usage row greyed when idle; Codex and Antigravity never did (2026-11-30)](#the-claude-usage-row-greyed-when-idle-codex-and-antigravity-never-did-2026-11-30)
@@ -585,6 +586,23 @@ _560 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## A share link's lifetime is changed in place, not by re-minting (2026-11-30)
+
+**Symptom.** "Share links" could only copy or revoke. To change how long a link
+lasted you made a new one - and the Share dialog's own lifetime dropdown did
+exactly that behind your back (revoke + create), so a URL you had already
+copied died the moment you touched the dropdown.
+
+**Fix (v1.38.213).** `POST /api/share/update {token, ttl}` rewrites `expires`
+(counted from now) on the caller's own entry; the token, and so the URL, is
+unchanged. Each row in "Share links" has a "Change expiry" select, and the Share
+dialog's dropdown uses the same call. Someone else's token answers 404, the same
+as a token that does not exist. On a phone the row wraps: name and expiry on
+one line, the controls under it (the four-across row truncated both).
+
+**Rejected.** Keeping revoke + re-mint and showing the new URL: correct, but
+every lifetime change then means re-sending the link to everyone who has it.
 
 ## A shared folder is a browsable site, not a zip (2026-11-30)
 

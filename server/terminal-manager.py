@@ -7292,6 +7292,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._handle_files_tabs_save()
         if self.path == "/api/share":
             return self._handle_share_create()
+        if self.path == "/api/share/update":
+            return self._handle_share_update()
         if self.path == "/api/share/revoke":
             return self._handle_share_revoke()
         if self.path == "/api/desktop":
@@ -10316,6 +10318,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if isinstance(ent, dict) and ent.get("owner", APP_USER) == me]
         items.sort(key=lambda x: x["created"], reverse=True)
         return self._json(200, {"shares": items})
+
+    def _handle_share_update(self):
+        """POST /api/share/update {token, ttl(days)} -- give one of the caller's
+        own links a new lifetime, counted from now. The URL does not change, so
+        a link already sent out keeps working (or stops) without re-sending."""
+        if not self._require_authed():
+            return
+        raw = self._read_body(64 * 1024)
+        if raw is None:
+            return self._json(400, {"error": "invalid or too-large body"})
+        try:
+            data = json.loads(raw or b"{}")
+            ttl = float(data.get("ttl"))
+        except (ValueError, TypeError, AttributeError):
+            return self._json(400, {"error": "ttl (days) is required"})
+        if ttl != ttl or ttl > 3650:                 # NaN, or beyond ten years
+            return self._json(400, {"error": "ttl out of range"})
+        token = str(data.get("token") or "").strip()
+        now = time.time()
+        expires = 0 if ttl <= 0 else now + ttl * 86400
+        with _shares_lock:
+            reg = _read_shares()
+            _share_prune(reg, now)
+            ent = reg.get(token)
+            if not isinstance(ent, dict) or ent.get("owner", APP_USER) != _ctx_user():
+                _write_shares(reg)
+                return self._json(404, {"error": "no such link"})
+            ent["expires"] = expires
+            _write_shares(reg)
+        return self._json(200, {"ok": True, "token": token, "expires": int(expires)})
 
     def _handle_share_revoke(self):
         # Loopback is NOT a trust boundary here: nginx's auth_request gates the

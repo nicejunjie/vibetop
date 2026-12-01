@@ -526,6 +526,13 @@
   .shr-item:last-child { border-bottom: 0; }
   .shr-item .nm2 { flex: 1; min-width: 0; font-size: 13px; color: #d4d8de; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .shr-item .dim { display: block; font-size: 11px; color: #6b7488; margin-top: 1px; }
+  select.shr-life { flex: none; max-width: 132px; }
+  /* Narrow: the name and its expiry get their own line; the controls sit under it. */
+  @media (max-width: 680px) {
+    .shr-item { flex-wrap: wrap; }
+    .shr-item .nm2 { flex: 1 0 100%; }
+    select.shr-life { flex: 1; max-width: none; }
+  }
   .shr-tag { font-size: 10px; color: #8a93a6; border: 1px solid #2a3040; padding: 1px 5px; border-radius: 4px; margin-left: 5px; vertical-align: 1px; }
 
   /* toast (bottom-center, like the Files paste toast) */
@@ -3514,12 +3521,10 @@
       sel.appendChild(op);
     });
     sel.addEventListener('change', function() {
-      // Re-mint with the new lifetime (the old link is revoked).
-      shareApi('/api/share/revoke', { token: token }).catch(function() {});
-      shareApi('/api/share', { path: rel, ttl: parseFloat(sel.value) }).then(function(r) {
-        if (r && r.url) { token = r.token; input.value = r.url; expLbl.textContent = expiryText(r.expires); }
-        else expLbl.textContent = (r && r.error) || 'Could not update the link.';
-      }).catch(function() {});
+      // Same link, new lifetime: a URL already copied or sent stays the one.
+      shareApi('/api/share/update', { token: token, ttl: parseFloat(sel.value) }).then(function(r) {
+        expLbl.textContent = (r && r.ok) ? expiryText(r.expires) : ((r && r.error) || 'Could not update the link.');
+      }).catch(function() { expLbl.textContent = 'Could not update the link.'; });
     });
     expRow.appendChild(expLbl); expRow.appendChild(sel);
     m.card.appendChild(expRow);
@@ -3557,8 +3562,31 @@
         var nm = el('span', 'nm2');
         nm.appendChild(document.createTextNode(s.name));
         if (s.kind === 'dir') nm.appendChild(el('span', 'shr-tag', 'folder'));
-        nm.appendChild(el('span', 'dim', expiryText(s.expires) + ' · ' + s.hits + ' hit' + (s.hits === 1 ? '' : 's')));
+        var meta = el('span', 'dim');
+        function paintMeta() { meta.textContent = expiryText(s.expires) + ' · ' + s.hits + ' hit' + (s.hits === 1 ? '' : 's'); }
+        paintMeta();
+        nm.appendChild(meta);
         nm.title = s.rel || s.name;
+        // Change how long this link lasts, counted from now. The URL stays.
+        var life = el('select', 'shr-sel shr-life');
+        life.setAttribute('aria-label', 'Change how long “' + s.name + '” stays shared');
+        var ph = el('option', null, 'Change expiry');
+        ph.value = ''; ph.selected = true; ph.disabled = true;
+        life.appendChild(ph);
+        TTL_OPTS.forEach(function(o) {
+          var op = el('option', null, o[1]);
+          op.value = o[0];
+          life.appendChild(op);
+        });
+        life.addEventListener('change', function() {
+          var ttl = parseFloat(life.value);
+          life.disabled = true;
+          shareApi('/api/share/update', { token: s.token, ttl: ttl }).then(function(r) {
+            if (r && r.ok) { s.expires = r.expires; paintMeta(); }
+            else meta.textContent = (r && r.error) || 'Could not change the lifetime.';
+          }).catch(function() { meta.textContent = 'Could not change the lifetime.'; })
+            .then(function() { life.disabled = false; life.value = ''; });
+        });
         var cp = el('button', 'shr-sm', 'Copy');
         cp.addEventListener('click', function() { copyText(s.url, cp); });
         var rv = el('button', 'shr-sm danger', 'Revoke');
@@ -3568,7 +3596,7 @@
             if (!list.querySelector('.shr-item')) list.appendChild(el('div', 'empty', 'No active links.'));
           }).catch(function() {});
         });
-        row.appendChild(nm); row.appendChild(cp); row.appendChild(rv);
+        row.appendChild(nm); row.appendChild(life); row.appendChild(cp); row.appendChild(rv);
         list.appendChild(row);
       });
     }).catch(function() {
