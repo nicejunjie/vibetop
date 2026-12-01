@@ -399,3 +399,63 @@ def test_a_single_file_outside_home_serves_once_allowlisted(client, home, tmp_pa
     st, resp = _create(client, str(data / "set"))
     st, _, body = _raw(client, "/s/" + resp["token"] + "?zip=1")
     assert st == 200 and zipfile.ZipFile(io.BytesIO(body)).namelist() == ["set/talk.mp4"]
+
+
+# ---- findings of the 2026-11-30 review ---------------------------------------
+
+def test_an_absolute_path_is_never_reread_as_home_relative(client, home):
+    """Sharing /etc/hosts used to publish ~/etc/hosts when one existed."""
+    _mkfile(home, "etc/hosts", b"HOME COPY")
+    assert _create(client, "/etc/hosts")[0] == 400
+    st, resp = _create(client, str(home / "etc" / "hosts"))       # absolute, inside home
+    assert st == 200 and _raw(client, "/s/" + resp["token"])[2] == b"HOME COPY"
+    assert _create(client, "etc/hosts")[0] == 200                  # home-relative as before
+
+
+def test_create_refuses_a_lifetime_that_is_not_a_number_of_days(client, home, mgr):
+    _mkfile(home, "n.txt", b"x")
+    for bad in ("NaN", "Infinity"):
+        req = urllib.request.Request(client.base + "/api/share", method="POST",
+                                     data=('{"path": "n.txt", "ttl": %s}' % bad).encode(),
+                                     headers={"Content-Type": "application/json",
+                                              "Cookie": client._cookie(None) or ""})
+        try:
+            urllib.request.urlopen(req, timeout=10)
+            raise AssertionError("accepted ttl=" + bad)
+        except urllib.error.HTTPError as e:
+            assert e.code == 400
+    assert client.get("/api/share/list")[0] == 200                 # the list still works
+
+
+def test_one_users_links_never_evict_anothers(client, home, mgr, users, monkeypatch):
+    monkeypatch.setattr(mgr, "SHARE_MAX", 2)
+    (ahome, alice), (bhome, bob) = users["alice"], users["bob"]
+    (ahome / "Documents" / "a.txt").write_bytes(b"a")
+    (bhome / "Documents" / "b.txt").write_bytes(b"b")
+    st, a = client.post("/api/share", {"path": "Documents/a.txt"}, cookie=alice)
+    assert st == 200
+    assert client.post("/api/share", {"path": "Documents/b.txt"}, cookie=bob)[0] == 200
+    assert client.post("/api/share", {"path": "Documents/b.txt"}, cookie=bob)[0] == 200
+    assert client.post("/api/share", {"path": "Documents/b.txt"}, cookie=bob)[0] == 409
+    assert a["token"] in mgr._read_shares()                        # alice's link survived
+    assert client.post("/api/share", {"path": "Documents/a.txt"}, cookie=alice)[0] == 200
+
+
+def test_only_the_owner_can_revoke(client, home, mgr, users):
+    (ahome, alice), (_, bob) = users["alice"], users["bob"]
+    (ahome / "Documents" / "a.txt").write_bytes(b"a")
+    _, a = client.post("/api/share", {"path": "Documents/a.txt"}, cookie=alice)
+    st, r = client.post("/api/share/revoke", {"token": a["token"]}, cookie=bob)
+    assert r.get("removed") is False and a["token"] in mgr._read_shares()
+
+
+def test_the_folder_itself_spelled_with_a_dot_redirects_to_itself(client, home):
+    base = _site(client, home)
+    assert _noredirect(client, base + "/.") == (302, "./")
+
+
+def test_one_odd_entry_does_not_take_the_listing_down(mgr):
+    page = mgr._share_listing_html("s", "/", {"entries": [
+        {"name": "old.txt", "dir": False, "size": 1, "mtime": 10 ** 18},
+        {"name": "ok.txt", "dir": False, "size": 1, "mtime": 0}]}).decode()
+    assert "old.txt" in page and "ok.txt" in page

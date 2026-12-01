@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_562 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_563 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Second review of sharing and file passes: twelve more defects (2026-11-30)](#second-review-of-sharing-and-file-passes-twelve-more-defects-2026-11-30)
 - [Review of the folder share and the "Open in Browser" pass: four faults (2026-11-30)](#review-of-the-folder-share-and-the-open-in-browser-pass-four-faults-2026-11-30)
 - [A share link's lifetime is changed in place, not by re-minting (2026-11-30)](#a-share-links-lifetime-is-changed-in-place-not-by-re-minting-2026-11-30)
 - [A shared folder is a browsable site, not a zip (2026-11-30)](#a-shared-folder-is-a-browsable-site-not-a-zip-2026-11-30)
@@ -587,6 +588,47 @@ _562 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Second review of sharing and file passes: twelve more defects (2026-11-30)
+
+An independent read of v1.38.214 (a fresh reviewer given the code and the
+intended rules, not the author's conclusions). None critical; all fixed in
+v1.38.215, each with a regression test.
+
+- **`//fileview/...` slipped the admin gate.** `posixpath.normpath` keeps
+  exactly two leading slashes; nginx merges them and routes to
+  `location /fileview/`. A signed-in non-admin got 200 and nginx served the
+  file as its worker. `_norm_uri_path` collapses the prefix and
+  `_handle_authcheck` now uses it - one normaliser for every gate.
+- **A pass was checked on the URL, then the file was opened following
+  symlinks.** A link inside the folder led out of it or into a dot directory.
+  The pass now names its folder to the agent, which checks the OPENED
+  descriptor (`stream_download` with `root`).
+- **A file directly under `/` produced a pass for the whole filesystem**
+  (its folder is `/`). Refused.
+- **One user's links evicted another's.** `SHARE_MAX` was global and evicted
+  the oldest link whoever owned it. It is per owner now, and reaching it is a
+  409, not an eviction.
+- **An absolute path was first read as home-relative**: sharing `/etc/hosts`
+  published `~/etc/hosts` if one existed. An absolute path now means that path.
+- **`ttl: NaN` on create** stored a link that never expired and broke that
+  user's link list from then on. Same range check as update.
+- **The agent re-resolved the share fence** (`realpath(root)`), so swapping the
+  shared folder for a symlink moved the fence. The root is taken literally.
+- **A FIFO in a shared folder hung an agent thread** (`O_NONBLOCK` added).
+- **A zip that took over 30s to build was dropped** in production (the agent
+  answers only when the archive exists; the socket timeout was 30s). 1 hour,
+  and a 504 instead of a dead connection.
+- **One non-UTF-8 name or absurd mtime took a whole listing down.**
+- **`/api/fileview/raw/` was exempt from the session gate for every method**;
+  GET only. HEAD on a pass was allowed by authcheck but routed nowhere; passes
+  are GET only.
+- **`/s/<token>/.` redirected to a path that does not exist.**
+
+**Not fixed, by design.** The one-time ticket sits in Chromium's argv for a
+moment, so a co-tenant watching the process list could redeem it first and hold
+that folder's pass. It still needs a request from this host, and the pass can
+now reach only real contents of that folder.
 
 ## Review of the folder share and the "Open in Browser" pass: four faults (2026-11-30)
 

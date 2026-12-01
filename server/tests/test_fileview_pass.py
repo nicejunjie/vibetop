@@ -53,7 +53,7 @@ def test_the_pass_opens_its_folder_without_any_session(fv):
     # the page's own assets arrive cross-site from the sandboxed page
     assert _check(client, base + "/img/logo.png", **{"Sec-Fetch-Site": "cross-site",
                                                      "Sec-Fetch-Mode": "no-cors"}) == 200
-    assert _check(client, base + "/index.html", "HEAD") == 200
+    assert _check(client, base + "/index.html", "HEAD") == 403      # GET only
 
 
 def test_the_pass_reaches_nothing_outside_its_folder(fv):
@@ -121,7 +121,8 @@ def test_the_file_is_read_by_the_pass_holders_own_agent(fv, monkeypatch):
     dest = _pass_url(mgr, "/home/bob/site/my page.html", user="bob")       # bob is no admin
     status, hdrs, body = _raw(client, "/api" + dest.replace("/fileview/", "/fileview/raw/", 1))
     assert status == 200 and body.startswith(b"<h1>hi</h1>")
-    assert asked == [("bob", {"op": "download", "path": "/home/bob/site/my page.html"})]
+    assert asked == [("bob", {"op": "download", "path": "/home/bob/site/my page.html",
+                              "root": "/home/bob/site"})]
     assert hdrs["Content-Type"] == "text/html; charset=utf-8"
     csp = hdrs["Content-Security-Policy"]
     assert csp.startswith("sandbox allow-scripts") and "allow-same-origin" not in csp
@@ -200,3 +201,113 @@ def test_a_pass_or_ticket_is_useless_off_this_host(fv, monkeypatch):
         r.read()
         assert r.status == 403, path
     assert mgr._fileview_redeem(ticket)                 # the refused attempt did not burn it
+
+
+# ---- findings of the 2026-11-30 review ---------------------------------------
+
+def test_a_doubled_leading_slash_is_the_same_path_nginx_serves(fv, mgr):
+    """posixpath keeps "//x"; nginx merges it and routes to `location /fileview/`."""
+    mgr_, client = fv
+    assert mgr._norm_uri_path("//fileview/etc/hostname") == "/fileview/etc/hostname"
+    assert mgr._norm_uri_path("///a//b/") == "/a/b/"
+    bob = "vt_session=" + mgr._sign_session("bob")                 # signed in, not an admin
+    for uri in ("/fileview/etc/hostname", "//fileview/etc/hostname", "//%66ileview/etc/hostname"):
+        st = client.get_full("/api/authcheck", cookie=bob, headers={"X-Original-URI": uri})[0]
+        assert st == 403, uri
+
+
+def test_a_file_directly_under_the_root_gets_no_pass(mgr):
+    assert mgr._fileview_local_path("http://127.0.0.1/fileview/x.html") is None
+    assert mgr._fileview_local_path("http://127.0.0.1/fileview/srv/x.html") == "/srv/x.html"
+
+
+def test_the_raw_route_is_exempt_from_the_session_gate_for_reads_only(fv):
+    mgr, client = fv
+    import http.client
+    import urllib.parse
+    u = urllib.parse.urlsplit(client.base)
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    c.request("POST", "/api/fileview/raw/~x/y", body="{}", headers={"Cookie": "vt_session=bad"})
+    assert c.getresponse().status in (401, 403)
+
+
+def _agent():
+    import importlib.util
+    import pathlib
+    path = pathlib.Path(__file__).resolve().parents[2] / "apps/everyday/files/fileagent.py"
+    spec = importlib.util.spec_from_file_location("vt_fileagent_t", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _agent_reply(fn, req):
+    import json
+    import socket
+    a, b = socket.socketpair()
+    try:
+        fn(a, req)
+        a.close()
+        data = b""
+        while True:
+            chunk = b.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        b.close()
+    head, _, body = data.partition(b"\n")
+    return json.loads(head), body
+
+
+def test_the_agent_checks_the_opened_file_against_the_pass_folder(tmp_path):
+    """A pass is granted on the URL's spelling; a symlink inside the folder must
+    not carry it somewhere else. The agent decides, on the descriptor."""
+    fa = _agent()
+    site = tmp_path / "site"
+    (site / "sub").mkdir(parents=True)
+    (site / "page.html").write_text("ok")
+    (tmp_path / "secret.txt").write_text("SECRET")
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / ".hidden" / "key").write_text("KEY")
+    (site / "leak.txt").symlink_to(tmp_path / "secret.txt")
+    (site / "dot").symlink_to(tmp_path / ".hidden")
+    (site / "inside.html").symlink_to(site / "page.html")
+    root = str(site)
+    head, body = _agent_reply(fa.stream_download, {"path": str(site / "page.html"), "root": root})
+    assert head["ok"] and body == b"ok"
+    assert _agent_reply(fa.stream_download, {"path": str(site / "inside.html"), "root": root})[1] == b"ok"
+    for bad in ("leak.txt", "dot/key", "sub"):
+        head, body = _agent_reply(fa.stream_download, {"path": str(site / bad), "root": root})
+        assert not head["ok"] and b"SECRET" not in body and b"KEY" not in body, bad
+    # without a root it is the plain Files download, unchanged
+    assert _agent_reply(fa.stream_download, {"path": str(site / "leak.txt")})[1] == b"SECRET"
+
+
+def test_the_share_fence_root_is_taken_literally_by_the_agent(tmp_path):
+    """Swapping the shared folder for a symlink must not move the fence with it."""
+    import os
+    fa = _agent()
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "a.txt").write_text("a")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "b.txt").write_text("b")
+    swapped = tmp_path / "shared"
+    swapped.symlink_to(other)                     # what the owner put in its place
+    fd = os.open(str(other / "b.txt"), os.O_RDONLY)
+    try:
+        assert fa._share_fd_inside(fd, str(swapped)) is False
+        assert fa._share_fd_inside(fd, str(other)) is True
+    finally:
+        os.close(fd)
+
+
+def test_a_fifo_in_a_shared_folder_cannot_hang_the_agent(tmp_path):
+    import os
+    fa = _agent()
+    os.mkfifo(tmp_path / "pipe")
+    head, _ = _agent_reply(fa.stream_share_download,
+                           {"path": str(tmp_path / "pipe"), "root": str(tmp_path)})
+    assert head["ok"] is False

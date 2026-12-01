@@ -664,7 +664,7 @@ def _shares_file():
 
 _shares_lock = threading.Lock()
 SHARE_DEFAULT_TTL_DAYS = 7          # a new link expires in a week unless told otherwise
-SHARE_MAX = 500                    # cap the registry so it can't grow unbounded
+SHARE_MAX = 500                    # links PER OWNER, so the registry stays bounded
 # A shared FOLDER is served as an on-the-fly .zip. Bound it so a huge tree can't
 # exhaust disk/time (env-overridable). Dotfiles/dot-dirs and symlink-escapes are
 # skipped while zipping, same fence as a file share.
@@ -832,7 +832,10 @@ def _share_listing_html(name, sub, listing):
     rows = []
     for e in listing.get("entries", []):
         href = urllib.parse.quote(e["name"]) + ("/" if e["dir"] else "")
-        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(e.get("mtime", 0)))
+        try:
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(e.get("mtime", 0)))
+        except (OverflowError, OSError, ValueError):
+            when = ""
         rows.append('<tr><td class="n"><a href="%s">%s%s</a></td><td class="s">%s</td>'
                     '<td class="d">%s</td></tr>'
                     % (esc(href, quote=True), "&#128193; " if e["dir"] else "", esc(e["name"]),
@@ -5969,6 +5972,11 @@ def _norm_uri_path(path):
     picks a location (trailing slash kept). "/" when undecodable."""
     try:
         norm = posixpath.normpath(urllib.parse.unquote(path, errors="strict"))
+        # POSIX lets normpath keep exactly two leading slashes; nginx
+        # (merge_slashes) routes "//fileview/x" to `location /fileview/`. Left
+        # alone, every startswith("/fileview/") gate below misses that spelling.
+        if norm.startswith("//"):
+            norm = "/" + norm.lstrip("/")
         if path.endswith("/") and not norm.endswith("/"):
             norm += "/"
         return norm
@@ -5991,6 +5999,8 @@ def _fileview_local_path(url):
     path = _norm_uri_path("/" + rest)
     if rest.startswith("~") or path == "/" or not _fileview_servable(path):
         return None
+    if posixpath.dirname(path) == "/":
+        return None             # its "folder" would be the whole filesystem
     return path
 
 
@@ -6077,7 +6087,9 @@ def _fileview_pass_user(token, path):
     except (TypeError, ValueError):
         return None
     folder = claims["fvd"].rstrip("/")
-    return claims["fvu"] if path.startswith(folder + "/") else None
+    if not folder or not path.startswith(folder + "/"):
+        return None
+    return claims["fvu"], folder
 
 
 def _fileview_pass_ok(token, path):
@@ -7088,7 +7100,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # _browser_request_ok would refuse. Read-only methods, nothing else.
         fv = _fileview_pass_request(orig)
         if fv is not None:
-            ok = (self.headers.get("X-Original-Method", "GET") in ("GET", "HEAD")
+            ok = (self.headers.get("X-Original-Method", "GET") == "GET"
                   and _fileview_on_host(self) and _fileview_pass_ok(*fv))
             self.send_response(200 if ok else 403)
             self.send_header("Content-Length", "0")
@@ -7123,19 +7135,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # is an exact-match allowlist, so decoding could only ever let an encoded
         # spelling match a public path. Raw fails closed there; normalized fails
         # closed here.
-        try:
-            _norm = posixpath.normpath(urllib.parse.unquote(path))
-            # normpath STRIPS A TRAILING SLASH, and several checks below are
-            # `startswith("/browser/")`-shaped — so normalizing naively turned
-            # "/browser/" into "/browser" and matched none of them. That broke
-            # Browser and X11 routing outright (500s, caught by smoke). Put the
-            # slash back when the original had one, so normalization only ever
-            # removes encoding and traversal, never a meaningful character.
-            if path.endswith("/") and not _norm.endswith("/"):
-                _norm += "/"
-            path = _norm
-        except (UnicodeDecodeError, ValueError):
-            path = "/"          # undecodable -> nothing matches, everything gated
+        # normpath STRIPS A TRAILING SLASH, and several checks below are
+        # `startswith("/browser/")`-shaped — so normalizing naively turned
+        # "/browser/" into "/browser" and matched none of them. That broke
+        # Browser and X11 routing outright (500s, caught by smoke).
+        # _norm_uri_path puts the slash back, collapses a doubled leading
+        # slash the way nginx does, and answers "/" for an undecodable path
+        # (nothing matches, everything gated). ONE normaliser for every gate.
+        path = _norm_uri_path(path)
         # /fileview/ serves raw files as the nginx worker (APP_USER's tree, shared
         # embedded Browser) -> operator only until it's per-user (Phase 3c). Gate on
         # _is_admin, NOT `user != APP_USER`: on prod APP_USER is the no-login service
@@ -7189,7 +7196,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return True
         if _is_public_path(p):
             return True
-        if p.startswith("/api/fileview/raw/"):
+        if p.startswith("/api/fileview/raw/") and self.command == "GET":
             return True                 # the pass is the credential; the handler checks it
         if not self._browser_request_ok(p):
             self._json(403, {"error": "cross-origin request rejected"})
@@ -8493,9 +8500,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         handler: the page runs in an opaque origin and can reach neither
         vibetop nor (no CORS) the folder's other files."""
         fv = _fileview_pass_request(self.path)
-        user = (_fileview_pass_user(*fv)
-                if fv and self.command in ("GET", "HEAD") and _fileview_on_host(self) else None)
-        if not user:
+        held = (_fileview_pass_user(*fv)
+                if fv and self.command == "GET" and _fileview_on_host(self) else None)
+        if not held:
             body = b"This link has expired. Open the file again from Files.\n"
             self.send_response(403)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -8503,12 +8510,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        user, folder = held
         path = fv[1]
         mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
         if mime.startswith("text/") or mime in ("application/javascript", "application/json",
                                                 "application/xml", "image/svg+xml"):
             mime += "; charset=utf-8"
-        self._fs_stream_out({"op": "download", "path": path}, inline=True, user=user, mime=mime,
+        # `root`: the agent opens the file and THEN checks where it really is, so
+        # a symlink inside the folder cannot lead the pass out of it or into a
+        # dot directory -- the URL spelling alone proved neither.
+        self._fs_stream_out({"op": "download", "path": path, "root": folder}, inline=True,
+                            user=user, mime=mime,
                             headers=(("Cache-Control", "no-cache"),
                                      ("X-Content-Type-Options", "nosniff"),
                                      ("Referrer-Policy", "no-referrer"),
@@ -10277,13 +10289,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(400, {"error": "invalid json"})
         rel = (data.get("path") or "").strip()
         owner = _ctx_user()
-        root = None
-        target, kind = _safe_share_target(rel, owner)
-        if not target:
-            root, xrel = _share_extra_target(rel, owner)
-            if root:
-                target, kind = _safe_share_target(xrel, owner, root=root)
-                rel = xrel
+        root, target, kind = None, None, None
+        if rel.startswith("/"):
+            # AN ABSOLUTE PATH MEANS THAT PATH. It used to be read as
+            # home-relative first, so sharing /etc/hosts published ~/etc/hosts
+            # when one existed: a different file from the one selected.
+            home_real = os.path.realpath(_share_root(owner))
+            try:
+                real = os.path.realpath(rel)
+            except ValueError:
+                real = ""
+            if real.startswith(home_real + os.sep):
+                rel = real[len(home_real) + 1:]
+                target, kind = _safe_share_target(rel, owner)
+            else:
+                root, xrel = _share_extra_target(rel, owner)
+                if root:
+                    target, kind = _safe_share_target(xrel, owner, root=root)
+                    rel = xrel
+        else:
+            target, kind = _safe_share_target(rel, owner)
         if kind == "dir" and target and not _share_ls(target, target, owner, True).get("ok"):
             target = None                       # the owner cannot open it
         if not target:
@@ -10295,6 +10320,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ttl = float(ttl)
         except (TypeError, ValueError):
             ttl = SHARE_DEFAULT_TTL_DAYS
+        if ttl != ttl or ttl > 3650:               # NaN, or beyond ten years
+            return self._json(400, {"error": "ttl out of range"})
         now = time.time()
         expires = 0 if ttl <= 0 else now + ttl * 86400
         token = secrets.token_urlsafe(16)          # 128-bit unguessable capability
@@ -10302,9 +10329,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with _shares_lock:
             reg = _read_shares()
             _share_prune(reg, now)
-            if len(reg) >= SHARE_MAX:              # evict the oldest to bound the file
-                oldest = min(reg, key=lambda t: reg[t].get("created", 0))
-                del reg[oldest]
+            # Each owner has their own allowance, and reaching it is refused
+            # rather than evicting: the cap used to be global and evict the
+            # oldest link whoever owned it, so one user creating links deleted
+            # another user's.
+            mine = sum(1 for e in reg.values()
+                       if isinstance(e, dict) and e.get("owner", APP_USER) == owner)
+            if mine >= SHARE_MAX:
+                _write_shares(reg)
+                return self._json(409, {"error": "too many share links — revoke one first"})
             reg[token] = {"rel": rel.lstrip("/"), "name": name, "kind": kind,
                           "owner": owner, "created": now, "expires": expires, "hits": 0}
             if root:
@@ -10495,7 +10528,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if kind != "dir":
                 return self.send_error(404)
             self.send_response(302)
-            self.send_header("Location", urllib.parse.quote(os.path.basename(path)) + "/")
+            self.send_header("Location", "./" if norm == "/" else
+                             urllib.parse.quote(os.path.basename(path)) + "/")
             self.send_header("Content-Length", "0")
             self._share_safety_headers()
             self.end_headers()
@@ -10531,8 +10565,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         s = _fs_connect(owner, req)
         if not s:
             return self.send_error(503)
+        started = False
         try:
+            if kind == "dir":
+                # The agent sends its header only once the whole archive exists;
+                # _fs_connect's 30s would drop any folder that takes longer.
+                s.settimeout(3600)
             head, rest = _fs_read_header(s)
+            started = True
             if not head.get("ok"):
                 if head.get("code") == "erange":
                     self.send_response(416)
@@ -10570,7 +10610,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 remaining -= len(chunk)
         except (OSError, BrokenPipeError, ConnectionError):
-            pass
+            if not started:                     # the agent never answered
+                try:
+                    self.send_error(504)
+                except OSError:
+                    pass
         finally:
             s.close()
 

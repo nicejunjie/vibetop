@@ -939,11 +939,18 @@ def stream_download(conn, req):
     if err:
         return _send_json(conn, err)
     try:
-        size = os.path.getsize(path)
         f = open(path, "rb")
+        size = os.fstat(f.fileno()).st_size
     except OSError as e:
         return _send_json(conn, {"ok": False, "error": str(e), "code": _errcode(e)})
     with f:
+        # `root` (an "Open in Browser" pass): the file that was actually opened
+        # must sit inside that folder, with no dot component -- checked on the
+        # descriptor, so a symlink in the folder cannot lead out of it.
+        root = req.get("root")
+        if root and not (statmod.S_ISREG(os.fstat(f.fileno()).st_mode)
+                         and _share_fd_inside(f.fileno(), root, resolve=True)):
+            return _send_json(conn, {"ok": False, "error": "not allowed", "code": "eperm"})
         _send_json(conn, {"ok": True, "size": size, "name": os.path.basename(path)})
         try:
             while True:
@@ -955,9 +962,14 @@ def stream_download(conn, req):
             pass
 
 
-def _share_fd_inside(fd, root):
-    """Validate the opened inode, including hidden path components."""
-    base = os.path.realpath(root)
+def _share_fd_inside(fd, root, resolve=False):
+    """Validate the opened inode, including hidden path components.
+
+    `root` is taken LITERALLY: the manager validated it and passes a real path.
+    Re-resolving it here followed whatever the owner had since put in its place,
+    so swapping the shared folder for a symlink moved the fence with it.
+    `resolve` is for a pass, whose folder is only normalized, not resolved."""
+    base = os.path.realpath(root) if resolve else (root.rstrip("/") or "/")
     real = os.readlink(f"/proc/self/fd/{fd}")
     if real != base and not real.startswith(base + os.sep):
         return False
@@ -995,6 +1007,10 @@ def op_share_list(req):
                 if de.name.startswith("."):
                     continue
                 try:
+                    de.name.encode("utf-8")      # a name that cannot be a URL
+                except UnicodeEncodeError:
+                    continue
+                try:
                     est = de.stat(follow_symlinks=False)
                 except OSError:
                     continue
@@ -1026,7 +1042,8 @@ def stream_share_download(conn, req):
     if err:
         return _send_json(conn, err)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        # O_NONBLOCK: opening a FIFO read-only otherwise blocks this thread for good.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as f:
             st = os.fstat(f.fileno())
             if not statmod.S_ISREG(st.st_mode) or not _share_fd_inside(f.fileno(), req["root"]):
@@ -1088,7 +1105,7 @@ def stream_share_zip(conn, req):
                             continue
                         member = os.path.join(root, name)
                         try:
-                            fd = os.open(member, os.O_RDONLY | os.O_NOFOLLOW)
+                            fd = os.open(member, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
                             with os.fdopen(fd, "rb") as f:
                                 st = os.fstat(f.fileno())
                                 if not statmod.S_ISREG(st.st_mode) or not _share_fd_inside(f.fileno(), req["root"]):
