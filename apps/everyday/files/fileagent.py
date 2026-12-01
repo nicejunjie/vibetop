@@ -964,6 +964,62 @@ def _share_fd_inside(fd, root):
     return not any(p.startswith(".") for p in real[len(base):].split(os.sep) if p)
 
 
+SHARE_LIST_MAX = 5000
+
+
+def op_share_list(req):
+    """What a public folder link may show of one path: its kind, and for a
+    folder its plain files and sub-folders. Opened once, validated by the
+    descriptor (so a swapped symlink cannot move it outside `root`); dot names
+    and symlinks are never listed. `stat` asks for the kind only."""
+    path, err = _abs_or_err(req.get("path"))
+    if err:
+        return err
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return {"ok": False, "code": "enoent"}
+    try:
+        st = os.fstat(fd)
+        if not _share_fd_inside(fd, req["root"]):
+            return {"ok": False, "code": "eperm"}
+        if statmod.S_ISREG(st.st_mode):
+            return {"ok": True, "kind": "file"}
+        if not statmod.S_ISDIR(st.st_mode):
+            return {"ok": False, "code": "enoent"}
+        if req.get("stat"):
+            return {"ok": True, "kind": "dir"}
+        entries, index, truncated = [], False, False
+        with os.scandir(fd) as it:
+            for de in it:
+                if de.name.startswith("."):
+                    continue
+                try:
+                    est = de.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                isdir = statmod.S_ISDIR(est.st_mode)
+                if not isdir and not statmod.S_ISREG(est.st_mode):
+                    continue                      # symlinks, sockets, devices
+                if de.name == "index.html" and not isdir:
+                    index = True
+                if len(entries) >= SHARE_LIST_MAX:
+                    truncated = True
+                    continue
+                entries.append({"name": de.name, "dir": isdir,
+                                "size": est.st_size, "mtime": int(est.st_mtime)})
+        entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+        return {"ok": True, "kind": "dir", "entries": entries, "index": index,
+                "truncated": truncated}
+    except (OSError, KeyError):
+        return {"ok": False, "code": "enoent"}
+    finally:
+        os.close(fd)
+
+
+OPS["share-list"] = op_share_list
+
+
 def stream_share_download(conn, req):
     """Public share bytes, opened under this user's own Unix credentials."""
     path, err = _abs_or_err(req.get("path"))

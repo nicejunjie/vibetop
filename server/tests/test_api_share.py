@@ -170,7 +170,7 @@ def test_folder_served_as_zip_excludes_dotfiles(client, home):
     st, resp = _create(client, "proj")
     assert st == 200 and resp["kind"] == "dir"
 
-    st, hdrs, body = _raw(client, "/s/" + resp["token"])
+    st, hdrs, body = _raw(client, "/s/" + resp["token"] + "?zip=1")
     assert st == 200
     assert hdrs["content-type"] == "application/zip"
     assert hdrs["content-disposition"].startswith("attachment")
@@ -231,3 +231,121 @@ def test_the_video_range_server_was_not_collaterally_changed(mgr):
     assert "os.fdopen(fd" not in src and "os.close(fd)" not in src, \
         "the video streamer has no fd of its own; it was patched by mistake once"
     assert 'with open(path, "rb") as f:' in src
+
+
+# --- a shared folder is a browsable site ---------------------------------------
+
+def _site(client, home, tmp_path=None):
+    _mkfile(home, "site/readme.txt", b"hello")
+    _mkfile(home, "site/talks/one/index.html", b"<h1>one</h1><video src='v.mp4'></video>")
+    _mkfile(home, "site/talks/one/v.mp4", b"0123456789")
+    _mkfile(home, "site/talks/one/subs.vtt", b"WEBVTT")
+    _mkfile(home, "site/talks/a b&c <x>.txt", b"odd name")
+    _mkfile(home, "site/.env", b"SECRET")
+    _mkfile(home, "site/.git/config", b"SECRET")
+    _mkfile(home, "outside.txt", b"OUTSIDE")
+    st, resp = _create(client, "site")
+    assert st == 200 and resp["kind"] == "dir"
+    return "/s/" + resp["token"]
+
+
+def _noredirect(client, path):
+    import http.client
+    import urllib.parse
+    u = urllib.parse.urlsplit(client.base)
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    c.request("GET", path)
+    r = c.getresponse()
+    r.read()
+    return r.status, r.getheader("Location")
+
+
+def test_a_folder_link_lists_its_files_instead_of_zipping(client, home):
+    base = _site(client, home)
+    assert _noredirect(client, base) == (302, base + "/")          # relative links need the slash
+    st, hdrs, body = _raw(client, base + "/")
+    page = body.decode()
+    assert st == 200 and hdrs["content-type"].startswith("text/html")
+    assert 'href="readme.txt"' in page and 'href="talks/"' in page
+    assert ".env" not in page and ".git" not in page
+    assert "<script" not in page and "sandbox" in hdrs["content-security-policy"]
+    assert "allow-scripts" not in hdrs["content-security-policy"]
+
+
+def test_every_file_in_the_folder_opens_by_its_path(client, home):
+    base = _site(client, home)
+    st, hdrs, body = _raw(client, base + "/readme.txt")
+    assert (st, body) == (200, b"hello") and hdrs["content-type"].startswith("text/plain")
+    st, hdrs, body = _raw(client, base + "/talks/one/v.mp4", headers={"Range": "bytes=2-5"})
+    assert (st, body) == (206, b"2345") and hdrs["content-type"] == "video/mp4"
+    assert hdrs["content-range"] == "bytes 2-5/10"
+    st, hdrs, _ = _raw(client, base + "/talks/one/subs.vtt")
+    assert st == 200 and hdrs["content-type"].startswith("text/vtt")
+    assert hdrs["access-control-allow-origin"] == "*"
+    st, _, body = _raw(client, base + "/talks/a%20b%26c%20%3Cx%3E.txt")
+    assert (st, body) == (200, b"odd name")
+
+
+def test_a_folder_with_an_index_page_shows_it_sandboxed(client, home):
+    base = _site(client, home)
+    assert _noredirect(client, base + "/talks/one") == (302, "one/")
+    st, hdrs, body = _raw(client, base + "/talks/one/")
+    assert st == 200 and body.startswith(b"<h1>one</h1>")
+    assert hdrs["content-type"] == "text/html; charset=utf-8"
+    csp = hdrs["content-security-policy"]
+    assert csp.startswith("sandbox allow-scripts") and "allow-same-origin" not in csp
+    assert hdrs["x-content-type-options"] == "nosniff"
+    assert hdrs["referrer-policy"] == "no-referrer"
+
+
+def test_odd_names_are_escaped_in_the_listing(client, home):
+    base = _site(client, home)
+    page = _raw(client, base + "/talks/")[2].decode()
+    assert "a b&amp;c &lt;x&gt;.txt" in page and "<x>" not in page
+    assert 'href="a%20b%26c%20%3Cx%3E.txt"' in page
+    assert 'href="../"' in page                       # a way back up
+
+
+def test_nothing_outside_the_folder_or_hidden_is_reachable(client, home):
+    base = _site(client, home)
+    (home / "site" / "leak").symlink_to(home / "outside.txt")
+    (home / "site" / "updir").symlink_to(home)
+    for path in ("/.env", "/.git/config", "/.git/", "/../outside.txt", "/%2e%2e/outside.txt",
+                 "/talks/../../outside.txt", "/leak", "/updir/", "/updir/outside.txt",
+                 "/nope.txt", "/talks/one/v.mp4/extra"):
+        assert _raw(client, base + path)[0] == 404, path
+    page = _raw(client, base + "/")[2].decode()
+    assert "leak" not in page and "updir" not in page
+
+
+def test_a_single_file_link_has_nothing_beneath_it(client, home):
+    _mkfile(home, "solo.txt", b"x")
+    _, resp = _create(client, "solo.txt")
+    assert _raw(client, "/s/" + resp["token"])[0] == 200
+    assert _raw(client, "/s/" + resp["token"] + "/")[0] == 404
+    assert _raw(client, "/s/" + resp["token"] + "/etc/passwd")[0] == 404
+
+
+def test_only_the_first_visit_counts_as_a_hit(client, home, mgr):
+    base = _site(client, home)
+    for path in ("/", "/readme.txt", "/talks/one/v.mp4"):
+        _raw(client, base + path)
+    assert mgr._read_shares()[base[3:]]["hits"] == 1
+
+
+def test_a_location_outside_home_needs_the_allowlist(client, home, tmp_path, monkeypatch, mgr):
+    data = tmp_path / "data"
+    _mkfile(data, "sc/recordings/index.html", b"<h1>idx</h1>")
+    _mkfile(data, "sc/tools/cookies.txt", b"COOKIE")
+    st, _ = _create(client, str(data / "sc" / "recordings"))
+    assert st == 400                                   # not allowlisted
+    monkeypatch.setenv("VIBETOP_SHARE_ROOTS", str(data))
+    st, resp = _create(client, str(data / "sc" / "recordings"))
+    assert st == 200 and resp["kind"] == "dir"
+    base = "/s/" + resp["token"]
+    assert _raw(client, base + "/")[2] == b"<h1>idx</h1>"
+    assert _raw(client, base + "/../tools/cookies.txt")[0] == 404
+    assert _create(client, str(data))[0] == 400        # never the root itself... 
+    assert _create(client, "/etc")[0] == 400
+    monkeypatch.setenv("VIBETOP_SHARE_ROOTS", "")       # allowlist withdrawn -> link dies
+    assert _raw(client, base + "/")[0] == 404

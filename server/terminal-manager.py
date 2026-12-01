@@ -25,6 +25,7 @@ import ctypes
 import ctypes.util
 import hashlib
 import hmac
+import html
 import http.cookies
 import http.server
 import json
@@ -723,6 +724,140 @@ class _zip_slot:
 # owner recorded in the entry). SHARE_ROOT env pins one shared root for the host.
 def _share_root(user=None):
     return os.environ.get("SHARE_ROOT") or _user_home(user or _ctx_user())
+
+
+# Extra shareable locations beyond the home fence, for data that lives outside
+# it (a /data volume). An explicit per-host allowlist, colon-separated, from
+# /etc/vibetop/manager.env -- never "anything the user can read", which would
+# let one wrong click publish /etc. Files are still opened by the OWNER's agent.
+def _share_extra_roots():
+    out = []
+    for raw in (os.environ.get("VIBETOP_SHARE_ROOTS") or "").split(":"):
+        raw = raw.strip()
+        if raw.startswith("/") and raw.rstrip("/"):
+            real = os.path.realpath(raw)
+            if real != "/" and real not in out:
+                out.append(real)
+    return out
+
+
+def _share_extra_target(path, user):
+    """(root, rel) when absolute `path` lies inside an allowed extra root."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return (None, None)
+    try:
+        real = os.path.realpath(path)
+    except ValueError:
+        return (None, None)
+    for root in _share_extra_roots():
+        if real.startswith(root + os.sep):
+            return (root, real[len(root) + 1:])
+    return (None, None)
+
+
+# A shared FOLDER is a small read-only website: /s/<token>/ shows its index.html
+# or a listing, /s/<token>/<path> any file inside it. Pages run, but under the
+# same opaque-origin sandbox as "Open in Browser" -- they are served from the
+# vibetop origin to the open internet. Everything else keeps the passive CSP.
+SHARE_SITE_CSP = ("sandbox allow-scripts allow-forms allow-modals allow-popups "
+                  "allow-popups-to-escape-sandbox allow-downloads")
+SHARE_SITE_ACTIVE = ("text/html", "application/xhtml+xml", "image/svg+xml",
+                     "text/xml", "application/xml")
+SHARE_SITE_PASSIVE = ("text/css", "text/javascript", "application/javascript",
+                      "application/json", "text/vtt", "text/markdown", "text/csv",
+                      "font/", "application/font-woff", "application/vnd.ms-fontobject")
+mimetypes.add_type("text/vtt", ".vtt")
+mimetypes.add_type("font/woff2", ".woff2")
+
+
+def _share_content(name, force_dl, site=False):
+    """(Content-Type, inline, active) for a shared file. Outside a folder site
+    only the passive allowlist renders; inside one, pages and their assets do."""
+    ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+    def within(types):
+        return any(ctype == t or (t.endswith("/") and ctype.startswith(t)) for t in types)
+    active = site and within(SHARE_SITE_ACTIVE)
+    inline = (not force_dl) and (within(SHARE_INLINE_TYPES) or active
+                                 or (site and within(SHARE_SITE_PASSIVE)))
+    if not inline:
+        return "application/octet-stream", False, False
+    if site and (ctype.startswith("text/") or active or ctype.endswith(("javascript", "json"))):
+        ctype += "; charset=utf-8"
+    return ctype, True, active
+
+
+def _share_ls(path, root, owner, stat_only=False):
+    """Kind/listing of `path` inside shared folder `root`, read by the owner's
+    agent (in-process when not root: tests and single-user dev)."""
+    req = {"op": "share-list", "path": path, "root": root, "stat": bool(stat_only)}
+    if owner and os.geteuid() == 0:
+        ok, _err = _ensure_fileagent(owner)
+        return _fs_call(owner, req) if ok else {"ok": False, "code": "agent"}
+    global _fileagent_mod
+    if _fileagent_mod is None:
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))     # this checkout's copy
+        spec = importlib.util.spec_from_file_location(
+            "vt_fileagent", os.path.join(here, "..", "apps", "everyday", "files", "fileagent.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _fileagent_mod = mod
+    return _fileagent_mod.op_share_list(req)
+
+
+_fileagent_mod = None
+
+
+def _human_size(n):
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return ("%d %s" % (n, unit)) if unit == "B" else ("%.1f %s" % (n, unit))
+        n /= 1024.0
+
+
+def _share_listing_html(name, sub, listing):
+    """The page a shared folder shows when it has no index.html of its own.
+    No script; every name is escaped and every link is relative."""
+    esc = html.escape
+    crumbs, up = [esc(name)], ""
+    parts = [p for p in sub.strip("/").split("/") if p]
+    if parts:
+        crumbs = ['<a href="%s">%s</a>' % ("../" * len(parts), esc(name))]
+        for i, part in enumerate(parts):
+            back = "../" * (len(parts) - 1 - i)
+            crumbs.append(esc(part) if not back else '<a href="%s">%s</a>' % (back, esc(part)))
+        up = '<tr><td class="n"><a href="../">&#8592; Parent folder</a></td><td></td><td></td></tr>'
+    rows = []
+    for e in listing.get("entries", []):
+        href = urllib.parse.quote(e["name"]) + ("/" if e["dir"] else "")
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(e.get("mtime", 0)))
+        rows.append('<tr><td class="n"><a href="%s">%s%s</a></td><td class="s">%s</td>'
+                    '<td class="d">%s</td></tr>'
+                    % (esc(href, quote=True), "&#128193; " if e["dir"] else "", esc(e["name"]),
+                       "" if e["dir"] else _human_size(e.get("size", 0)), when))
+    note = ('<p class="m">Showing the first %d items.</p>' % len(rows)
+            if listing.get("truncated") else "")
+    empty = "" if rows else '<p class="m">This folder is empty.</p>'
+    zip_href = "../" * len(parts) + "?zip=1" if parts else "?zip=1"
+    return ("""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>%s</title><style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1c1e21;--mut:#6a7178;--line:#e4e7ea;--link:#0b61d8}
+@media(prefers-color-scheme:dark){:root{--bg:#15171a;--fg:#e6e8eb;--mut:#959ca4;--line:#2a2e33;--link:#7fb2ff}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:960px;margin:0 auto;padding:20px 16px 40px}
+h1{font-size:17px;font-weight:600;margin:0 0 14px;overflow-wrap:anywhere}
+h1 a{color:var(--link);text-decoration:none}h1 span{color:var(--mut);margin:0 6px}
+table{width:100%%;border-collapse:collapse}td{padding:9px 6px;border-top:1px solid var(--line);vertical-align:top}
+td.n{overflow-wrap:anywhere}td.n a{color:var(--link);text-decoration:none}td.n a:hover{text-decoration:underline}
+td.s,td.d{color:var(--mut);white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.m{color:var(--mut)}.z{margin-top:18px;font-size:13px}.z a{color:var(--mut)}
+@media(max-width:560px){td.d{display:none}}
+</style></head><body><main><h1>%s</h1><table>%s%s</table>%s%s
+<p class="z"><a href="%s">Download this whole share as a .zip</a></p></main></body></html>"""
+            % (esc(parts[-1] if parts else name), '<span>/</span>'.join(crumbs), up,
+               "".join(rows), empty, note, esc(zip_href, quote=True))).encode("utf-8")
 # Optional public base (e.g. https://service.example.com); else derived from the
 # request Host + X-Forwarded-Proto so the link matches how you reached the app.
 SHARE_PUBLIC_BASE = os.environ.get("SHARE_PUBLIC_BASE", "").rstrip("/")
@@ -4903,7 +5038,7 @@ def _resolve_media_path(rel, user=None):
     return _resolve_user_file(rel, user)
 
 
-def _safe_share_target(rel, user=None):
+def _safe_share_target(rel, user=None, root=None):
     """Map a home-relative path to an absolute file OR directory under `user`'s
     share root (default: the current request's user) for public sharing, refusing
     anything unsafe. Stricter than _resolve_under_home: fenced to _share_root(user)
@@ -4920,7 +5055,9 @@ def _safe_share_target(rel, user=None):
         if part.startswith("."):
             return (None, None)
     try:
-        base = os.path.realpath(_share_root(user))
+        if root is not None and os.path.realpath(root) not in _share_extra_roots():
+            return (None, None)             # an allowlisted root that was since removed
+        base = os.path.realpath(root or _share_root(user))
         full = os.path.realpath(os.path.join(base, rel))
     except ValueError:
         return (None, None)
@@ -10115,10 +10252,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(400, {"error": "invalid json"})
         rel = (data.get("path") or "").strip()
         owner = _ctx_user()
+        root = None
         target, kind = _safe_share_target(rel, owner)
         if not target:
+            root, xrel = _share_extra_target(rel, owner)
+            if root:
+                target, kind = _safe_share_target(xrel, owner, root=root)
+                rel = xrel
+        if kind == "dir" and target and not _share_ls(target, target, owner, True).get("ok"):
+            target = None                       # the owner cannot open it
+        if not target:
             return self._json(400, {"error": "not shareable: must be a file or folder "
-                                             "under home, and not a dotfile"})
+                                             "under home or an allowed share location, "
+                                             "and not a dotfile"})
         ttl = data.get("ttl", SHARE_DEFAULT_TTL_DAYS)
         try:
             ttl = float(ttl)
@@ -10136,6 +10282,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 del reg[oldest]
             reg[token] = {"rel": rel.lstrip("/"), "name": name, "kind": kind,
                           "owner": owner, "created": now, "expires": expires, "hits": 0}
+            if root:
+                reg[token]["root"] = root
             _write_shares(reg)
         log.info("share created: %s (%s) token=%s… expires=%s",
                  name, kind, token[:6], int(expires))
@@ -10195,12 +10343,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
             _write_shares(reg)
         return self._json(200, {"ok": True, "removed": removed})
 
-    def _share_safety_headers(self):
+    def _share_safety_headers(self, site=False, active=False, listing=False):
         # The file is served from the app's OWN origin, so neutralize any active
         # content: nosniff + a null/sandbox CSP mean a shared .html/.svg can't run
         # JS in-origin even if a browser tried to render it.
+        #
+        # A folder site is the one place a page MAY run (`active`), and then only
+        # in an opaque origin (SHARE_SITE_CSP has no allow-same-origin): it can
+        # reach neither vibetop nor a visitor's session. Its assets are public to
+        # anyone holding the link, so they are readable cross-origin -- that is
+        # what lets the sandboxed page fetch its own data files.
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+        if active:
+            csp = SHARE_SITE_CSP
+        elif listing:
+            csp = "default-src 'none'; style-src 'unsafe-inline'; sandbox allow-downloads"
+        else:
+            csp = "default-src 'none'; sandbox"
+        self.send_header("Content-Security-Policy", csp)
+        if site:
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "private, no-store")
 
@@ -10221,7 +10384,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             changed = len(reg) != before
             if isinstance(e, dict):
                 ent = dict(e)
-                if not self.headers.get("Range"):    # count a fresh download, not each range
+                # count a fresh visit: not each range, not each file of a folder site
+                if not self.headers.get("Range") and parsed.path.rstrip("/") == "/s/" + token:
                     reg[token]["hits"] = int(e.get("hits", 0)) + 1
                     changed = True
             if changed:
@@ -10231,18 +10395,72 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # Re-validate the target on every fetch (moved/replaced/now-dotfile -> 404),
         # fenced to the OWNER's home (this request is cookieless/public).
         owner = ent.get("owner", APP_USER)
-        target, kind = _safe_share_target(ent.get("rel", ""), owner)
+        target, kind = _safe_share_target(ent.get("rel", ""), owner, root=ent.get("root"))
         if not target or kind != ent.get("kind", "file"):
             return self.send_error(404)
         if kind == "dir":
-            return self._serve_share_zip(target, ent.get("name") or "share", owner,
-                                         token=token)
+            return self._serve_share_site(target, ent.get("name") or "share", owner, token,
+                                          parsed, force_dl)
+        if parsed.path != "/s/" + token:
+            return self.send_error(404)          # a file share has nothing beneath it
         return self._serve_share_file(target, ent.get("name") or os.path.basename(target),
                                       force_dl, self.headers.get("Range"),
                                       base=os.path.realpath(_share_root(owner)), owner=owner)
 
+    def _serve_share_site(self, target, name, owner, token, parsed, force_dl):
+        """A shared folder as a read-only site: its index.html or a listing at
+        the root, any file beneath it by path. `target` is both the folder and
+        the fence -- nothing outside it, no dot names, no symlinks out."""
+        sub = parsed.path[len("/s/") + len(token):]
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+        if sub in ("", "/") and "zip" in query:
+            return self._serve_share_zip(target, name, owner, token=token)
+        if sub == "":
+            self.send_response(302)              # relative links need the slash
+            self.send_header("Location", "/s/" + token + "/")
+            self.send_header("Content-Length", "0")
+            self._share_safety_headers()
+            self.end_headers()
+            return
+        try:
+            rel = urllib.parse.unquote(sub, errors="strict")
+        except (UnicodeDecodeError, ValueError):
+            return self.send_error(404)
+        norm = posixpath.normpath(rel)
+        if "\x00" in rel or any(seg.startswith(".") for seg in norm.split("/") if seg):
+            return self.send_error(404)
+        path = target if norm == "/" else target + norm
+        rng = self.headers.get("Range")
+        if not rel.endswith("/"):
+            kind = _share_ls(path, target, owner, True).get("kind")
+            if kind == "file":
+                return self._serve_share_file(path, os.path.basename(path), force_dl, rng,
+                                              base=target, owner=owner, site=True)
+            if kind != "dir":
+                return self.send_error(404)
+            self.send_response(302)
+            self.send_header("Location", urllib.parse.quote(os.path.basename(path)) + "/")
+            self.send_header("Content-Length", "0")
+            self._share_safety_headers()
+            self.end_headers()
+            return
+        listing = _share_ls(path, target, owner)
+        if not listing.get("ok") or listing.get("kind") != "dir":
+            return self.send_error(404)
+        if listing.get("index"):
+            return self._serve_share_file(path.rstrip("/") + "/index.html", "index.html", False,
+                                          rng, base=target, owner=owner, site=True)
+        body = _share_listing_html(name, norm, listing)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._share_safety_headers(listing=True)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
     def _serve_share_agent(self, path, name, owner, kind, force_dl=False, range_hdr=None,
-                           base=None):
+                           base=None, site=False):
         """Stream a public share from the owner's agent, where OS permissions apply."""
         ok, _err = _ensure_fileagent(owner)
         if not ok:
@@ -10266,25 +10484,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     self.end_headers()
                     return
                 return self.send_error(413 if head.get("code") == "etoobig" else 404)
+            active = False
             if kind == "dir":
                 ctype, inline = "application/zip", False
                 name = (name or "share") + ".zip"
             else:
-                ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-                inline = (not force_dl) and any(
-                    ctype == t or (t.endswith("/") and ctype.startswith(t))
-                    for t in SHARE_INLINE_TYPES)
+                ctype, inline, active = _share_content(name, force_dl, site)
             partial = bool(head.get("partial"))
             self.send_response(206 if partial else 200)
-            self.send_header("Content-Type", ctype if inline or kind == "dir"
-                             else "application/octet-stream")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(head["size"]))
             self.send_header("Accept-Ranges", "bytes" if kind == "file" else "none")
             if partial:
                 self.send_header("Content-Range", "bytes %d-%d/%d" %
                                  (head["start"], head["end"], head["total"]))
             self.send_header("Content-Disposition", _content_disposition(name, inline))
-            self._share_safety_headers()
+            self._share_safety_headers(site=site, active=active)
             self.end_headers()
             if self.command == "HEAD":
                 return
@@ -10303,10 +10518,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         finally:
             s.close()
 
-    def _serve_share_file(self, path, name, force_dl, range_hdr, base=None, owner=None):
+    def _serve_share_file(self, path, name, force_dl, range_hdr, base=None, owner=None,
+                          site=False):
         if owner and os.geteuid() == 0:
             return self._serve_share_agent(path, name, owner, "file", force_dl,
-                                           range_hdr, base)
+                                           range_hdr, base, site=site)
         # OPEN ONCE, THEN VALIDATE THE DESCRIPTOR. `_safe_share_target` fences the
         # path correctly, but it returns a PATH — and this then resolved that path
         # twice more (getsize, open), as root, with every component under the
@@ -10337,10 +10553,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except OSError:
             os.close(fd)
             return self.send_error(404)
-        ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
-        inline = (not force_dl) and any(
-            ctype == t or (t.endswith("/") and ctype.startswith(t))
-            for t in SHARE_INLINE_TYPES)
+        ctype, inline, active = _share_content(name, force_dl, site)
         start, end, partial = 0, size - 1, False
         if range_hdr:
             m = re.match(r"bytes=(\d*)-(\d*)$", range_hdr.strip())
@@ -10360,13 +10573,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = end - start + 1
         self.send_response(206 if partial else 200)
         # inline only for the safe allowlist; everything else downloads as octet-stream
-        self.send_header("Content-Type", ctype if inline else "application/octet-stream")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
         if partial:
             self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
         self.send_header("Content-Disposition", _content_disposition(name, inline))
-        self._share_safety_headers()
+        self._share_safety_headers(site=site, active=active)
         self.end_headers()
         if self.command == "HEAD":
             os.close(fd)
