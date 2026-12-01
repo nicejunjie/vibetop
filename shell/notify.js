@@ -10,8 +10,14 @@
  *   everything else           -> a Web Push system notification, IF this browser
  *                                subscribed with the Notifications switch
  *
- * The server sends the push only when no desktop of yours is open and visible,
- * so the same notice does not arrive twice.
+ * The server sends the push only when no desktop of yours is open, visible and
+ * showing toasts, so the same notice does not arrive twice.
+ *
+ * ONE switch covers both. Off means this device is told nothing: no push and no
+ * toast. The toast used to ignore the switch, so a desktop with notifications
+ * off still got every notice. A browser that cannot do Web Push (plain HTTP, an
+ * iPhone tab that is not on the Home Screen) can still turn the toasts on; the
+ * choice is kept in LOCAL_KEY and the state is 'local'.
  *
  * The switch is PER DEVICE, unlike the other Start-menu switches: a push
  * subscription belongs to one browser. Turning it on must happen inside the
@@ -21,7 +27,7 @@
  */
 (function() {
   'use strict';
-  var SEEN_KEY = 'vibetop:event-seen', FRESH_SEC = 120, TOAST_MS = 9000;
+  var SEEN_KEY = 'vibetop:event-seen', LOCAL_KEY = 'vibetop:notify-desktop', FRESH_SEC = 120, TOAST_MS = 9000;
   var busy = false, toastHost = null;
   var last = { state: 'off', text: 'Off' };     // what paint() last said, for the panel
   var panel = null;                            // the open panel's live nodes, or null
@@ -62,18 +68,23 @@
     if (!row) { last = { state: state, text: detail || state }; panelPaint(); return; }
     var text = {
       on: 'On — this device', off: 'Off', busy: 'Working…',
+      local: 'On — only while this desktop is open',
       denied: 'Blocked — allow in browser settings',
       install: 'Add to Home Screen first',
       unsupported: 'Not supported in this browser'
     }[state] || state;
-    row.classList.toggle('cu-on', state === 'on');
+    row.classList.toggle('cu-on', state === 'on' || state === 'local');
     var desc = row.querySelector('.sm-desc');
     if (desc) desc.textContent = detail || text;
     last = { state: state, text: detail || text };
     panelPaint();
   }
   function refresh() {
-    if (!supported()) { paint(needsInstall() ? 'install' : 'unsupported'); return Promise.resolve('unsupported'); }
+    if (!supported()) {
+      var st = ls(LOCAL_KEY) === '1' ? 'local' : needsInstall() ? 'install' : 'unsupported';
+      paint(st);
+      return Promise.resolve(st);
+    }
     if (Notification.permission === 'denied') { paint('denied'); return Promise.resolve('denied'); }
     return currentSub().then(function(sub) {
       var st = sub && Notification.permission === 'granted' ? 'on' : 'off';
@@ -117,7 +128,8 @@
   }
   function toggle() {
     if (busy) return;
-    if (!supported()) { refresh(); return; }
+    // No Web Push here: the switch still turns the toasts on and off.
+    if (!supported()) { ls(LOCAL_KEY, ls(LOCAL_KEY) === '1' ? '0' : '1'); refresh(); return; }
     if (Notification.permission === 'denied') { paint('denied'); return; }
     busy = true;
     // Deciding on/off needs an async lookup, but the permission prompt must be
@@ -142,12 +154,14 @@
   }
   function panelPaint() {
     if (!panel) return;
-    var on = last.state === 'on';
+    var on = shows();
     panel.sw.setAttribute('aria-checked', on ? 'true' : 'false');
     panel.swState.textContent = on ? 'On' : 'Off';
-    panel.note.textContent = last.state === 'on' || last.state === 'off' ? (on ? 'This device will be notified' : '') : last.text;
+    panel.note.textContent = last.state === 'on' ? 'This device will be notified'
+      : last.state === 'local' ? 'Only while this desktop is open'
+      : last.state === 'off' ? '' : last.text;
     if (last.text && last.text.indexOf('On — but') === 0) panel.note.textContent = last.text;
-    panel.test.disabled = !on;
+    panel.test.disabled = last.state !== 'on';
   }
   function panelClose() {
     if (!panel) return;
@@ -273,6 +287,10 @@
   }
 
   // ---- toasts on an open desktop -------------------------------------------
+  // Does this device show notices at all? The desktop reports it in its
+  // heartbeat, so the server only counts a desktop that will really show the
+  // toast as "watching" and still pushes to the other devices otherwise.
+  function shows() { return last.state === 'on' || last.state === 'local'; }
   function host() {
     if (toastHost) return toastHost;
     toastHost = document.createElement('div');
@@ -310,7 +328,7 @@
         ls(SEEN_KEY, String(d.seq || seq));
         var now = Date.now() / 1000;
         (d.events || []).filter(function(e) { return now - (e.t || 0) <= FRESH_SEC; })
-          .slice(-4).forEach(function(e) { if (!document.hidden) toast(e); });
+          .slice(-4).forEach(function(e) { if (!document.hidden && shows()) toast(e); });
       })
       .catch(function() {})
       .then(function() { fetching = false; });
@@ -367,7 +385,7 @@
     }
   } catch (e) {}
 
-  window.vtNotify = { open: open, toggle: toggle, refresh: refresh, onHeartbeat: onHeartbeat };
+  window.vtNotify = { open: open, toggle: toggle, refresh: refresh, onHeartbeat: onHeartbeat, shows: shows };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', refresh);
   else setTimeout(refresh, 0);
 })();

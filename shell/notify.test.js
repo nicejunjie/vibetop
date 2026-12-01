@@ -71,9 +71,10 @@ test('the row says what state this device is in', async () => {
 
 test('a new notice is fetched once and shown as a toast that opens its terminal', async () => {
   const now = Math.floor(Date.now() / 1000);
-  const g = load({ storage: { 'vibetop:event-seen': '4' }, events: { seq: 6, events: [
+  const g = load({ permission: 'granted', sub: { endpoint: 'x' }, storage: { 'vibetop:event-seen': '4' }, events: { seq: 6, events: [
     { id: 5, kind: 'done', n: 2, t: now - 5, title: 'build finished', body: 'make — after 12m' },
     { id: 6, kind: 'waiting', n: 6, t: now - 1, title: 'vibetop is waiting for you', body: 'claude' }] } });
+  await g.api.refresh();
   g.api.onHeartbeat(6);
   g.api.onHeartbeat(6);                     // a second beat while the first is in flight
   await g.settle();
@@ -102,20 +103,45 @@ test('what is not shown', async () => {
   g.api.onHeartbeat(9); await g.settle();
   assert.strictEqual(toasts(g).length, 0); assert.strictEqual(g.store.get('vibetop:event-seen'), '9');
   // A hidden desktop shows no toast (the server sends the push instead).
-  g = load({ hidden: true, storage: { 'vibetop:event-seen': '8' },
-    events: { seq: 9, events: [{ id: 9, kind: 'done', n: 1, t: now, title: 'x', body: '' }] } });
+  const fresh = { seq: 9, events: [{ id: 9, kind: 'done', n: 1, t: now, title: 'x', body: '' }] };
+  g = load({ hidden: true, permission: 'granted', sub: { endpoint: 'x' }, storage: { 'vibetop:event-seen': '8' }, events: fresh });
+  await g.api.refresh();
   g.api.onHeartbeat(9); await g.settle();
   assert.strictEqual(toasts(g).length, 0);
+  // The switch is off: no toast either, and the notice is still marked seen so
+  // turning it on later does not replay it.
+  g = load({ storage: { 'vibetop:event-seen': '8' }, events: fresh });
+  await g.api.refresh();
+  assert.strictEqual(g.api.shows(), false);
+  g.api.onHeartbeat(9); await g.settle();
+  assert.strictEqual(toasts(g).length, 0); assert.strictEqual(g.store.get('vibetop:event-seen'), '9');
   // The server's log was reset (its counter is behind ours): resynchronise.
   g = load({ storage: { 'vibetop:event-seen': '50' } });
   g.api.onHeartbeat(3); await g.settle();
   assert.strictEqual(g.store.get('vibetop:event-seen'), '3'); assert.deepStrictEqual(g.fetched, []);
 });
 
+test('a browser without Web Push can still switch the toasts on', async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const g = load({ push: false, storage: { 'vibetop:event-seen': '8' },
+    events: { seq: 9, events: [{ id: 9, kind: 'waiting', n: 1, t: now, title: 'x', body: '' }] } });
+  await g.api.refresh();
+  assert.strictEqual(g.api.shows(), false);
+  g.api.toggle();
+  assert.strictEqual(g.store.get('vibetop:notify-desktop'), '1');
+  assert.deepStrictEqual([g.row.desc.textContent, g.row.classList.contains('cu-on'), g.api.shows()],
+    ['On — only while this desktop is open', true, true]);
+  g.api.onHeartbeat(9); await g.settle();
+  assert.strictEqual(toasts(g).length, 1);
+  g.api.toggle();
+  assert.deepStrictEqual([g.row.desc.textContent, g.api.shows()], ['Not supported in this browser', false]);
+});
+
 test('toast text is set as text, never as markup', async () => {
   const now = Math.floor(Date.now() / 1000);
-  const g = load({ storage: { 'vibetop:event-seen': '0' }, events: { seq: 1, events: [
+  const g = load({ permission: 'granted', sub: { endpoint: 'x' }, storage: { 'vibetop:event-seen': '0' }, events: { seq: 1, events: [
     { id: 1, kind: 'done', n: 1, t: now, title: '<img src=x onerror=alert(1)>', body: '<b>x</b>' }] } });
+  await g.api.refresh();
   g.api.onHeartbeat(1); await g.settle();
   const t = toasts(g)[0];
   assert.strictEqual(t.children[0].textContent, '<img src=x onerror=alert(1)>');
@@ -211,7 +237,7 @@ test('the shell loads notify.js, precaches it, routes the switch and reports vis
   assert.match(SW, /'\/notify\.js'/);
   assert.match(SHELL, /else if \(id === 'notify'\) \{ closeMenu\(\); if \(window\.vtNotify\) window\.vtNotify\.open\(\); \}/);
   assert.match(SHELL, /window\.vtNotify\.onHeartbeat\(d\.event_seq\)/);
-  assert.match(SHELL, /active: active, vis: !document\.hidden \}\)/);
+  assert.match(SHELL, /vis: !document\.hidden && !!\(window\.vtNotify && window\.vtNotify\.shows\(\)\) \}\)/);
   assert.match(SHELL, /window\.vtOpenTerminal = openTerminalTab;/);
   const reg = fs.readFileSync(path.join(__dirname, 'appreg.js'), 'utf8');
   assert.match(reg, /notify:\s+\{ label: 'Notifications', [^}]*toggle: true \}/);

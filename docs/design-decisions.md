@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_563 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_564 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Notifications off still showed every notice on an open desktop (2026-12-01)](#notifications-off-still-showed-every-notice-on-an-open-desktop-2026-12-01)
 - [Second review of sharing and file passes: twelve more defects (2026-11-30)](#second-review-of-sharing-and-file-passes-twelve-more-defects-2026-11-30)
 - [Review of the folder share and the "Open in Browser" pass: four faults (2026-11-30)](#review-of-the-folder-share-and-the-open-in-browser-pass-four-faults-2026-11-30)
 - [A share link's lifetime is changed in place, not by re-minting (2026-11-30)](#a-share-links-lifetime-is-changed-in-place-not-by-re-minting-2026-11-30)
@@ -588,6 +589,29 @@ _563 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Notifications off still showed every notice on an open desktop (2026-12-01)
+
+**Symptom.** With the Notifications switch off on a Mac, notices kept appearing
+on its desktop.
+
+**Cause.** The switch only managed the Web Push subscription. The toast an open
+desktop draws (`notify.js` `onHeartbeat`) never looked at it. The server log
+confirmed it: the Mac unsubscribed and received no push afterwards, while events
+kept being logged and toasted.
+
+**Fix.** One switch, both channels: a toast is drawn only when the device's
+state is on (`vtNotify.shows()`). The heartbeat's `vis` now means "on screen and
+showing toasts", so a desktop with the switch off no longer makes the server
+skip the push to the user's other devices. A browser that cannot do Web Push
+(plain HTTP, an iPhone tab not on the Home Screen) could not turn anything on,
+so there the switch turns the toasts alone on and off (`localStorage`
+`vibetop:notify-desktop`, state `local`).
+
+**Rejected.** A second "desktop notices" switch: two switches for one question,
+and the complaint was precisely that off did not mean off. Remembering an
+explicit "off" flag and toasting by default otherwise: a device that never
+touched the switch reads "Off" and would still toast.
 
 ## Second review of sharing and file passes: twelve more defects (2026-11-30)
 

@@ -3044,7 +3044,8 @@ def _work_snapshot(user, running, now=None):
 # NO desktop is open, so nothing client-side can be the trigger.
 #
 # A push is skipped while a desktop of that user is open AND on screen (its
-# heartbeat says `vis`): that desktop shows the notice as a toast, and the same
+# heartbeat says `vis`, which it only does with its Notifications switch on):
+# that desktop shows the notice as a toast, and the same
 # thing arriving twice is how notifications get switched off. The event is
 # logged either way.
 WORK_WATCH_STEP = 10.0

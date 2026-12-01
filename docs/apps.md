@@ -76,7 +76,11 @@ Start ▸ Utilities ▸ **Notifications** opens a panel whose per-device switch
 subscribes this browser to Web Push. The manager then notifies when an agent CLI in any of your
 terminals goes silent waiting for you, or a command that ran 30 s or more
 finishes; tapping the notification opens that tab. A desktop that is open and
-on screen shows the same notice as a toast instead. Endpoints: `GET /api/push`,
+on screen shows the same notice as a toast instead. The switch covers both:
+off means no push and no toast on that device, and a desktop with it off does
+not count as "watching", so your other devices are still pushed. A browser
+without Web Push can still switch the toasts on (kept in `localStorage`
+`vibetop:notify-desktop`). Endpoints: `GET /api/push`,
 `POST /api/push/{subscribe,unsubscribe,test}`, `GET /api/work/events?after=N`.
 State: `/var/lib/vibetop/push/` (signing key, subscriptions) and
 `/var/lib/vibetop/events/`. iPhone delivery needs a contact address: an admin
