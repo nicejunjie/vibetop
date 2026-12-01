@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_564 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_565 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [A share link opened on the owner's own browser landed on the desktop (2026-12-01)](#a-share-link-opened-on-the-owners-own-browser-landed-on-the-desktop-2026-12-01)
 - [Notifications off still showed every notice on an open desktop (2026-12-01)](#notifications-off-still-showed-every-notice-on-an-open-desktop-2026-12-01)
 - [Second review of sharing and file passes: twelve more defects (2026-11-30)](#second-review-of-sharing-and-file-passes-twelve-more-defects-2026-11-30)
 - [Review of the folder share and the "Open in Browser" pass: four faults (2026-11-30)](#review-of-the-folder-share-and-the-open-in-browser-pass-four-faults-2026-11-30)
@@ -589,6 +590,25 @@ _564 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## A share link opened on the owner's own browser landed on the desktop (2026-12-01)
+
+**Symptom.** With vibetop signed in, opening a `/s/<token>` folder link showed
+the desktop instead of the shared folder. A visitor's browser was fine.
+
+**Cause.** The service worker owns every navigation in its scope. `/s/<token>`
+answers 302 to `/s/<token>/` (so relative links resolve), and the worker's
+navigation branch treats any redirect as an expired Cloudflare Access session:
+it serves the "Signing in" hand-off page, which goes to `/reauth.html` and from
+there to `/`. Only a browser that had opened the desktop has the worker, which
+is why it never showed in anonymous tests.
+
+**Fix.** `/s/` is in the worker's `BYPASS` list: navigations and files under a
+share go straight to the network. That also stops the worker's
+stale-while-revalidate branch from copying shared files into the shell cache.
+
+**Rejected.** Serving the listing at `/s/<token>` without the redirect: relative
+links in the folder's own pages would resolve against `/s/`.
 
 ## Notifications off still showed every notice on an open desktop (2026-12-01)
 

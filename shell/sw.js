@@ -16,7 +16,7 @@
  * caches. sw.js itself is served no-store (nginx `location /`), so the browser
  * re-checks it on navigation and picks up the new VERSION.
  */
-const VERSION = 'v871';
+const VERSION = 'v872';
 const CACHE = 'shell-' + VERSION;
 // A ring of the last navigations this worker answered (path, how it was
 // served, status, elapsed). It outlives VERSION so the shell can read it after
@@ -101,7 +101,11 @@ const SHELL_PAGES = new Set(PRECACHE.filter((p) => p === '/' || p.endsWith('.htm
 // /filesx.html, both ordinary cacheable shell pages served from the web root.
 // `reauth.html` is the sign-in hop: a navigation the worker must never answer,
 // so the browser itself follows Cloudflare Access's redirect (see below).
-const BYPASS = /^\/(api|browser|x11-display|office|onlyoffice|t\d|terminals|fileview|services\.json|cdn-cgi|reauth\.html|rts\/)/;
+// `/s/` is a public share link. Opened in a browser that has this worker (the
+// owner's own), `/s/<token>` answers 302 to `/s/<token>/`, which the navigation
+// branch below reads as "session expired" and turns into the sign-in hop, so
+// the link landed on the desktop. A share is also never something to cache.
+const BYPASS = /^\/(api|browser|x11-display|office|onlyoffice|t\d|terminals|fileview|services\.json|cdn-cgi|reauth\.html|rts\/|s\/)/;
 
 // A failed or stalled optional asset must not hold a mobile update indefinitely.
 async function withTimeout(promise, ms) {

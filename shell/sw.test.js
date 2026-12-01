@@ -65,6 +65,10 @@ const MUST_BYPASS = [
   "/fileview/x.docx",
   "/services.json",
   "/cdn-cgi/access/logout",
+  "/s/AbCdEf0123",
+  "/s/AbCdEf0123/",
+  "/s/AbCdEf0123/talks/index.html",
+  "/s/AbCdEf0123/talks/video.mp4",
 ];
 
 for (const p of MUST_BYPASS) {
