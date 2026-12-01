@@ -591,47 +591,58 @@ _559 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 page inside the embedded Browser. And double-clicking an `.html` file opened its
 source in the text editor.
 
-**Cause.** The verb loads `http://127.0.0.1/fileview/<path>` in the user's
-embedded Chromium. `/fileview/` aliases `/`, so it is session-gated - but that
-Chromium has its own cookie jar and has never signed in. Loopback cannot be the
-credential: on a multi-user host every tenant's process is `127.0.0.1`. Once
-signed in, the page still rendered bare: the location's CSP was
-`sandbox; default-src 'none'` (no scripts, styles or images), because a page
-served there runs in the vibetop origin with the viewer's session.
+**Cause - three stacked.**
+1. The verb loads `http://127.0.0.1/fileview/<path>` in the user's embedded
+   Chromium. `/fileview/` is session-gated, and that Chromium has its own cookie
+   jar and has never signed in. Loopback cannot be the credential: on a
+   multi-user host every tenant's process is `127.0.0.1`.
+2. Past the login it would have 403'd anyway. The location aliases `/` and reads
+   **as the nginx worker** (`www-data`), which cannot enter a `0750` home.
+   Found only by the live check of v1.38.210 (`open() ... (13: Permission
+   denied)` in nginx's error log) - that release fixed the login and still
+   served nothing from a home directory.
+3. And a page that did load rendered bare: the CSP was `sandbox; default-src
+   'none'`, because a page served there runs in the vibetop origin.
 
-**Fix (v1.38.210).** A capability handed over by the desktop, which is signed in:
+**Fix (v1.38.210-211).** A capability handed over by the desktop, which is signed
+in, and bytes read by the user's own file agent:
 
-- `POST /api/browser/open` with a plain loopback `/fileview/` URL (admin only,
-  as before; a non-admin now gets a 403 instead of a 403 *page*) opens
+- `POST /api/browser/open` with a plain loopback `/fileview/` URL opens
   `/api/fileview/enter?t=<ticket>` instead. The **ticket** is one-time, 60s, one
   file. It is the only secret that ever sits in a process argv (`chromium <url>`),
   so a tenant reading `ps` must beat Chromium to it.
 - The ticket 302s to `/fileview/~<pass>/<abs path>`. The **pass** is in the PATH,
   so the page's relative images/CSS/scripts carry it with no cookie (they arrive
   cross-site from a sandboxed page; a cookie would not be sent). Scope: the
-  file's folder subtree, 12h, GET/HEAD, dot-segments refused, holder still an
-  admin, revoked by "log out everywhere". Claims carry no `u`, so neither token
-  can verify as a session.
-- `authcheck` handles a pass URL before `_browser_request_ok` and the session
-  check; nginx gets a regex location (`alias $1`) with
-  `sandbox allow-scripts ...` and **no `allow-same-origin`**: the page runs, in
-  an opaque origin, and cannot read vibetop or (no CORS) sibling files - the
-  reach of a `file://` page. `Referrer-Policy: no-referrer` keeps the pass out
-  of outbound requests. The cookie-gated `/fileview/` location is unchanged.
+  file's folder subtree, 12h, GET, dot-segments refused, revoked by "log out
+  everywhere". Claims carry no `u`, so neither token can verify as a session.
+- nginx rewrites a pass URL to `/api/fileview/raw/~<pass>/<path>`; `authcheck`
+  accepts the pass before `_browser_request_ok` and the session check, and the
+  manager verifies it again and streams the file from **the pass holder's file
+  agent** (`_fs_stream_out(user=...)`). Unix permissions decide what opens, so
+  it is per-user with no admin gate.
+- The manager sets `sandbox allow-scripts ...` with **no `allow-same-origin`**:
+  the page runs, in an opaque origin, and cannot read vibetop or (no CORS)
+  sibling files - the reach of a `file://` page. `Referrer-Policy: no-referrer`
+  keeps the pass out of outbound requests.
 - Files: a `.html`/`.htm`/`.xhtml` file opens in the Browser (falls back to the
   editor when refused); **Edit as Text** is in the right-click menu and takes
   the action pill's "Open in Browser" slot for such a file.
 
-**Rejected.** Trusting loopback (any local account could read the admin's
-files). A cookie set through the redirect (not sent on a sandboxed page's
-subresources; `SameSite=None` needs `Secure`). `allow-same-origin` (puts local
-HTML in the vibetop origin). CORS on the pass location (lets any opened page
-read and exfiltrate the whole folder; without it `fetch()` of a sibling JSON
-fails, exactly as on `file://`).
+The old cookie-gated `/fileview/` location is left as it was (admin-only, reads
+as the worker); nothing opens it any more.
 
-**Known limit.** `localStorage`/cookies are unavailable to the page (opaque
-origin), and root-relative links (`/style.css`) do not resolve.
+**Rejected.** Trusting loopback (any local account could read the files). Adding
+`www-data` to users' groups or ACLs so nginx can read homes (widens every
+nginx bug into a home-directory read). A cookie set through the redirect (not
+sent on a sandboxed page's subresources; `SameSite=None` needs `Secure`).
+`allow-same-origin` (puts local HTML in the vibetop origin). CORS on the pass
+route (lets any opened page read and exfiltrate the whole folder; without it
+`fetch()` of a sibling JSON fails, exactly as on `file://`).
 
+**Known limits.** `localStorage`/cookies are unavailable to the page (opaque
+origin); root-relative links (`/style.css`) do not resolve; no HTTP Range, so
+a large `<video>` in a page cannot seek.
 
 ## The Claude usage row greyed when idle; Codex and Antigravity never did (2026-11-30)
 

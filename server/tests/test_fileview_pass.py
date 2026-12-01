@@ -92,13 +92,69 @@ def test_a_forged_expired_or_revoked_pass_is_refused(fv, monkeypatch):
     assert _check(client, dest) == 403
 
 
-def test_a_non_admin_gets_no_ticket_and_no_pass(fv):
+def _raw(client, path):
+    import http.client
+    import urllib.parse
+    u = urllib.parse.urlsplit(client.base)
+    c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+    c.request("GET", path)                                   # no cookie at all
+    r = c.getresponse()
+    return r.status, dict(r.getheaders()), r.read()
+
+
+def test_the_file_is_read_by_the_pass_holders_own_agent(fv, monkeypatch):
+    """nginx cannot enter a 0750 home, so the manager streams the bytes from the
+    HOLDER's file agent -- any user, no admin gate -- and sandboxes the page."""
     mgr, client = fv
-    (_, bob) = (None, "vt_session=" + mgr._sign_session("bob"))
+    asked = []
+
+    class Sock:
+        def recv(self, n):
+            return b""
+
+        def close(self):
+            pass
+    monkeypatch.setattr(mgr, "_ensure_fileagent", lambda user: (True, None))
+    monkeypatch.setattr(mgr, "_fs_connect", lambda user, req: asked.append((user, req)) or Sock())
+    monkeypatch.setattr(mgr, "_fs_read_header",
+                        lambda s: ({"ok": True, "name": "my page.html", "size": 12}, b"<h1>hi</h1>\n\n"))
+    dest = _pass_url(mgr, "/home/bob/site/my page.html", user="bob")       # bob is no admin
+    status, hdrs, body = _raw(client, "/api" + dest.replace("/fileview/", "/fileview/raw/", 1))
+    assert status == 200 and body.startswith(b"<h1>hi</h1>")
+    assert asked == [("bob", {"op": "download", "path": "/home/bob/site/my page.html"})]
+    assert hdrs["Content-Type"] == "text/html; charset=utf-8"
+    csp = hdrs["Content-Security-Policy"]
+    assert csp.startswith("sandbox allow-scripts") and "allow-same-origin" not in csp
+    assert hdrs["X-Content-Type-Options"] == "nosniff"
+    assert hdrs["Referrer-Policy"] == "no-referrer"
+
+
+def test_the_raw_route_checks_the_pass_itself(fv, monkeypatch):
+    mgr, client = fv
+    monkeypatch.setattr(mgr, "_fs_connect", lambda *a: pytest.fail("agent asked without a pass"))
+    monkeypatch.setattr(mgr, "_ensure_fileagent", lambda user: (True, None))
+    tok = _pass_url(mgr, "/home/bob/site/index.html", user="bob").split("/")[2]
+    for path in ("/api/fileview/raw/~bogus/home/bob/site/index.html",
+                 "/api/fileview/raw/%s/home/bob/other/x.html" % tok,
+                 "/api/fileview/raw/%s/home/bob/site/../.ssh/id_rsa" % tok,
+                 "/api/fileview/raw/%s/home/bob/site/.env" % tok,
+                 "/api/fileview/raw/home/bob/site/index.html"):
+        assert _raw(client, path)[0] == 403, path
+
+
+def test_any_signed_in_user_gets_a_ticket(fv, monkeypatch, stubs):
+    mgr, client = fv
+    seen = []
+    monkeypatch.setattr(mgr.pwd, "getpwnam", lambda u: type("P", (), {"pw_uid": 1234})())
+    monkeypatch.setattr(mgr.Handler, "_ensure_user_xpra", lambda self, u, k: 14500)
+    monkeypatch.setattr(mgr, "_chromium_for_user", lambda u: ("/usr/bin/chromium", "/tmp/p"))
+    monkeypatch.setattr(mgr, "_spawn_browser_handoff", lambda *a: seen.append(a[-1]))
     s, body = client.post("/api/browser/open",
-                          {"url": "http://127.0.0.1/fileview/srv/site/index.html"}, cookie=bob)
-    assert s == 403
-    assert mgr._fileview_redeem(mgr._fileview_ticket("bob", "/srv/site/index.html")) is None
+                          {"url": "http://127.0.0.1/fileview/home/bob/site/index.html"},
+                          cookie="vt_session=" + mgr._sign_session("bob"))
+    assert s == 200
+    assert seen and seen[0].startswith("http://127.0.0.1/api/fileview/enter?t=")
+    assert mgr._fileview_redeem(seen[0].split("t=", 1)[1]).endswith("/home/bob/site/index.html")
 
 
 def test_the_enter_endpoint_redirects_once(fv):

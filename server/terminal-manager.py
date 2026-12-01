@@ -5807,12 +5807,21 @@ def _is_public_path(uri):
 #   pass    what the ticket is exchanged for (302). Lives in the URL PATH,
 #           /fileview/~<pass>/<abs path>, so the page's relative images, CSS and
 #           scripts carry it without any cookie. Good for the file's FOLDER
-#           (subtree), 12h, admins only, revoked by "log out everywhere".
+#           (subtree), 12h, revoked by "log out everywhere".
+#
+# WHO READS THE FILE: the pass holder's own file agent, never nginx. The old
+# cookie-gated /fileview/ location aliases / and reads as the nginx worker
+# (www-data), which cannot enter a 0750 home at all -- so on a normal host it
+# 403'd every file a user would actually open, login or not. nginx rewrites a
+# pass URL to /api/fileview/raw/~<pass>/<path> and the manager streams it as
+# the user, so the feature is per-user and needs no admin gate.
 #
 # Neither claim set has a `u`, so neither can ever verify as a session cookie.
 FILEVIEW_TICKET_TTL = 60
 FILEVIEW_PASS_TTL = 12 * 3600
 _FILEVIEW_LOCAL = "http://127.0.0.1/fileview/"
+_FILEVIEW_CSP = ("sandbox allow-scripts allow-forms allow-modals allow-popups "
+                 "allow-popups-to-escape-sandbox allow-downloads")
 _fileview_used = {}                 # ticket id -> expiry, so each redeems once
 _fileview_lock = threading.Lock()
 
@@ -5858,7 +5867,7 @@ def _fileview_pass(user, folder):
 
 
 def _fileview_claims(token, key):
-    """Claims of a live ticket/pass whose holder is still an admin, else None."""
+    """Claims of a live, well-formed ticket/pass, else None."""
     claims = _jwt_verify(token, _session_secret())
     try:
         if not claims or int(claims.get("exp", 0)) < int(time.time()):
@@ -5866,7 +5875,7 @@ def _fileview_claims(token, key):
     except (TypeError, ValueError):
         return None
     user = claims.get("fvu")
-    if not (isinstance(user, str) and _USERNAME_RE.match(user) and _is_admin(user)
+    if not (isinstance(user, str) and _USERNAME_RE.match(user)
             and _fileview_servable(claims.get(key))):
         return None
     return claims
@@ -5891,22 +5900,29 @@ def _fileview_redeem(ticket):
 
 def _fileview_pass_request(uri):
     """(pass, path) when `uri` is a /fileview/~<pass>/<path> request, else None."""
-    m = re.match(r"/fileview/~([^/]+)(/.*)$", _norm_uri_path(uri.split("?", 1)[0]))
+    m = re.match(r"/(?:api/fileview/raw|fileview)/~([^/]+)(/.*)$",
+                 _norm_uri_path(uri.split("?", 1)[0]))
     return (m.group(1), m.group(2)) if m else None
 
 
-def _fileview_pass_ok(token, path):
-    """True when the pass is live and `path` sits inside the folder it names."""
+def _fileview_pass_user(token, path):
+    """The pass holder when the pass is live and `path` sits inside the folder
+    it names, else None. The holder's own file agent then reads the bytes, so
+    Unix permissions still decide what can actually be opened."""
     claims = _fileview_claims(token, "fvd")
     if not claims or not _fileview_servable(path.rstrip("/") or "/"):
-        return False
+        return None
     try:
         if int(claims.get("e", -1)) < _user_token_epoch(claims["fvu"]):
-            return False
+            return None
     except (TypeError, ValueError):
-        return False
+        return None
     folder = claims["fvd"].rstrip("/")
-    return path.startswith(folder + "/")
+    return claims["fvu"] if path.startswith(folder + "/") else None
+
+
+def _fileview_pass_ok(token, path):
+    return _fileview_pass_user(token, path) is not None
 
 
 def _office_convert_to_pdf(src, user=None):
@@ -7014,6 +7030,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return True
         if _is_public_path(p):
             return True
+        if p.startswith("/api/fileview/raw/"):
+            return True                 # the pass is the credential; the handler checks it
         if not self._browser_request_ok(p):
             self._json(403, {"error": "cross-origin request rejected"})
             return False
@@ -8262,11 +8280,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         fv_path = _fileview_local_path(url)
         if fv_path is not None:
-            # /fileview/ is served by the nginx worker, so it is admin-only; say
-            # so here instead of opening a 403 page (Files falls back on this).
-            if not _is_admin(user):
-                self._json(403, {"error": "opening files in the Browser is admin-only"})
-                return
             url = "http://127.0.0.1/api/fileview/enter?t=" + _fileview_ticket(user, fv_path)
         try:
             uid = pwd.getpwnam(user).pw_uid
@@ -8312,6 +8325,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _handle_fileview_raw(self):
+        """Serve one file under a pass, read by the pass holder's file agent.
+        The sandbox headers are set HERE so they hold on every route to this
+        handler: the page runs in an opaque origin and can reach neither
+        vibetop nor (no CORS) the folder's other files."""
+        fv = _fileview_pass_request(self.path)
+        user = _fileview_pass_user(*fv) if fv and self.command in ("GET", "HEAD") else None
+        if not user:
+            body = b"This link has expired. Open the file again from Files.\n"
+            self.send_response(403)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        path = fv[1]
+        mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if mime.startswith("text/") or mime in ("application/javascript", "application/json",
+                                                "application/xml", "image/svg+xml"):
+            mime += "; charset=utf-8"
+        self._fs_stream_out({"op": "download", "path": path}, inline=True, user=user, mime=mime,
+                            headers=(("Cache-Control", "no-cache"),
+                                     ("X-Content-Type-Options", "nosniff"),
+                                     ("Referrer-Policy", "no-referrer"),
+                                     ("Content-Security-Policy", _FILEVIEW_CSP)))
 
     def _handle_browser_type(self):
         # Inject committed TEXT into THIS user's Browser (Chromium on their xpra
@@ -8782,9 +8821,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
 
-    def _fs_stream_out(self, header_req, attach_name=None, inline=False):
-        """GET download/zip: forward the agent's byte stream to the client."""
-        user = self._require_authed()
+    def _fs_stream_out(self, header_req, attach_name=None, inline=False,
+                       user=None, mime=None, headers=()):
+        """GET download/zip: forward the agent's byte stream to the client.
+        `user`/`mime`/`headers` are for the pass-authorized /api/fileview/raw,
+        which has already established whose agent to ask."""
+        fixed_mime = mime
+        user = user or self._require_authed()
         if not user:
             return
         ok, err = _ensure_fileagent(user)
@@ -8821,7 +8864,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          ".ogv": "video/ogg"}.get(ext)
                         or _IMAGE_MIME.get(ext) or "application/octet-stream")
             self.send_response(200)
-            self.send_header("Content-Type", mime)
+            self.send_header("Content-Type", fixed_mime or mime)
+            for k, v in headers:
+                self.send_header(k, v)
             if head.get("size") is not None and header_req["op"] == "download":
                 self.send_header("Content-Length", str(head["size"]))
             self.send_header("Content-Disposition",
@@ -10491,6 +10536,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return browser_lite.handle(self, _ctx_user(), _resource_props() + _selinux_props())
         if self.path.split("?", 1)[0] == "/api/fileview/enter":
             return self._handle_fileview_enter()
+        if self.path.startswith("/api/fileview/raw/"):
+            return self._handle_fileview_raw()
         if self.path == "/api/ping":
             # Trivial liveness probe (no side effects): the systemd watchdog and
             # any external monitor hit this to confirm the HTTP loop is answering.
