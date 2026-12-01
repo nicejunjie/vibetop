@@ -25,6 +25,7 @@ import ctypes
 import ctypes.util
 import hashlib
 import hmac
+import ipaddress
 import html
 import http.cookies
 import http.server
@@ -6035,6 +6036,27 @@ def _fileview_redeem(ticket):
     return "/fileview/~" + token + urllib.parse.quote(path)
 
 
+def _is_loopback(ip):
+    try:
+        return ipaddress.ip_address(str(ip).strip()).is_loopback
+    except ValueError:
+        return False
+
+
+def _fileview_on_host(handler):
+    """Tickets and passes exist for the embedded Chromium, which runs on THIS
+    host and talks to 127.0.0.1. A pass is visible to the page it opens
+    (location.href), so a hostile HTML file could post it to someone else; bound
+    to the host, it is then useless to anyone on the LAN or the internet.
+    nginx overwrites X-Real-IP with the peer it accepted; a tunnel request also
+    peers from loopback, so Cloudflare's own headers rule it out."""
+    h = handler.headers
+    if h.get("Cf-Connecting-Ip") or h.get("Cf-Ray") or h.get("Cf-Access-Jwt-Assertion"):
+        return False
+    real = h.get("X-Real-IP")
+    return _is_loopback(real if real is not None else handler.client_address[0])
+
+
 def _fileview_pass_request(uri):
     """(pass, path) when `uri` is a /fileview/~<pass>/<path> request, else None."""
     m = re.match(r"/(?:api/fileview/raw|fileview)/~([^/]+)(/.*)$",
@@ -7067,7 +7089,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         fv = _fileview_pass_request(orig)
         if fv is not None:
             ok = (self.headers.get("X-Original-Method", "GET") in ("GET", "HEAD")
-                  and _fileview_pass_ok(*fv))
+                  and _fileview_on_host(self) and _fileview_pass_ok(*fv))
             self.send_response(200 if ok else 403)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -8449,7 +8471,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _handle_fileview_enter(self):
         """Redeem a one-time ticket: 302 to the pass URL of its file."""
         q = urllib.parse.parse_qs(self.path.partition("?")[2])
-        dest = _fileview_redeem((q.get("t") or [""])[0])
+        dest = _fileview_redeem((q.get("t") or [""])[0]) if _fileview_on_host(self) else None
         if not dest:
             body = b"This link has expired. Open the file again from Files.\n"
             self.send_response(403)
@@ -8471,7 +8493,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         handler: the page runs in an opaque origin and can reach neither
         vibetop nor (no CORS) the folder's other files."""
         fv = _fileview_pass_request(self.path)
-        user = _fileview_pass_user(*fv) if fv and self.command in ("GET", "HEAD") else None
+        user = (_fileview_pass_user(*fv)
+                if fv and self.command in ("GET", "HEAD") and _fileview_on_host(self) else None)
         if not user:
             body = b"This link has expired. Open the file again from Files.\n"
             self.send_response(403)
@@ -10437,7 +10460,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_error(404)          # a file share has nothing beneath it
         return self._serve_share_file(target, ent.get("name") or os.path.basename(target),
                                       force_dl, self.headers.get("Range"),
-                                      base=os.path.realpath(_share_root(owner)), owner=owner)
+                                      base=os.path.realpath(ent.get("root") or _share_root(owner)),
+                                      owner=owner)
 
     def _serve_share_site(self, target, name, owner, token, parsed, force_dl):
         """A shared folder as a read-only site: its index.html or a listing at
@@ -10656,14 +10680,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if owner and os.geteuid() == 0:
             try:
                 with _zip_slot(token):
-                    return self._serve_share_agent(absdir, name, owner, "dir",
-                                                   base=os.path.realpath(_share_root(owner)))
+                    # The folder is its own fence: right for a share outside
+                    # home too, where the home root matched nothing.
+                    return self._serve_share_agent(absdir, name, owner, "dir", base=absdir)
             except _ZipBusy:
                 self.send_response(503)
                 self.send_header("Retry-After", "10")
                 self.end_headers()
                 return
-        base = os.path.realpath(_share_root(owner))
+        base = os.path.realpath(absdir)        # the folder is its own fence
         tmpdir = _office_cache_dir(owner)
         try:
             os.makedirs(tmpdir, exist_ok=True)

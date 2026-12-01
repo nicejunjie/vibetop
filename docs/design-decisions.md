@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_561 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_562 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Review of the folder share and the "Open in Browser" pass: four faults (2026-11-30)](#review-of-the-folder-share-and-the-open-in-browser-pass-four-faults-2026-11-30)
 - [A share link's lifetime is changed in place, not by re-minting (2026-11-30)](#a-share-links-lifetime-is-changed-in-place-not-by-re-minting-2026-11-30)
 - [A shared folder is a browsable site, not a zip (2026-11-30)](#a-shared-folder-is-a-browsable-site-not-a-zip-2026-11-30)
 - ["Open in Browser" asked for a vibetop login; web pages opened as source (2026-11-30)](#open-in-browser-asked-for-a-vibetop-login-web-pages-opened-as-source-2026-11-30)
@@ -586,6 +587,37 @@ _561 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Review of the folder share and the "Open in Browser" pass: four faults (2026-11-30)
+
+A review of v1.38.210-213, by reading and by live probes. All four are fixed in
+v1.38.214.
+
+- **A pass worked from any machine.** The page a pass opens can read its own URL
+  (`location.href` holds the pass) and send it anywhere; nginx on the LAN then
+  honoured `/fileview/~<pass>/...` from whoever held it, for the file's whole
+  folder, for 12 hours. Passes and tickets now require a request made ON this
+  host (`_fileview_on_host`): `X-Real-IP` (nginx overwrites it; now also set on
+  the authcheck subrequest) must be loopback and no Cloudflare header may be
+  present, since the tunnel also peers from loopback. Checked in authcheck AND
+  in `_handle_fileview_raw`, so it holds before the nginx config is regenerated.
+- **Every share visitor shared one rate-limit bucket.** The zones keyed on
+  `$binary_remote_addr`, which through the tunnel is `127.0.0.1` for everyone:
+  60 requests/minute in total. Harmless for one zip download, wrong for a site
+  with pages and video Range requests. The key is now `CF-Connecting-IP` when,
+  and only when, the peer is loopback (a LAN client cannot mint buckets with
+  the header); 300 r/m, burst 60, 12 connections per visitor.
+- **A single file outside home could be shared but never served**, and
+- **the zip of a folder outside home was empty or refused**: both still fenced
+  to the owner's home (`_share_root`) instead of the entry's own root. Failed
+  closed, so nothing leaked; the fence is now the entry's root / the folder.
+
+**Looked at and left.** `allow-popups-to-escape-sandbox` on shared pages: a
+popup is an ordinary navigation, `/api/` refuses cross-site requests
+(`_browser_request_ok`), the session cookie is `SameSite=Lax`, and without it
+every outbound link from a shared page opens sandboxed and broken. A ticket can
+be replayed within its 60s if the manager restarts in that window (the used-set
+is in memory); it still needs the ticket and a request from this host.
 
 ## A share link's lifetime is changed in place, not by re-minting (2026-11-30)
 

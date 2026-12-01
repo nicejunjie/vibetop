@@ -225,6 +225,7 @@ $tls_listen    server_name _;
         proxy_set_header X-Original-URI \$request_uri;
         proxy_set_header X-Original-Upgrade \$http_upgrade;
         proxy_set_header X-Original-Method \$request_method;
+        proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-Proto \$vt_external_scheme;
         proxy_set_header Host \$http_host;
         proxy_set_header Origin \$http_origin;
@@ -315,8 +316,8 @@ $tls_redirect_if        auth_request /internal/authcheck;
         # See conf.d/vibetop-upgrade.conf for the zones. burst+nodelay so a page
         # of thumbnails or a double-click is absorbed rather than rejected; the
         # manager's per-token semaphore is what actually stops a folder-zip flood.
-        limit_req zone=vt_share_req burst=20 nodelay;
-        limit_conn vt_share_conn 8;
+        limit_req zone=vt_share_req burst=60 nodelay;
+        limit_conn vt_share_conn 12;
         limit_req_status 429;
         limit_conn_status 429;
         proxy_pass http://127.0.0.1:$BASE_PORT;

@@ -174,3 +174,29 @@ def test_the_enter_endpoint_redirects_once(fv):
     s, loc = enter()
     assert s == 302 and loc.startswith("/fileview/~")
     assert enter()[0] == 403
+
+
+def test_a_pass_or_ticket_is_useless_off_this_host(fv, monkeypatch):
+    """The page a pass opens can read its own URL and send it elsewhere, so a
+    pass must be worth nothing to a LAN or internet client."""
+    mgr, client = fv
+    dest = _pass_url(mgr)
+    assert _check(client, dest) == 200                                   # the embedded browser
+    assert _check(client, dest, **{"X-Real-IP": "127.0.0.1"}) == 200     # ...through nginx
+    assert _check(client, dest, **{"X-Real-IP": "192.168.68.20"}) == 403  # a LAN client
+    assert _check(client, dest, **{"X-Real-IP": "127.0.0.1", "Cf-Ray": "8f1"}) == 403   # the tunnel
+    assert _check(client, dest, **{"Cf-Connecting-Ip": "203.0.113.9"}) == 403
+    monkeypatch.setattr(mgr, "_fs_connect", lambda *a: pytest.fail("agent asked for an off-host client"))
+    monkeypatch.setattr(mgr, "_ensure_fileagent", lambda user: (True, None))
+    import http.client
+    import urllib.parse
+    u = urllib.parse.urlsplit(client.base)
+    raw = "/api" + dest.replace("/fileview/", "/fileview/raw/", 1)
+    ticket = mgr._fileview_ticket("alice", "/srv/site/index.html")
+    for path in (raw, "/api/fileview/enter?t=" + ticket):
+        c = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+        c.request("GET", path, headers={"X-Real-IP": "192.168.68.20"})
+        r = c.getresponse()
+        r.read()
+        assert r.status == 403, path
+    assert mgr._fileview_redeem(ticket)                 # the refused attempt did not burn it

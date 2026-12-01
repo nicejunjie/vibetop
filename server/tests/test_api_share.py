@@ -386,3 +386,16 @@ def test_only_the_owner_can_change_a_links_lifetime(client, home, mgr, users):
     assert client.post("/api/share/update", {"token": resp["token"], "ttl": 30}, cookie=bob)[0] == 404
     assert mgr._read_shares()[resp["token"]]["expires"] == before
     assert client.post("/api/share/update", {"token": resp["token"], "ttl": 30}, cookie=alice)[0] == 200
+
+
+def test_a_single_file_outside_home_serves_once_allowlisted(client, home, tmp_path, monkeypatch):
+    data = tmp_path / "vol"
+    _mkfile(data, "set/talk.mp4", b"0123456789")
+    monkeypatch.setenv("VIBETOP_SHARE_ROOTS", str(data))
+    st, resp = _create(client, str(data / "set" / "talk.mp4"))
+    assert st == 200 and resp["kind"] == "file"
+    st, hdrs, body = _raw(client, "/s/" + resp["token"], headers={"Range": "bytes=0-3"})
+    assert (st, body) == (206, b"0123")
+    st, resp = _create(client, str(data / "set"))
+    st, _, body = _raw(client, "/s/" + resp["token"] + "?zip=1")
+    assert st == 200 and zipfile.ZipFile(io.BytesIO(body)).namelist() == ["set/talk.mp4"]
