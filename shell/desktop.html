@@ -4211,6 +4211,7 @@
       });
       launch('browser');
     }
+    if (e.data.type === 'show-browser') launch('browser');
     if (e.data.type === 'office-view' && e.data.path) {
       // Read-only: the manager renders the doc to PDF; show it in the viewer.
       openDoc(e.data.path);

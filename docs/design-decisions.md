@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_558 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_559 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- ["Open in Browser" asked for a vibetop login; web pages opened as source (2026-11-30)](#open-in-browser-asked-for-a-vibetop-login-web-pages-opened-as-source-2026-11-30)
 - [The Claude usage row greyed when idle; Codex and Antigravity never did (2026-11-30)](#the-claude-usage-row-greyed-when-idle-codex-and-antigravity-never-did-2026-11-30)
 - ["I don't get the notification": receipts, and Safari's silent replace (2026-11-28)](#i-dont-get-the-notification-receipts-and-safaris-silent-replace-2026-11-28)
 - [The push contact address is set in the Notifications panel (2026-11-28)](#the-push-contact-address-is-set-in-the-notifications-panel-2026-11-28)
@@ -583,6 +584,54 @@ _558 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## "Open in Browser" asked for a vibetop login; web pages opened as source (2026-11-30)
+
+**Symptom.** Files' "Open in Browser" on a local file showed the vibetop sign-in
+page inside the embedded Browser. And double-clicking an `.html` file opened its
+source in the text editor.
+
+**Cause.** The verb loads `http://127.0.0.1/fileview/<path>` in the user's
+embedded Chromium. `/fileview/` aliases `/`, so it is session-gated - but that
+Chromium has its own cookie jar and has never signed in. Loopback cannot be the
+credential: on a multi-user host every tenant's process is `127.0.0.1`. Once
+signed in, the page still rendered bare: the location's CSP was
+`sandbox; default-src 'none'` (no scripts, styles or images), because a page
+served there runs in the vibetop origin with the viewer's session.
+
+**Fix (v1.38.210).** A capability handed over by the desktop, which is signed in:
+
+- `POST /api/browser/open` with a plain loopback `/fileview/` URL (admin only,
+  as before; a non-admin now gets a 403 instead of a 403 *page*) opens
+  `/api/fileview/enter?t=<ticket>` instead. The **ticket** is one-time, 60s, one
+  file. It is the only secret that ever sits in a process argv (`chromium <url>`),
+  so a tenant reading `ps` must beat Chromium to it.
+- The ticket 302s to `/fileview/~<pass>/<abs path>`. The **pass** is in the PATH,
+  so the page's relative images/CSS/scripts carry it with no cookie (they arrive
+  cross-site from a sandboxed page; a cookie would not be sent). Scope: the
+  file's folder subtree, 12h, GET/HEAD, dot-segments refused, holder still an
+  admin, revoked by "log out everywhere". Claims carry no `u`, so neither token
+  can verify as a session.
+- `authcheck` handles a pass URL before `_browser_request_ok` and the session
+  check; nginx gets a regex location (`alias $1`) with
+  `sandbox allow-scripts ...` and **no `allow-same-origin`**: the page runs, in
+  an opaque origin, and cannot read vibetop or (no CORS) sibling files - the
+  reach of a `file://` page. `Referrer-Policy: no-referrer` keeps the pass out
+  of outbound requests. The cookie-gated `/fileview/` location is unchanged.
+- Files: a `.html`/`.htm`/`.xhtml` file opens in the Browser (falls back to the
+  editor when refused); **Edit as Text** is in the right-click menu and takes
+  the action pill's "Open in Browser" slot for such a file.
+
+**Rejected.** Trusting loopback (any local account could read the admin's
+files). A cookie set through the redirect (not sent on a sandboxed page's
+subresources; `SameSite=None` needs `Secure`). `allow-same-origin` (puts local
+HTML in the vibetop origin). CORS on the pass location (lets any opened page
+read and exfiltrate the whole folder; without it `fetch()` of a sibling JSON
+fails, exactly as on `file://`).
+
+**Known limit.** `localStorage`/cookies are unavailable to the page (opaque
+origin), and root-relative links (`/style.css`) do not resolve.
+
 
 ## The Claude usage row greyed when idle; Codex and Antigravity never did (2026-11-30)
 

@@ -890,6 +890,7 @@
     <button id="a-info" title="Info (I)"><span class="abi">ℹ️</span><span class="abl">Info</span></button>
     <button id="a-share" title="Create a public link (folders download as a zip)"><span class="abi">🔗</span><span class="abl">Share</span></button>
     <button id="a-browser" title="Open this file in the Browser app"><span class="abi">🌐</span><span class="abl">Open in Browser</span></button>
+    <button id="a-edittext" title="Open this page's source in the text editor" hidden><span class="abi">🖊</span><span class="abl">Edit as Text</span></button>
     <button id="a-office" title="Edit in the Office app"><span class="abi">📝</span><span class="abl">Edit</span></button>
     <span class="dv" id="a-dv1"></span>
     <button id="a-rename" title="Rename (F2)"><span class="abi">✎</span><span class="abl">Rename</span></button>
@@ -1369,7 +1370,9 @@
       show('a-info', any);
       show('a-download', canDownloadSelection());
       show('a-share', oneSel);
-      show('a-browser', !!(e1 && !e1.isDir));
+      var page = !!(e1 && !e1.isDir && HTML_RE.test(e1.name));
+      show('a-browser', !!(e1 && !e1.isDir) && !page);
+      show('a-edittext', page);
       show('a-office', !!(e1 && OFF_RE.test(e1.name)));
       show('a-rename', oneSel);
       ['a-copy', 'a-cut', 'a-delete', 'a-move'].forEach(function(id) { show(id, any); });
@@ -1729,7 +1732,27 @@
     if (VID_RE.test(e.name)) { post('video-view', p); return; }
     if (AUD_RE.test(e.name)) { playAudio(p, e.name); return; }
     if (OFF_RE.test(e.name)) { post('office-view', p); return; }
+    // A web page opens as a page. The text editor is "Edit as Text" in the
+    // right-click menu / action pill, and the fallback when the Browser
+    // cannot take it (the raw-file route is admin-only).
+    if (HTML_RE.test(e.name)) { openPageInBrowser(p, e.name); return; }
     openFile(p, e.name);
+  }
+  var HTML_RE = /\.(html?|xhtml)$/i;
+  function fileviewUrl(p) { return 'http://127.0.0.1/fileview/' + enc(p).replace(/^\//, ''); }
+  function openPageInBrowser(p, name) {
+    fetch('/api/browser/open', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: fileviewUrl(p) })
+    }).then(function(r) {
+      if (!r.ok) throw new Error('refused');
+      // the manager nudges the desktop to the Browser; say so directly too
+      try { (window.top || window).postMessage({ type: 'show-browser' }, '*'); } catch (err) {}
+    }).catch(function() { openFile(p, name); });
+  }
+  function editAsTextAct() {
+    var e = selEntry();
+    if (e && !e.isDir) openFile(joinPath(path, e.name), e.name);
   }
 
   // ---- row interaction: select on click (mouse), open on double-click;
@@ -3695,7 +3718,7 @@
   function openInBrowserAct() {
     var e = selEntry();
     if (!e || e.isDir) return;
-    var url = 'http://127.0.0.1/fileview/' + enc(joinPath(path, e.name)).replace(/^\//, '');
+    var url = fileviewUrl(joinPath(path, e.name));
     try { (window.top || window).postMessage({ type: 'open-in-browser', url: url }, '*'); } catch (err) {}
   }
   // ---- Office Edit — the desktop opens the OnlyOffice editor app (same
@@ -4303,6 +4326,7 @@
       if (one) items.push({ label: e1 && e1.isDir ? 'Open' : 'Open', run: function() { if (e1) openEntry(e1); } });
       if (one) items.push({ label: 'Quick Look', run: function() { quickLook(qlTarget()); } });
       if (e1 && !e1.isDir) items.push({ label: 'Open in Browser', run: openInBrowserAct });
+      if (e1 && !e1.isDir && HTML_RE.test(e1.name)) items.push({ label: 'Edit as Text', run: editAsTextAct });
       if (e1 && OFF_RE.test(e1.name)) items.push({ label: 'Edit in Office', run: officeEditAct });
       items.push({ sep: true });
       items.push({ label: 'Get Info', run: showInfo });
@@ -4412,6 +4436,7 @@
   });
   document.getElementById('a-info').addEventListener('click', showInfo);
   document.getElementById('a-browser').addEventListener('click', openInBrowserAct);
+  document.getElementById('a-edittext').addEventListener('click', editAsTextAct);
   document.getElementById('a-office').addEventListener('click', officeEditAct);
   document.getElementById('a-rename').addEventListener('click', startRename);
   document.getElementById('a-download').addEventListener('click', doDownload);
