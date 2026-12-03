@@ -745,6 +745,34 @@ test("the mid-sector checkpoint survives a reload", () => {
   assert.strictEqual(Math.floor(b.__cr().px / TS), cp, "the reload respawns at the checkpoint");
 });
 
+// The enemies are rebuilt at their start positions on every life. One placed on
+// the checkpoint column killed the player before any input could matter, every
+// life, until game over. NOT go(): that helper clears the enemies.
+test("a checkpoint respawn is survivable in every sector: nothing lands on you before you can act", () => {
+  for (let i = 0; i < boot(SRC, new Map()).__crLevelCount; i++) {
+    const store = new Map();
+    store.set(SAVE_KEY, JSON.stringify({ v: 1, level: i, score: 0, coins: 0, lives: 3, cp: true, big: false, fire: false, sess: "x" }));
+    const w = page(store);
+    byId(w, "ovGo").onclick(); toPlay(w);
+    const cp = w.__crBuild(i).checkpoint, c0 = w.__cr();
+    assert.strictEqual(Math.floor(c0.px / TS), cp, `sector ${i + 1} respawns at its checkpoint`);
+    const roaming = new Set(["goomba", "koopa", "koopaRed", "para", "cheep", "blooper"]);
+    const close = w.__crTest.entsFull().filter((e) => roaming.has(e.type) && Math.abs(e.x / TS - cp) <= 5);
+    assert.strictEqual(close.map((e) => e.type).join(","), "", `sector ${i + 1}: no roaming enemy starts beside the checkpoint`);
+    w.__crTest.input({});
+    for (let f = 0; f < 240; f++) {
+      w.__crTest.step(1);
+      assert.notStrictEqual(w.__cr().state, "dead", `sector ${i + 1}: standing still, dead after ${f} frames`);
+    }
+  }
+});
+
+test("a sector entered from its start keeps every enemy, checkpoint or not", () => {
+  const fresh = boot(SRC, new Map());
+  byId(fresh, "ovGo").onclick(); toPlay(fresh);
+  assert.strictEqual(fresh.__crTest.entsFull().length, fresh.__crBuild(0).spawns.length);
+});
+
 test("New game replaces the save, so a reload cannot resurrect the old run", () => {
   const store = new Map();
   const a = go(page(store));

@@ -2534,7 +2534,8 @@
     flagPoints = 0; bridgeStep = 0; shakeT = 0;
     timeLeft = L.time; timeSub = 0;
     var startX = L.startX;
-    if (resume === true && fromCheckpoint && L.checkpoint) startX = L.checkpoint;
+    var atCheckpoint = resume === true && fromCheckpoint && !!L.checkpoint;
+    if (atCheckpoint) startX = L.checkpoint;
     P = P || newPlayer();
     var big = P.big, fire = P.fire;
     P = newPlayer();
@@ -2552,10 +2553,22 @@
     // sitting on the sea floor.
     if (!inWater(P)) while (P.y < (ROWS - 1) * TS && !solidBelow(P)) P.y += 1;
     P.wet = inWater(P);
-    L.spawns.forEach(function (s) { ents.push(makeEnt(s)); });
+    // A checkpoint respawn rebuilds the sector with every enemy back at its
+    // START position, and those were placed for a player arriving from the
+    // left, not for one appearing at the checkpoint column. Sector 02 had a
+    // paratroopa directly above it: it landed on you a quarter of a second
+    // into every life, whatever you pressed, until the lives ran out. So the
+    // roaming enemies that start within CP_CLEAR tiles are left out of that
+    // life, and the first moments are shielded like the ones after a hit.
+    L.spawns.forEach(function (s) {
+      if (atCheckpoint && KILLABLE[s.type] && Math.abs(s.x - L.checkpoint) <= CP_CLEAR) return;
+      ents.push(makeEnt(s));
+    });
+    if (atCheckpoint) P.invuln = CP_SHIELD;
     cam.x = Math.max(0, Math.min(P.x - VW * 0.4, L.w * TS - VW));
     updateHud();
   }
+  var CP_CLEAR = 6, CP_SHIELD = 120;
 
   function solidBelow(e) {
     var y = Math.floor((e.y + e.h) / TS);

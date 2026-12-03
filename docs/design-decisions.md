@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_565 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_566 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Circuit Runner: a checkpoint respawn that killed you before you could move (2026-12-02)](#circuit-runner-a-checkpoint-respawn-that-killed-you-before-you-could-move-2026-12-02)
 - [A share link opened on the owner's own browser landed on the desktop (2026-12-01)](#a-share-link-opened-on-the-owners-own-browser-landed-on-the-desktop-2026-12-01)
 - [Notifications off still showed every notice on an open desktop (2026-12-01)](#notifications-off-still-showed-every-notice-on-an-open-desktop-2026-12-01)
 - [Second review of sharing and file passes: twelve more defects (2026-11-30)](#second-review-of-sharing-and-file-passes-twelve-more-defects-2026-11-30)
@@ -590,6 +591,27 @@ _565 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Circuit Runner: a checkpoint respawn that killed you before you could move (2026-12-02)
+
+**Symptom.** After dying past sector 02's checkpoint, every life ended within a
+quarter of a second of respawning, whatever was pressed, until game over.
+
+**Cause.** A respawn rebuilds the sector with every enemy back at its start
+position. Those positions were chosen for a player arriving from the left; a
+paratroopa starts directly above the checkpoint column (tile 96) and lands on a
+player who appears there. Sector 01 had a milder case (a koopa three tiles
+away). The suite never saw it because its `go()` helper clears the enemies, and
+the "spawns on solid ground" test only looks at tiles.
+
+**Fix.** On a checkpoint respawn, roaming enemies that start within 6 tiles of
+the checkpoint are left out of that life (`CP_CLEAR`), and the player gets the
+same 2-second shield as after a hit (`CP_SHIELD`). A test respawns at every
+sector's checkpoint with the enemies present and stands still for 4 seconds.
+
+**Rejected.** Moving the one paratroopa: it fixes today's level and leaves the
+next level edit free to do it again. Freezing the enemies' positions across a
+death: the sector is rebuilt on purpose, so coins and blocks come back.
 
 ## A share link opened on the owner's own browser landed on the desktop (2026-12-01)
 
