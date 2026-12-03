@@ -21,8 +21,9 @@ and why it lost).
 
 ## Contents
 
-_566 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_567 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)](#circuit-runner-sectors-06-and-07-belts-laser-gates-and-why-they-come-after-the-boss-2026-12-03)
 - [Circuit Runner: a checkpoint respawn that killed you before you could move (2026-12-02)](#circuit-runner-a-checkpoint-respawn-that-killed-you-before-you-could-move-2026-12-02)
 - [A share link opened on the owner's own browser landed on the desktop (2026-12-01)](#a-share-link-opened-on-the-owners-own-browser-landed-on-the-desktop-2026-12-01)
 - [Notifications off still showed every notice on an open desktop (2026-12-01)](#notifications-off-still-showed-every-notice-on-an-open-desktop-2026-12-01)
@@ -591,6 +592,32 @@ _566 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)
+
+**What.** Two new sectors (the foundry, the uplink array) and two mechanics of
+the game's own: conveyor tiles (`T_CONV_R`/`T_CONV_L`, solid, carry the player
+and anything that walks at `BELT_V`) and laser gates (entity `laser`, live for
+`LASER_ON` of every `LASER_PERIOD` frames, a flicker for `LASER_WARN` frames
+before; an ordinary hit, not a fatal one).
+
+**Appended, not inserted.** The Mainframe stays sector 05. Sector indices are
+stored in saved runs, in the Warp Zone's pipes and in the e2e specs; inserting
+before the boss would have renumbered all three for a nicer story order.
+
+**Gates run off the global frame count**, not each gate's own age: an entity's
+age only starts when it scrolls into range, so gates placed a quarter-cycle
+apart would otherwise drift with how fast you arrived.
+
+**No sideways ferries over the new chasms.** The first cut had them, and the
+playthrough bot died 36 times in a row at the same one: a rebuilt sector puts
+the ferry back at its start, so a player arriving at the same moment each life
+meets the same seven-tile hole. Lifts (vertical) plus fixed catwalks keep every
+gap between fixed footholds jumpable.
+
+**Belt carry is its own move** (`beltCarry`): it sets the body's `vx` only for
+the collision test and restores it, so a belt cannot push anything into a wall
+and does not change the player's own speed.
 
 ## Circuit Runner: a checkpoint respawn that killed you before you could move (2026-12-02)
 

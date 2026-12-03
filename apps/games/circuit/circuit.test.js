@@ -238,7 +238,7 @@ const GRAV_HOLD = num("GRAV_HOLD"), GRAV_FALL = num("GRAV_FALL");
 test("the game script boots headless and reaches its title screen", () => {
   const { snap, w } = game();
   assert.strictEqual(typeof w.__crTest, "object", "the test hooks are published");
-  assert.ok(w.__crLevelCount >= 5, "all five sectors are registered");
+  assert.strictEqual(w.__crLevelCount, 7, "all seven sectors are registered");
   assert.ok(snap().level, "a level is loaded");
 });
 
@@ -771,6 +771,82 @@ test("a sector entered from its start keeps every enemy, checkpoint or not", () 
   const fresh = boot(SRC, new Map());
   byId(fresh, "ovGo").onclick(); toPlay(fresh);
   assert.strictEqual(fresh.__crTest.entsFull().length, fresh.__crBuild(0).spawns.length);
+});
+
+// --- sectors 06 and 07: conveyor belts and laser gates ----------------------
+function inSector(i) {
+  const w = go(page(new Map()));
+  w.__crTest.level(i); toPlay(w); w.__crTest.input({});
+  return w;
+}
+// the first column where `tile` is the floor, with clear air above it
+function findTile(w, i, tile) {
+  const b = w.__crBuild(i);
+  for (let x = 0; x < b.w; x++) for (let y = 2; y < b.h; y++) {
+    if (b.tiles[y * b.w + x] === tile && b.tiles[y * b.w + x + 2] === tile) return { x: x + 1, y };
+  }
+  return null;
+}
+
+test("a conveyor carries a player who is standing still, each way, and only while standing on it", () => {
+  const w = inSector(5), T = w.__crBuild(5).T;
+  for (const [tile, sign] of [[T.CONV_R, 1], [T.CONV_L, -1]]) {
+    const at = findTile(w, 5, tile);
+    assert.ok(at, "sector 06 has that belt");
+    w.__crTest.clear();
+    w.__crTest.place(at.x, at.y); w.__crTest.step(4);
+    const x0 = w.__cr().px;
+    w.__crTest.step(10);
+    const moved = w.__cr().px - x0;
+    assert.ok(Math.abs(moved - sign * 6) < 0.01, `ten frames on the belt move you ${sign * 6}px (moved ${moved})`);
+    assert.strictEqual(w.__cr().vx, 0, "the belt carries you; it does not give you speed of your own");
+  }
+  // plain ground does nothing of the kind
+  w.__crTest.place(4, GY); w.__crTest.step(4);
+  const g0 = w.__cr().px; w.__crTest.step(10);
+  assert.strictEqual(w.__cr().px, g0);
+});
+
+test("you can always walk against a belt", () => {
+  const w = inSector(5), at = findTile(w, 5, w.__crBuild(5).T.CONV_L);
+  w.__crTest.clear();
+  w.__crTest.place(at.x, at.y); w.__crTest.step(4);
+  const x0 = w.__cr().px;
+  w.__crTest.input({ right: true }); w.__crTest.step(30);
+  assert.ok(w.__cr().px > x0 + 8, "walking beats the belt");
+});
+
+test("a laser gate hurts only while it is live, and its cycle leaves time to pass", () => {
+  const w = inSector(5);
+  const gateAt = w.__crBuild(5).spawns.filter((s) => s.type === "laser")[0];
+  w.__crTest.clear();                      // keeps the gates, removes the walkers
+  assert.ok(w.__crTest.ents().some((e) => e.type === "laser"), "clear() leaves the gates");
+  // Stand in the beam for two full cycles as a big player: every hit shrinks
+  // you once and then shields you, so count the frames you were hit in.
+  let hits = 0, safe = 0, longestSafe = 0;
+  for (let f = 0; f < 320; f++) {
+    w.__crTest.give("big");
+    w.__crTest.place(gateAt.x, gateAt.y + gateAt.h);
+    const before = w.__cr().big;
+    w.__crTest.step(1);
+    const c = w.__cr();
+    assert.notStrictEqual(c.state, "dead", "a gate is an ordinary hit, not a fatal one");
+    if (before && (!c.big || c.mode === "shrink")) { hits++; safe = 0; for (let k = 0; k < 150 && w.__cr().mode !== "normal"; k++) w.__crTest.step(1); }
+    else { safe++; longestSafe = Math.max(longestSafe, safe); }
+  }
+  assert.ok(hits >= 1, "the live beam hits");
+  assert.ok(longestSafe >= 60, `the dark part of the cycle is long enough to walk through (${longestSafe} frames)`);
+});
+
+test("nothing kills a gate: not a stomp, not a fireball's worth of points", () => {
+  const w = inSector(5);
+  const n = () => w.__crTest.ents().filter((e) => e.type === "laser" && !e.gone).length;
+  const before = n(), score = w.__cr().score;
+  const g = w.__crBuild(5).spawns.filter((s) => s.type === "laser")[0];
+  w.__crTest.give("star");
+  w.__crTest.place(g.x, g.y + g.h); w.__crTest.step(30);
+  assert.strictEqual(n(), before, "an overclocked player walks through, the gate stays");
+  assert.strictEqual(w.__cr().score, score, "and it is worth nothing");
 });
 
 test("New game replaces the save, so a reload cannot resurrect the old run", () => {

@@ -343,7 +343,8 @@
           <span class="pl">or start at</span>
           <span class="pb" data-lv="0">01</span><span class="pb" data-lv="1">02</span>
           <span class="pb" data-lv="2">03</span><span class="pb" data-lv="3">04</span>
-          <span class="pb" data-lv="4">05</span>
+          <span class="pb" data-lv="4">05</span><span class="pb" data-lv="5">06</span>
+          <span class="pb" data-lv="6">07</span>
         </div>
       </div>
     </div>
@@ -362,8 +363,10 @@
         <h2>How to play</h2>
         <p class="goal">Run right, crush what moves, reach the uplink mast before
           the clock runs out. A power cell armours you up, a plasma core lets you
-          shoot, an overclock makes you untouchable. Five sectors, one flooded
-          with coolant, and the Mainframe waiting in sector 05.</p>
+          shoot, an overclock makes you untouchable. Seven sectors: one flooded
+          with coolant, the Mainframe waiting in sector 05, and beyond it the
+          foundry and the uplink array, where belts carry you and laser gates
+          open and close on a clock.</p>
         <h3 class="kb">Keyboard</h3>
         <ul class="kb">
           <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> — walk</li>
@@ -1844,11 +1847,13 @@
       T_COIN = 10, T_POLE = 11, T_POLE_TOP = 12, T_CBRICK = 13, T_BRIDGE = 14,
       T_LAVA = 15, T_PLAT = 16, T_AXE = 17, T_HIDDEN = 18, T_CANNON = 19,
       T_CANNON_BASE = 20, T_TREE = 21, T_TREE_TOP = 22,
-      T_WATER = 23, T_SURF = 24, T_VINE = 25, T_CLOUD = 26;
+      T_WATER = 23, T_SURF = 24, T_VINE = 25, T_CLOUD = 26,
+      T_CONV_R = 27, T_CONV_L = 28;      // conveyor belts: solid, and they carry
 
   var SOLID = {};
   [T_GROUND, T_BRICK, T_Q, T_USED, T_STONE, T_PIPE_TL, T_PIPE_TR, T_PIPE_L,
-   T_PIPE_R, T_CBRICK, T_BRIDGE, T_CANNON, T_CANNON_BASE, T_TREE, T_TREE_TOP]
+   T_PIPE_R, T_CBRICK, T_BRIDGE, T_CANNON, T_CANNON_BASE, T_TREE, T_TREE_TOP,
+   T_CONV_R, T_CONV_L]
     .forEach(function (t) { SOLID[t] = 1; });
   var BUMPABLE = {}; [T_BRICK, T_Q, T_HIDDEN].forEach(function (t) { BUMPABLE[t] = 1; });
   var WET = {}; [T_WATER, T_SURF].forEach(function (t) { WET[t] = 1; });
@@ -2227,6 +2232,122 @@
     return L;
   }
 
+  // ---- sector 06: the foundry ------------------------------------------- //
+  // Original to this game, like sector 07: conveyor belts that carry whatever
+  // stands on them, and laser gates that open and close on a clock. Every hop
+  // is at most 3 tiles across and 2 up (the level audit's budget is 5 and 4).
+  function gate(L, x, y, h, phase) {
+    // a beam hangs from a mount, so every gate gets a block to hang from
+    L.set(x, y - 1, T_CBRICK);
+    L.spawn('laser', x, y, { h: h, phase: phase || 0 });
+  }
+  function build15() {
+    var L = new Level('06', 212, 'foundry');
+    L.time = 400; L.startX = 3; L.checkpoint = 80;
+    L.ground(0, 40); L.ground(44, 56); L.ground(77, 125); L.ground(129, 160); L.ground(181, 211);
+
+    // the belts introduce themselves on safe ground: one with you, one against
+    L.q(9, 9, 'power'); L.brick(8, 9); L.brick(10, 9);
+    L.row(14, 21, GY, T_CONV_R);
+    L.spawn('goomba', 25, 12);
+    L.row(28, 35, GY, T_CONV_L);
+    L.spawn('goomba', 34, 12);
+    for (var a = 0; a < 6; a++) L.set(15 + a, 10, T_COIN);
+    // ...and so does the gate, with nothing else going on around it
+    gate(L, 38, 9, 4, 0);
+
+    L.spawn('koopa', 50, 12);
+    L.brick(47, 9); L.q(48, 9, 'coin'); L.brick(49, 9, 'coins');
+    // belt islands over the first chasm, alternating direction
+    L.row(58, 62, 11, T_CONV_R); L.row(65, 69, 10, T_CONV_L); L.row(72, 75, 11, T_CONV_R);
+    for (var b = 0; b < 3; b++) { L.set(59 + b, 8, T_COIN); L.set(66 + b, 7, T_COIN); }
+
+    // the gate corridor: the floor carries you INTO the beams, so standing
+    // still is not waiting. Four gates, each a quarter-cycle after the last.
+    L.q(83, 9, 'power');
+    L.row(86, 105, 7, T_CBRICK);
+    L.row(87, 104, GY, T_CONV_R);
+    for (var g = 0; g < 4; g++) L.spawn('laser', 89 + g * 5, 8, { h: 5, phase: g * 40 });
+    for (var c = 0; c < 4; c++) L.set(91 + c * 5, 11, T_COIN);
+    L.spawn('koopa', 111, 12); L.spawn('goomba', 116, 12); L.spawn('goomba', 118, 12);
+    L.hidden(121, 9, '1up');
+
+    // a springboard to the high belt, or the pipes underneath it
+    L.spawn('spring', 133, 12);
+    L.row(136, 143, 7, T_CONV_R);
+    for (var d = 0; d < 7; d++) L.set(136 + d, 5, T_COIN);
+    L.pipe(140, 11, 2); L.spawn('piranha', 140, 11);
+    L.pipe(148, 10, 3); L.spawn('piranha', 148, 10);
+    L.spawn('para', 154, 8);
+    gate(L, 158, 9, 4, 60);
+
+    // The long chasm: a belt, a lift, a catwalk, and the far bank. Every gap
+    // between FIXED footholds stays jumpable; a sideways ferry here left a
+    // seven-tile hole whenever it was at the far end, which is a coin toss on
+    // arrival rather than a jump.
+    L.row(163, 167, 11, T_CONV_R);
+    L.spawn('plat', 170, 11, { dx: 0, dy: 0.9, min: 7, max: 11, w: 3 });
+    L.row(175, 177, 10, T_PLAT);
+    for (var e = 0; e < 3; e++) { L.set(170 + e, 5, T_COIN); L.set(175 + e, 7, T_COIN); }
+    L.spawn('goomba', 185, 12); L.spawn('koopaRed', 188, 12);
+    L.stair(190, 5, 1);
+    L.rect(195, GY - 5, 195, GY - 1, T_STONE);
+    L.flagX = 199; L.castleX = 203;
+    return L;
+  }
+
+  // ---- sector 07: the uplink array, mostly air --------------------------- //
+  function build16() {
+    var L = new Level('07', 232, 'skyline');
+    L.time = 400; L.startX = 3; L.checkpoint = 112;
+    L.ground(0, 22); L.ground(60, 80); L.ground(109, 130); L.ground(150, 170); L.ground(191, 231);
+
+    L.clouds([5, 3, 2, 28, 2, 1, 47, 1, 3, 72, 3, 1, 96, 2, 2, 118, 3, 1, 137, 1, 3,
+              160, 3, 2, 181, 2, 1, 210, 3, 3]);
+    L.q(8, 9, 'power'); L.brick(7, 9); L.brick(9, 9, 'coins');
+    L.spawn('goomba', 14, 12); L.spawn('koopa', 19, 12);
+    // antenna masts, each a hop from the last
+    L.rect(25, 11, 26, ROWS - 1, T_STONE); L.rect(30, 9, 31, ROWS - 1, T_STONE);
+    L.rect(35, 10, 36, ROWS - 1, T_STONE); L.rect(40, 8, 41, ROWS - 1, T_STONE);
+    L.set(30, 6, T_COIN); L.set(31, 6, T_COIN); L.set(40, 5, T_COIN); L.set(41, 5, T_COIN);
+    // a belt in the sky that walks you toward a gate
+    L.row(45, 52, 8, T_CONV_R);
+    gate(L, 50, 4, 4, 0);
+    L.spawn('plat', 55, 9, { dx: 0, dy: 0.9, min: 6, max: 11, w: 3 });
+
+    L.spawn('goomba', 66, 12); L.spawn('goomba', 68, 12); L.spawn('koopaRed', 75, 12);
+    L.q(70, 9, 'power'); L.hidden(64, 9, 'coin');
+    // a staircase of belts that all run downhill
+    L.row(83, 86, 11, T_CONV_L); L.row(89, 92, 9, T_CONV_L); L.row(95, 98, 7, T_CONV_L);
+    L.row(101, 106, 7, T_PLAT);
+    for (var a = 0; a < 6; a++) L.set(101 + a, 5, T_COIN);
+    L.hidden(104, 3, '1up');
+
+    // two gates out of step with each other, and a belt that will not let you wait
+    L.row(115, 127, 7, T_CBRICK);
+    L.row(116, 126, GY, T_CONV_L);
+    L.spawn('laser', 119, 8, { h: 5, phase: 0 });
+    L.spawn('laser', 124, 8, { h: 5, phase: 80 });
+    L.set(121, 11, T_COIN); L.set(122, 11, T_COIN);
+
+    // two lifts out of step, with company
+    L.spawn('plat', 134, 11, { dx: 0, dy: 1.0, min: 6, max: 11, w: 3 });
+    L.spawn('plat', 140, 6, { dx: 0, dy: 1.0, min: 6, max: 11, w: 3 });
+    L.row(145, 147, 10, T_PLAT);
+    L.spawn('para', 138, 5); L.spawn('para', 144, 6);
+    for (var b = 0; b < 3; b++) { L.set(134 + b, 4, T_COIN); L.set(140 + b, 4, T_COIN); }
+
+    L.spawn('koopa', 156, 12); L.spawn('goomba', 161, 12); L.spawn('goomba', 163, 12);
+    L.brick(157, 9); L.q(158, 9, 'star'); L.brick(159, 9);
+    gate(L, 167, 9, 4, 40);
+    // the last climb: belts that disagree
+    L.row(173, 176, 11, T_CONV_R); L.row(179, 184, 9, T_CONV_L); L.row(187, 190, 7, T_CONV_R);
+    for (var c = 0; c < 4; c++) L.set(180 + c, 6, T_COIN);
+    L.spawn('goomba', 196, 12);
+    L.flagX = 202; L.castleX = 207;
+    return L;
+  }
+
   // ---- world 1-5: the castle -------------------------------------------- //
   function build14() {
     var L = new Level('05', 172, 'castle');
@@ -2366,8 +2487,10 @@
     return L;
   }
 
-  var LEVELS = [build11, build12, buildWater, build13, build14];
-  var WORLD_NAMES = ['01', '02', '03', '04', '05'];
+  // 06 and 07 come AFTER the Mainframe: sector indices are saved in runs, in the
+  // Warp Zone's pipes and in the e2e specs, so the first five keep theirs.
+  var LEVELS = [build11, build12, buildWater, build13, build14, build15, build16];
+  var WORLD_NAMES = ['01', '02', '03', '04', '05', '06', '07'];
 
   // ===================================================================== //
   //  Game state
@@ -2645,6 +2768,12 @@
         e.w = 12; e.h = 15; e.pulse = 0; e.vy = 0; e.vx = 0; break;
       case 'spring':
         e.w = 14; e.h = 16; e.y = s.y * TS; e.spring = true; e.press = 0; break;
+      case 'laser':
+        // A gate: a beam that is live for LASER_ON frames of every LASER_PERIOD,
+        // offset by `phase`. It runs off the global frame count, not its own
+        // age, so two gates keep the rhythm they were placed with.
+        e.x = s.x * TS + 5; e.w = 6; e.h = (s.h || 4) * TS; e.laser = true;
+        e.phase = s.phase || 0; break;
       case 'boss':
         e.w = 20; e.h = 26; e.y = s.y * TS; e.hp = 10; e.hpMax = 10; e.boss = true;
         e.stagger = 0; e.vx = -0.55; e.fireT = 80; e.jumpT = 140; break;
@@ -2704,6 +2833,20 @@
         if (SOLID[L.get(xl, y)]) { e.x = (xl + 1) * TS; e.vx = 0; e.hitWall = -1; return; }
       }
     }
+  }
+
+  // A conveyor moves whatever is standing on it: the player and anything that
+  // walks. Applied as its own little move so a belt cannot push a body into a
+  // wall, and without touching the body's own speed.
+  var BELT_V = 0.6;
+  function beltCarry(e) {
+    if (!e.onGround) return;
+    var t = L.get(Math.floor((e.x + e.w / 2) / TS), Math.floor((e.y + e.h) / TS));
+    var d = t === T_CONV_R ? BELT_V : t === T_CONV_L ? -BELT_V : 0;
+    if (!d) return;
+    var vx = e.vx, hw = e.hitWall;
+    e.vx = d; e.x += d; collideX(e);
+    e.vx = vx; e.hitWall = hw;
   }
 
   function collideY(e, isPlayer) {
@@ -2837,8 +2980,15 @@
     });
   }
 
+  var LASER_PERIOD = 160, LASER_ON = 70, LASER_WARN = 30;
+  // 2 = live, 1 = about to fire (drawn as a flicker, harmless), 0 = dark
+  function laserState(e) {
+    var c = (frame + e.phase) % LASER_PERIOD;
+    return c < LASER_ON ? 2 : c >= LASER_PERIOD - LASER_WARN ? 1 : 0;
+  }
+
   function killEnemy(e, how) {
-    if (e.gone || e.boss || e.plat || e.cannon) return;
+    if (e.gone || e.boss || e.plat || e.cannon || e.laser) return;
     if (e.type === 'podoboo' || e.type === 'hammer' || e.type === 'firebar') return;
     if (e.type === 'piranha' && how === 'flip') return;   // plants ignore bumps
     e.gone = true;
@@ -3018,6 +3168,7 @@
     p.x += p.vx; collideX(p);
     p.y += p.vy; collideY(p, true);
     platformCollide(p);
+    beltCarry(p);
     if (!wasGround && p.onGround && landingSpeed > 2.4) {
       for (var ld = -1; ld <= 1; ld += 2) {
         parts.push({ kind: 'dust', x: p.x + p.w / 2 + ld * 3, y: p.y + p.h - 2,
@@ -3338,6 +3489,7 @@
     e.x += e.vx; collideX(e);
     if (e.hitWall) e.vx = -was;
     e.y += e.vy; collideY(e);
+    beltCarry(e);
     // ride moving platforms
     for (var i = 0; i < ents.length; i++) {
       var pl = ents[i];
@@ -3646,6 +3798,11 @@
       return;
     }
     if (e.plat || e.cannon) return;
+    if (e.laser) {
+      // an ordinary hit, not a fatal one: armour buys you one mistake
+      if (laserState(e) === 2 && overlap(p, e)) hurt();
+      return;
+    }
     if (e.type === 'piranha' && e.up < 4) return;
     if (e.spring) {
       // a landing, not a touch: walking into the side of it does nothing
@@ -3775,12 +3932,21 @@
     water:      { sky: '#0d6072', ground: '#dcbb84', groundHi: '#fbe6bb', groundLo: '#8a6b34',
                   brick: '#3fd6c2', brickHi: '#a6fff2', stone: '#a9ece2', hill: '#2f9e64',
                   hw: '#7fd8cc', hwHi: '#d9fff8', hwLo: '#2b7a72', glow: '#8ff4e6',
-                  qFrame: '#dffaf4', qFace: '#8fe0d4', qGlyph: '#0d4a58', uFace: '#84b0ad' }
+                  qFrame: '#dffaf4', qFace: '#8fe0d4', qGlyph: '#0d4a58', uFace: '#84b0ad' },
+    // Both dark skies, so light hardware (see the note at the top).
+    foundry:    { sky: '#2a1710', ground: '#c9743a', groundHi: '#f0a868', groundLo: '#6e3814',
+                  brick: '#e0a23c', brickHi: '#ffd98a', stone: '#d8c8b8', hill: '#4a2a18',
+                  hw: '#c8a890', hwHi: '#f6e6d6', hwLo: '#6b4a3a', glow: '#ffd98a',
+                  qFrame: '#f6e6d6', qFace: '#e0b890', qGlyph: '#2a1710', uFace: '#a08f82' },
+    skyline:    { sky: '#101a3c', ground: '#4f7fd0', groundHi: '#9cc0ff', groundLo: '#243f7a',
+                  brick: '#e86fb0', brickHi: '#ffb6dc', stone: '#c8d4f0', hill: '#1c2a5a',
+                  hw: '#9fb0e0', hwHi: '#e4ecff', hwLo: '#4a5a90', glow: '#8ff4ff',
+                  qFrame: '#e4ecff', qFace: '#a8b8ec', qGlyph: '#101a3c', uFace: '#8c96b8' }
   };
   function th() { return THEME[L.theme] || THEME.overworld; }
   function themeMusic() {
-    if (L.theme === 'castle') return 'castle';
-    if (L.theme === 'underground' || L.theme === 'water') return 'underground';
+    if (L.theme === 'castle' || L.theme === 'skyline') return 'castle';
+    if (L.theme === 'underground' || L.theme === 'water' || L.theme === 'foundry') return 'underground';
     return 'overworld';
   }
   // Resume whatever SHOULD be playing right now — the star theme if the star is
@@ -3943,6 +4109,24 @@
         rect(x + 6, y, 2, 16, T.hwHi);
         rect(x + 5, y + 6, 6, 2, T.glow);
         break;
+      case T_CONV_R: case T_CONV_L: {
+        // The direction has to read at a glance AND at rest: dashes crawl
+        // along the belt the way it carries you, and the housing carries a
+        // fixed arrow for the frame you happen to pause on.
+        var cd = t === T_CONV_R ? 1 : -1;
+        rect(x, y, 16, 16, T.hw);
+        rect(x, y, 16, 5, T.hwLo);
+        rect(x, y, 16, 1, T.hwHi);
+        var co = (((frame >> 1) * cd) % 8 + 8) % 8;
+        for (var ck = co - 8; ck < 16; ck += 8) {
+          var c0 = Math.max(0, ck), c1 = Math.min(16, ck + 4);
+          if (c1 > c0) rect(x + c0, y + 2, c1 - c0, 2, T.glow);
+        }
+        rect(x, y + 15, 16, 1, T.hwLo);
+        var ax = cd > 0 ? x + 6 : x + 8;
+        rect(ax, y + 7, 2, 2, T.hwLo); rect(ax + cd * 2, y + 9, 2, 2, T.hwLo); rect(ax, y + 11, 2, 2, T.hwLo);
+        break;
+      }
       case T_CANNON:
         rect(x, y, 16, 16, '#2a2a30'); rect(x, y + 2, 16, 3, '#5a5a66');
         rect(x + 1, y + 1, 14, 1, '#7a7a88');
@@ -3979,7 +4163,7 @@
     var x = d.x * TS - (cam.x | 0), y = d.y * TS;
     if (d.kind.indexOf('cloud') === 0) {
       var n = +d.kind.slice(5);
-      ctx.fillStyle = L.theme === 'castle' ? '#26262e' : '#ffffff';
+      ctx.fillStyle = L.theme === 'castle' ? '#26262e' : L.theme === 'skyline' ? '#2a3868' : '#ffffff';
       for (var i = 0; i < n + 1; i++) {
         var cx = x + i * 14, r = 7 + (i % 2) * 3;
         ctx.fillRect(cx, y - r, r * 2, r * 2);
@@ -4151,6 +4335,20 @@
       case 'spring':
         draw(ctx, e.press > 0 ? SPR.springUp : SPR.spring, x - 1, y);
         break;
+      case 'laser': {
+        var ls = laserState(e), lx = x - 5;
+        // emitter and catcher, always visible so a dark gate is still a gate
+        rect(lx + 3, y, 10, 3, '#3a3a48'); rect(lx + 5, y + 3, 6, 2, '#ff4d6d');
+        rect(lx + 3, y + e.h - 3, 10, 3, '#3a3a48'); rect(lx + 5, y + e.h - 5, 6, 2, '#ff4d6d');
+        if (ls === 2) {
+          var lw = (frame >> 1) % 2;
+          rect(lx + 5 - lw, y + 5, 6 + lw * 2, e.h - 10, 'rgba(255,77,109,.45)');
+          rect(lx + 7, y + 5, 2, e.h - 10, '#ffe3ea');
+        } else if (ls === 1 && (frame >> 2) % 2) {
+          rect(lx + 7, y + 5, 2, e.h - 10, 'rgba(255,120,140,.55)');
+        }
+        break;
+      }
       case 'plat':
         rect(x, y, e.w, 8, '#d8a020');
         rect(x, y, e.w, 2, '#ffd860');
@@ -4373,7 +4571,7 @@
         rect(px, pa.y, 2, 3, '#9ff0e4');
       } else if (pa.kind === 'dust') {
         var ds = pa.t < 5 ? 3 : pa.t < 10 ? 2 : 1;
-        rect(px, pa.y, ds, ds, L.theme === 'underground' || L.theme === 'castle' ? '#8791a8' : '#e8d7ad');
+        rect(px, pa.y, ds, ds, L.theme === 'overworld' || L.theme === 'water' ? '#e8d7ad' : '#8791a8');
       } else if (pa.kind === 'fw') {
         var fade = pa.t > 20 ? 2 : 3;
         rect(px, pa.y, fade - 1, fade - 1,
@@ -4890,7 +5088,8 @@
       contents: lv.contents, theme: lv.theme,
       T: { SOLID: Object.keys(SOLID).map(Number), PLAT: T_PLAT, LAVA: T_LAVA,
            COIN: T_COIN, TREE_TOP: T_TREE_TOP, EMPTY: T_EMPTY, Q: T_Q, HIDDEN: T_HIDDEN,
-           CLOUD: T_CLOUD, WATER: T_WATER, SURF: T_SURF, VINE: T_VINE, BRICK: T_BRICK }
+           CLOUD: T_CLOUD, WATER: T_WATER, SURF: T_SURF, VINE: T_VINE, BRICK: T_BRICK,
+           CONV_R: T_CONV_R, CONV_L: T_CONV_L }
     };
   };
   window.__crLevelCount = LEVELS.length;
@@ -4961,7 +5160,7 @@
     // "stand under the power block and jump" is a coin flip against whichever
     // goomba has wandered into that column by then.
     clear: function () {
-      ents = ents.filter(function (e) { return e.plat || e.cannon || e.spring; });
+      ents = ents.filter(function (e) { return e.plat || e.cannon || e.spring || e.laser; });
     }
   };
 

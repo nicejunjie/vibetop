@@ -55,7 +55,7 @@ test.describe('circuit', () => {
       const lum = (r, g, b) => 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
       const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
       const out = [];
-      const levels = { overworld: 0, underground: 1, water: 2, castle: 4 };
+      const levels = { overworld: 0, underground: 1, water: 2, castle: 4, foundry: 5, skyline: 6 };
       for (const theme of Object.keys(levels)) {
         window.__crTest.level(levels[theme]);
         window.__crTest.step(120);
@@ -98,7 +98,7 @@ test.describe('circuit', () => {
     await page.goto('/circuit.html');
     await page.waitForFunction(() => !!window.__crBuild, null, { timeout: 15000 });
     const count = await page.evaluate(() => window.__crLevelCount);
-    expect(count).toBe(5);
+    expect(count).toBe(7);
 
     for (let i = 0; i < count; i++) {
       const L = await page.evaluate((k) => window.__crBuild(k), i);
@@ -728,10 +728,10 @@ test.describe('circuit', () => {
   test('the whole game can be finished', async ({ page }) => {
     test.slow();
     await boot(page);
-    // Five flagpoles, five cards, then the victory screen. Every other test
+    // Seven flagpoles, seven cards, then the victory screen. Every other test
     // checks a piece; nobody had ever run the arc end to end.
-    const flags = { '01': 200, '02': 186, '03': 178, '04': 189, '05': 166 };
-    for (let w = 0; w < 5; w++) {
+    const flags = { '01': 200, '02': 186, '03': 178, '04': 189, '05': 166, '06': 199, '07': 202 };
+    for (let w = 0; w < 7; w++) {
       const here = (await snap(page)).level;
       expect(flags[here], `unexpected world ${here}`).toBeDefined();
       await page.evaluate(() => window.__crTest.clear());
@@ -741,7 +741,7 @@ test.describe('circuit', () => {
       await page.waitForTimeout(1400);
       await page.keyboard.up('ArrowRight');
       await expect(page.locator('#overlay.show')).toBeVisible({ timeout: 30000 });
-      if (w < 4) {
+      if (w < 6) {
         await expect(page.locator('#ovTitle')).toHaveText(/clear/);
         await page.locator('#ovGo').click();
         await expect.poll(async () => (await snap(page)).state, { timeout: 12000 }).toBe('play');
@@ -812,7 +812,7 @@ test.describe('circuit', () => {
     await page.evaluate(() => window.__crTest.silence());
 
     const report = [];
-    for (let lv = 0; lv < 5; lv++) {
+    for (let lv = 0; lv < 7; lv++) {
       let best = null;
       for (let attempt = 1; attempt <= 3 && (!best || !best.ok); attempt++) {
         await page.evaluate((k) => window.__crTest.level(k), lv);
@@ -868,7 +868,7 @@ test.describe('circuit', () => {
 
   test('every world boots and plays', async ({ page }) => {
     await boot(page);
-    for (const i of [1, 2, 3, 4]) {
+    for (const i of [1, 2, 3, 4, 5, 6]) {
       await page.evaluate((k) => window.__crTest.level(k), i);
       await expect.poll(async () => (await snap(page)).state, { timeout: 10000 }).toBe('play');
       await page.keyboard.down('ArrowRight');
@@ -1070,7 +1070,7 @@ test.describe('circuit on touch', () => {
     await page.goto('/circuit.html');
     await page.waitForFunction(() => !!window.__cr, null, { timeout: 15000 });
     await expect(page.locator('#ovPick')).toBeVisible();
-    expect(await page.locator('#ovPick .pb').count(), 'one chip per sector').toBe(5);
+    expect(await page.locator('#ovPick .pb').count(), 'one chip per sector').toBe(7);
 
     await page.locator('#ovPick .pb[data-lv="3"]').click();
     await page.waitForTimeout(400);
