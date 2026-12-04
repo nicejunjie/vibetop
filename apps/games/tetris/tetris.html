@@ -41,11 +41,11 @@
   }
   button:hover { background: #47336a; border-color: #8a4adb; }
   button:focus-visible { outline: 2px solid #8a4adb; outline-offset: 1px; }
-  #helpBtn, #lbBtn, #sndBtn, #pauseBtn {
+  #helpBtn, #lbBtn, #sndBtn, #musBtn, #pauseBtn {
     background: #1f2733; border-color: #2a3040; color: #aab4c5;
     min-width: 30px; font-weight: 700; padding: 5px 9px;
   }
-  #helpBtn:hover, #lbBtn:hover, #sndBtn:hover, #pauseBtn:hover {
+  #helpBtn:hover, #lbBtn:hover, #sndBtn:hover, #musBtn:hover, #pauseBtn:hover {
     background: #253044; border-color: #3a4358;
   }
   #lbBtn { font-size: 14px; }
@@ -219,6 +219,10 @@
                  cursor: pointer; transition: border-color .12s; }
   .card .lvbtn:hover { color: #fff; border-color: #8a4adb; }
   .card .lvbtn:active { transform: scale(.93); }
+  /* Repeat-speed segments — same chip, text instead of ±. */
+  .card .lvbtn.seg { width: auto; padding: 0 10px; font-size: 11px; }
+  .card .lvbtn.seg.on { border-color: #8a4adb; background: #2a2140; color: #fff; }
+  #repRow span { min-width: 0; }
   /* Pieces box: two letter/count columns, mono so the digits do not jitter. */
   .cnts { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 2px 6px;
           font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #8b98ab; }
@@ -295,7 +299,8 @@
     <span class="spacer"></span>
     <button id="lbBtn" title="Leaderboard — best scores and stats">🏆</button>
     <button id="helpBtn" title="How to play">?</button>
-    <button id="sndBtn" title="Sound on/off">🔊</button>
+    <button id="musBtn" title="Music on/off">🎵</button>
+    <button id="sndBtn" title="Sound effects on/off">🔊</button>
     <button id="pauseBtn" title="Pause (P)">⏸</button>
     <button id="newBtn">New</button>
   </div>
@@ -346,6 +351,12 @@
         <button class="lvbtn" id="lvlDn" aria-label="Lower start level">−</button>
         <span id="lvlVal">Start level 1</span>
         <button class="lvbtn" id="lvlUp" aria-label="Raise start level">+</button>
+      </div>
+      <div class="lvlrow" id="repRow">
+        <span>Repeat</span>
+        <button class="lvbtn seg" id="repSlow">Slow</button>
+        <button class="lvbtn seg" id="repNormal">Normal</button>
+        <button class="lvbtn seg" id="repFast">Fast</button>
       </div>
       <div class="btns">
         <button class="primary" id="ovGo">▶ Start</button>
@@ -532,6 +543,18 @@
   // actually play at. Persisted; 1 keeps a default run identical to before.
   var START_KEY = 'vibetop:tetris-startlevel';
   var startLevel = Math.min(15, Math.max(1, parseInt(lsGet(START_KEY), 10) || 1));
+  // Repeat speed: DAS/ARR are the two numbers that decide whether steering
+  // feels sharp or sluggish, and hands differ. Presets, not raw ms — nobody
+  // knows what they want at "ARR 22". Normal is exactly the shipped default.
+  var REPEAT_KEY = 'vibetop:tetris-repeat';
+  var REPEATS = { slow: [170, 50], normal: [130, 28], fast: [100, 16] };
+  var repeatName = 'normal';
+  function applyRepeat(n) {
+    repeatName = REPEATS[n] ? n : 'normal';
+    DAS_MS = REPEATS[repeatName][0];
+    ARR_MS = REPEATS[repeatName][1];
+  }
+  applyRepeat(lsGet(REPEAT_KEY));
   // Locks per piece type — the histogram players read to see what the bag dealt.
   function freshCounts() { return { I: 0, O: 0, T: 0, S: 0, Z: 0, J: 0, L: 0 }; }
   var counts = freshCounts();
@@ -557,8 +580,12 @@
   //  folk song that made Tetris sound like Tetris (NES Type A, first half).
   // ===================================================================== //
   var AC = null, master = null, sfxGain = null, musicGain = null;
-  var soundOn = true;
-  try { soundOn = lsGet('vibetop:tetris:sound') !== '0'; } catch (e) {}
+  // Music and effects are separate switches: "love the melody, hate the clicks"
+  // is a real preference and one 🔊 forced an all-or-nothing answer. The old
+  // single key migrates to both, so a muted install stays muted.
+  var legacySound = lsGet('vibetop:tetris:sound');
+  var sfxOn = lsGet('vibetop:tetris:sfx') !== '0' && legacySound !== '0';
+  var musicOn = lsGet('vibetop:tetris:music') !== '0' && legacySound !== '0';
 
   function audio() {
     if (AC) return AC;
@@ -575,7 +602,8 @@
     if (a && a.state === 'suspended') a.resume().catch(function () {});
   }
   function tone(freq, dur, type, vol, to, when, dest) {
-    if (!soundOn) return;
+    // dest===musicGain marks a melody note; everything else is an effect.
+    if (!(dest === musicGain ? musicOn : sfxOn)) return;
     var a = audio(); if (!a) return;
     var t0 = (when || a.currentTime);
     var o = a.createOscillator(), gn = a.createGain();
@@ -589,7 +617,7 @@
     o.start(t0); o.stop(t0 + dur + 0.02);
   }
   function noise(dur, vol, when) {
-    if (!soundOn) return;
+    if (!sfxOn) return;
     var a = audio(); if (!a) return;
     var t0 = when || a.currentTime;
     var n = Math.floor(a.sampleRate * dur);
@@ -600,7 +628,7 @@
     s.connect(gn); gn.connect(sfxGain); s.start(t0);
   }
   function seq(notes, type, vol, gap) {
-    if (!soundOn) return;
+    if (!sfxOn) return;
     var a = audio(); if (!a) return;
     var t = a.currentTime;
     for (var i = 0; i < notes.length; i++) {
@@ -665,12 +693,12 @@
   function nf(semi) { return 440 * Math.pow(2, (semi - 9) / 12); }
   var musicTimer = null, musicStep = 0, musicRate = 1;
   function startMusic() {
-    if (musicTimer || !soundOn) return;
+    if (musicTimer || !musicOn) return;
     var a = audio(); if (!a) return;
     var beat = 60000 / (TUNE.bpm * musicRate) / 2;      // one eighth note
     musicStep = 0;
     musicTimer = setInterval(function () {
-      if (!soundOn) return;
+      if (!musicOn) return;
       // Duck while paused instead of cutting out: a dead-silent pause reads as
       // "the game broke", and the resume had no ramp back into the melody.
       if (musicGain) musicGain.gain.value = state === 'paused' ? 0.1 : 0.3;
@@ -1604,6 +1632,7 @@
     // resumable board the run's own level is the only truth.
     $('lvlRow').style.display = (!resumable || over) ? 'flex' : 'none';
     paintLvl();
+    paintRep();   // repeat speed applies to a resumed run too — always shown
     readyOv.classList.add('show');
     $('ovHelp').style.display = lsGet('vibetop:tetris-help') ? 'none' : 'block';
     syncCarded();
@@ -2070,16 +2099,39 @@
   });
   $('helpX').addEventListener('click', closeHelp);
   helpOv.addEventListener('click', function (e) { if (e.target === helpOv) closeHelp(); });
-  var sndBtn = $('sndBtn');
-  function paintSnd() { sndBtn.textContent = soundOn ? '🔊' : '🔇'; }
+  var sndBtn = $('sndBtn'), musBtn = $('musBtn');
+  function paintSnd() { sndBtn.textContent = sfxOn ? '🔊' : '🔇'; }
   sndBtn.addEventListener('click', function () {
-    soundOn = !soundOn;
-    lsSet('vibetop:tetris:sound', soundOn ? '1' : '0');
+    sfxOn = !sfxOn;
+    lsSet('vibetop:tetris:sfx', sfxOn ? '1' : '0');
     paintSnd();
-    if (soundOn) { resumeAudio(); if (state === 'play') startMusic(); }
-    else stopMusic();
+    if (sfxOn) resumeAudio();
   });
   paintSnd();
+  function paintMus() { musBtn.textContent = musicOn ? '🎵' : '🔇'; }
+  musBtn.addEventListener('click', function () {
+    musicOn = !musicOn;
+    lsSet('vibetop:tetris:music', musicOn ? '1' : '0');
+    paintMus();
+    if (musicOn) { resumeAudio(); if (state === 'play') startMusic(); }
+    else stopMusic();
+  });
+  paintMus();
+  function paintRep() {
+    ['Slow', 'Normal', 'Fast'].forEach(function (n) {
+      $('rep' + n).classList.toggle('on', repeatName === n.toLowerCase());
+    });
+  }
+  function pickRepeat(n) {
+    applyRepeat(n);
+    lsSet(REPEAT_KEY, repeatName);
+    paintRep();
+    // No restart needed: update() reads DAS_MS/ARR_MS live, so a resumed run
+    // adopts the new feel on its very next held-arrow repeat.
+  }
+  $('repSlow').addEventListener('click', function () { pickRepeat('slow'); });
+  $('repNormal').addEventListener('click', function () { pickRepeat('normal'); });
+  $('repFast').addEventListener('click', function () { pickRepeat('fast'); });
 
   // The card is a menu — a backdrop tap is not an answer (see minesweeper).
   ov.addEventListener('click', function (e) { e.stopPropagation(); });
@@ -2143,6 +2195,10 @@
     pieceCounts: function () { return counts; },
     startLevel: function () { return startLevel; },
     bumpLevel: bumpLvl,
+    repeatName: function () { return repeatName; },
+    pickRepeat: pickRepeat,
+    sfxEnabled: function () { return sfxOn; },
+    musicEnabled: function () { return musicOn; },
     spawnNext: spawnNext, refill: refill, levelMs: levelMs, detectTSpin: detectTSpin,
     state: function () { return state; },
     setState: function (s) { state = s; },

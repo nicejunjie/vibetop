@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_573 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_574 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
@@ -596,6 +596,7 @@ _573 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A link opened on a cold Browser was lost when the phone claimed its shape (2026-11-11)](#a-link-opened-on-a-cold-browser-was-lost-when-the-phone-claimed-its-shape-2026-11-11)
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 - [Tetris: the start-level picker, and why an untouched saved board is not a run (2026-12-04)](#tetris-the-start-level-picker-and-why-an-untouched-saved-board-is-not-a-run-2026-12-04)
+- [Tetris: split audio switches, and how one tone() knows which switch mutes it (2026-12-04)](#tetris-split-audio-switches-and-how-one-tone-knows-which-switch-mutes-it-2026-12-04)
 
 <!-- END TOC -->
 
@@ -22914,3 +22915,29 @@ version bump).
 the picker whenever any save exists (every returning player loses it); putting
 the level picker on the pause card (the run's level is fixed mid-run — the card
 got Restart instead, which is what pausing players actually want).
+
+## Tetris: split audio switches, and how one tone() knows which switch mutes it (2026-12-04)
+
+**Symptom.** The bar's single 🔊 muted melody and effects together; "keep the
+music, kill the clicks" (or the reverse) had no answer, and repeat speed — the
+DAS/ARR pair that decides whether steering feels sharp — was a constant.
+
+**Cause.** `tone()` is shared by both worlds: SFX call it with the default
+destination, the Korobeiniki loop calls it with `dest = musicGain`. A single
+`soundOn` gate at its top could not tell the two apart, and the persisted
+`vibetop:tetris:sound` key had no per-channel meaning.
+
+**Fix.** `sfxOn`/`musicOn` with their own keys; the gate became
+`dest === musicGain ? musicOn : sfxOn` (dest is undefined for effects, and
+`undefined === null` is false before the audio graph exists, so the early
+calls still fall to the effects switch). A legacy `sound === '0'` migrates to
+BOTH new switches, so a muted install stays muted after the update. Repeat
+speed is three presets (`slow/normal/fast`, Normal exactly the shipped
+130/28 — the pinned DAS tests keep passing untouched), applied live because
+`update()` reads `DAS_MS`/`ARR_MS` as vars every repeat check.
+
+**Rejected.** Raw ms steppers (nobody knows what they want at "ARR 22");
+cycling one button through three mute states (invisible state, two taps to
+undo); stopping the music interval on mute instead of gating notes (a stopped
+interval restarts the melody from bar one; gating keeps the loop position and
+the mute is instant-and-reversible).

@@ -742,6 +742,42 @@ test("the piece histogram counts locks and resets with the run", () => {
                      "a new run counts from zero");
 });
 
+// --- repeat presets / split audio switches -----------------------------------------
+test("the repeat preset moves the DAS the held arrow obeys", () => {
+  const now = { t: 5000 };
+  const g = play({ now });
+  g.byId("repFast").listeners.click[0]({});
+  assert.strictEqual(g.T.repeatName(), "fast");
+  assert.strictEqual(g.store.get("vibetop:tetris-repeat"), "fast", "the pick persists");
+  g.T.setPiece({ t: "T", r: 0, x: 5, y: 10 });
+  g.key("ArrowLeft");
+  assert.strictEqual(g.T.getPiece().x, 4, "the press itself steps");
+  now.t += 99; g.T.update(16);
+  assert.strictEqual(g.T.getPiece().x, 4, "fast DAS is 100ms — nothing yet at 99");
+  now.t += 2; g.T.update(16);
+  assert.strictEqual(g.T.getPiece().x, 3, "the fast repeat landed");
+});
+
+test("a saved repeat preset survives reload; a garbage one falls back to Normal", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris-repeat": "slow" } });
+  assert.strictEqual(g.T.repeatName(), "slow");
+  const bad = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris-repeat": "ludicrous" } });
+  assert.strictEqual(bad.T.repeatName(), "normal", "unknown names cannot invent a DAS");
+});
+
+test("music and effects mute separately; an old muted install stays muted", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1" } });
+  assert.strictEqual(g.T.musicEnabled(), true);
+  assert.strictEqual(g.T.sfxEnabled(), true);
+  g.byId("musBtn").listeners.click[0]({});
+  assert.strictEqual(g.T.musicEnabled(), false, "music off");
+  assert.strictEqual(g.T.sfxEnabled(), true, "effects keep playing");
+  assert.strictEqual(g.store.get("vibetop:tetris:music"), "0");
+  const muted = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris:sound": "0" } });
+  assert.strictEqual(muted.T.musicEnabled(), false, "legacy mute carries to music");
+  assert.strictEqual(muted.T.sfxEnabled(), false, "and to effects");
+});
+
 // --- DAS --------------------------------------------------------------------------
 
 test("holding a direction auto-repeats after the DAS delay", () => {
