@@ -26,7 +26,7 @@ test.describe('games', () => {
     // hidden until the parent row opens it (click = open on mouse, toggle on
     // touch — a first click opens in both models).
     await page.locator('#sm-games-parent').click();
-    for (const id of ['minesweeper', 'solitaire', 'game2048', 'circuit']) {
+    for (const id of ['minesweeper', 'solitaire', 'game2048', 'circuit', 'tetris']) {
       await expect(page.locator(`#sm-games .sm-item[data-id="${id}"]`)).toBeVisible();
     }
     // Iron Frontier (the RTS) is the optional rts-war sibling project: its row
@@ -84,6 +84,22 @@ test.describe('games', () => {
     const tilesAfter = await page.locator('.tile').count();
     const score = await page.locator('#score, .score .val, [data-score]').first().textContent();
     expect(tilesAfter !== tilesBefore || parseInt(score || '0', 10) > 0).toBeTruthy();
+    expect(errors).toEqual([]);
+  });
+
+  test('tetris: starting a run, steering and hard-dropping scores', async ({ page }) => {
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+    await page.goto('/tetris.html');
+    await dismissFirstLaunchHelp(page);
+    await page.locator('#ovGo').click();
+    // Steer, then hard-drop: 2/cell means the score must move on the drop.
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Space');
+    await expect.poll(async () => page.evaluate(() => window.__tetris.score()),
+      { timeout: 5000 }).toBeGreaterThan(0);
+    // And the run keeps running: a piece is live after the drop.
+    expect(await page.evaluate(() => !!window.__tetris.getPiece())).toBeTruthy();
     expect(errors).toEqual([]);
   });
 

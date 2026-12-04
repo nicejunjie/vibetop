@@ -27,7 +27,7 @@ shell/        the desktop itself — NOT an app
 shared/       used by MANY pages — vibe-modal.js (11), gamescore.js (8)
 apps/
   everyday/   notes upload x11launcher files office video imageview
-  games/      minesweeper solitaire game2048 circuit   (the RTS is the optional rts-war sibling)
+  games/      minesweeper solitaire game2048 circuit tetris   (the RTS is the optional rts-war sibling)
   utilities/  services monitor tokenstats
   system/     update config
 ```

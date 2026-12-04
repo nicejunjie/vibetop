@@ -106,6 +106,7 @@
     solitaire:   { label: 'Solitaire',   icon: '🃏', src: '/solitaire.html',   desc: 'Klondike patience',  section: 'games' },
     game2048:    { label: '2048',        icon: '🔢', src: '/game2048.html',    desc: 'Slide & merge tiles', section: 'games' },
     circuit:     { label: 'Circuit Runner', icon: '🤖', src: '/circuit.html', desc: 'Side-scrolling platformer', section: 'games' },
+    tetris:      { label: 'Tetris', icon: '🧱', src: '/tetris.html', desc: 'Stack the falling blocks', section: 'games' },
     // `optional` = the page is NOT in this repo. Iron Frontier lives in its own
     // project (rts-war) that shell/install.sh deploys only when a sibling
     // checkout exists, so the row starts hidden and probeOptionalApps() reveals

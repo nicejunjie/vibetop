@@ -106,6 +106,7 @@ For every `KB` case, record `innerHeight`, `visualViewport.height/offsetTop`, ac
 | SY-03 | P1 · V | In Config, change one reversible setting, save/reload, restore it; try validation errors. | Only the intended setting changes, error is clear, and original value can be restored. |
 | GM-01 | P1 · V R A | From Games flyout, open Minesweeper, Solitaire and 2048; perform a short legal game in each. | Touch controls work without hover/right-click; state and score respond correctly, including rotation/reopen. |
 | GM-02 | P1 · V R A | Play Circuit Runner using touch pad: tap, hold, release, rotate and background/resume. | Buttons stay hittable; released direction never sticks; game remains playable on the smaller screen. |
+| GM-03 | P1 · V R A | Play Tetris on touch: pad ◀▶ (hold-repeat), ▼ soft, ⤓ hard, ⟳/↺, HOLD; also tap and swipe on the well; background/resume mid-run. | Pad buttons never stick (recycled pointerIds); gestures don't misfire; the run survives tab discard and reload; pad hides behind cards. |
 
 ## Cross-cutting recovery, security and experience
 

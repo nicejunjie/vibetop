@@ -1,5 +1,5 @@
 // gamescore.js — the one best-scores table shared by every game
-// (Minesweeper, Solitaire, 2048, Circuit Runner, the RTS).
+// (Minesweeper, Solitaire, 2048, Circuit Runner, Tetris, the RTS).
 //
 // Why it exists: the game-over card used to offer "New Game" and a ghost button,
 // and people read that second button as a *leaderboard* ("View board" → 榜) and
@@ -20,7 +20,7 @@
 //                           highlight:r.entry, empty:'No cleared games yet.' });
 //
 // opts:
-//   game     storage bucket, one per game ('mine' | 'sol' | '2048' | 'circuit')
+//   game     storage bucket, one per game ('mine' | 'sol' | '2048' | 'circuit' | 'tetris')
 //   board    sub-list inside the game (difficulty / variant). '' for a single list.
 //   value    the number to rank (seconds, moves, points)
 //   lower    true = smaller is better (times, moves); false = bigger (points)
@@ -184,6 +184,17 @@
       empty: function () { return 'No score yet.'; },
       stats: function (s) {
         return [['Runs', s.n], ['Furthest sector', s.x.sector ? pad2(s.x.sector) : '—'], ['Cleared', s.w]];
+      }
+    },
+    tetris: {
+      seed: 'vibetop:tetris:best',
+      head: function () { return 'Highest scores'; },
+      empty: function () { return 'No score yet.'; },
+      // Tetris has no "win", so no streak: the stats are how far a run got,
+      // and the two achievements that have names.
+      stats: function (s) {
+        return [['Games', s.n], ['Max level', s.x.level || '—'],
+                ['Tetrises', s.x.tetris || 0], ['Best combo', s.x.combo || 0]];
       }
     },
     rts: {

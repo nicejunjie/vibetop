@@ -1,0 +1,1517 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Tetris — Vibetop</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    display: flex; flex-direction: column;
+    background: #0e1117; color: #d4d8de;
+    font-family: system-ui, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none; touch-action: none;
+  }
+  .bar {
+    display: flex; align-items: center; gap: 8px; flex-shrink: 0; flex-wrap: wrap;
+    min-height: 40px; padding: 4px calc(10px + env(safe-area-inset-right, 0px))
+                          4px calc(10px + env(safe-area-inset-left, 0px));
+    background: #161b22; border-bottom: 1px solid #2a3040;
+    user-select: none; -webkit-user-select: none;
+  }
+  .bar .title { font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .bar .title .ic { margin-right: 5px; }
+  @media (max-width: 380px) { .bar .title .txt { display: none; } }
+  .stat {
+    display: flex; flex-direction: column; align-items: center;
+    background: #0e1117; border: 1px solid #2a3040; border-radius: 6px;
+    padding: 2px 10px; min-width: 52px; position: relative;
+  }
+  .stat .lbl { font-size: 9px; letter-spacing: .08em; color: #6b7488; text-transform: uppercase; }
+  .stat .val { font: 600 14px ui-monospace, SFMono-Regular, Menlo, monospace; color: #d4d8de;
+               font-variant-numeric: tabular-nums; }
+  .spacer { flex: 1; }
+  button {
+    background: #3a2a55; color: #d9c8f5; border: 1px solid #55407a;
+    border-radius: 6px; padding: 5px 12px; font: 12px system-ui, sans-serif;
+    cursor: pointer; min-height: 30px;
+  }
+  button:hover { background: #47336a; border-color: #8a4adb; }
+  button:focus-visible { outline: 2px solid #8a4adb; outline-offset: 1px; }
+  #helpBtn, #lbBtn, #sndBtn, #pauseBtn {
+    background: #1f2733; border-color: #2a3040; color: #aab4c5;
+    min-width: 30px; font-weight: 700; padding: 5px 9px;
+  }
+  #helpBtn:hover, #lbBtn:hover, #sndBtn:hover, #pauseBtn:hover {
+    background: #253044; border-color: #3a4358;
+  }
+  #lbBtn { font-size: 14px; }
+
+  /* ---- stage: side panel + board ---------------------------------------- */
+  .stage { flex: 1; min-height: 0; display: flex; align-items: stretch;
+           justify-content: center; gap: 14px; padding: 10px;
+           padding-left: calc(10px + env(safe-area-inset-left, 0px));
+           padding-right: calc(10px + env(safe-area-inset-right, 0px));
+           position: relative; }
+  .side { display: flex; flex-direction: column; gap: 10px; width: 118px; flex: none;
+          justify-content: flex-start; padding-top: 6px; }
+  .box { background: #161b22; border: 1px solid #2a3040; border-radius: 10px;
+         padding: 7px 8px 8px; text-align: center; }
+  .box h3 { font: 600 9px system-ui, sans-serif; letter-spacing: .1em;
+            text-transform: uppercase; color: #6b7488; margin-bottom: 5px; }
+  .box canvas { display: block; width: 100%; height: auto; }
+  .keys { font-size: 11px; color: #6b7488; line-height: 1.9; padding: 0 4px; }
+  .keys kbd {
+    background: #0e1117; border: 1px solid #2a3040; border-bottom-width: 2px;
+    border-radius: 4px; padding: 0 5px;
+    font: 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: #aab4c5;
+  }
+  /* min-height:0 is load-bearing: a column flex item floors at its CONTENT
+     height (min-height:auto), so with a stale canvas size #boardArea refused
+     to shrink when the pad appeared — the centered .stage then spilled its
+     children over the bar and the pad. */
+  #boardArea { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center;
+               justify-content: center; position: relative; }
+  #boardWrap { position: relative; }
+  #cv {
+    display: block; background: #0b0e14;
+    border: 1px solid #2a3040; border-radius: 8px;
+    touch-action: none; user-select: none; -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #boardWrap.shake { animation: shake .16s ease-out; }
+  @keyframes shake { 0%,100% { transform: translateY(0); }
+                     40% { transform: translateY(3px); } }
+  /* Line-clear / event banner over the board. One at a time; re-triggering
+     restarts the animation by removing and re-adding the class. */
+  #toast {
+    position: absolute; left: 0; right: 0; top: 32%; text-align: center;
+    font: 800 clamp(16px, 5vmin, 26px) system-ui, sans-serif; letter-spacing: .04em;
+    color: #fff; text-shadow: 0 2px 12px rgba(0,0,0,.8), 0 0 22px rgba(138,74,219,.8);
+    pointer-events: none; opacity: 0;
+  }
+  #toast.go { animation: toastpop 1s ease-out forwards; }
+  @keyframes toastpop {
+    0% { opacity: 0; transform: scale(.6); }
+    18% { opacity: 1; transform: scale(1.08); }
+    32% { transform: scale(1); }
+    78% { opacity: 1; }
+    100% { opacity: 0; transform: translateY(-10px); }
+  }
+
+  /* Narrow (portrait) layout: the side panel becomes a slim strip ABOVE the
+     board so the playfield keeps its full height; the keyboard hint is a
+     physical-keyboard thing and goes away. */
+  @media (max-width: 760px) {
+    .stage { flex-direction: column; gap: 8px; padding: 8px;
+             padding-left: calc(8px + env(safe-area-inset-left, 0px));
+             padding-right: calc(8px + env(safe-area-inset-right, 0px)); }
+    .side { flex-direction: row; width: auto; gap: 8px; padding-top: 0; }
+    .side .box { flex: 1; min-width: 0; padding: 5px 6px 6px; }
+    .side .box h3 { margin-bottom: 3px; }
+    #keysBox { display: none; }
+  }
+
+  /* ---- touch pad (this game's own, like Circuit Runner's) ---------------- */
+  .pad { position: relative; display: none; flex: none;
+         justify-content: space-between; align-items: flex-end; gap: 6px;
+         padding: 8px calc(12px + env(safe-area-inset-right, 0px))
+                 calc(10px + env(safe-area-inset-bottom, 0px))
+                 calc(12px + env(safe-area-inset-left, 0px));
+         background: #12161f; border-top: 1px solid #232a38;
+         user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  body.touch .pad { display: flex; }
+  /* Paused or carded: the pad would only invite stray presses behind the card. */
+  body.touch.paused .pad, body.touch.carded .pad { display: none; }
+  .pad .grp { display: flex; gap: 8px; align-items: flex-end; }
+  .pad .btn {
+    width: 64px; height: 60px; border-radius: 14px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(24,31,44,.85); border: 1px solid rgba(120,140,170,.35);
+    color: #cdd5e1; font: 700 22px system-ui, sans-serif;
+    user-select: none; -webkit-user-select: none; touch-action: none;
+  }
+  .pad .btn.act { background: rgba(138,74,219,.72); border-color: #b98bf0; }
+  .pad .btn.sm { width: 56px; height: 46px; font-size: 12px; letter-spacing: .04em; }
+  .pad .btn.cw { width: 74px; height: 74px; }
+  .pad .btn.drop { width: 74px; height: 74px; font-size: 26px;
+                   background: rgba(150,60,60,.55); border-color: rgba(240,160,160,.45); }
+  .pad .btn.drop.act { background: rgba(214,80,66,.85); border-color: #f8c0b8; }
+  /* A phone is narrower than the seven buttons are wide (~520px): wrap the
+     groups onto a second row instead of clipping the drop button off-screen. */
+  @media (max-width: 560px) {
+    .pad { justify-content: center; flex-wrap: wrap; gap: 8px 10px;
+           padding-left: calc(8px + env(safe-area-inset-left, 0px));
+           padding-right: calc(8px + env(safe-area-inset-right, 0px)); }
+    .pad .btn { width: 56px; height: 52px; font-size: 20px; }
+    .pad .btn.sm { width: 48px; height: 42px; font-size: 11px; }
+    .pad .btn.cw, .pad .btn.drop { width: 62px; height: 62px; }
+  }
+  @media (max-height: 620px) {
+    .pad .btn { width: 56px; height: 50px; font-size: 19px; }
+    .pad .btn.sm { width: 48px; height: 40px; font-size: 11px; }
+    .pad .btn.cw, .pad .btn.drop { width: 62px; height: 62px; }
+  }
+
+  /* ---- overlay cards ------------------------------------------------------ */
+  .overlay {
+    position: fixed; inset: 0; display: none;
+    align-items: center; justify-content: center;
+    background: rgba(14,17,23,.55); z-index: 5;
+    align-items: safe center; overflow: auto;   /* never clip the buttons away */
+  }
+  .overlay.help { z-index: 6; }
+  .overlay.lb { z-index: 7; }
+  .overlay.show { display: flex; }
+  .card {
+    background: #161b22; border: 1px solid #2a3040; border-radius: 12px;
+    padding: 22px 28px; text-align: center; min-width: 200px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.5);
+  }
+  .card .big { font-size: 30px; margin-bottom: 6px; }
+  .card h2 { font-size: 17px; margin-bottom: 4px; color: #e6edf3; }
+  .card p { font-size: 13px; color: #aab4c5; margin-bottom: 14px; }
+  .card .primary {
+    background: #8a4adb; border-color: #8a4adb; color: #fff;
+  }
+  .card .primary:hover { background: #9a5ceb; }
+  /* A real control, not a caption — 44px minimum tap target (see 2048). */
+  .card .btns { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+  .card .btns button, .card .primary, .card .ghost {
+    display: block; width: 100%; min-height: 44px; padding: 10px 18px;
+    font-size: 14px; font-weight: 600; border-radius: 9px; cursor: pointer;
+  }
+  .card .ghost { background: #1f2733; border: 1px solid #2a3040; color: #cdd5e1; }
+  .card .ghost:hover { color: #e6edf3; background: #253044; }
+  /* Squat-window rule the other games carry: buttons over decoration. */
+  @media (max-height: 340px) {
+    .card { padding: 10px 12px; min-width: 0; }
+    .card .big, .card p { display: none; }
+    .card h2 { font-size: 13px; margin-bottom: 8px; }
+    .card .btns { flex-direction: row; flex-wrap: wrap; gap: 6px; }
+    .card .btns button { min-height: 38px; padding: 7px 10px; font-size: 12.5px;
+                         width: auto; flex: 1 1 auto; }
+  }
+  @media (max-height: 220px) { .card h2 { display: none; } .card { padding: 8px; } }
+  .lb .card { width: min(340px, 92vw); }
+  .lb h2 { font-size: 15px; margin-bottom: 10px; }
+  .lbfoot { margin-top: 14px; text-align: center; }
+  /* explicit, not inherited: a destructive action must not look primary */
+  .lbfoot button {
+    background: #1f2733; border: 1px solid #2a3040; color: #8a94a6;
+    font-size: 11.5px; min-height: 30px;
+  }
+  .lbfoot button:hover { color: #e5646c; border-color: #5a3038; background: #241a1c; }
+  .help .card {
+    text-align: left; max-width: min(360px, 90vw); max-height: 86%;
+    overflow: auto; padding: 18px 20px; position: relative;
+  }
+  .help h2 { font-size: 15px; margin-bottom: 8px; }
+  .help .x {
+    position: absolute; top: 8px; right: 8px; width: 26px; height: 26px;
+    border: none; background: none; color: #6b7488; font-size: 16px;
+    min-height: 0; padding: 0; border-radius: 6px;
+  }
+  .help .x:hover { color: #d4d8de; background: #1f2733; }
+  .help .goal { font-size: 12.5px; color: #aab4c5; line-height: 1.5; margin-bottom: 4px; }
+  .help h3 { font-size: 10px; letter-spacing: .1em; text-transform: uppercase;
+             color: #6b7488; margin: 12px 0 4px; }
+  .help ul { list-style: none; }
+  .help li { font-size: 12.5px; color: #aab4c5; line-height: 1.65; }
+  .help kbd {
+    background: #0e1117; border: 1px solid #2a3040; border-bottom-width: 2px;
+    border-radius: 4px; padding: 0 5px;
+    font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; color: #d4d8de;
+  }
+  /* The ready card doubles as the title screen — the "T" wordmark is four
+     blocks, drawn in CSS so the page still ships zero image assets. */
+  #readyOv .word { display: flex; gap: 3px; justify-content: center; margin-bottom: 10px; }
+  #readyOv .word i { width: 15px; height: 15px; border-radius: 3px; display: block; }
+  #readyOv h1 { font-size: 26px; letter-spacing: .28em; text-indent: .28em;
+                color: #e6edf3; margin-bottom: 2px; }
+  #readyOv .sub { font-size: 12px; color: #6b7488; margin-bottom: 16px; }
+
+  /* The desktop shell already puts this app's icon and name on the window
+     titlebar, so the page's own bar was saying it a second time. Standalone
+     (opened directly) it still shows, because then nothing else names the page. */
+  html.embedded .bar .title { display: none; }
+</style>
+<script>try{if(window.parent!==window)document.documentElement.classList.add('embedded');}catch(e){}</script>
+</head>
+<body>
+  <div class="bar">
+    <span class="title"><span class="ic">🧱</span><span class="txt">Tetris</span></span>
+    <div class="stat"><span class="lbl">Score</span><span class="val" id="score">0</span></div>
+    <div class="stat"><span class="lbl">Best</span><span class="val" id="best">0</span></div>
+    <div class="stat"><span class="lbl">Level</span><span class="val" id="level">1</span></div>
+    <div class="stat"><span class="lbl">Lines</span><span class="val" id="lines">0</span></div>
+    <span class="spacer"></span>
+    <button id="lbBtn" title="Leaderboard — best scores and stats">🏆</button>
+    <button id="helpBtn" title="How to play">?</button>
+    <button id="sndBtn" title="Sound on/off">🔊</button>
+    <button id="pauseBtn" title="Pause (P)">⏸</button>
+    <button id="newBtn">New</button>
+  </div>
+
+  <div class="stage" id="stage">
+    <div class="side" id="side">
+      <div class="box"><h3>Hold</h3><canvas id="holdC"></canvas></div>
+      <div class="box"><h3>Next</h3><canvas id="nextC"></canvas></div>
+      <div class="box" id="keysBox"><h3>Keys</h3><div class="keys">
+        <kbd>←</kbd><kbd>→</kbd> move · <kbd>↓</kbd> soft<br>
+        <kbd>Space</kbd> hard drop<br>
+        <kbd>↑</kbd><kbd>X</kbd> rotate ⟳ · <kbd>Z</kbd> ↺<br>
+        <kbd>C</kbd> hold · <kbd>P</kbd> pause
+      </div></div>
+    </div>
+    <div id="boardArea">
+      <div id="boardWrap">
+        <canvas id="cv"></canvas>
+        <div id="toast"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="pad" id="pad">
+    <div class="grp">
+      <div class="btn" data-k="left">◀</div>
+      <div class="btn" data-k="down">▼</div>
+      <div class="btn" data-k="right">▶</div>
+    </div>
+    <div class="grp">
+      <div class="btn sm" data-k="ccw">↺</div>
+      <div class="btn sm" data-k="hold">HOLD</div>
+    </div>
+    <div class="grp">
+      <div class="btn cw" data-k="cw">⟳</div>
+      <div class="btn drop" data-k="drop">⤓</div>
+    </div>
+  </div>
+
+  <div class="overlay" id="readyOv">
+    <div class="card">
+      <div class="word" id="wordMark"></div>
+      <h1>TETRIS</h1>
+      <div class="sub">the Russian block classic</div>
+      <div class="btns">
+        <button class="primary" id="ovGo">▶ Start</button>
+        <button class="ghost" id="ovHelp">How to play</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay" id="ov">
+    <div class="card">
+      <div class="big" id="ovIcon">🧱</div>
+      <h2 id="ovTitle">Game over</h2>
+      <p id="ovMsg"></p>
+      <div id="scores"></div>
+      <div class="btns">
+        <button class="primary" id="ovNew">New Game</button>
+        <button class="ghost" id="ovLb">🏆 Leaderboard</button>
+        <button class="ghost" id="ovClose">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay" id="pauseOv">
+    <div class="card">
+      <div class="big">⏸</div>
+      <h2>Paused</h2>
+      <p id="pauseMsg"></p>
+      <div class="btns">
+        <button class="primary" id="pauseResume">Resume</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="overlay help lb" id="lbOv">
+    <div class="card">
+      <button class="x" id="lbX" title="Close">✕</button>
+      <h2>🏆 Leaderboard</h2>
+      <div id="lbBody"></div>
+      <div class="lbfoot"><button id="lbReset">Reset scores</button></div>
+    </div>
+  </div>
+
+  <div class="overlay help" id="helpOv">
+    <div class="card">
+      <button class="x" id="helpX" title="Close">✕</button>
+      <h2>How to play</h2>
+      <p class="goal">Steer the falling blocks to form full rows — they clear and
+        you score. The stack grows faster every 10 lines. It is over when a new
+        block has nowhere to spawn.</p>
+      <h3>Keyboard</h3>
+      <ul>
+        <li><kbd>←</kbd> <kbd>→</kbd> move · <kbd>↓</kbd> soft drop (1/cell)</li>
+        <li><kbd>Space</kbd> hard drop (2/cell)</li>
+        <li><kbd>↑</kbd> / <kbd>X</kbd> rotate ⟳ · <kbd>Z</kbd> / <kbd>Ctrl</kbd> ↺ · <kbd>A</kbd> 180°</li>
+        <li><kbd>C</kbd> / <kbd>Shift</kbd> hold · <kbd>P</kbd> pause</li>
+      </ul>
+      <h3>Touch</h3>
+      <ul>
+        <li>Pad: ◀ ▶ move (hold to repeat), ▼ soft, ⤓ hard, ⟳ ↺ rotate, HOLD</li>
+        <li>On the board: tap = rotate · swipe ←→ = move · swipe ↓ = drop</li>
+      </ul>
+      <h3>Scoring</h3>
+      <ul>
+        <li>1/2/3 rows = 100/300/500 · <b>Tetris</b> (4 at once) = 800, ×level</li>
+        <li>T-spins, combos and back-to-backs score extra; clearing the whole
+          board at once is a Perfect Clear</li>
+      </ul>
+    </div>
+  </div>
+
+<script src="gamescore.js"></script>
+<script src="vibe-modal.js"></script>
+<script>
+(function() {
+  'use strict';
+  // ===================================================================== //
+  //  Rules data — the modern guideline: 7 tetrominoes, SRS rotation with
+  //  wall kicks, 7-bag randomizer. All coordinates are grid coords:
+  //  x = column (right +), y = row (DOWN +). The published SRS kick tables
+  //  are written y-UP, so every y below is the negated table value.
+  // ===================================================================== //
+  var COLS = 10, ROWS = 20, BUF = 2, H = ROWS + BUF;   // 2 hidden rows up top
+  var TYPES = ['I', 'O', 'T', 'S', 'Z', 'J', 'L'];
+  var COLOR = { I: '#38c9d8', O: '#e8c53a', T: '#9a5ce0', S: '#4cc46a',
+                Z: '#e05561', J: '#4a7de0', L: '#e08a3c' };
+  // 4 rotation states per piece, cells inside the piece's bounding box
+  // (3x3 for JLSTZ, 4x4 for I, 2x2 for O) in spawn order.
+  var SHAPES = {
+    T: [ [[1,0],[0,1],[1,1],[2,1]],  [[1,0],[1,1],[2,1],[1,2]],
+         [[0,1],[1,1],[2,1],[1,2]],  [[1,0],[0,1],[1,1],[1,2]] ],
+    J: [ [[0,0],[0,1],[1,1],[2,1]],  [[1,0],[2,0],[1,1],[1,2]],
+         [[0,1],[1,1],[2,1],[2,2]],  [[1,0],[1,1],[0,2],[1,2]] ],
+    L: [ [[2,0],[0,1],[1,1],[2,1]],  [[1,0],[1,1],[1,2],[2,2]],
+         [[0,1],[1,1],[2,1],[0,2]],  [[0,0],[1,0],[1,1],[1,2]] ],
+    S: [ [[1,0],[2,0],[0,1],[1,1]],  [[1,0],[1,1],[2,1],[2,2]],
+         [[1,1],[2,1],[0,2],[1,2]],  [[0,0],[0,1],[1,1],[1,2]] ],
+    Z: [ [[0,0],[1,0],[1,1],[2,1]],  [[2,0],[1,1],[2,1],[1,2]],
+         [[0,1],[1,1],[1,2],[2,2]],  [[1,0],[0,1],[1,1],[0,2]] ],
+    I: [ [[0,1],[1,1],[2,1],[3,1]],  [[2,0],[2,1],[2,2],[2,3]],
+         [[0,2],[1,2],[2,2],[3,2]],  [[1,0],[1,1],[1,2],[1,3]] ],
+    O: [ [[0,0],[1,0],[0,1],[1,1]],  [[0,0],[1,0],[0,1],[1,1]],
+         [[0,0],[1,0],[0,1],[1,1]],  [[0,0],[1,0],[0,1],[1,1]] ]
+  };
+  var SPAWN_X = { I: 3, O: 4 };   // everything else spawns at 3; y = 1
+  var SPAWN_Y = 1;
+  // SRS wall kicks, grid coords (dx, dy with y DOWN), tried in order after the
+  // plain rotation. Keyed 'from''to'. O never kicks.
+  var KICKS = {
+    '01': [[0,0],[-1,0],[-1,-1],[0,2],[-1,2]],
+    '10': [[0,0],[1,0],[1,1],[0,-2],[1,-2]],
+    '12': [[0,0],[1,0],[1,1],[0,-2],[1,-2]],
+    '21': [[0,0],[-1,0],[-1,-1],[0,2],[-1,2]],
+    '23': [[0,0],[1,0],[1,-1],[0,2],[1,2]],
+    '32': [[0,0],[-1,0],[-1,1],[0,-2],[-1,-2]],
+    '30': [[0,0],[-1,0],[-1,1],[0,-2],[-1,-2]],
+    '03': [[0,0],[1,0],[1,-1],[0,2],[1,2]]
+  };
+  var KICKS_I = {
+    '01': [[0,0],[-2,0],[1,0],[-2,1],[1,-2]],
+    '10': [[0,0],[2,0],[-1,0],[2,-1],[-1,2]],
+    '12': [[0,0],[-1,0],[2,0],[-1,-2],[2,1]],
+    '21': [[0,0],[1,0],[-2,0],[1,2],[-2,-1]],
+    '23': [[0,0],[2,0],[-1,0],[2,-1],[-1,2]],
+    '32': [[0,0],[-2,0],[1,0],[-2,1],[1,-2]],
+    '30': [[0,0],[1,0],[-2,0],[1,2],[-2,-1]],
+    '03': [[0,0],[-1,0],[2,0],[-1,-2],[2,1]]
+  };
+  var KICKS_180 = [[0,0],[0,-1],[1,0],[-1,0],[0,1],[2,0],[-2,0]];
+  // T-spin corner rule: the 4 diagonal corners of the T's 3x3 box; "front"
+  // corners depend on which way the nub points (state 0 up, 1 right, 2 down, 3 left).
+  var CORNERS = [[0,0],[2,0],[0,2],[2,2]];
+  var FRONT = { 0: [0, 1], 1: [1, 3], 2: [2, 3], 3: [0, 2] };
+
+  var LOCK_MS = 500, MAX_RESETS = 15, DAS_MS = 150, ARR_MS = 40;
+
+  // ===================================================================== //
+  //  Game state
+  // ===================================================================== //
+  var board, piece, queue, bag, holdType, canHold;
+  var score, best, lines, level, combo, b2b, maxCombo;
+  var sess = '', over = false, state = 'ready';   // ready | play | paused | clearing | over
+  var clearing = null;                            // {rows:[], t:0} during the flash
+  var gAcc = 0, lockAcc = 0, lockResets = 0, grounded = false;
+  var lastRotated = false, lastKick = 0;          // for T-spin detection
+  var tetrisCount = 0, tspinCount = 0;
+  var flashRows = [];                             // rows mid-flash (render only)
+  var rsT = null;
+
+  var $ = function(id) { return document.getElementById(id); };
+  var cv = $('cv'), g = cv.getContext('2d');
+  var holdC = $('holdC'), holdG = holdC.getContext('2d');
+  var nextC = $('nextC'), nextG = nextC.getContext('2d');
+  var scoreEl = $('score'), bestEl = $('best'), levelEl = $('level'), linesEl = $('lines');
+  var toastEl = $('toast'), boardWrap = $('boardWrap'), boardArea = $('boardArea');
+
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+  // ===================================================================== //
+  //  Sound: WebAudio, synthesised — no assets, and no context until the
+  //  first real gesture (browsers refuse to start one before that).
+  //  The music is Korobeiniki ("On the Hill in the Village"), the Russian
+  //  folk song that made Tetris sound like Tetris (NES Type A, first half).
+  // ===================================================================== //
+  var AC = null, master = null, sfxGain = null, musicGain = null;
+  var soundOn = true;
+  try { soundOn = lsGet('vibetop:tetris:sound') !== '0'; } catch (e) {}
+
+  function audio() {
+    if (AC) return AC;
+    var C = window.AudioContext || window.webkitAudioContext;
+    if (!C) return null;
+    try { AC = new C(); } catch (e) { return null; }
+    master = AC.createGain(); master.gain.value = 0.55; master.connect(AC.destination);
+    sfxGain = AC.createGain(); sfxGain.gain.value = 0.9; sfxGain.connect(master);
+    musicGain = AC.createGain(); musicGain.gain.value = 0.3; musicGain.connect(master);
+    return AC;
+  }
+  function resumeAudio() {
+    var a = audio();
+    if (a && a.state === 'suspended') a.resume().catch(function () {});
+  }
+  function tone(freq, dur, type, vol, to, when, dest) {
+    if (!soundOn) return;
+    var a = audio(); if (!a) return;
+    var t0 = (when || a.currentTime);
+    var o = a.createOscillator(), gn = a.createGain();
+    o.type = type || 'square';
+    o.frequency.setValueAtTime(freq, t0);
+    if (to) o.frequency.exponentialRampToValueAtTime(Math.max(20, to), t0 + dur);
+    gn.gain.setValueAtTime(0.0001, t0);
+    gn.gain.exponentialRampToValueAtTime(vol == null ? 0.3 : vol, t0 + 0.008);
+    gn.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(gn); gn.connect(dest || sfxGain);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  function noise(dur, vol, when) {
+    if (!soundOn) return;
+    var a = audio(); if (!a) return;
+    var t0 = when || a.currentTime;
+    var n = Math.floor(a.sampleRate * dur);
+    var buf = a.createBuffer(1, n, a.sampleRate), d = buf.getChannelData(0);
+    for (var i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    var s = a.createBufferSource(); s.buffer = buf;
+    var gn = a.createGain(); gn.gain.value = vol == null ? 0.25 : vol;
+    s.connect(gn); gn.connect(sfxGain); s.start(t0);
+  }
+  function seq(notes, type, vol, gap) {
+    if (!soundOn) return;
+    var a = audio(); if (!a) return;
+    var t = a.currentTime;
+    for (var i = 0; i < notes.length; i++) {
+      tone(notes[i][0], notes[i][1], type, vol, notes[i][2] || 0, t);
+      t += notes[i][1] + (gap == null ? 0.01 : gap);
+    }
+  }
+  var SFX = {
+    move:   function () { tone(240, 0.03, 'square', 0.08); },
+    rotate: function () { tone(420, 0.05, 'square', 0.12, 520); },
+    lock:   function () { tone(160, 0.06, 'square', 0.16, 110); },
+    drop:   function () { tone(200, 0.08, 'square', 0.2, 60); noise(0.05, 0.12); },
+    hold:   function () { tone(500, 0.06, 'triangle', 0.18, 700); },
+    clear:  function () { seq([[523, 0.06], [659, 0.06], [784, 0.1]], 'square', 0.2, 0); },
+    tetris: function () { seq([[523, 0.07], [659, 0.07], [784, 0.07], [1047, 0.07],
+                               [1319, 0.07], [1568, 0.22]], 'square', 0.22, 0); },
+    tspin:  function () { seq([[392, 0.06], [494, 0.06], [659, 0.06], [880, 0.16]],
+                              'triangle', 0.22, 0); },
+    perfect:function () { seq([[659, 0.06], [784, 0.06], [988, 0.06], [1175, 0.06],
+                               [1319, 0.06], [1568, 0.24]], 'triangle', 0.22, 0); },
+    level:  function () { seq([[440, 0.08], [554, 0.08], [659, 0.08], [880, 0.18]],
+                              'square', 0.2, 0); },
+    over:   function () { seq([[392, 0.2], [330, 0.2], [262, 0.2], [196, 0.5, 80]],
+                              'triangle', 0.26, 0.02); }
+  };
+
+  // Korobeiniki, Type A first half. Semitone offsets from C4 (0 = C4, 9 = A4),
+  // one slot per eighth; -99 = rest. Bass alternates root/octave under the
+  // Em–Am–B7 harmony — a square lead over a triangle bass, like a 2-vote NES.
+  var TUNE = {
+    bpm: 150,
+    lead: [
+      16,16,11,12, 14,14,12,11,   // E5 B4 C5 D5 C5 B4
+       9, 9, 9,-99, 12,12,16,16,  // A4 . A4 - C5 E5
+      14,14,12,11, 12,12,12, 9,   // D5 C5 B4 C5.. A4
+      16,16,11,12, 14,14,12,11,
+       9, 9, 9,-99, 12,12,16,16,
+      14,14,12,11, 12,12, 9, 9    // ... C5 A4 — back to the top
+    ],
+    bass: [
+     -20,-99,-8,-99, -20,-99,-8,-99,    // Em
+     -15,-99,-3,-99, -15,-99,-3,-99,    // Am
+     -13,-99,-1,-99, -13,-99,-1,-99,    // B7
+     -20,-99,-8,-99, -20,-99,-8,-99,
+     -15,-99,-3,-99, -15,-99,-3,-99,
+     -13,-99,-1,-99, -20,-99,-8,-99
+    ]
+  };
+  function nf(semi) { return 440 * Math.pow(2, (semi - 9) / 12); }
+  var musicTimer = null, musicStep = 0;
+  function startMusic() {
+    if (musicTimer || !soundOn) return;
+    var a = audio(); if (!a) return;
+    var beat = 60000 / TUNE.bpm / 2;      // one eighth note
+    musicStep = 0;
+    musicTimer = setInterval(function () {
+      if (state !== 'play' || !soundOn) return;
+      var n = musicStep % TUNE.lead.length;
+      var ln = TUNE.lead[n], bn = TUNE.bass[n];
+      if (ln > -90) tone(nf(ln), beat / 1000 * 0.92, 'square', 0.12, 0, 0, musicGain);
+      if (bn > -90) tone(nf(bn) / 2, beat / 1000 * 1.1, 'triangle', 0.2, 0, 0, musicGain);
+      musicStep++;
+    }, beat);
+  }
+  function stopMusic() { clearInterval(musicTimer); musicTimer = null; }
+
+  function haptic(ms) {
+    try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {}
+  }
+
+  // ===================================================================== //
+  //  Pure-ish rule functions (the test surface)
+  // ===================================================================== //
+  function emptyBoard() {
+    var b = [];
+    for (var r = 0; r < H; r++) b.push(new Array(COLS).fill(null));
+    return b;
+  }
+  function cellsAt(t, r, x, y) {
+    return SHAPES[t][r].map(function (c) { return [x + c[0], y + c[1]]; });
+  }
+  function collides(bd, cells) {
+    for (var i = 0; i < cells.length; i++) {
+      var x = cells[i][0], y = cells[i][1];
+      if (x < 0 || x >= COLS || y >= H) return true;
+      if (y >= 0 && bd[y][x]) return true;
+    }
+    return false;
+  }
+  function occupied(bd, x, y) {      // for T-spin corners: walls/floor count
+    if (x < 0 || x >= COLS || y >= H) return true;
+    if (y < 0) return false;
+    return !!bd[y][x];
+  }
+  function spawnOf(t) {
+    return { t: t, r: 0, x: (SPAWN_X[t] == null ? 3 : SPAWN_X[t]), y: SPAWN_Y };
+  }
+  // 7-bag: every 7 pieces contains every tetromino exactly once. The queue is
+  // kept topped up so the 5-piece preview never sees a bag boundary.
+  function refill() {
+    while (queue.length < 10) {
+      if (!bag.length) {
+        bag = TYPES.slice();
+        for (var i = bag.length - 1; i > 0; i--) {
+          var j = Math.floor(Math.random() * (i + 1));
+          var tmp = bag[i]; bag[i] = bag[j]; bag[j] = tmp;
+        }
+      }
+      queue.push(bag.shift());
+    }
+  }
+  function onGround() {
+    return collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y + 1));
+  }
+  function ghostY() {
+    var gy = piece.y;
+    while (!collides(board, cellsAt(piece.t, piece.r, piece.x, gy + 1))) gy++;
+    return gy;
+  }
+  // A grounded piece that is steered gets its lock timer back — but only
+  // MAX_RESETS times, or a player could hold a piece alive forever.
+  // Only horizontal moves and rotations count as steering: the step that
+  // LANDS the piece must start the timer fresh, not eat one of its resets.
+  function resetLock() {
+    if (grounded && lockResets < MAX_RESETS) { lockAcc = 0; lockResets++; }
+  }
+  function move(dx, dy) {
+    if (!piece || collides(board, cellsAt(piece.t, piece.r, piece.x + dx, piece.y + dy)))
+      return false;
+    piece.x += dx; piece.y += dy;
+    lastRotated = false;
+    grounded = onGround();
+    if (dx !== 0) resetLock();
+    return true;
+  }
+  function rotate(dir) {           // 1 = CW, -1 = CCW, 2 = 180
+    if (!piece) return false;
+    var from = piece.r;
+    var to = dir === 2 ? (from + 2) % 4 : (from + dir + 4) % 4;
+    var kicks = piece.t === 'O' ? [[0, 0]]
+              : piece.t === 'I' ? KICKS_I['' + from + to]
+              : dir === 2 ? KICKS_180 : KICKS['' + from + to];
+    for (var i = 0; i < kicks.length; i++) {
+      var nx = piece.x + kicks[i][0], ny = piece.y + kicks[i][1];
+      if (!collides(board, cellsAt(piece.t, to, nx, ny))) {
+        piece.r = to; piece.x = nx; piece.y = ny;
+        lastRotated = true; lastKick = i;
+        grounded = onGround();
+        resetLock();
+        return true;
+      }
+    }
+    return false;
+  }
+  function fullRows(bd) {
+    var rows = [];
+    for (var r = 0; r < H; r++) {
+      var full = true;
+      for (var c = 0; c < COLS; c++) if (!bd[r][c]) { full = false; break; }
+      if (full) rows.push(r);
+    }
+    return rows;
+  }
+  function collapse(bd, rows) {
+    for (var i = 0; i < rows.length; i++) {
+      bd.splice(rows[i], 1);
+      bd.unshift(new Array(COLS).fill(null));
+    }
+  }
+  function boardEmpty(bd) {
+    for (var r = 0; r < H; r++) for (var c = 0; c < COLS; c++) if (bd[r][c]) return false;
+    return true;
+  }
+  // T-spin: the piece is a T, its last successful action was a rotation, and
+  // at least 3 of the 4 corners of its box are occupied. "Front" = the two
+  // corners the nub points at; both filled = full spin, else mini — unless
+  // the kick that landed was the last (biggest) one, which upgrades a mini.
+  function detectTSpin() {
+    if (!piece || piece.t !== 'T' || !lastRotated) return null;
+    var occ = CORNERS.map(function (cc) {
+      return occupied(board, piece.x + cc[0], piece.y + cc[1]);
+    });
+    var n = occ.filter(Boolean).length;
+    if (n < 3) return null;
+    var front = FRONT[piece.r];
+    var full = occ[front[0]] && occ[front[1]];
+    var kicks = KICKS['' + ((piece.r + 3) % 4) + piece.r];   // any rotation INTO this state
+    if (!full && lastKick >= kicks.length - 1) full = true;
+    return full ? 'full' : 'mini';
+  }
+  // Guideline scoring. `spin` is null | 'full' | 'mini'; n = rows cleared.
+  // Returns { gained, label } — label is the toast text (null = silence).
+  function scoreClear(n, spin) {
+    var base = 0, label = null, difficult = false;
+    if (spin) {
+      difficult = n > 0;
+      if (n === 0) { base = spin === 'mini' ? 100 : 400; label = spin === 'mini' ? 'T-SPIN' : 'T-SPIN'; }
+      if (n === 1) { base = spin === 'mini' ? 200 : 800; label = spin === 'mini' ? 'T-SPIN SINGLE' : 'T-SPIN SINGLE'; }
+      if (n === 2) { base = 1200; label = 'T-SPIN DOUBLE'; }
+      if (n === 3) { base = 1600; label = 'T-SPIN TRIPLE'; }
+      tspinCount++;
+    } else {
+      if (n === 1) { base = 100; label = 'SINGLE'; }
+      if (n === 2) { base = 300; label = 'DOUBLE'; }
+      if (n === 3) { base = 500; label = 'TRIPLE'; }
+      if (n === 4) { base = 800; label = 'TETRIS!'; difficult = true; tetrisCount++; }
+    }
+    if (!n && !spin) return { gained: 0, label: null };
+    // B2B is only decided by a CLEAR: a no-line lock (spin or not) leaves the
+    // chain exactly as it was.
+    if (n > 0) {
+      if (difficult && b2b) base = Math.round(base * 1.5);
+      b2b = difficult;
+    }
+    var gained = base * level;
+    if (n > 0) {
+      combo++;
+      if (combo > maxCombo) maxCombo = combo;
+      if (combo > 1) gained += 50 * (combo - 1) * level;
+      if (boardEmpty(board)) {
+        gained += [0, 800, 1200, 1800, 2000][n];
+        label = 'PERFECT CLEAR!';
+      } else if (combo > 2) label += '  ×' + combo;
+    } else {
+      combo = 0;
+    }
+    return { gained: gained, label: label };
+  }
+
+  // ===================================================================== //
+  //  Game flow
+  // ===================================================================== //
+  function newGame() {
+    board = emptyBoard();
+    queue = []; bag = []; holdType = null; canHold = true;
+    score = 0; lines = 0; level = 1; combo = 0; b2b = false; maxCombo = 0;
+    tetrisCount = 0; tspinCount = 0;
+    over = false; clearing = null; flashRows = [];
+    gAcc = 0; lockAcc = 0; lockResets = 0; grounded = false;
+    lastRotated = false; lastKick = 0;
+    sess = vibeScores.session();
+    refill();
+    piece = spawnOf(queue.shift()); refill();
+    updateHUD();
+    drawSide();
+    save();
+  }
+  function spawnNext() {
+    piece = spawnOf(queue.shift()); refill();
+    canHold = true; lastRotated = false; lastKick = 0;
+    gAcc = 0; lockAcc = 0; lockResets = 0;
+    grounded = onGround();
+    if (collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
+      piece = null;
+      gameOver();
+      return false;
+    }
+    drawSide();
+    return true;
+  }
+  function lockPiece() {
+    var cells = cellsAt(piece.t, piece.r, piece.x, piece.y);
+    // The spin is judged against the settled stack, BEFORE this piece merges.
+    var spin = detectTSpin();
+    // Lock-out: the whole piece came to rest in the hidden buffer.
+    var inBuffer = cells.every(function (c) { return c[1] < BUF; });
+    for (var i = 0; i < cells.length; i++) {
+      if (cells[i][1] >= 0) board[cells[i][1]][cells[i][0]] = piece.t;
+    }
+    SFX.lock();
+    var rows = fullRows(board);
+    if (rows.length) {
+      // The flash holds the well for a beat; the collapse, score and next
+      // spawn happen in finishClearing. Nothing is saved mid-clear — a
+      // reload there rewinds to the last lock instead of resurrecting a
+      // board whose full rows would never collapse.
+      pendingSpin = spin;
+      clearing = { rows: rows, t: 0 };
+      flashRows = rows.slice();
+      piece = null;
+      state = 'clearing';
+      if (rows.length === 4 && !spin) SFX.tetris();
+      else if (spin) SFX.tspin();
+      else SFX.clear();
+      return;
+    }
+    // A lock that clears no rows breaks the combo, spin or not.
+    combo = 0;
+    var res = scoreClear(0, spin);
+    if (res.gained) { addScore(res.gained); toast(res.label); }
+    if (inBuffer) { piece = null; gameOver(); return; }
+    spawnNext();
+    updateHUD();
+    save();
+  }
+  var pendingSpin = null;
+  function finishClearing() {
+    var rows = clearing.rows;
+    clearing = null; flashRows = [];
+    collapse(board, rows);
+    var res = scoreClear(rows.length, pendingSpin);
+    pendingSpin = null;
+    addScore(res.gained);
+    toast(res.label);
+    lines += rows.length;
+    var newLevel = Math.floor(lines / 10) + 1;
+    if (newLevel > level) {
+      level = newLevel;
+      SFX.level();
+      // A beat later, so the level-up does not overwrite the clear's banner.
+      setTimeout(function () { toast('LEVEL ' + level); }, 650);
+    }
+    state = 'play';
+    piece = null;
+    if (!spawnNext()) return;
+    updateHUD();
+    save();
+  }
+
+  function hardDrop() {
+    if (!piece || over) return 0;
+    var n = 0;
+    while (move(0, 1)) n++;
+    if (n) addScore(2 * n);
+    SFX.drop(); haptic(12);
+    boardWrap.classList.remove('shake');
+    void boardWrap.offsetWidth;
+    boardWrap.classList.add('shake');
+    lockPiece();
+    return n;
+  }
+  function holdPiece() {
+    if (!piece || over || !canHold) return false;
+    SFX.hold(); haptic(8);
+    var t = piece.t;
+    piece = spawnOf(holdType == null ? queue.shift() : holdType);
+    if (holdType == null) refill();
+    holdType = t;
+    canHold = false;
+    lastRotated = false; lastKick = 0;
+    gAcc = 0; lockAcc = 0; lockResets = 0;
+    grounded = onGround();
+    if (collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
+      piece = null; gameOver();
+      return false;
+    }
+    drawSide();
+    save();
+    return true;
+  }
+  function gameOver() {
+    if (over) return;
+    over = true; state = 'over';
+    stopMusic();
+    SFX.over(); haptic([30, 60, 30]);
+    vibeScores.finish('tetris', '', false,
+      { level: level, lines: lines, tetris: tetrisCount, combo: maxCombo });
+    showOver();
+    save();
+  }
+
+  // Gravity + lock + clear animation, advanced by the render loop with an
+  // explicit dt (so tests can drive it deterministically).
+  function update(dt) {
+    if (state === 'clearing') {
+      clearing.t += dt;
+      if (clearing.t >= 160) finishClearing();
+      return;
+    }
+    if (state !== 'play' || !piece || over) return;
+    // horizontal auto-repeat (DAS/ARR)
+    var now = Date.now();
+    for (var d = 0; d < 2; d++) {
+      var dir = d ? 1 : -1;
+      var st = dir < 0 ? held.left : held.right;
+      if (!st.down) continue;
+      if (st.t0 == null) { st.t0 = now; st.last = now; }
+      if (now - st.t0 >= DAS_MS && now - st.last >= ARR_MS) {
+        st.last = now;
+        if (move(dir, 0)) { SFX.move(); haptic(5); }
+      }
+    }
+    // gravity (soft drop = 20x, and it pays 1/cell)
+    var soft = held.down.down || padDown;
+    var rowMs = levelMs(level);
+    if (soft) rowMs = Math.min(rowMs / 20, 50);
+    gAcc += dt;
+    var fell = false;
+    while (gAcc >= rowMs) {
+      gAcc -= rowMs;
+      if (!onGround()) {
+        piece.y++;
+        // Gravity moved the piece: whatever rotation came before is no longer
+        // the last action, so a lock after a fall is not a T-spin.
+        lastRotated = false;
+        fell = true;
+        if (soft) addScore(1);
+        grounded = onGround();
+      } else { gAcc = 0; break; }
+    }
+    grounded = onGround();
+    if (grounded) {
+      // A frame in which the piece was still falling must not also charge the
+      // lock timer with its whole dt — the timer starts when the fall ends.
+      if (!fell) lockAcc += dt;
+      if (lockAcc >= LOCK_MS) lockPiece();
+    } else lockAcc = 0;
+  }
+  // Tetris Worlds gravity: seconds per row at a level.
+  function levelMs(l) {
+    var s = Math.pow(0.8 - (l - 1) * 0.007, l - 1);
+    return Math.max(1000 / 60, s * 1000);
+  }
+
+  // ===================================================================== //
+  //  HUD + toast
+  // ===================================================================== //
+  function updateHUD() {
+    scoreEl.textContent = score;
+    linesEl.textContent = lines;
+    levelEl.textContent = level;
+    if (score > best) { best = score; lsSet('vibetop:tetris:best', String(best)); }
+    bestEl.textContent = best;
+  }
+  function addScore(n) { score += n; updateHUD(); }
+  var toastTimer = null;
+  function toast(text) {
+    if (!text) return;
+    toastEl.textContent = text;
+    toastEl.classList.remove('go');
+    void toastEl.offsetWidth;
+    toastEl.classList.add('go');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('go'); }, 1050);
+  }
+
+  // ===================================================================== //
+  //  Rendering — one canvas for the well, two small ones for hold/next.
+  // ===================================================================== //
+  var cell = 20, dpr = 1;
+  function layout() {
+    dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    var availW = boardArea.clientWidth - 8, availH = boardArea.clientHeight - 8;
+    cell = Math.max(6, Math.floor(Math.min(availW / COLS, availH / ROWS)));
+    var w = cell * COLS, h = cell * ROWS;
+    cv.style.width = w + 'px'; cv.style.height = h + 'px';
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    drawSide();
+    render();
+  }
+  function drawBlock(ctx, px, py, size, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(px, py, size, size);
+    var b = Math.max(1, Math.round(size * 0.14));
+    ctx.fillStyle = 'rgba(255,255,255,.20)';
+    ctx.fillRect(px, py, size, b); ctx.fillRect(px, py, b, size);
+    ctx.fillStyle = 'rgba(0,0,0,.30)';
+    ctx.fillRect(px, py + size - b, size, b); ctx.fillRect(px + size - b, py, b, size);
+  }
+  function render() {
+    if (!board) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var W = cell * COLS, HH = cell * ROWS;
+    g.clearRect(0, 0, W, HH);
+    // grid
+    g.strokeStyle = 'rgba(255,255,255,.045)';
+    g.lineWidth = 1;
+    for (var c = 1; c < COLS; c++) {
+      g.beginPath(); g.moveTo(c * cell + 0.5, 0); g.lineTo(c * cell + 0.5, HH); g.stroke();
+    }
+    for (var r = 1; r < ROWS; r++) {
+      g.beginPath(); g.moveTo(0, r * cell + 0.5); g.lineTo(W, r * cell + 0.5); g.stroke();
+    }
+    // settled blocks (visible rows only)
+    for (r = BUF; r < H; r++) for (c = 0; c < COLS; c++) {
+      var t = board[r][c];
+      if (t) drawBlock(g, c * cell + 1, (r - BUF) * cell + 1, cell - 2, COLOR[t]);
+    }
+    // clear flash
+    if (flashRows.length) {
+      var pulse = clearing ? 0.35 + 0.5 * Math.abs(Math.sin(clearing.t / 40)) : 0.6;
+      g.fillStyle = 'rgba(255,255,255,' + pulse.toFixed(2) + ')';
+      for (var i = 0; i < flashRows.length; i++) {
+        if (flashRows[i] >= BUF) g.fillRect(0, (flashRows[i] - BUF) * cell, W, cell);
+      }
+    }
+    // ghost + current piece
+    if (piece && !over) {
+      var gy = ghostY();
+      g.globalAlpha = 0.22;
+      var gc = cellsAt(piece.t, piece.r, piece.x, gy);
+      for (i = 0; i < gc.length; i++) {
+        if (gc[i][1] >= BUF)
+          drawBlock(g, gc[i][0] * cell + 1, (gc[i][1] - BUF) * cell + 1, cell - 2, COLOR[piece.t]);
+      }
+      g.globalAlpha = 1;
+      var pc = cellsAt(piece.t, piece.r, piece.x, piece.y);
+      for (i = 0; i < pc.length; i++) {
+        if (pc[i][1] >= BUF)
+          drawBlock(g, pc[i][0] * cell + 1, (pc[i][1] - BUF) * cell + 1, cell - 2, COLOR[piece.t]);
+      }
+    }
+  }
+  // `top` is the y of the slot to draw in — the Next strip stacks five slots
+  // in one canvas, and centering in the whole canvas drew them all on top of
+  // each other (only the last, smallest piece was ever visible).
+  // (left, top) is the slot to draw in — the Next strip packs five slots into
+  // one canvas, and centering each piece in the WHOLE canvas drew all five on
+  // top of each other (only the last, smallest piece was ever visible).
+  function drawPreview(ctx, t, cw, ch, size, top, left) {
+    top = top || 0; left = left || 0;
+    ctx.clearRect(left, top, cw, ch);
+    if (!t) return;
+    var cells = SHAPES[t][0];
+    var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    cells.forEach(function (p) {
+      minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+      minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]);
+    });
+    var pw = (maxX - minX + 1) * size, ph = (maxY - minY + 1) * size;
+    var ox = left + (cw - pw) / 2 - minX * size, oy = top + (ch - ph) / 2 - minY * size;
+    cells.forEach(function (p) {
+      drawBlock(ctx, ox + p[0] * size + 1, oy + p[1] * size + 1, size - 2, COLOR[t]);
+    });
+  }
+  function drawSide() {
+    // Landscape: side column — hold on top, five 4x2 next-slots stacked below.
+    // Portrait (the .side row above the board): a slim strip — hold capped
+    // small, five next-slots SIDE BY SIDE. A vertical stack there would be
+    // ~370px tall on a phone and steal half the playfield's height.
+    var portrait = matchMedia('(max-width: 760px)').matches;
+    var hw = holdC.clientWidth || 100;
+    var hs = Math.max(6, Math.floor(hw / 4.6));
+    if (portrait) hs = Math.min(hs, 20);
+    holdC.width = Math.round(hw * dpr); holdC.height = Math.round(hs * 2 * dpr);
+    holdC.style.height = (hs * 2) + 'px';
+    holdG.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawPreview(holdG, holdType, hw, hs * 2, hs);
+
+    var nw = nextC.clientWidth || 100;
+    var n = 5, i;
+    if (portrait) {
+      var slotW = nw / n;
+      var s = Math.max(5, Math.floor(slotW / 4.3));   // the I piece is 4 cells wide
+      var h = s * 2 + 4;
+      nextC.width = Math.round(nw * dpr); nextC.height = Math.round(h * dpr);
+      nextC.style.height = h + 'px';
+      nextG.setTransform(dpr, 0, 0, dpr, 0, 0);
+      nextG.clearRect(0, 0, nw, h);
+      for (i = 0; i < n && i < queue.length; i++) {
+        drawPreview(nextG, queue[i], slotW, h, s, 0, i * slotW);
+      }
+    } else {
+      var ns = Math.max(5, Math.floor(nw / 4.6));
+      var slotH = ns * 2, gap = 4;
+      var totalH = n * slotH + (n - 1) * gap;
+      nextC.width = Math.round(nw * dpr); nextC.height = Math.round(totalH * dpr);
+      nextC.style.height = totalH + 'px';
+      nextG.setTransform(dpr, 0, 0, dpr, 0, 0);
+      nextG.clearRect(0, 0, nw, totalH);
+      for (i = 0; i < n && i < queue.length; i++) {
+        drawPreview(nextG, queue[i], nw, slotH, i === 0 ? ns : Math.floor(ns * 0.8), i * (slotH + gap));
+      }
+    }
+  }
+
+  // ===================================================================== //
+  //  Cards: ready / pause / game-over / leaderboard / help
+  // ===================================================================== //
+  var ov = $('ov'), readyOv = $('readyOv'), pauseOv = $('pauseOv'),
+      helpOv = $('helpOv'), lbOv = $('lbOv');
+  function anyCard() {
+    return ov.classList.contains('show') || readyOv.classList.contains('show') ||
+           pauseOv.classList.contains('show') || helpOv.classList.contains('show') ||
+           lbOv.classList.contains('show');
+  }
+  var layRAF = null;
+  // The pad is display:none while a card is up, so showing/hiding it changes
+  // the stage's height WITHOUT a window resize — the canvas kept its old pixel
+  // height and the centered column spilled over the bar and the pad. Re-fit
+  // after any card/pad transition (rAF: the class change must take effect
+  // before boardArea is measured again).
+  function relayout() {
+    if (layRAF) return;
+    layRAF = requestAnimationFrame(function () { layRAF = null; layout(); });
+  }
+  function syncCarded() {
+    document.body.classList.toggle('carded', anyCard());
+    document.body.classList.toggle('paused', state === 'paused');
+    relayout();
+  }
+  function showReady() {
+    readyOv.classList.add('show');
+    $('ovHelp').style.display = lsGet('vibetop:tetris-help') ? 'none' : 'block';
+    syncCarded();
+  }
+  function hideReady() { readyOv.classList.remove('show'); syncCarded(); }
+  function showOver() {
+    $('ovIcon').textContent = '🧱';
+    $('ovTitle').textContent = 'Game over';
+    $('ovMsg').textContent = 'Score ' + score + ' · ' + lines + ' lines · level ' + level +
+      (tetrisCount ? ' · ' + tetrisCount + ' Tetris' + (tetrisCount > 1 ? 'es' : '') : '') + '.';
+    showScores();
+    ov.classList.add('show');
+    syncCarded();
+  }
+  function hideOver() { ov.classList.remove('show'); syncCarded(); }
+  function showScores() {
+    var r = score > 0
+      ? vibeScores.record({ game: 'tetris', value: score, session: sess,
+                            seed: 'vibetop:tetris:best' })
+      : { entry: null };
+    vibeScores.render($('scores'), {
+      game: 'tetris', title: 'Best scores', seed: 'vibetop:tetris:best',
+      highlight: r.entry, empty: 'No score yet.'
+    });
+  }
+  function startPlay() {
+    if (over) { newGame(); }
+    hideReady(); hideOver();
+    state = 'play';
+    resumeAudio(); startMusic();
+    syncCarded();
+  }
+  function togglePause(force) {
+    if (state === 'play' || force === true) {
+      if (state !== 'play') return;
+      state = 'paused';
+      $('pauseMsg').textContent = 'Score ' + score + ' · level ' + level + '.';
+      pauseOv.classList.add('show');
+      save();
+    } else if (state === 'paused') {
+      state = 'play';
+      pauseOv.classList.remove('show');
+      resumeAudio();
+    }
+    syncCarded();
+  }
+  function paintLb() { vibeScores.panel($('lbBody'), 'tetris', ''); }
+  function openLeaderboard() {
+    helpOv.classList.remove('show');
+    paintLb();
+    lbOv.classList.add('show');
+    syncCarded();
+  }
+  function closeLb() { lbOv.classList.remove('show'); syncCarded(); }
+
+  // The wordmark: four T-tetromino blocks in the piece colours.
+  (function () {
+    var w = $('wordMark');
+    ['T', 'J', 'L', 'I'].forEach(function (t) {
+      var i = document.createElement('i');
+      i.style.background = COLOR[t];
+      w.appendChild(i);
+    });
+  })();
+
+  // ===================================================================== //
+  //  Input — keyboard, board gestures, pad. All funnel into the same moves.
+  // ===================================================================== //
+  var held = { left: { down: false }, right: { down: false }, down: { down: false } };
+  var padDown = false;
+  var last = Date.now();
+
+  function blocked() { return anyCard() || state === 'over'; }
+
+  var KEYMAP = {
+    ArrowLeft: 'left', KeyA: 'leftH',       // A doubles as 180; held via leftH below
+    ArrowRight: 'right',
+    ArrowDown: 'down',
+    ArrowUp: 'rotCW', KeyX: 'rotCW',
+    KeyZ: 'rotCCW', ControlLeft: 'rotCCW', ControlRight: 'rotCCW',
+    KeyC: 'hold', ShiftLeft: 'hold', ShiftRight: 'hold'
+  };
+  document.addEventListener('keydown', function (e) {
+    if (e.code === 'KeyP') { e.preventDefault(); togglePause(); return; }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (lbOv.classList.contains('show')) closeLb();
+      else if (helpOv.classList.contains('show')) closeHelp();
+      else if (state === 'play') togglePause();
+      else if (state === 'paused') togglePause();
+      else hideOver();
+      return;
+    }
+    if (e.code === 'Enter' && readyOv.classList.contains('show') && !helpOv.classList.contains('show')) {
+      e.preventDefault(); startPlay(); return;
+    }
+    if (e.code === 'Space') {
+      e.preventDefault();
+      if (readyOv.classList.contains('show') && !helpOv.classList.contains('show')) {
+        startPlay(); return;
+      }
+      if (!blocked() && !e.repeat) doHard();
+      return;
+    }
+    if (blocked()) return;
+    var n = KEYMAP[e.code];
+    if (e.code === 'KeyA' && !e.repeat) { doRotate(2); return; }
+    if (!n) return;
+    e.preventDefault();
+    if (n === 'leftH') n = 'left';
+    if (n === 'rotCW') { if (!e.repeat) doRotate(1); return; }
+    if (n === 'rotCCW') { if (!e.repeat) doRotate(-1); return; }
+    if (n === 'hold') { if (!e.repeat) doHold(); return; }
+    if (!e.repeat) {
+      held[n].down = true; held[n].t0 = null;
+      if (n === 'left') doMove(-1);
+      if (n === 'right') doMove(1);
+      if (n === 'down') doSoft();
+    }
+    resumeAudio();
+  });
+  document.addEventListener('keyup', function (e) {
+    var n = KEYMAP[e.code];
+    if (!n) return;
+    if (n === 'leftH') n = 'left';
+    if (n === 'left' || n === 'right' || n === 'down') held[n].down = false;
+  });
+  // A window that loses focus must not leave a key stuck down.
+  window.addEventListener('blur', function () {
+    held.left.down = held.right.down = held.down.down = false;
+    padDown = false;
+    releaseAllPad();
+    if (state === 'play') togglePause(true);
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && state === 'play') togglePause(true);
+  });
+
+  function doMove(dx) {
+    if (blocked() || !piece) return false;
+    var ok = move(dx, 0);
+    if (ok) { SFX.move(); haptic(5); }
+    return ok;
+  }
+  function doRotate(dir) {
+    if (blocked() || !piece) return false;
+    var ok = rotate(dir);
+    if (ok) { SFX.rotate(); haptic(6); }
+    return ok;
+  }
+  function doSoft() {
+    if (blocked() || !piece) return false;
+    var ok = move(0, 1);
+    if (ok) addScore(1);
+    return ok;
+  }
+  function doHard() {
+    if (blocked() || !piece) return false;
+    hardDrop();
+    return true;
+  }
+  function doHold() {
+    if (blocked()) return false;
+    return holdPiece();
+  }
+
+  // ---- board gestures (one pointer, 2048's discipline) -------------------
+  var gx = 0, gy = 0, gt = 0, gTracking = false, gSid = null;
+  cv.addEventListener('pointerdown', function (e) {
+    gx = e.clientX; gy = e.clientY; gt = Date.now();
+    gTracking = true; gSid = e.pointerId;
+    if (e.pointerType !== 'mouse') e.preventDefault();
+    resumeAudio();
+  });
+  function disarm() { gTracking = false; gSid = null; }
+  window.addEventListener('pointercancel', disarm);
+  window.addEventListener('blur', disarm);
+  window.addEventListener('pointerup', function (e) {
+    if (!gTracking || e.pointerId !== gSid) return;
+    disarm();
+    if (blocked() || !piece) return;
+    var dx = e.clientX - gx, dy = e.clientY - gy;
+    var ax = Math.abs(dx), ay = Math.abs(dy);
+    if (Math.max(ax, ay) < 20) {
+      if (Date.now() - gt < 350) doRotate(1);          // tap = rotate
+      return;
+    }
+    if (ax > ay) {
+      var steps = Math.max(1, Math.min(4, Math.round(ax / (cell * 0.9))));
+      for (var i = 0; i < steps; i++) move(dx > 0 ? 1 : -1, 0);
+      SFX.move();
+    } else if (dy > 0) {
+      if (ay > 140 && Date.now() - gt < 400) doHard();  // fast fling = hard drop
+      else { var s = Math.max(1, Math.round(ay / cell)); for (var k = 0; k < s; k++) doSoft(); }
+    } else doRotate(1);
+  });
+
+  // ---- on-screen pad (Circuit Runner's proven held-map) ------------------
+  // Held is keyed by pointerId: iOS recycles ids, and a missed pointerup must
+  // never orphan a button with its key down (see circuit's e2e test).
+  var padHeld = {};                       // pointerId -> key
+  var REPEAT_KEYS = { left: 1, right: 1, down: 1 };
+  var padEl = $('pad');
+  function padPress(key, id) {
+    padRelease(id);
+    padHeld[id] = key;
+    var b = padEl.querySelector('[data-k="' + key + '"]');
+    if (b) b.classList.add('act');
+    resumeAudio();
+    if (key === 'left') { held.left.down = true; held.left.t0 = null; doMove(-1); }
+    else if (key === 'right') { held.right.down = true; held.right.t0 = null; doMove(1); }
+    else if (key === 'down') { held.down.down = true; padDown = true; doSoft(); }
+    else if (key === 'cw') doRotate(1);
+    else if (key === 'ccw') doRotate(-1);
+    else if (key === 'drop') doHard();
+    else if (key === 'hold') doHold();
+  }
+  function padRelease(id) {
+    var key = padHeld[id];
+    if (!key) return;
+    delete padHeld[id];
+    var b = padEl.querySelector('[data-k="' + key + '"]');
+    if (b) b.classList.remove('act');
+    if (key === 'left') held.left.down = false;
+    if (key === 'right') held.right.down = false;
+    if (key === 'down') { held.down.down = false; padDown = false; }
+  }
+  function releaseAllPad() {
+    Object.keys(padHeld).forEach(function (id) { padRelease(id); });
+  }
+  padEl.addEventListener('pointerdown', function (e) {
+    var b = e.target.closest ? e.target.closest('.btn') : null;
+    if (!b) return;
+    e.preventDefault();
+    padPress(b.dataset.k, e.pointerId);
+  });
+  padEl.addEventListener('pointermove', function (e) {
+    if (!(e.pointerId in padHeld)) return;
+    var b = e.target.closest ? e.target.closest('.btn') : null;
+    var k = b ? b.dataset.k : null;
+    if (k !== padHeld[e.pointerId]) {
+      padRelease(e.pointerId);
+      if (k) padPress(k, e.pointerId);
+    }
+  });
+  window.addEventListener('pointerup', function (e) { padRelease(e.pointerId); });
+  window.addEventListener('pointercancel', function (e) { padRelease(e.pointerId); });
+
+  // ---- touch detection (Circuit's) ----------------------------------------
+  var isTouch = false;
+  try {
+    isTouch = matchMedia('(hover: none) and (pointer: coarse)').matches ||
+              ('ontouchstart' in window && navigator.maxTouchPoints > 0);
+  } catch (e) {}
+  if (isTouch) document.body.classList.add('touch');
+
+  // ===================================================================== //
+  //  Persistence — the run survives a reload (deploy push, phone tab kill).
+  // ===================================================================== //
+  var SAVE_KEY = 'vibetop:tetris-state';
+  function okType(t) { return TYPES.indexOf(t) >= 0; }
+  function okBoard(bd) {
+    if (!Array.isArray(bd) || bd.length !== H) return false;
+    for (var r = 0; r < H; r++) {
+      if (!Array.isArray(bd[r]) || bd[r].length !== COLS) return false;
+      for (var c = 0; c < COLS; c++) {
+        var v = bd[r][c];
+        if (v !== null && !okType(v)) return false;
+      }
+    }
+    return true;
+  }
+  function okInt(n) { return typeof n === 'number' && isFinite(n) && n >= 0 && Math.floor(n) === n; }
+  function save() {
+    lsSet(SAVE_KEY, JSON.stringify({
+      v: 1, board: board, queue: queue, bag: bag,
+      piece: piece ? { t: piece.t, r: piece.r, x: piece.x, y: piece.y } : null,
+      hold: holdType, canHold: canHold,
+      score: score, lines: lines, level: level, combo: combo, b2b: b2b,
+      maxCombo: maxCombo, tetris: tetrisCount, tspin: tspinCount,
+      sess: sess, over: over
+    }));
+  }
+  function restore() {
+    var st;
+    try { st = JSON.parse(lsGet(SAVE_KEY) || 'null'); } catch (e) { st = null; }
+    if (!st || st.v !== 1 || !okBoard(st.board)) return false;
+    if (!okInt(st.score) || !okInt(st.lines) || !okInt(st.level) || st.level < 1) return false;
+    if (!Array.isArray(st.queue) || !st.queue.length || !st.queue.every(okType)) return false;
+    if (!Array.isArray(st.bag) || !st.bag.every(okType)) return false;
+    if (st.hold !== null && !okType(st.hold)) return false;
+    var p = st.piece;
+    if (p !== null && (!okType(p.t) || !okInt(p.r) || p.r < 0 || p.r > 3 ||
+                       !okInt(p.x) || !okInt(p.y))) return false;
+    board = st.board; queue = st.queue.slice(); bag = st.bag.slice();
+    holdType = st.hold; canHold = !!st.canHold;
+    score = st.score; lines = st.lines; level = st.level;
+    combo = okInt(st.combo) ? st.combo : 0;
+    b2b = !!st.b2b;
+    maxCombo = okInt(st.maxCombo) ? st.maxCombo : 0;
+    tetrisCount = okInt(st.tetris) ? st.tetris : 0;
+    tspinCount = okInt(st.tspin) ? st.tspin : 0;
+    sess = typeof st.sess === 'string' && st.sess ? st.sess : vibeScores.session();
+    over = !!st.over;
+    piece = p ? { t: p.t, r: p.r, x: p.x, y: p.y } : null;
+    grounded = piece ? onGround() : false;
+    lockAcc = 0; gAcc = 0; lockResets = 0;
+    lastRotated = false; lastKick = 0; clearing = null; flashRows = [];
+    // Trust the board over the stored flag: a piece that no longer fits is over.
+    if (piece && collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
+      piece = null; over = true;
+    }
+    if (!piece && !over) { if (!spawnNext()) return true; }
+    updateHUD();
+    return true;
+  }
+
+  // ===================================================================== //
+  //  Buttons
+  // ===================================================================== //
+  $('ovGo').addEventListener('click', startPlay);
+  $('ovHelp').addEventListener('click', function () { helpOv.classList.add('show'); syncCarded(); });
+  $('ovNew').addEventListener('click', function () { hideOver(); newGame(); startPlay(); });
+  $('ovClose').addEventListener('click', hideOver);
+  $('ovLb').addEventListener('click', openLeaderboard);
+  $('pauseResume').addEventListener('click', function () { togglePause(); });
+  $('newBtn').addEventListener('click', function () {
+    hideOver(); closeLb(); closeHelp(); newGame(); startPlay();
+  });
+  $('pauseBtn').addEventListener('click', function () {
+    if (state === 'play' || state === 'paused') togglePause();
+  });
+  $('lbBtn').addEventListener('click', openLeaderboard);
+  $('lbX').addEventListener('click', closeLb);
+  lbOv.addEventListener('click', function (e) { if (e.target === lbOv) closeLb(); });
+  $('lbReset').addEventListener('click', function () {
+    vibeConfirm('Erase every Tetris score and stat on this browser?\n\nThis cannot be undone.',
+                { title: 'Reset Tetris', okText: 'Erase', danger: true }).then(function (ok) {
+      if (ok) { best = 0; bestEl.textContent = '0'; paintLb(); }
+    });
+  });
+  function closeHelp() {
+    helpOv.classList.remove('show');
+    syncCarded();
+    if (!readyOv.classList.contains('show') && state === 'ready') showReady();
+  }
+  $('helpBtn').addEventListener('click', function () {
+    closeLb(); helpOv.classList.add('show'); syncCarded();
+  });
+  $('helpX').addEventListener('click', closeHelp);
+  helpOv.addEventListener('click', function (e) { if (e.target === helpOv) closeHelp(); });
+  var sndBtn = $('sndBtn');
+  function paintSnd() { sndBtn.textContent = soundOn ? '🔊' : '🔇'; }
+  sndBtn.addEventListener('click', function () {
+    soundOn = !soundOn;
+    lsSet('vibetop:tetris:sound', soundOn ? '1' : '0');
+    paintSnd();
+    if (soundOn) { resumeAudio(); if (state === 'play') startMusic(); }
+    else stopMusic();
+  });
+  paintSnd();
+
+  // The card is a menu — a backdrop tap is not an answer (see minesweeper).
+  ov.addEventListener('click', function (e) { e.stopPropagation(); });
+
+  window.addEventListener('resize', function () {
+    clearTimeout(rsT);
+    rsT = setTimeout(layout, 100);
+  });
+
+  // ===================================================================== //
+  //  Boot
+  // ===================================================================== //
+  vibeScores.migrate({ game: 'tetris', seed: 'vibetop:tetris:best' });
+  best = parseInt(lsGet('vibetop:tetris:best'), 10) || 0;
+  bestEl.textContent = best;
+  if (!restore()) newGame();
+  layout();
+  drawSide();
+  if (over) { state = 'over'; showOver(); }
+  else showReady();
+  if (!lsGet('vibetop:tetris-help')) { lsSet('vibetop:tetris-help', '1'); helpOv.classList.add('show'); syncCarded(); }
+
+  var rafId = null;
+  function frame() {
+    var now = Date.now();
+    var dt = Math.min(50, now - last);
+    last = now;
+    update(dt);
+    render();
+    rafId = requestAnimationFrame(frame);
+  }
+  rafId = requestAnimationFrame(frame);
+
+  // Test/e2e hooks — the very functions the page itself calls.
+  window.__tetris = {
+    getBoard: function () { return board; },
+    setBoard: function (bd) { board = bd; },
+    getPiece: function () { return piece; },
+    setPiece: function (p) { piece = p; grounded = p ? onGround() : false; },
+    getQueue: function () { return queue; },
+    getBag: function () { return bag; },
+    getHold: function () { return holdType; },
+    collides: collides, cellsAt: cellsAt, fullRows: fullRows, collapse: collapse,
+    move: move, rotate: rotate, hardDrop: hardDrop, holdPiece: holdPiece,
+    ghostY: ghostY, scoreClear: scoreClear, update: update, newGame: newGame,
+    spawnNext: spawnNext, refill: refill, levelMs: levelMs, detectTSpin: detectTSpin,
+    state: function () { return state; },
+    setState: function (s) { state = s; },
+    score: function () { return score; },
+    lines: function () { return lines; },
+    level: function () { return level; },
+    padPress: padPress, padRelease: padRelease, releaseAllPad: releaseAllPad,
+    padHeld: padHeld, held: held,
+    startPlay: startPlay, togglePause: togglePause, save: save, restore: restore
+  };
+})();
+</script>
+</body>
+</html>

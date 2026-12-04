@@ -21,8 +21,10 @@ and why it lost).
 
 ## Contents
 
-_567 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_569 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
+- [Tetris: what only a real-browser screenshot could see (2026-12-04)](#tetris-what-only-a-real-browser-screenshot-could-see-2026-12-04)
 - [Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)](#circuit-runner-sectors-06-and-07-belts-laser-gates-and-why-they-come-after-the-boss-2026-12-03)
 - [Circuit Runner: a checkpoint respawn that killed you before you could move (2026-12-02)](#circuit-runner-a-checkpoint-respawn-that-killed-you-before-you-could-move-2026-12-02)
 - [A share link opened on the owner's own browser landed on the desktop (2026-12-01)](#a-share-link-opened-on-the-owners-own-browser-landed-on-the-desktop-2026-12-01)
@@ -592,6 +594,90 @@ _567 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 
 <!-- END TOC -->
+
+## Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)
+
+**What.** `apps/games/tetris/tetris.html` — the modern-guideline Tetris (7-bag,
+hold, ghost, guideline scoring with T-spins/combos/back-to-back/perfect clears,
+lock delay with 15 move-resets, DAS/ARR). Three forks were worth deciding on
+paper.
+
+**SRS, and the y-UP trap.** Rotation uses Super Rotation System with the
+published wall-kick tables, because the kicks ARE the game: a T that cannot
+kick into a slot has no T-spins, and T-spin scoring is half of what separates
+"complete Tetris" from a toy. The trap: every published table is written y-UP
+while the grid is row-DOWN, so each table y is stored negated — transcribing a
+table without flipping it produces kicks that push pieces INTO the floor, and
+it still looks almost right (most rotations need no kick, so the bug only
+appears at walls). Rejected: naive centered rotation — simpler to write, but
+it removes the skill the scoring rewards.
+
+**Touch: pad AND board gestures, not one.** Rejected gestures-only (2048's
+model): Tetris needs single-cell nudges, a held soft-drop and a deliberate
+hard-drop, and a swipe cannot hold a direction open — DAS/ARR repeat is the
+whole feel of steering. Rejected pad-only too: on a phone the well is the
+thing you are looking at, and tap-to-rotate / swipe-to-move on the board is
+what people try first; the pad alone reads as fiddly. Both funnel into the
+same move functions, and the pad reuses Circuit Runner's pointerId-keyed held
+map (the recycled-iOS-pointerId lesson) plus blur-release, so a direction can
+never stick.
+
+**Korobeiniki synthesised, not sampled.** The NES Type A melody is the
+"Russian Tetris" identity, but every game in this repo ships zero binary
+assets, so it is a WebAudio square lead over a triangle bass driven from a
+semitone array (the same engine Circuit uses), started only after the first
+gesture (autoplay policy). Rejected: an mp3 — one file would buy nothing that
+the oscillator loop does not, and it would need cache + MIME + size thought
+for a tune that is 48 numbers.
+
+**A mid-clear reload rewinds instead of resurrecting.** The board is saved
+after every lock EXCEPT the one that starts the line-clear flash: a reload
+during those 160ms would restore a board whose full rows have no code path to
+ever collapse (the piece is already merged, the next one spawns above a wall).
+Rewinding to the previous lock is invisible to the player; the stuck board is
+not.
+
+## Tetris: what only a real-browser screenshot could see (2026-12-04)
+
+**What.** Three layout bugs in `apps/games/tetris/tetris.html` that 39 passing
+hermetic tests did not catch — found by screenshotting the shipped page in
+headless Chromium at 1280/390/360/844-wide. Kept as one entry because the
+shared lesson is the test-blindness, not the three symptoms.
+
+**The NEXT queue drew five pieces on top of each other.** `drawPreview`
+centred each piece in the WHOLE canvas while `drawSide` passed a per-slot
+height — all five previews landed stacked in slot 0, and only the last one
+drawn (the 5th, smallest) was ever visible. The canvas stub in the test
+harness was a no-op Proxy, so every test saw five successful `drawPreview`
+calls and nothing about where they painted. Fixed with a slot-origin
+parameter; the regression tests now record each `fillRect`'s coordinates in
+the harness and assert the paint SPANS five slots (landscape) / one row
+(portrait) — a stacked strip can no longer pass. Rejected: trusting the
+logic tests to cover rendering — they structurally cannot.
+
+**The pad clipped off-screen at 390px.** Seven buttons measure ~520px; the
+pad row just overflowed and the hard-drop button fell off the right edge.
+Fixed with a `max-width: 560px` media query that shrinks the buttons and
+lets the groups wrap to a second row. Rejected: shrinking buttons to fit
+one row at 360px — the targets drop below 44px, and wrapping still has to
+exist for 320px devices anyway.
+
+**The board spilled over the bar when the game started.** Symptom: the
+HOLD/NEXT strip and the bottom of the well overlapped the top bar on
+phones — but only after tapping Start. The pad is `display:none` while a
+card is up, so hiding it shrank `.stage` by ~140px with no `resize` event,
+and the canvas kept its old pixel height. The actual trap is two-layered:
+`#boardArea` is a COLUMN flex item, and flex items floor at their content
+height (`min-height:auto`) unless `min-height:0` — so it refused to shrink,
+and `.stage`'s `justify-content:center` then split the overflow equally top
+and bottom, pushing the strip ABOVE the container. Rejected: making the pad
+`position:fixed` (it would cover the bottom rows — the part of a Tetris
+board you must see), and rejected calling `layout()` only from the resize
+handler. Fix: `min-height:0` on `#boardArea`, plus a rAF-debounced
+`relayout()` from `syncCarded()` so any card/pad transition re-fits.
+Diagnosis note: `getBoundingClientRect()` + `elementFromPoint` dumped into
+the page settled in one run what three rounds of pixel-eyeballing the
+screenshots could not.
 
 ## Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)
 
