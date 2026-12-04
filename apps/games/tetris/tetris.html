@@ -78,6 +78,7 @@
   #cv {
     display: block; background: #0b0e14;
     border: 1px solid #2a3040; border-radius: 8px;
+    box-shadow: 0 0 30px rgba(122,80,220,.14), 0 6px 24px rgba(0,0,0,.5);
     touch-action: none; user-select: none; -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
@@ -382,8 +383,8 @@
   // ===================================================================== //
   var COLS = 10, ROWS = 20, BUF = 2, H = ROWS + BUF;   // 2 hidden rows up top
   var TYPES = ['I', 'O', 'T', 'S', 'Z', 'J', 'L'];
-  var COLOR = { I: '#38c9d8', O: '#e8c53a', T: '#9a5ce0', S: '#4cc46a',
-                Z: '#e05561', J: '#4a7de0', L: '#e08a3c' };
+  var COLOR = { I: '#22d9e8', O: '#f2c230', T: '#b45cf5', S: '#3ddc68',
+                Z: '#f5475c', J: '#4d8dff', L: '#ff9f2e' };
   // 4 rotation states per piece, cells inside the piece's bounding box
   // (3x3 for JLSTZ, 4x4 for I, 2x2 for O) in spawn order.
   var SHAPES = {
@@ -1008,65 +1009,172 @@
     var w = cell * COLS, h = cell * ROWS;
     cv.style.width = w + 'px'; cv.style.height = h + 'px';
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    // Sprites are baked at device resolution for THIS cell size; relayout fires
+    // on every card show/hide, so drop the cache here and let the lazy bake
+    // refill only the sizes actually drawn.
+    SPR = {};
+    wellBg = bakeWell(w, h);
+    dangerBg = bakeDanger(w);
     drawSide();
     render();
   }
-  function drawBlock(ctx, px, py, size, color) {
-    ctx.fillStyle = color;
-    ctx.fillRect(px, py, size, size);
-    var b = Math.max(1, Math.round(size * 0.14));
-    ctx.fillStyle = 'rgba(255,255,255,.20)';
-    ctx.fillRect(px, py, size, b); ctx.fillRect(px, py, b, size);
-    ctx.fillStyle = 'rgba(0,0,0,.30)';
-    ctx.fillRect(px, py + size - b, size, b); ctx.fillRect(px + size - b, py, b, size);
+
+  // --------------------------------------------------------------------- //
+  //  Block sprites — baked once per (type, size) at device resolution.
+  //  The gradient body and the outer glow are the whole look, and both are
+  //  far too expensive per cell per frame; baking turns the well into ~200
+  //  drawImage calls and makes the glow free. (Pattern: circuit.html bake().)
+  // --------------------------------------------------------------------- //
+  var SPR = {};
+  function shade(hex, k) {
+    var n = parseInt(hex.slice(1), 16);
+    return 'rgb(' + Math.min(255, Math.round(((n >> 16) & 255) * k)) + ',' +
+           Math.min(255, Math.round(((n >> 8) & 255) * k)) + ',' +
+           Math.min(255, Math.round((n & 255) * k)) + ')';
+  }
+  function rgba(hex, a) {
+    var n = parseInt(hex.slice(1), 16);
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
+  function rrect(x, px, py, s, r) {
+    x.beginPath();
+    x.moveTo(px + r, py);
+    x.arcTo(px + s, py, px + s, py + s, r);
+    x.arcTo(px + s, py + s, px, py + s, r);
+    x.arcTo(px, py + s, px, py, r);
+    x.arcTo(px, py, px + s, py, r);
+    x.closePath();
+  }
+  function bakeBlock(type, sizePx) {
+    var pad = Math.max(2, Math.round(sizePx * 0.16));   // glow room, baked in
+    var c = document.createElement('canvas');
+    c.width = sizePx + pad * 2; c.height = sizePx + pad * 2;
+    var x = c.getContext('2d');
+    var col = COLOR[type], r = Math.max(2, Math.round(sizePx * 0.13));
+    x.shadowColor = col; x.shadowBlur = pad;
+    var gr = x.createLinearGradient(0, pad, 0, pad + sizePx);
+    gr.addColorStop(0, shade(col, 1.5));
+    gr.addColorStop(0.5, col);
+    gr.addColorStop(1, shade(col, 0.58));
+    x.fillStyle = gr;
+    rrect(x, pad, pad, sizePx, r); x.fill();
+    x.shadowBlur = 0;
+    rrect(x, pad, pad, sizePx, r); x.clip();   // bevels must not square the corners
+    var b = Math.max(1, Math.round(sizePx * 0.12));
+    x.fillStyle = 'rgba(255,255,255,.30)';
+    x.fillRect(pad, pad, sizePx, b);
+    x.fillStyle = 'rgba(255,255,255,.12)';
+    x.fillRect(pad, pad, b, sizePx);
+    x.fillStyle = 'rgba(0,0,0,.34)';
+    x.fillRect(pad, pad + sizePx - b, sizePx, b);
+    x.fillStyle = 'rgba(0,0,0,.20)';
+    x.fillRect(pad + sizePx - b, pad, b, sizePx);
+    return { c: c, pad: pad };
+  }
+  function bakeGhost(type, sizePx) {
+    var c = document.createElement('canvas');
+    c.width = sizePx; c.height = sizePx;
+    var x = c.getContext('2d');
+    var col = COLOR[type], r = Math.max(2, Math.round(sizePx * 0.13));
+    rrect(x, 1, 1, sizePx - 2, r);
+    x.fillStyle = rgba(col, 0.10); x.fill();
+    x.strokeStyle = rgba(col, 0.55); x.lineWidth = Math.max(1, sizePx * 0.09);
+    rrect(x, 1, 1, sizePx - 2, r); x.stroke();
+    return { c: c, pad: 0 };
+  }
+  function sprite(type, sizePx, ghost) {
+    var key = type + '@' + sizePx + (ghost ? 'g' : '');
+    var s = SPR[key];
+    if (!s) { s = ghost ? bakeGhost(type, sizePx) : bakeBlock(type, sizePx); SPR[key] = s; }
+    return s;
+  }
+  // The well's gradient + grid + frame are static between layouts — one blit
+  // replaces 28 per-frame strokes and gives the field real depth.
+  var wellBg = null, dangerBg = null;
+  function bakeWell(W, HH) {
+    var c = document.createElement('canvas');
+    c.width = Math.round(W * dpr); c.height = Math.round(HH * dpr);
+    var x = c.getContext('2d');
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var gr = x.createLinearGradient(0, 0, 0, HH);
+    gr.addColorStop(0, '#151d2e'); gr.addColorStop(1, '#090c12');
+    x.fillStyle = gr; x.fillRect(0, 0, W, HH);
+    x.strokeStyle = 'rgba(255,255,255,.05)'; x.lineWidth = 1;
+    for (var c2 = 1; c2 < COLS; c2++) {
+      x.beginPath(); x.moveTo(c2 * cell + 0.5, 0); x.lineTo(c2 * cell + 0.5, HH); x.stroke();
+    }
+    for (var r2 = 1; r2 < ROWS; r2++) {
+      x.beginPath(); x.moveTo(0, r2 * cell + 0.5); x.lineTo(W, r2 * cell + 0.5); x.stroke();
+    }
+    x.strokeStyle = 'rgba(138,74,219,.22)'; x.lineWidth = 2;
+    x.strokeRect(1, 1, W - 2, HH - 2);
+    return c;
+  }
+  function bakeDanger(W) {
+    var h = cell * 4;
+    var c = document.createElement('canvas');
+    c.width = Math.round(W * dpr); c.height = Math.round(h * dpr);
+    var x = c.getContext('2d');
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var gr = x.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, 'rgba(245,71,92,.42)'); gr.addColorStop(1, 'rgba(245,71,92,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, W, h);
+    return c;
+  }
+
+  function drawBlock(ctx, px, py, size, type, ghost) {
+    var sizePx = Math.max(4, Math.round(size * dpr));
+    var s = sprite(type, sizePx, ghost);
+    var padCss = s.pad / dpr;
+    ctx.drawImage(s.c, px - padCss, py - padCss, size + padCss * 2, size + padCss * 2);
   }
   function render() {
     if (!board) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     var W = cell * COLS, HH = cell * ROWS;
-    g.clearRect(0, 0, W, HH);
-    // grid
-    g.strokeStyle = 'rgba(255,255,255,.045)';
-    g.lineWidth = 1;
-    for (var c = 1; c < COLS; c++) {
-      g.beginPath(); g.moveTo(c * cell + 0.5, 0); g.lineTo(c * cell + 0.5, HH); g.stroke();
-    }
-    for (var r = 1; r < ROWS; r++) {
-      g.beginPath(); g.moveTo(0, r * cell + 0.5); g.lineTo(W, r * cell + 0.5); g.stroke();
-    }
+    if (!wellBg) wellBg = bakeWell(W, HH);
+    g.drawImage(wellBg, 0, 0, W, HH);
     // settled blocks (visible rows only)
+    var r, c, i;
     for (r = BUF; r < H; r++) for (c = 0; c < COLS; c++) {
       var t = board[r][c];
-      if (t) drawBlock(g, c * cell + 1, (r - BUF) * cell + 1, cell - 2, COLOR[t]);
+      if (t) drawBlock(g, c * cell + 1, (r - BUF) * cell + 1, cell - 2, t);
+    }
+    // danger: the stack is within 4 rows of the ceiling
+    if (!over) {
+      var topRow = H;
+      for (r = BUF; r < H && topRow === H; r++) for (c = 0; c < COLS; c++)
+        if (board[r][c]) { topRow = r; break; }
+      if (topRow < BUF + 4 && dangerBg) {
+        var dp = 0.4 + 0.3 * Math.sin(Date.now() / 160);
+        g.globalAlpha = Math.max(0, dp);
+        g.drawImage(dangerBg, 0, 0, W, cell * 4);
+        g.globalAlpha = 1;
+      }
     }
     // clear flash
     if (flashRows.length) {
       var pulse = clearing ? 0.35 + 0.5 * Math.abs(Math.sin(clearing.t / 40)) : 0.6;
       g.fillStyle = 'rgba(255,255,255,' + pulse.toFixed(2) + ')';
-      for (var i = 0; i < flashRows.length; i++) {
+      for (i = 0; i < flashRows.length; i++) {
         if (flashRows[i] >= BUF) g.fillRect(0, (flashRows[i] - BUF) * cell, W, cell);
       }
     }
-    // ghost + current piece
+    // ghost (outline + faint fill) + current piece
     if (piece && !over) {
       var gy = ghostY();
-      g.globalAlpha = 0.22;
       var gc = cellsAt(piece.t, piece.r, piece.x, gy);
       for (i = 0; i < gc.length; i++) {
         if (gc[i][1] >= BUF)
-          drawBlock(g, gc[i][0] * cell + 1, (gc[i][1] - BUF) * cell + 1, cell - 2, COLOR[piece.t]);
+          drawBlock(g, gc[i][0] * cell + 1, (gc[i][1] - BUF) * cell + 1, cell - 2, piece.t, true);
       }
-      g.globalAlpha = 1;
       var pc = cellsAt(piece.t, piece.r, piece.x, piece.y);
       for (i = 0; i < pc.length; i++) {
         if (pc[i][1] >= BUF)
-          drawBlock(g, pc[i][0] * cell + 1, (pc[i][1] - BUF) * cell + 1, cell - 2, COLOR[piece.t]);
+          drawBlock(g, pc[i][0] * cell + 1, (pc[i][1] - BUF) * cell + 1, cell - 2, piece.t);
       }
     }
   }
-  // `top` is the y of the slot to draw in — the Next strip stacks five slots
-  // in one canvas, and centering in the whole canvas drew them all on top of
-  // each other (only the last, smallest piece was ever visible).
   // (left, top) is the slot to draw in — the Next strip packs five slots into
   // one canvas, and centering each piece in the WHOLE canvas drew all five on
   // top of each other (only the last, smallest piece was ever visible).
@@ -1083,7 +1191,7 @@
     var pw = (maxX - minX + 1) * size, ph = (maxY - minY + 1) * size;
     var ox = left + (cw - pw) / 2 - minX * size, oy = top + (ch - ph) / 2 - minY * size;
     cells.forEach(function (p) {
-      drawBlock(ctx, ox + p[0] * size + 1, oy + p[1] * size + 1, size - 2, COLOR[t]);
+      drawBlock(ctx, ox + p[0] * size + 1, oy + p[1] * size + 1, size - 2, t);
     });
   }
   function drawSide() {
