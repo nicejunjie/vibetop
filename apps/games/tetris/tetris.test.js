@@ -464,7 +464,7 @@ test("soft drop pays 1/cell and hard drop pays 2/cell", () => {
   g2.start();
   g2.T.setPiece({ t: "O", r: 0, x: 4, y: 1 });
   g2.T.held.down.down = true;
-  g2.T.update(2000);                                  // soft rate 50ms/row
+  g2.T.update(6000);                                  // soft rate 250ms/row at level 1
   assert.strictEqual(g2.T.score(), H - 3, "1 per soft-dropped cell");
 });
 
@@ -837,10 +837,13 @@ test("soft drop is an acceleration, not a second hard drop", () => {
   g.T.setPiece({ t: "O", r: 0, x: 4, y: 2 });
   const y0 = g.T.getPiece().y;
   g.key("ArrowDown");
-  for (let i = 0; i < 31; i++) { now.t += 16; g.T.update(16); }   // half a second
+  for (let i = 0; i < 63; i++) { now.t += 16; g.T.update(16); }   // one second
   const fell = g.T.getPiece().y - y0;
-  assert.ok(fell >= 3, `held Down for 500ms and fell ${fell} rows — too slow to help`);
-  assert.ok(fell <= 9, `held Down for 500ms and fell ${fell} rows — that is a slam, not a soft drop`);
+  // Level 1 gravity is 1s a row (0 rows in one second), so 3–5 rows is the
+  // gentle ~4x the user asked for. The old ÷20 guideline rate (20) and the
+  // first-fix ÷10 capped at 100ms (10) both read as a slam in play.
+  assert.ok(fell >= 3, `held Down for 1s and fell ${fell} rows — too slow to help`);
+  assert.ok(fell <= 5, `held Down for 1s and fell ${fell} rows — that is a slam, not a soft drop`);
   // And it must still be slower than the hard drop it is not.
   g.keyUp("ArrowDown");
   g.key("Space");
@@ -1040,7 +1043,7 @@ test("180° rotates every piece — including the I, whose kick table has no 180
 });
 
 test("soft drop is never slower than free fall, even where gravity is 20G-ish", () => {
-  // The ÷10 soft drop has a floor so it stays meaningful, but past ~level 13
+  // The ÷4 soft drop has a floor so it stays meaningful, but past ~level 12
   // gravity itself is faster than that floor — a naive clamp makes the
   // accelerate key decelerate. Seeded via a saved run because level is internal.
   const bd = []; for (let r = 0; r < H; r++) bd.push(new Array(COLS).fill(null));

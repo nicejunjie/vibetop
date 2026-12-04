@@ -232,6 +232,10 @@
   #readyOv h1 { font-size: 26px; letter-spacing: .28em; text-indent: .28em;
                 color: #e6edf3; margin-bottom: 2px; }
   #readyOv .sub { font-size: 12px; color: #6b7488; margin-bottom: 16px; }
+  /* Which build this page is — install.sh stamps it. "Deployed but I still
+   * see the old game" is unanswerable otherwise: origin, the tunnel and the
+   * service worker each get blamed in turn, and only the client knows. */
+  #readyOv .bld { margin-top: 14px; font-size: 10px; color: #4d5567; letter-spacing: .14em; }
 
   /* The desktop shell already puts this app's icon and name on the window
      titlebar, so the page's own bar was saying it a second time. Standalone
@@ -299,6 +303,7 @@
         <button class="primary" id="ovGo">▶ Start</button>
         <button class="ghost" id="ovHelp">How to play</button>
       </div>
+      <div class="bld">v@VERSION@ · build @SW_VERSION@</div>
     </div>
   </div>
 
@@ -435,12 +440,14 @@
   var FRONT = { 0: [0, 1], 1: [1, 3], 2: [2, 3], 3: [0, 2] };
 
   var LOCK_MS = 500, MAX_RESETS = 15, DAS_MS = 150, ARR_MS = 40;
-  // Soft drop is gravity ÷ 10, clamped to 25–100ms a row. The guideline's ÷20
+  // Soft drop is gravity ÷ 4, clamped to 40–250ms a row. The guideline's ÷20
   // (50ms at level 1) crosses the whole well in one second, which players read
-  // as a second hard drop: the key is meant to steer a fall, not end it.
-  // The floor keeps it meaningful at high levels, where gravity is already
-  // ~16ms a row and ÷10 would be indistinguishable from hard-dropping.
-  var SOFT_DIV = 10, SOFT_MAX_MS = 100, SOFT_MIN_MS = 25;
+  // as a second hard drop; the first fix here (÷10 capped at 100ms) still
+  // crossed it in two and drew the same complaint (2026-12-04). The key is
+  // meant to steer a fall, not end it — 4x is "accelerate a bit". The 40ms
+  // floor keeps it meaningful at mid levels; past ~level 12 gravity beats the
+  // floor and the min() in update() lets Down ride free fall, not decelerate.
+  var SOFT_DIV = 4, SOFT_MAX_MS = 250, SOFT_MIN_MS = 40;
 
   // ===================================================================== //
   //  Game state
@@ -929,13 +936,13 @@
         move(dir, 0);          // deliberately silent: 25 chirps and buzzes a
       }                        // second is noise, and the buzz drains a phone
     }
-    // gravity (soft drop = 20x, and it pays 1/cell)
+    // gravity (soft drop pays 1/cell)
     var soft = held.down.down || padDown;
     var rowMs = levelMs(level);
     if (soft) {
-      // ÷10 with a usable floor, then clamped BOTH ways: never the slam of
-      // 50ms-a-row at level 1, and never SLOWER than free fall either — from
-      // about level 13 gravity is ~18ms a row, so a 25ms floor would make the
+      // ÷4 with a floor, then clamped BOTH ways: never the slam of 100ms a row
+      // at level 1, and never SLOWER than free fall either — from about level
+      // 12 gravity is ~30ms a row, so a 40ms floor alone would make the
       // accelerate key decelerate.
       var sm = Math.max(rowMs / SOFT_DIV, SOFT_MIN_MS);
       rowMs = Math.min(Math.min(sm, rowMs), SOFT_MAX_MS);

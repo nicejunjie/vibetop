@@ -67,6 +67,7 @@ apps/utilities/services/index.html|landing.html|copy
 apps/everyday/files/filesx.html|filesx.html|fsxver
 apps/everyday/imageview/imageview.html|imageview.html|pinchver
 apps/everyday/files/files.html|files.html|apphome
+apps/games/tetris/tetris.html|tetris.html|version
 "
 
 stamp_version() {   # $1=src $2=dst — release + service-worker build for the build tag

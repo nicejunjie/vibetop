@@ -21,11 +21,12 @@ and why it lost).
 
 ## Contents
 
-_570 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_571 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
 - [Tetris: what only a real-browser screenshot could see (2026-12-04)](#tetris-what-only-a-real-browser-screenshot-could-see-2026-12-04)
+- [Tetris: "deployed but I don't see it" — the build tag, and two hosts (2026-12-04)](#tetris-deployed-but-i-dont-see-it-the-build-tag-and-two-hosts-2026-12-04)
 - [Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)](#circuit-runner-sectors-06-and-07-belts-laser-gates-and-why-they-come-after-the-boss-2026-12-03)
 - [Circuit Runner: a checkpoint respawn that killed you before you could move (2026-12-02)](#circuit-runner-a-checkpoint-respawn-that-killed-you-before-you-could-move-2026-12-02)
 - [A share link opened on the owner's own browser landed on the desktop (2026-12-01)](#a-share-link-opened-on-the-owners-own-browser-landed-on-the-desktop-2026-12-01)
@@ -650,15 +651,17 @@ which the well has no piece.
 **Soft drop was a second hard drop.** Guideline soft drop is gravity ÷ 20,
 which at level 1 is 50ms a row: the piece crosses the whole well in one second,
 and the report was "they almost directly fall to the bottom, while I was just
-hoping to accelerate a bit". Now ÷10 clamped to 25–100ms, so level 1 falls
-~10 rows/s and the key steers a fall instead of ending it. The clamp needs
-**both** bounds and in the right order: with only the 25ms floor, past about
-level 13 gravity itself is ~18ms a row and the accelerate key *decelerates* —
-so the result is also clamped to never exceed free fall. Rejected: keeping
-÷20 because it is the guideline (the guideline assumes an arcade cabinet and
-its player has already chosen that feel; here it reads as a bug), and a
-ramping soft drop that accelerates the longer you hold (unpredictable landing
-distance, which is the one thing the key must not do).
+hoping to accelerate a bit". The first fix (÷10 clamped 25–100ms) still fell
+10 rows/s at level 1 — and from about level 5 the 25ms floor let it reach 40
+rows/s, a slam again — and drew the same complaint the same day. It is now
+**÷4 clamped to 40–250ms**: level 1 gets a gentle 4 rows/s, and the clamp still
+needs **both** bounds in the right order — past about level 12 gravity itself
+is ~30ms a row, so with only the floor the accelerate key would *decelerate*;
+the result is therefore also clamped to never exceed free fall. Rejected:
+keeping ÷20 because it is the guideline (the guideline assumes an arcade
+cabinet and its player has already chosen that feel; here it reads as a bug),
+and a ramping soft drop that accelerates the longer you hold (unpredictable
+landing distance, which is the one thing the key must not do).
 
 **180° on the I piece killed the page.** `rotate(2)` looked its kicks up as
 `KICKS_I['' + from + to]`, and the published SRS tables are keyed by
@@ -761,6 +764,35 @@ handler. Fix: `min-height:0` on `#boardArea`, plus a rAF-debounced
 Diagnosis note: `getBoundingClientRect()` + `elementFromPoint` dumped into
 the page settled in one run what three rounds of pixel-eyeballing the
 screenshots could not.
+
+## Tetris: "deployed but I don't see it" — the build tag, and two hosts (2026-12-04)
+
+**Symptom.** Right after a verified deploy (served file current, `no-store`,
+SSE log showing `pushed reload v875->v876`), the report was still "I don't see
+updated tetris". Every layer — origin, tunnel, service worker, the open tab —
+is a plausible suspect, and none of them can be disproven from the page.
+
+**Cause, two parts.** (1) The LAN has **two vibetop hosts**: `z20` (the
+reference prod) and `moon-01` (which also runs a tunnel, with its own
+`*-moon-01` ingress names). `/api/update` updates **the host you call** — the
+release had landed on moon-01 while z20 sat 13 releases behind, and minted
+session cookies are host-specific (`/etc/vibetop/session.secret`), so you
+cannot drive one host's update API from the other; SSH in and mint there.
+(2) Nothing in the game page stated **which build the client actually
+rendered**, so "server is current" could not be converted into "your tab is
+current".
+
+**Fix.** `tetris.html` joined install.sh's `RENDERED` table with stamp mode
+`version`, and the Start card shows `v1.38.222 · build v877` — the same
+`@VERSION@`/`@SW_VERSION@` mechanism `desktop.html` already uses. A user
+asking "did I get it?" can now be answered in one glance, and deploys get
+verified per host (`sw.js` + `/api/update?version=1` on each).
+
+**Rejected:** the page fetching `/api/update?version=1` to display the version
+(it reports the *server's* build, which is exactly the fact not in dispute —
+the client's rendered file is what matters, and it adds a request to a
+self-contained game); a hand-bumped version string in the game source (drifts
+the first time someone forgets — stamping is why desktop.html does it too).
 
 ## Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)
 
