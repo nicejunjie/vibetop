@@ -155,6 +155,8 @@ function load({ random = Math.random, storage = {}, narrow = false, now = null }
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   sandbox.devicePixelRatio = 1;
+  sandbox.innerWidth = narrow ? 390 : 1280;
+  sandbox.innerHeight = narrow ? 844 : 800;
   sandbox.matchMedia = () => ({ matches: narrow, addListener() {}, addEventListener() {} });
   sandbox.navigator = { maxTouchPoints: 0, vibrate: null };
   sandbox.document = {

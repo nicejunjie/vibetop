@@ -96,7 +96,8 @@
           animation: confall 1.4s ease-in forwards; pointer-events: none; z-index: 4; }
   @keyframes confall { to { transform: translateY(110vh) rotate(620deg); opacity: .2; } }
   @media (prefers-reduced-motion: reduce) {
-    #holdBox.pop, .chip.on, .conf, #toast.go { animation: none !important; }
+    #holdBox.pop, .chip.on, .conf, #toast.go,
+    .overlay.show, .overlay.show .card { animation: none !important; }
   }
   /* Line-clear / event banner over the board. One at a time; re-triggering
      restarts the animation by removing and re-adding the class. */
@@ -175,10 +176,17 @@
     align-items: center; justify-content: center;
     background: rgba(14,17,23,.55); z-index: 5;
     align-items: safe center; overflow: auto;   /* never clip the buttons away */
+    backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
   }
   .overlay.help { z-index: 6; }
   .overlay.lb { z-index: 7; }
-  .overlay.show { display: flex; }
+  /* Animations run on .show ADDITION only — anyCard()/blocked() read the class
+   * synchronously, so a delayed removal would make keys read as blocked for
+   * the length of a fade-out (the Enter-starts-the-game test pins this). */
+  .overlay.show { display: flex; animation: ovin .16s ease-out; }
+  .overlay.show .card { animation: cardin .24s cubic-bezier(.2,.9,.3,1.15); }
+  @keyframes ovin { from { opacity: 0; } }
+  @keyframes cardin { from { transform: scale(.92) translateY(10px); opacity: 0; } }
   .card {
     background: #161b22; border: 1px solid #2a3040; border-radius: 12px;
     padding: 22px 28px; text-align: center; min-width: 200px;
@@ -187,6 +195,8 @@
   .card .big { font-size: 30px; margin-bottom: 6px; }
   .card h2 { font-size: 17px; margin-bottom: 4px; color: #e6edf3; }
   .card p { font-size: 13px; color: #aab4c5; margin-bottom: 14px; }
+  .card .ovstats { margin: -10px 0 14px; font-size: 12px; color: #6b7488;
+                   font-variant-numeric: tabular-nums; }
   .card .primary {
     background: #8a4adb; border-color: #8a4adb; color: #fff;
   }
@@ -328,6 +338,7 @@
       <div class="big" id="ovIcon">🧱</div>
       <h2 id="ovTitle">Game over</h2>
       <p id="ovMsg"></p>
+      <p class="ovstats" id="ovStats"></p>
       <div id="scores"></div>
       <div class="btns">
         <button class="primary" id="ovNew">New Game</button>
@@ -1034,8 +1045,10 @@
   // ===================================================================== //
   //  HUD + toast
   // ===================================================================== //
+  // The score ROLLS to its target (render drives it per frame); big jumps —
+  // new game, restore — snap, because nobody wants to watch 40k count up.
+  var scoreShown = 0;
   function updateHUD() {
-    scoreEl.textContent = score;
     linesEl.textContent = lines;
     levelEl.textContent = level;
     if (score > best) { best = score; lsSet('vibetop:tetris:best', String(best)); }
@@ -1045,6 +1058,7 @@
       chipCombo.classList.remove('on'); void chipCombo.offsetWidth; chipCombo.classList.add('on');
     } else chipCombo.classList.remove('on');
     if (b2b) chipB2b.classList.add('on'); else chipB2b.classList.remove('on');
+    if (scoreShown === 0 && score === 0) scoreEl.textContent = 0;
   }
   function addScore(n) { score += n; updateHUD(); }
   var toastTimer = null;
@@ -1259,6 +1273,12 @@
 
   function render() {
     if (!board) return;
+    if (scoreShown !== score) {
+      var sd = score - scoreShown;
+      scoreShown = (Math.abs(sd) <= 6 || Math.abs(sd) > 4000) ? score
+                 : scoreShown + Math.max(1, Math.round(sd * 0.22));
+      scoreEl.textContent = scoreShown;
+    }
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     var W = cell * COLS, HH = cell * ROWS;
     if (shakeT > 0 && !REDUCED) {
@@ -1414,10 +1434,15 @@
       nextG.setTransform(dpr, 0, 0, dpr, 0, 0);
       nextG.clearRect(0, 0, nw, h);
       for (i = 0; i < n && i < queue.length; i++) {
+        nextG.globalAlpha = i === 0 ? 1 : Math.max(0.55, 1 - i * 0.11);  // depth cue
         drawPreview(nextG, queue[i], slotW, h, s, 0, i * slotW);
       }
+      nextG.globalAlpha = 1;
     } else {
       var ns = Math.max(5, Math.floor(nw / 4.6));
+      // Landscape phone (844x390): the side column is viewport-tall, and five
+      // width-derived slots overflowed the bottom — cap by height too.
+      ns = Math.min(ns, Math.max(8, Math.floor((window.innerHeight || 800) / 16)));
       var slotH = ns * 2, gap = 4;
       var totalH = n * slotH + (n - 1) * gap;
       nextC.width = Math.round(nw * dpr); nextC.height = Math.round(totalH * dpr);
@@ -1425,8 +1450,10 @@
       nextG.setTransform(dpr, 0, 0, dpr, 0, 0);
       nextG.clearRect(0, 0, nw, totalH);
       for (i = 0; i < n && i < queue.length; i++) {
+        nextG.globalAlpha = i === 0 ? 1 : Math.max(0.55, 1 - i * 0.11);  // depth cue
         drawPreview(nextG, queue[i], nw, slotH, i === 0 ? ns : Math.floor(ns * 0.8), i * (slotH + gap));
       }
+      nextG.globalAlpha = 1;
     }
   }
 
@@ -1464,8 +1491,11 @@
   function showOver() {
     $('ovIcon').textContent = '🧱';
     $('ovTitle').textContent = 'Game over';
-    $('ovMsg').textContent = 'Score ' + score + ' · ' + lines + ' lines · level ' + level +
-      (tetrisCount ? ' · ' + tetrisCount + ' Tetris' + (tetrisCount > 1 ? 'es' : '') : '') + '.';
+    $('ovMsg').textContent = 'Score ' + score;
+    $('ovStats').textContent = lines + ' lines · level ' + level +
+      (tetrisCount ? ' · ' + tetrisCount + ' Tetris' + (tetrisCount > 1 ? 'es' : '') : '') +
+      (maxCombo > 1 ? ' · max combo ×' + maxCombo : '') +
+      (tspinCount ? ' · ' + tspinCount + ' T-spin' + (tspinCount > 1 ? 's' : '') : '');
     showScores();
     ov.classList.add('show');
     syncCarded();
@@ -1834,7 +1864,9 @@
     if (piece && collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
       piece = null; over = true;
     }
-    if (!piece && !over) { if (!spawnNext()) return true; }
+    // The collision path inside spawnNext ends the run right here — the HUD
+    // still has to learn the restored score/level/lines before it returns.
+    if (!piece && !over && !spawnNext()) { updateHUD(); return true; }
     updateHUD();
     return true;
   }
