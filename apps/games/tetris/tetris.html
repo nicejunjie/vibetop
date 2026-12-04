@@ -85,6 +85,9 @@
   #boardWrap.shake { animation: shake .16s ease-out; }
   @keyframes shake { 0%,100% { transform: translateY(0); }
                      40% { transform: translateY(3px); } }
+  #holdBox.pop { animation: holdpop .22s ease-out; }
+  @keyframes holdpop { 0% { transform: scale(.86); } 60% { transform: scale(1.06); }
+                       100% { transform: scale(1); } }
   /* Line-clear / event banner over the board. One at a time; re-triggering
      restarts the animation by removing and re-adding the class. */
   #toast {
@@ -262,7 +265,7 @@
 
   <div class="stage" id="stage">
     <div class="side" id="side">
-      <div class="box"><h3>Hold</h3><canvas id="holdC"></canvas></div>
+      <div class="box" id="holdBox"><h3>Hold</h3><canvas id="holdC"></canvas></div>
       <div class="box"><h3>Next</h3><canvas id="nextC"></canvas></div>
       <div class="box" id="keysBox"><h3>Keys</h3><div class="keys">
         <kbd>←</kbd><kbd>→</kbd> move · <kbd>↓</kbd> soft<br>
@@ -440,7 +443,9 @@
   var CORNERS = [[0,0],[2,0],[0,2],[2,2]];
   var FRONT = { 0: [0, 1], 1: [1, 3], 2: [2, 3], 3: [0, 2] };
 
-  var LOCK_MS = 500, MAX_RESETS = 15, DAS_MS = 150, ARR_MS = 40;
+  // DAS/ARR at competitive-tuning values: 130ms to first repeat and 28ms
+  // between steps. 150/40 measured as "mushy" next to every modern Tetris.
+  var LOCK_MS = 500, MAX_RESETS = 15, DAS_MS = 130, ARR_MS = 28;
   // Soft drop is gravity ÷ 4, clamped to 40–250ms a row. The guideline's ÷20
   // (50ms at level 1) crosses the whole well in one second, which players read
   // as a second hard drop; the first fix here (÷10 capped at 100ms) still
@@ -472,6 +477,7 @@
   var nextC = $('nextC'), nextG = nextC.getContext('2d');
   var scoreEl = $('score'), bestEl = $('best'), levelEl = $('level'), linesEl = $('lines');
   var toastEl = $('toast'), boardWrap = $('boardWrap'), boardArea = $('boardArea');
+  var holdBox = $('holdBox');
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -897,6 +903,7 @@
       piece = null; gameOver();
       return false;
     }
+    holdBox.classList.remove('pop'); void holdBox.offsetWidth; holdBox.classList.add('pop');
     drawSide();
     save();
     return true;
@@ -934,9 +941,16 @@
       var st = dir < 0 ? held.left : held.right;
       if (now - st.t0 >= DAS_MS && now - st.last >= ARR_MS) {
         st.last = now;
-        move(dir, 0);          // deliberately silent: 25 chirps and buzzes a
-      }                        // second is noise, and the buzz drains a phone
+        move(dir, 0);
+        // ARR 28 is ~36 steps/s. A tick on EVERY one is the noise this branch
+        // used to be silent for; on every other one it reads as rhythm. The
+        // piece also gets a short highlight — repeats need a visible confirm,
+        // which is the half of "mushy controls" that sound cannot fix.
+        if ((++repN & 1) === 0) SFX.move();
+        pieceFlash = 80;
+      }
     }
+    if (pieceFlash) pieceFlash = Math.max(0, pieceFlash - dt);
     // gravity (soft drop pays 1/cell)
     var soft = held.down.down || padDown;
     var rowMs = levelMs(level);
@@ -1045,7 +1059,7 @@
     x.arcTo(px, py, px + s, py, r);
     x.closePath();
   }
-  function bakeBlock(type, sizePx) {
+  function bakeBlock(type, sizePx, hl) {
     var pad = Math.max(2, Math.round(sizePx * 0.16));   // glow room, baked in
     var c = document.createElement('canvas');
     c.width = sizePx + pad * 2; c.height = sizePx + pad * 2;
@@ -1053,9 +1067,9 @@
     var col = COLOR[type], r = Math.max(2, Math.round(sizePx * 0.13));
     x.shadowColor = col; x.shadowBlur = pad;
     var gr = x.createLinearGradient(0, pad, 0, pad + sizePx);
-    gr.addColorStop(0, shade(col, 1.5));
-    gr.addColorStop(0.5, col);
-    gr.addColorStop(1, shade(col, 0.58));
+    gr.addColorStop(0, shade(col, hl ? 2.0 : 1.5));
+    gr.addColorStop(0.5, hl ? shade(col, 1.45) : col);
+    gr.addColorStop(1, shade(col, hl ? 0.85 : 0.58));
     x.fillStyle = gr;
     rrect(x, pad, pad, sizePx, r); x.fill();
     x.shadowBlur = 0;
@@ -1082,10 +1096,10 @@
     rrect(x, 1, 1, sizePx - 2, r); x.stroke();
     return { c: c, pad: 0 };
   }
-  function sprite(type, sizePx, ghost) {
-    var key = type + '@' + sizePx + (ghost ? 'g' : '');
+  function sprite(type, sizePx, ghost, hl) {
+    var key = type + '@' + sizePx + (ghost ? 'g' : '') + (hl ? 'h' : '');
     var s = SPR[key];
-    if (!s) { s = ghost ? bakeGhost(type, sizePx) : bakeBlock(type, sizePx); SPR[key] = s; }
+    if (!s) { s = ghost ? bakeGhost(type, sizePx) : bakeBlock(type, sizePx, hl); SPR[key] = s; }
     return s;
   }
   // The well's gradient + grid + frame are static between layouts — one blit
@@ -1122,9 +1136,9 @@
     return c;
   }
 
-  function drawBlock(ctx, px, py, size, type, ghost) {
+  function drawBlock(ctx, px, py, size, type, ghost, hl) {
     var sizePx = Math.max(4, Math.round(size * dpr));
-    var s = sprite(type, sizePx, ghost);
+    var s = sprite(type, sizePx, ghost, hl);
     var padCss = s.pad / dpr;
     ctx.drawImage(s.c, px - padCss, py - padCss, size + padCss * 2, size + padCss * 2);
   }
@@ -1171,7 +1185,8 @@
       var pc = cellsAt(piece.t, piece.r, piece.x, piece.y);
       for (i = 0; i < pc.length; i++) {
         if (pc[i][1] >= BUF)
-          drawBlock(g, pc[i][0] * cell + 1, (pc[i][1] - BUF) * cell + 1, cell - 2, piece.t);
+          drawBlock(g, pc[i][0] * cell + 1, (pc[i][1] - BUF) * cell + 1, cell - 2,
+                    piece.t, false, pieceFlash > 0);
       }
     }
   }
@@ -1206,7 +1221,10 @@
     holdC.width = Math.round(hw * dpr); holdC.height = Math.round(hs * 2 * dpr);
     holdC.style.height = (hs * 2) + 'px';
     holdG.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // A spent hold must not look reusable — dim it until the next spawn.
+    holdG.globalAlpha = canHold ? 1 : 0.35;
     drawPreview(holdG, holdType, hw, hs * 2, hs);
+    holdG.globalAlpha = 1;
 
     var nw = nextC.clientWidth || 100;
     var n = 5, i;
@@ -1355,6 +1373,8 @@
   var lastDir = 0, dasDir = 0;            // pressed-most-recently, and who repeats
   var padDown = false;
   var last = Date.now();
+  var repN = 0;                           // repeat counter (every-other tick sound)
+  var pieceFlash = 0;                     // ms left of "the piece just stepped"
 
   function blocked() { return anyCard() || state === 'over'; }
 
@@ -1475,12 +1495,24 @@
   }
 
   // ---- board gestures (one pointer, 2048's discipline) -------------------
-  var gx = 0, gy = 0, gt = 0, gTracking = false, gSid = null;
+  var gx = 0, gy = 0, gt = 0, gTracking = false, gSid = null, gApplied = 0;
   cv.addEventListener('pointerdown', function (e) {
     gx = e.clientX; gy = e.clientY; gt = Date.now();
-    gTracking = true; gSid = e.pointerId;
+    gTracking = true; gSid = e.pointerId; gApplied = 0;
     if (e.pointerType !== 'mouse') e.preventDefault();
     resumeAudio();
+  });
+  // Horizontal swipes step the piece LIVE as the thumb crosses cell
+  // boundaries — the old resolve-on-release made a deliberate slide feel like
+  // the screen ignored you and then teleported. Vertical intent is left alone
+  // here and resolved on release (soft steps / fling hard-drop).
+  cv.addEventListener('pointermove', function (e) {
+    if (!gTracking || e.pointerId !== gSid || blocked() || !piece) return;
+    var dx = e.clientX - gx, dy = e.clientY - gy;
+    if (Math.abs(dy) > Math.abs(dx)) return;
+    var want = Math.max(-4, Math.min(4, Math.round(dx / (cell * 0.9))));
+    while (gApplied < want) { move(1, 0); gApplied++; }
+    while (gApplied > want) { move(-1, 0); gApplied--; }
   });
   function disarm() { gTracking = false; gSid = null; }
   window.addEventListener('pointercancel', disarm);
@@ -1498,9 +1530,12 @@
       return;
     }
     if (ax > ay) {
-      var steps = Math.max(1, Math.min(4, Math.round(ax / (cell * 0.9))));
-      for (var i = 0; i < steps; i++) move(dx > 0 ? 1 : -1, 0);
-      SFX.move();
+      // Apply only what the live tracking has not already moved (pointermove
+      // may have applied nothing at all — e.g. a fast flick reports one event).
+      var want = (dx > 0 ? 1 : -1) * Math.max(1, Math.min(4, Math.round(ax / (cell * 0.9))));
+      var rem = want - gApplied;
+      for (var i = 0; i < Math.abs(rem); i++) move(rem > 0 ? 1 : -1, 0);
+      if (rem) SFX.move();
     } else if (dy > 0) {
       if (ay > 140 && Date.now() - gt < 400) doHard();  // fast fling = hard drop
       else { var s = Math.max(1, Math.round(ay / cell)); for (var k = 0; k < s; k++) doSoft(); }
@@ -1695,11 +1730,20 @@
   if (!lsGet('vibetop:tetris-help')) { lsSet('vibetop:tetris-help', '1'); helpOv.classList.add('show'); syncCarded(); }
 
   var rafId = null;
+  // Fixed-step accumulator (circuit.html's discipline, STEP/max-steps from
+  // its 4899 loop): gravity/lock/clear timers advance in constant 60Hz slices,
+  // so a 120Hz phone or a throttled tab cannot change how the run plays.
+  // DAS deliberately stays wall-clock inside update() — it must agree with
+  // real key repeat. Tests call update(dt) directly and never see this loop.
+  var STEP = 1000 / 60, acc = 0;
   function frame() {
     var now = Date.now();
-    var dt = Math.min(50, now - last);
+    var dt = Math.min(120, now - last);
     last = now;
-    update(dt);
+    acc += dt;
+    if (acc > STEP * 6) acc = STEP;       // after a long stall, skip lost time
+    var n = 0;
+    while (acc >= STEP && n < 5) { acc -= STEP; update(STEP); n++; }
     render();
     rafId = requestAnimationFrame(frame);
   }

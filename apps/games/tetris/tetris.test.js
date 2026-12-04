@@ -668,8 +668,8 @@ test("holding a direction auto-repeats after the DAS delay", () => {
   g.T.setPiece({ t: "T", r: 0, x: 5, y: 10 });
   g.key("ArrowLeft");
   assert.strictEqual(g.T.getPiece().x, 4, "the press itself steps");
-  now.t += 149; g.T.update(16);
-  assert.strictEqual(g.T.getPiece().x, 4, "nothing repeats before DAS");
+  now.t += 129; g.T.update(16);
+  assert.strictEqual(g.T.getPiece().x, 4, "nothing repeats before DAS (130ms)");
   now.t += 2; g.T.update(16);
   assert.strictEqual(g.T.getPiece().x, 3, "the ARR repeat fired");
 });
