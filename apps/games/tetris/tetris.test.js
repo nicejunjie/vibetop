@@ -687,6 +687,61 @@ test("the danger band flips as the stack nears the ceiling", () => {
   assert.strictEqual(g.T.danger(), false, "relieving the stack re-arms the cue");
 });
 
+// --- start level / pause restart / piece stats -------------------------------------
+test("the start-level picker carries into the run it starts", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris-startlevel": "5" } });
+  assert.strictEqual(g.T.startLevel(), 5);
+  assert.strictEqual(g.T.level(), 5, "the ready board already runs at the chosen level");
+  g.byId("ovGo").listeners.click[0]({});
+  assert.strictEqual(g.T.state(), "play");
+  assert.strictEqual(g.T.level(), 5, "Start must not reset the chosen level");
+  assert.ok(g.T.levelMs(5) < g.T.levelMs(1), "and the level actually means gravity");
+});
+
+test("a garbage start-level falls back to 1, and the stepper clamps at both ends", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris-startlevel": "banana" } });
+  assert.strictEqual(g.T.startLevel(), 1);
+  g.T.bumpLevel(-10);
+  assert.strictEqual(g.T.startLevel(), 1, "cannot go below 1");
+  g.T.bumpLevel(50);
+  assert.strictEqual(g.T.startLevel(), 15, "capped at 15 — past that gravity is 20G, not a start");
+});
+
+test("an untouched saved board says Start, not Resume — the picker stays reachable", () => {
+  // newGame() persists immediately, so an empty well is "saved" the moment the
+  // page boots. Treating it as a resumable run would hide the start-level
+  // picker behind a Resume for exactly the new players who need the picker.
+  const first = load({ storage: { "vibetop:tetris-help": "1" } });
+  const saved = first.store.get("vibetop:tetris-state");
+  assert.ok(saved, "booting saved a state");
+  const g = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris-state": saved } });
+  assert.match(g.byId("ovGo").textContent, /Start/, "an empty saved well is not a run");
+  assert.strictEqual(g.byId("lvlRow").style.display, "flex", "the picker shows on a fresh card");
+});
+
+test("Restart on the pause card rolls a fresh run and unpauses", () => {
+  const g = play();
+  g.T.hardDrop();
+  assert.ok(g.T.score() > 0, "the dropped piece scored, so the reset has something to erase");
+  g.T.togglePause(true);
+  assert.strictEqual(g.T.state(), "paused");
+  g.byId("pauseRestart").listeners.click[0]({});
+  assert.strictEqual(g.T.state(), "play");
+  assert.strictEqual(g.T.score(), 0);
+  assert.strictEqual(g.T.getBoard().flat().filter(Boolean).length, 0, "the well is empty again");
+});
+
+test("the piece histogram counts locks and resets with the run", () => {
+  const g = play();
+  const t = g.T.getPiece().t;
+  g.T.hardDrop();
+  assert.strictEqual(g.T.pieceCounts()[t], 1, "the locked piece is counted under its type");
+  assert.strictEqual(Object.values(g.T.pieceCounts()).reduce((a, b) => a + b, 0), 1);
+  g.T.newGame();
+  assert.strictEqual(Object.values(g.T.pieceCounts()).reduce((a, b) => a + b, 0), 0,
+                     "a new run counts from zero");
+});
+
 // --- DAS --------------------------------------------------------------------------
 
 test("holding a direction auto-repeats after the DAS delay", () => {

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_572 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_573 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
@@ -595,6 +595,7 @@ _572 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Layout palette: double-click applies; the Apply button stays (2026-11-10)](#layout-palette-double-click-applies-the-apply-button-stays-2026-11-10)
 - [A link opened on a cold Browser was lost when the phone claimed its shape (2026-11-11)](#a-link-opened-on-a-cold-browser-was-lost-when-the-phone-claimed-its-shape-2026-11-11)
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
+- [Tetris: the start-level picker, and why an untouched saved board is not a run (2026-12-04)](#tetris-the-start-level-picker-and-why-an-untouched-saved-board-is-not-a-run-2026-12-04)
 
 <!-- END TOC -->
 
@@ -22887,3 +22888,29 @@ state the only state.
 **Not verified.** The heal has run once, as the experiment's manual toggle with
 9-second phases. The automatic version (sub-second phases) has not yet met a real
 bad launch; the next one will log `heal-ok` or `heal-failed`.
+
+## Tetris: the start-level picker, and why an untouched saved board is not a run (2026-12-04)
+
+**Symptom.** The new start-level stepper (v1.38.226, ready card `− level +`)
+showed on a first visit and then vanished forever: every second page load opened
+on "▶ Resume" over a completely empty well, and the picker hides over a
+resumable run by design (the run's own level is the only truth there).
+
+**Cause.** `newGame()` calls `save()` — deliberately, it is what makes a
+mid-clear reload rewind to the last lock — so an untouched fresh board is
+persisted the moment the page boots. `restore()` then set `resumable = !over`
+unconditionally, so every reload after the very first visit "had a run".
+
+**Fix.** `restore()` computes `untouched` (score 0, lines 0, no hold, every
+board cell null) and treats that as fresh: `resumable = !over && !untouched`.
+The stepper shows exactly when the next Start begins a new run
+(`!resumable || over`), and `bumpLvl()` re-rolls the ready board under the same
+guard — the one place that could `save()` over a real run is the one place the
+guard makes unreachable. Piece counts ride the same save as an additive
+`counts` key validated per type, so older saves restore unchanged (no format
+version bump).
+
+**Rejected.** Not saving at boot (that save is the mid-clear rewind); hiding
+the picker whenever any save exists (every returning player loses it); putting
+the level picker on the pause card (the run's level is fixed mid-run — the card
+got Restart instead, which is what pausing players actually want).

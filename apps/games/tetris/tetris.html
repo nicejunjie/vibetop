@@ -127,7 +127,7 @@
     .side { flex-direction: row; width: auto; gap: 8px; padding-top: 0; }
     .side .box { flex: 1; min-width: 0; padding: 5px 6px 6px; }
     .side .box h3 { margin-bottom: 3px; }
-    #keysBox { display: none; }
+    #keysBox, #cntBox { display: none; }
   }
 
   /* ---- touch pad (this game's own, like Circuit Runner's) ---------------- */
@@ -210,6 +210,20 @@
   }
   .card .ghost { background: #1f2733; border: 1px solid #2a3040; color: #cdd5e1; }
   .card .ghost:hover { color: #e6edf3; background: #253044; }
+  /* Start-level stepper — a row of its own above the buttons, not a button. */
+  .card .lvlrow { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 2px 0 4px; }
+  .card .lvlrow span { font-size: 13px; color: #aab4c5; min-width: 100px; text-align: center;
+                       font-variant-numeric: tabular-nums; }
+  .card .lvbtn { width: 34px; height: 34px; border-radius: 8px; background: #1f2733;
+                 border: 1px solid #2a3040; color: #cdd5e1; font-size: 17px; line-height: 1;
+                 cursor: pointer; transition: border-color .12s; }
+  .card .lvbtn:hover { color: #fff; border-color: #8a4adb; }
+  .card .lvbtn:active { transform: scale(.93); }
+  /* Pieces box: two letter/count columns, mono so the digits do not jitter. */
+  .cnts { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 2px 6px;
+          font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #8b98ab; }
+  .cnts .ct { font-weight: 700; }
+  .cnts .cn { text-align: right; color: #cdd5e1; font-variant-numeric: tabular-nums; }
   /* Squat-window rule the other games carry: buttons over decoration. */
   @media (max-height: 340px) {
     .card { padding: 10px 12px; min-width: 0; }
@@ -290,6 +304,7 @@
     <div class="side" id="side">
       <div class="box" id="holdBox"><h3>Hold</h3><canvas id="holdC"></canvas></div>
       <div class="box"><h3>Next</h3><canvas id="nextC"></canvas></div>
+      <div class="box" id="cntBox"><h3>Pieces</h3><div class="cnts" id="cnts"></div></div>
       <div class="box" id="keysBox"><h3>Keys</h3><div class="keys">
         <kbd>←</kbd><kbd>→</kbd> move · <kbd>↓</kbd> soft<br>
         <kbd>Space</kbd> hard drop<br>
@@ -327,6 +342,11 @@
       <h1>TETRIS</h1>
       <div class="sub">the Russian block classic</div>
       <div class="sub" id="readyBest" style="margin-top:-10px"></div>
+      <div class="lvlrow" id="lvlRow">
+        <button class="lvbtn" id="lvlDn" aria-label="Lower start level">−</button>
+        <span id="lvlVal">Start level 1</span>
+        <button class="lvbtn" id="lvlUp" aria-label="Raise start level">+</button>
+      </div>
       <div class="btns">
         <button class="primary" id="ovGo">▶ Start</button>
         <button class="ghost" id="ovHelp">How to play</button>
@@ -357,6 +377,7 @@
       <p id="pauseMsg"></p>
       <div class="btns">
         <button class="primary" id="pauseResume">Resume</button>
+        <button class="ghost" id="pauseRestart">Restart</button>
       </div>
     </div>
   </div>
@@ -507,6 +528,27 @@
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  // Start level: nobody wants to grind 0→9 to reach the fall speed they
+  // actually play at. Persisted; 1 keeps a default run identical to before.
+  var START_KEY = 'vibetop:tetris-startlevel';
+  var startLevel = Math.min(15, Math.max(1, parseInt(lsGet(START_KEY), 10) || 1));
+  // Locks per piece type — the histogram players read to see what the bag dealt.
+  function freshCounts() { return { I: 0, O: 0, T: 0, S: 0, Z: 0, J: 0, L: 0 }; }
+  var counts = freshCounts();
+  function piecesTotal() {
+    var n = 0;
+    for (var i = 0; i < TYPES.length; i++) n += counts[TYPES[i]] || 0;
+    return n;
+  }
+  function paintCounts() {
+    var el = $('cnts'), s = '';
+    for (var i = 0; i < TYPES.length; i++) {
+      var t = TYPES[i];
+      s += '<span class="ct" style="color:' + COLOR[t] + '">' + t + '</span>' +
+           '<span class="cn">' + (counts[t] || 0) + '</span>';
+    }
+    el.innerHTML = s;
+  }
 
   // ===================================================================== //
   //  Sound: WebAudio, synthesised — no assets, and no context until the
@@ -830,8 +872,8 @@
   function newGame() {
     board = emptyBoard();
     queue = []; bag = []; holdType = null; canHold = true;
-    score = 0; lines = 0; level = 1; combo = 0; b2b = false; maxCombo = 0;
-    tetrisCount = 0; tspinCount = 0;
+    score = 0; lines = 0; level = startLevel; combo = 0; b2b = false; maxCombo = 0;
+    tetrisCount = 0; tspinCount = 0; counts = freshCounts(); paintCounts();
     over = false; clearing = null; flashRows = []; resumable = false; dangerOn = false;
     gAcc = 0; lockAcc = 0; lockResets = 0; grounded = false;
     lastRotated = false; lastKick = 0;
@@ -868,6 +910,7 @@
     for (var i = 0; i < cells.length; i++) {
       if (cells[i][1] >= 0) board[cells[i][1]][cells[i][0]] = piece.t;
     }
+    counts[piece.t]++; paintCounts();
     SFX.lock();
     lockFlash = { t: 90, cells: cells };
     if (!REDUCED) for (i = 0; i < cells.length; i++)
@@ -1557,6 +1600,10 @@
     // button will throw my run away", and players believe the button.
     $('ovGo').textContent = resumable && !over ? '▶ Resume' : '▶ Start';
     $('readyBest').textContent = best ? 'Best ' + best : '';
+    // The stepper only shows when the next Start rolls a NEW run — over a
+    // resumable board the run's own level is the only truth.
+    $('lvlRow').style.display = (!resumable || over) ? 'flex' : 'none';
+    paintLvl();
     readyOv.classList.add('show');
     $('ovHelp').style.display = lsGet('vibetop:tetris-help') ? 'none' : 'block';
     syncCarded();
@@ -1569,7 +1616,8 @@
     $('ovStats').textContent = lines + ' lines · level ' + level +
       (tetrisCount ? ' · ' + tetrisCount + ' Tetris' + (tetrisCount > 1 ? 'es' : '') : '') +
       (maxCombo > 1 ? ' · max combo ×' + maxCombo : '') +
-      (tspinCount ? ' · ' + tspinCount + ' T-spin' + (tspinCount > 1 ? 's' : '') : '');
+      (tspinCount ? ' · ' + tspinCount + ' T-spin' + (tspinCount > 1 ? 's' : '') : '') +
+      (piecesTotal() ? ' · ' + piecesTotal() + ' pieces' : '');
     showScores();
     ov.classList.add('show');
     syncCarded();
@@ -1588,6 +1636,9 @@
   function startPlay() {
     if (over) { newGame(); }
     hideReady(); hideOver();
+    // A run that STARTS at level 8 must open at level-8 tempo — the level-up
+    // branch is not the only place musicRate gets to learn the level.
+    musicRate = Math.min(1.35, 1 + (level - 1) * 0.04);
     state = 'play';
     resumeAudio(); startMusic();
     syncCarded();
@@ -1908,7 +1959,7 @@
       hold: holdType, canHold: canHold,
       score: score, lines: lines, level: level, combo: combo, b2b: b2b,
       maxCombo: maxCombo, tetris: tetrisCount, tspin: tspinCount,
-      sess: sess, over: over
+      counts: counts, sess: sess, over: over
     }));
   }
   function restore() {
@@ -1930,6 +1981,12 @@
     maxCombo = okInt(st.maxCombo) ? st.maxCombo : 0;
     tetrisCount = okInt(st.tetris) ? st.tetris : 0;
     tspinCount = okInt(st.tspin) ? st.tspin : 0;
+    // counts is additive (an older save has none) — validate per key, never trust the object.
+    counts = freshCounts();
+    if (st.counts && typeof st.counts === 'object')
+      for (var ck = 0; ck < TYPES.length; ck++)
+        if (okInt(st.counts[TYPES[ck]])) counts[TYPES[ck]] = st.counts[TYPES[ck]];
+    paintCounts();
     sess = typeof st.sess === 'string' && st.sess ? st.sess : vibeScores.session();
     over = !!st.over;
     piece = p ? { t: p.t, r: p.r, x: p.x, y: p.y } : null;
@@ -1944,7 +2001,13 @@
     // still has to learn the restored score/level/lines before it returns.
     if (!piece && !over && !spawnNext()) { updateHUD(); return true; }
     updateHUD();
-    resumable = !over;
+    // newGame() persists, so an untouched fresh board is "saved" the moment
+    // the page boots — but an empty well is not a run worth a Resume card,
+    // and holding the card hostage to it would hide the start-level picker
+    // from exactly the new players who need it. Untouched means fresh.
+    var untouched = score === 0 && lines === 0 && !holdType &&
+      board.every(function (r) { return r.every(function (c) { return !c; }); });
+    resumable = !over && !untouched;
     return true;
   }
 
@@ -1957,6 +2020,30 @@
   $('ovClose').addEventListener('click', hideOver);
   $('ovLb').addEventListener('click', openLeaderboard);
   $('pauseResume').addEventListener('click', function () { togglePause(); });
+  $('pauseRestart').addEventListener('click', function () {
+    // Restart from the pause card: roll a new board, then leave the paused
+    // state exactly the way Resume does. newGame() saves, so a reload after
+    // this cannot resurrect the run that was just abandoned.
+    autoPaused = false;
+    newGame();
+    state = 'play';
+    pauseOv.classList.remove('show');
+    resumeAudio(); startMusic();
+    syncCarded();
+  });
+  function paintLvl() { $('lvlVal').textContent = 'Start level ' + startLevel; }
+  function bumpLvl(dx) {
+    startLevel = Math.min(15, Math.max(1, startLevel + dx));
+    lsSet(START_KEY, String(startLevel));
+    paintLvl();
+    // Re-roll the ready board so the HUD tells the truth about the level the
+    // stepper is showing. Safe here: the stepper only shows when the next
+    // Start begins a NEW run (see showReady), so this cannot save-over a
+    // resumable one.
+    if (!resumable || over) newGame();
+  }
+  $('lvlDn').addEventListener('click', function () { bumpLvl(-1); });
+  $('lvlUp').addEventListener('click', function () { bumpLvl(1); });
   $('newBtn').addEventListener('click', function () {
     hideOver(); closeLb(); closeHelp(); newGame(); startPlay();
   });
@@ -2053,6 +2140,9 @@
     ghostY: ghostY, scoreClear: scoreClear, update: update, newGame: newGame,
     render: render, fxStep: fxStep,
     danger: function () { return dangerOn; },
+    pieceCounts: function () { return counts; },
+    startLevel: function () { return startLevel; },
+    bumpLevel: bumpLvl,
     spawnNext: spawnNext, refill: refill, levelMs: levelMs, detectTSpin: detectTSpin,
     state: function () { return state; },
     setState: function (s) { state = s; },
