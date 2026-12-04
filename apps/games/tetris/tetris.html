@@ -82,12 +82,22 @@
     touch-action: none; user-select: none; -webkit-user-select: none;
     -webkit-touch-callout: none;
   }
-  #boardWrap.shake { animation: shake .16s ease-out; }
-  @keyframes shake { 0%,100% { transform: translateY(0); }
-                     40% { transform: translateY(3px); } }
   #holdBox.pop { animation: holdpop .22s ease-out; }
   @keyframes holdpop { 0% { transform: scale(.86); } 60% { transform: scale(1.06); }
                        100% { transform: scale(1); } }
+  /* Persistent streak indicators — the two facts a raw score cannot show. */
+  .chip { display: none; align-items: center; padding: 4px 10px; border-radius: 999px;
+          background: #241a3a; border: 1px solid #8a4adb; color: #b78bf0;
+          font: 700 11px system-ui, sans-serif; letter-spacing: .08em; white-space: nowrap; }
+  .chip.on { display: inline-flex; animation: chippop .25s ease-out; }
+  @keyframes chippop { 0% { transform: scale(.7); } 60% { transform: scale(1.12); }
+                       100% { transform: scale(1); } }
+  .conf { position: absolute; top: -12px; width: 7px; height: 12px; border-radius: 2px;
+          animation: confall 1.4s ease-in forwards; pointer-events: none; z-index: 4; }
+  @keyframes confall { to { transform: translateY(110vh) rotate(620deg); opacity: .2; } }
+  @media (prefers-reduced-motion: reduce) {
+    #holdBox.pop, .chip.on, .conf, #toast.go { animation: none !important; }
+  }
   /* Line-clear / event banner over the board. One at a time; re-triggering
      restarts the animation by removing and re-adding the class. */
   #toast {
@@ -255,6 +265,8 @@
     <div class="stat"><span class="lbl">Best</span><span class="val" id="best">0</span></div>
     <div class="stat"><span class="lbl">Level</span><span class="val" id="level">1</span></div>
     <div class="stat"><span class="lbl">Lines</span><span class="val" id="lines">0</span></div>
+    <span class="chip" id="chipB2b">B2B</span>
+    <span class="chip" id="chipCombo"></span>
     <span class="spacer"></span>
     <button id="lbBtn" title="Leaderboard — best scores and stats">🏆</button>
     <button id="helpBtn" title="How to play">?</button>
@@ -478,6 +490,7 @@
   var scoreEl = $('score'), bestEl = $('best'), levelEl = $('level'), linesEl = $('lines');
   var toastEl = $('toast'), boardWrap = $('boardWrap'), boardArea = $('boardArea');
   var holdBox = $('holdBox');
+  var chipCombo = $('chipCombo'), chipB2b = $('chipB2b');
 
   function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -813,6 +826,7 @@
       gameOver();
       return false;
     }
+    spawnT = REDUCED ? 0 : 90;
     drawSide();
     return true;
   }
@@ -826,6 +840,10 @@
       if (cells[i][1] >= 0) board[cells[i][1]][cells[i][0]] = piece.t;
     }
     SFX.lock();
+    lockFlash = { t: 90, cells: cells };
+    if (!REDUCED) for (i = 0; i < cells.length; i++)
+      if (cells[i][1] >= BUF)
+        puff((cells[i][0] + 0.5) * cell, (cells[i][1] - BUF + 1) * cell, 3, 'rgba(210,222,240,.55)');
     var rows = fullRows(board);
     if (rows.length) {
       // The flash holds the well for a beat; the collapse, score and next
@@ -835,6 +853,8 @@
       pendingSpin = spin;
       clearing = { rows: rows, t: 0 };
       flashRows = rows.slice();
+      if (!REDUCED) for (i = 0; i < rows.length; i++)
+        if (rows[i] >= BUF) sparkRow(rows[i]);
       piece = null;
       state = 'clearing';
       if (rows.length === 4 && !spin) SFX.tetris();
@@ -860,6 +880,14 @@
     pendingSpin = null;
     addScore(res.gained);
     toast(res.label);
+    if (!REDUCED) {
+      var topRow = Math.min.apply(null, rows);
+      settle = { t: 90, above: topRow, off: rows.length * cell };
+      texts.push({ x: cell * COLS / 2, y: (topRow - BUF) * cell, txt: '+' + res.gained, t: 0 });
+      if (res.label && (res.label.indexOf('TETRIS') >= 0 || res.label.indexOf('PERFECT') >= 0))
+        fireworks(cell * ROWS * 0.35);
+      if (res.label && res.label.indexOf('PERFECT') >= 0) confetti();
+    }
     lines += rows.length;
     var newLevel = Math.floor(lines / 10) + 1;
     if (newLevel > level) {
@@ -878,13 +906,17 @@
 
   function hardDrop() {
     if (!piece || over) return 0;
-    var n = 0;
+    var y0 = piece.y, n = 0;
     while (move(0, 1)) n++;
     if (n) addScore(2 * n);
     SFX.drop(); haptic(12);
-    boardWrap.classList.remove('shake');
-    void boardWrap.offsetWidth;
-    boardWrap.classList.add('shake');
+    if (!REDUCED && n) {
+      trail = { t: 140, cells: cellsAt(piece.t, piece.r, piece.x, piece.y),
+                from: y0, to: piece.y, type: piece.t };
+      // A short freeze of the SIM (frame() only — update(dt) stays pure) plus
+      // a canvas shake sells the impact; the old 3px CSS bounce sold nothing.
+      hitstopT = 70; shakeT = n > 6 ? 110 : 70;
+    }
     lockPiece();
     return n;
   }
@@ -999,6 +1031,11 @@
     levelEl.textContent = level;
     if (score > best) { best = score; lsSet('vibetop:tetris:best', String(best)); }
     bestEl.textContent = best;
+    if (combo > 1) {
+      chipCombo.textContent = 'COMBO ×' + combo;
+      chipCombo.classList.remove('on'); void chipCombo.offsetWidth; chipCombo.classList.add('on');
+    } else chipCombo.classList.remove('on');
+    if (b2b) chipB2b.classList.add('on'); else chipB2b.classList.remove('on');
   }
   function addScore(n) { score += n; updateHUD(); }
   var toastTimer = null;
@@ -1142,17 +1179,93 @@
     var padCss = s.pad / dpr;
     ctx.drawImage(s.c, px - padCss, py - padCss, size + padCss * 2, size + padCss * 2);
   }
+  // --------------------------------------------------------------------- //
+  //  Juice — particles, trails, shake, floating text. All of it is render-
+  //  only echoes: rules commit exactly when they always did (the 160ms
+  //  clearing gate is pinned by tests), and fxStep advances the echoes from
+  //  the render loop. REDUCED (prefers-reduced-motion) turns every effect
+  //  off — the first repo game to honor it, in JS as well as CSS.
+  // --------------------------------------------------------------------- //
+  var REDUCED = false;
+  try { REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
+  var parts = [], texts = [];
+  var hitstopT = 0, shakeT = 0;
+  var trail = { t: 0, cells: [], from: 0, to: 0, type: 'I' };
+  var lockFlash = { t: 0, cells: [] };
+  var settle = { t: 0, above: 0, off: 0 };
+  var spawnT = 0;
+  function puff(x, y, n, col) {
+    for (var i = 0; i < n; i++) parts.push({ x: x, y: y, vx: (Math.random() - 0.5) * 2.4,
+      vy: -Math.random() * 1.2, g: 0.06, t: 0, life: 260 + Math.random() * 200,
+      col: col, s: 1 + Math.random() * 2 });
+  }
+  function sparkRow(row) {
+    var y = (row - BUF + 0.5) * cell;
+    for (var c = 0; c < COLS; c++) parts.push({ x: (c + 0.5) * cell, y: y,
+      vx: (Math.random() - 0.5) * 3, vy: -1 - Math.random() * 2.4, g: 0.14, t: 0,
+      life: 380 + Math.random() * 240, col: COLOR[board[row][c]] || '#fff', s: 2.5 });
+  }
+  // Two-ring radial burst (circuit's firework pattern) for the big payouts.
+  function fireworks(cy) {
+    var cx = cell * COLS / 2, cols = ['#22d9e8', '#b45cf5', '#f2c230', '#3ddc68', '#f5475c'];
+    for (var i = 0; i < 26; i++) {
+      var a = (i / 13) * Math.PI * 2 + Math.random() * 0.2;
+      var sp = (i < 13 ? 2.6 : 1.4) * cell / 20;
+      parts.push({ x: cx, y: cy, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, g: 0.05,
+        t: 0, life: 520, col: cols[i % cols.length], s: 2.5 });
+    }
+  }
+  function confetti() {
+    var cols = ['#8a4adb', '#e8b428', '#52c273', '#5ba3f5', '#e5646c', '#22d9e8'];
+    for (var i = 0; i < 44; i++) {
+      var s = document.createElement('span');
+      s.className = 'conf';
+      s.style.left = (Math.random() * 100) + '%';
+      s.style.background = cols[i % cols.length];
+      s.style.animationDelay = (Math.random() * 0.5) + 's';
+      s.style.animationDuration = (1 + Math.random() * 0.8) + 's';
+      boardWrap.appendChild(s);
+      (function (el) { setTimeout(function () {
+        if (el.parentNode && el.parentNode.removeChild) el.parentNode.removeChild(el);
+      }, 2400); })(s);
+    }
+  }
+  function fxStep(dt) {
+    if (REDUCED) { if (parts.length || texts.length) { parts = []; texts = []; } return; }
+    var s = dt / 16, i;
+    for (i = 0; i < parts.length; i++) {
+      var p = parts[i]; p.t += dt;
+      p.x += p.vx * s; p.y += p.vy * s; p.vy += p.g * s; p.vx *= Math.pow(0.9, s);
+    }
+    if (parts.length > 220) parts = parts.slice(-220);
+    parts = parts.filter(function (p) { return p.t < p.life; });
+    for (i = 0; i < texts.length; i++) texts[i].t += dt;
+    texts = texts.filter(function (x) { return x.t < 750; });
+    if (shakeT > 0) shakeT = Math.max(0, shakeT - dt);
+    if (trail.t > 0) trail.t = Math.max(0, trail.t - dt);
+    if (lockFlash.t > 0) lockFlash.t = Math.max(0, lockFlash.t - dt);
+    if (settle.t > 0) settle.t = Math.max(0, settle.t - dt);
+    if (spawnT > 0) spawnT = Math.max(0, spawnT - dt);
+  }
+
   function render() {
     if (!board) return;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     var W = cell * COLS, HH = cell * ROWS;
+    if (shakeT > 0 && !REDUCED) {
+      var amp = 3.2 * shakeT / 110;
+      g.translate((Math.random() - 0.5) * 2 * amp, (Math.random() - 0.5) * 2 * amp);
+    }
     if (!wellBg) wellBg = bakeWell(W, HH);
     g.drawImage(wellBg, 0, 0, W, HH);
-    // settled blocks (visible rows only)
+    // settled blocks (visible rows only); rows above a fresh clear ride the
+    // settle offset down into place — the collapse commits instantly, the
+    // eye gets the fall (minesweeper's rule: state first, animation cosmetic).
     var r, c, i;
+    var so = settle.t > 0 ? -settle.off * (settle.t / 90) : 0;
     for (r = BUF; r < H; r++) for (c = 0; c < COLS; c++) {
       var t = board[r][c];
-      if (t) drawBlock(g, c * cell + 1, (r - BUF) * cell + 1, cell - 2, t);
+      if (t) drawBlock(g, c * cell + 1, (r - BUF) * cell + 1 + (r < settle.above ? so : 0), cell - 2, t);
     }
     // danger: the stack is within 4 rows of the ceiling
     if (!over) {
@@ -1166,15 +1279,48 @@
         g.globalAlpha = 1;
       }
     }
-    // clear flash
+    // hard-drop streak: the piece's old path, fading out
+    if (trail.t > 0) {
+      var span = trail.to - trail.from;
+      if (span > 0) {
+        g.globalAlpha = 0.30 * (trail.t / 140);
+        for (i = 0; i < trail.cells.length; i++) {
+          var tc = trail.cells[i];
+          if (tc[1] - span >= BUF)
+            drawBlock(g, tc[0] * cell + 1, (tc[1] - span - BUF) * cell + 1, cell - 2, trail.type);
+        }
+        g.globalAlpha = 1;
+      }
+    }
+    // lock flash: the just-merged cells wink white
+    if (lockFlash.t > 0) {
+      g.globalAlpha = 0.55 * (lockFlash.t / 90);
+      g.fillStyle = '#fff';
+      for (i = 0; i < lockFlash.cells.length; i++) {
+        var lc = lockFlash.cells[i];
+        if (lc[1] >= BUF) g.fillRect(lc[0] * cell + 1, (lc[1] - BUF) * cell + 1, cell - 2, cell - 2);
+      }
+      g.globalAlpha = 1;
+    }
+    // clear flash + the rows get eaten from both edges as the gate runs out
     if (flashRows.length) {
       var pulse = clearing ? 0.35 + 0.5 * Math.abs(Math.sin(clearing.t / 40)) : 0.6;
       g.fillStyle = 'rgba(255,255,255,' + pulse.toFixed(2) + ')';
       for (i = 0; i < flashRows.length; i++) {
         if (flashRows[i] >= BUF) g.fillRect(0, (flashRows[i] - BUF) * cell, W, cell);
       }
+      if (clearing && !REDUCED) {
+        var sq = Math.min(1, clearing.t / 160) * 0.5;
+        g.fillStyle = 'rgba(10,13,20,.92)';
+        for (i = 0; i < flashRows.length; i++) {
+          if (flashRows[i] < BUF) continue;
+          var yy = (flashRows[i] - BUF) * cell;
+          g.fillRect(0, yy, W * sq, cell);
+          g.fillRect(W - W * sq, yy, W * sq, cell);
+        }
+      }
     }
-    // ghost (outline + faint fill) + current piece
+    // ghost (outline + faint fill) + current piece (brief fade-in on spawn)
     if (piece && !over) {
       var gy = ghostY();
       var gc = cellsAt(piece.t, piece.r, piece.x, gy);
@@ -1182,12 +1328,34 @@
         if (gc[i][1] >= BUF)
           drawBlock(g, gc[i][0] * cell + 1, (gc[i][1] - BUF) * cell + 1, cell - 2, piece.t, true);
       }
+      if (spawnT > 0) g.globalAlpha = 1 - 0.55 * (spawnT / 90);
       var pc = cellsAt(piece.t, piece.r, piece.x, piece.y);
       for (i = 0; i < pc.length; i++) {
         if (pc[i][1] >= BUF)
           drawBlock(g, pc[i][0] * cell + 1, (pc[i][1] - BUF) * cell + 1, cell - 2,
                     piece.t, false, pieceFlash > 0);
       }
+      g.globalAlpha = 1;
+    }
+    // particles, then floating score text (two-pass for readability)
+    for (i = 0; i < parts.length; i++) {
+      var pp = parts[i], a = 1 - pp.t / pp.life;
+      g.globalAlpha = a < 0 ? 0 : a;
+      g.fillStyle = pp.col;
+      var sz = Math.max(1, pp.s * a);
+      g.fillRect(pp.x - sz / 2, pp.y - sz / 2, sz, sz);
+    }
+    g.globalAlpha = 1;
+    if (texts.length) {
+      g.font = '700 ' + Math.round(cell * 0.9) + 'px ui-monospace, Menlo, monospace';
+      g.textAlign = 'center';
+      for (i = 0; i < texts.length; i++) {
+        var tx = texts[i], at = Math.max(0, 1 - tx.t / 750), ty = tx.y - tx.t * 0.03;
+        g.globalAlpha = at;
+        g.fillStyle = 'rgba(0,0,0,.75)'; g.fillText(tx.txt, tx.x + 1, ty + 1);
+        g.fillStyle = '#fff'; g.fillText(tx.txt, tx.x, ty);
+      }
+      g.globalAlpha = 1;
     }
   }
   // (left, top) is the slot to draw in — the Next strip packs five slots into
@@ -1740,10 +1908,14 @@
     var now = Date.now();
     var dt = Math.min(120, now - last);
     last = now;
-    acc += dt;
-    if (acc > STEP * 6) acc = STEP;       // after a long stall, skip lost time
-    var n = 0;
-    while (acc >= STEP && n < 5) { acc -= STEP; update(STEP); n++; }
+    if (hitstopT > 0) hitstopT = Math.max(0, hitstopT - dt);
+    else {
+      acc += dt;
+      if (acc > STEP * 6) acc = STEP;     // after a long stall, skip lost time
+      var n = 0;
+      while (acc >= STEP && n < 5) { acc -= STEP; update(STEP); n++; }
+    }
+    fxStep(dt);
     render();
     rafId = requestAnimationFrame(frame);
   }
@@ -1761,6 +1933,7 @@
     collides: collides, cellsAt: cellsAt, fullRows: fullRows, collapse: collapse,
     move: move, rotate: rotate, hardDrop: hardDrop, holdPiece: holdPiece,
     ghostY: ghostY, scoreClear: scoreClear, update: update, newGame: newGame,
+    render: render, fxStep: fxStep,
     spawnNext: spawnNext, refill: refill, levelMs: levelMs, detectTSpin: detectTSpin,
     state: function () { return state; },
     setState: function (s) { state = s; },

@@ -1007,6 +1007,11 @@ test("soak: 3000 frames of chaotic input never corrupt the well or throw", () =>
     if (rnd() < 0.06) { const id = 100 + Math.floor(rnd() * 3); padDown(g, id, PADS[Math.floor(rnd() * PADS.length)]); if (rnd() < 0.65) padUp(g, id); }
     if (rnd() < 0.04) swipe(g, Math.round((rnd() - 0.5) * 240), Math.round((rnd() - 0.25) * 240));
     g.T.update(16);
+    g.T.fxStep(16);
+    if (f % 20 === 0) {   // paint with FX alive — juice must never corrupt rules
+      g.T.render();
+      g.byId("cv")._rects.length = 0;   // the recorder would grow forever
+    }
 
     const st = g.T.state();
     assert.ok(["ready", "play", "paused", "clearing", "over"].includes(st), `frame ${f}: state ${st}`);
