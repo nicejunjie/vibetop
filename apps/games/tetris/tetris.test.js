@@ -778,6 +778,49 @@ test("music and effects mute separately; an old muted install stays muted", () =
   assert.strictEqual(muted.T.sfxEnabled(), false, "and to effects");
 });
 
+// --- new-run guard / new-best callout / H key --------------------------------------
+test("New during a live run asks first; declining keeps the board", async () => {
+  const g = play();
+  g.T.hardDrop();
+  assert.ok(g.T.score() > 0, "the run has progress worth protecting");
+  let asked = null;
+  g.sandbox.vibeConfirm = (msg) => { asked = msg; return Promise.resolve(false); };
+  g.byId("newBtn").listeners.click[0]({});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(asked && /abandon/i.test(asked), "the wipe asks first");
+  assert.ok(g.T.score() > 0, "declining keeps the run");
+  g.sandbox.vibeConfirm = () => Promise.resolve(true);
+  g.byId("newBtn").listeners.click[0]({});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.strictEqual(g.T.score(), 0, "confirming rolls a fresh run");
+  assert.strictEqual(g.T.state(), "play");
+});
+
+test("the over card celebrates a new personal best", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris:best": "1" } });
+  g.byId("ovGo").listeners.click[0]({});
+  g.T.setPiece({ t: "O", r: 0, x: 0, y: 18 });
+  g.T.hardDrop();
+  assert.ok(g.T.score() > 1, "the drop beat the seeded best");
+  const b = g.blank();
+  for (let r = BUF; r < H; r++) for (let c = 0; c < COLS - 1; c++) b[r][c] = "J";
+  g.T.setBoard(b);
+  g.T.setPiece({ t: "O", r: 0, x: 0, y: 0 });
+  g.T.hardDrop();                       // lock-out ends the run
+  assert.strictEqual(g.T.state(), "over");
+  assert.match(g.byId("ovMsg").textContent, /new personal best/, "and the card says so");
+});
+
+test("H opens the help over a live run; Esc closes it and resumes", () => {
+  const g = play();
+  g.key("KeyH");
+  assert.strictEqual(g.byId("helpOv").classList.contains("show"), true, "help opened");
+  assert.strictEqual(g.T.state(), "paused", "the run waits behind the help");
+  g.fire("keydown", { code: "Escape", key: "Escape", repeat: false, preventDefault() {} });
+  assert.strictEqual(g.byId("helpOv").classList.contains("show"), false, "Esc closed it");
+  assert.strictEqual(g.T.state(), "play", "closing resumes what the card paused");
+});
+
 // --- DAS --------------------------------------------------------------------------
 
 test("holding a direction auto-repeats after the DAS delay", () => {

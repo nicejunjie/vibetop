@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_574 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_575 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
@@ -597,6 +597,7 @@ _574 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An installed iPhone app launched while hidden sits under the status bar](#an-installed-iphone-app-launched-while-hidden-sits-under-the-status-bar)
 - [Tetris: the start-level picker, and why an untouched saved board is not a run (2026-12-04)](#tetris-the-start-level-picker-and-why-an-untouched-saved-board-is-not-a-run-2026-12-04)
 - [Tetris: split audio switches, and how one tone() knows which switch mutes it (2026-12-04)](#tetris-split-audio-switches-and-how-one-tone-knows-which-switch-mutes-it-2026-12-04)
+- [Tetris: why "new personal best" needs a flag, and what New may throw away (2026-12-04)](#tetris-why-new-personal-best-needs-a-flag-and-what-new-may-throw-away-2026-12-04)
 
 <!-- END TOC -->
 
@@ -22941,3 +22942,29 @@ cycling one button through three mute states (invisible state, two taps to
 undo); stopping the music interval on mute instead of gating notes (a stopped
 interval restarts the melody from bar one; gating keeps the loop position and
 the mute is instant-and-reversible).
+
+## Tetris: why "new personal best" needs a flag, and what New may throw away (2026-12-04)
+
+**Symptom.** Two small trust leaks: the bar's **New** wiped a ten-minute stack on
+one mis-tap with no way back, and the over card could never tell you that you
+had just beaten your record — it only printed the score.
+
+**Cause.** A new best cannot be derived at game over: `updateHUD()` folds
+`score > best` into `best` (and localStorage) the instant it happens, so by the
+time `showOver()` runs, `score <= best` is always true and the moment is gone.
+And `newBtn` called `newGame()` unconditionally — `newGame()` saves, so the
+abandoned run was not even recoverable by reload.
+
+**Fix.** `beatBest` is set in the one place the record actually falls
+(`updateHUD`) and reset by `newGame`/`restore` (a resumed run's pre-reload
+record was already celebrated, or wasn't — no false positives). New asks via
+`vibeConfirm` only when the run is live AND touched (score, hold, or any board
+cell) — an empty ready board still just rolls, which is what the existing
+"held key does not leak into the next run" test drives.
+
+**Rejected.** Deriving the callout at game over from a captured
+`bestAtStart` (a resumed run's stored best already contains its own score —
+indistinguishable, false positives); confirming every New (the ready card and
+the over card both route through New too — a modal there is pure friction);
+an undo-last-new (a second save slot for one button is more state than the
+answer is worth).

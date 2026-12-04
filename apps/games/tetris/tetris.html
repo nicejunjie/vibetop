@@ -415,6 +415,7 @@
         <li><kbd>Space</kbd> hard drop (2/cell)</li>
         <li><kbd>↑</kbd> / <kbd>X</kbd> rotate ⟳ · <kbd>Z</kbd> / <kbd>Ctrl</kbd> ↺ · <kbd>A</kbd> 180°</li>
         <li><kbd>C</kbd> / <kbd>Shift</kbd> hold · <kbd>P</kbd> pause</li>
+        <li><kbd>H</kbd> this help · <kbd>Enter</kbd> start / restart · <kbd>Esc</kbd> close a card</li>
       </ul>
       <h3>Touch</h3>
       <ul>
@@ -426,6 +427,15 @@
         <li>1/2/3 rows = 100/300/500 · <b>Tetris</b> (4 at once) = 800, ×level</li>
         <li>T-spins, combos and back-to-backs score extra; clearing the whole
           board at once is a Perfect Clear</li>
+      </ul>
+      <h3>Bar &amp; cards</h3>
+      <ul>
+        <li>🏆 scores · 🎵 music and 🔊 effects mute separately · ⏸ pause
+          (with <b>Restart</b>) · <b>New</b> asks before abandoning a live run</li>
+        <li>The start card sets your <b>start level</b> and arrow <b>repeat</b>
+          speed — both stick for every next run</li>
+        <li>The <b>Pieces</b> box counts every lock; when the stack nears the
+          ceiling the well glows red and sounds a warning — once</li>
       </ul>
     </div>
   </div>
@@ -517,6 +527,9 @@
   // ===================================================================== //
   var board, piece, queue, bag, holdType, canHold;
   var score, best, lines, level, combo, b2b, maxCombo;
+  // "New personal best" cannot be derived at game over — updateHUD folds a new
+  // high into `best` the moment it happens — so the run remembers beating it.
+  var beatBest = false;
   var sess = '', over = false, state = 'ready';   // ready | play | paused | clearing | over
   var clearing = null;                            // {rows:[], t:0} during the flash
   var inputBuf = [];                              // presses made while the well is flashing
@@ -903,6 +916,7 @@
     score = 0; lines = 0; level = startLevel; combo = 0; b2b = false; maxCombo = 0;
     tetrisCount = 0; tspinCount = 0; counts = freshCounts(); paintCounts();
     over = false; clearing = null; flashRows = []; resumable = false; dangerOn = false;
+    beatBest = false;
     gAcc = 0; lockAcc = 0; lockResets = 0; grounded = false;
     lastRotated = false; lastKick = 0;
     // A key held down across the end of a run must not steer the next one.
@@ -1153,7 +1167,7 @@
   function updateHUD() {
     linesEl.textContent = lines;
     levelEl.textContent = level;
-    if (score > best) { best = score; lsSet('vibetop:tetris:best', String(best)); }
+    if (score > best) { if (score > 0) beatBest = true; best = score; lsSet('vibetop:tetris:best', String(best)); }
     bestEl.textContent = best;
     if (combo > 1) {
       chipCombo.textContent = 'COMBO ×' + combo;
@@ -1641,7 +1655,8 @@
   function showOver() {
     $('ovIcon').textContent = '🧱';
     $('ovTitle').textContent = 'Game over';
-    $('ovMsg').textContent = 'Score ' + score;
+    $('ovMsg').textContent = 'Score ' + score +
+      (beatBest && score > 0 ? ' · ★ new personal best!' : '');
     $('ovStats').textContent = lines + ' lines · level ' + level +
       (tetrisCount ? ' · ' + tetrisCount + ' Tetris' + (tetrisCount > 1 ? 'es' : '') : '') +
       (maxCombo > 1 ? ' · max combo ×' + maxCombo : '') +
@@ -1791,6 +1806,12 @@
       // hunting for the button on a phone in landscape.
       if (ov.classList.contains('show')) { hideOver(); newGame(); startPlay(); return; }
       if (e.code === 'Space' && !blocked() && !e.repeat) doHard();
+      return;
+    }
+    if (e.code === 'KeyH') {
+      // H belongs above the card wall: reading the help over the over-card is
+      // a normal thing to do, and cardPause only pauses a live run.
+      if (!helpOv.classList.contains('show')) openHelp();
       return;
     }
     if (blocked()) return;
@@ -2022,6 +2043,7 @@
     grounded = piece ? onGround() : false;
     lockAcc = 0; gAcc = 0; lockResets = 0;
     lastRotated = false; lastKick = 0; clearing = null; flashRows = []; dangerOn = false;
+    beatBest = false;   // the pre-reload record was already celebrated (or wasn't)
     // Trust the board over the stored flag: a piece that no longer fits is over.
     if (piece && collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
       piece = null; over = true;
@@ -2073,8 +2095,20 @@
   }
   $('lvlDn').addEventListener('click', function () { bumpLvl(-1); });
   $('lvlUp').addEventListener('click', function () { bumpLvl(1); });
+  function rollNew() { hideOver(); closeLb(); closeHelp(); newGame(); startPlay(); }
   $('newBtn').addEventListener('click', function () {
-    hideOver(); closeLb(); closeHelp(); newGame(); startPlay();
+    // One mis-tap must not vaporise ten minutes of a stack. Only a run with
+    // visible progress asks — an empty board just rolls (like before).
+    var live = state === 'play' || state === 'clearing' || state === 'paused';
+    var touched = score > 0 || !!holdType ||
+      board.some(function (r) { return r.some(Boolean); });
+    if (live && touched) {
+      vibeConfirm('Abandon this run? The board and score will be lost.',
+                  { title: 'New game', okText: 'Abandon', danger: true })
+        .then(function (ok) { if (ok) rollNew(); });
+      return;
+    }
+    rollNew();
   });
   $('pauseBtn').addEventListener('click', function () {
     if (state === 'play' || state === 'paused') togglePause();
@@ -2094,9 +2128,8 @@
     syncCarded();
     if (!readyOv.classList.contains('show') && state === 'ready') showReady();
   }
-  $('helpBtn').addEventListener('click', function () {
-    closeLb(); cardPause(); helpOv.classList.add('show'); syncCarded();
-  });
+  function openHelp() { closeLb(); cardPause(); helpOv.classList.add('show'); syncCarded(); }
+  $('helpBtn').addEventListener('click', openHelp);
   $('helpX').addEventListener('click', closeHelp);
   helpOv.addEventListener('click', function (e) { if (e.target === helpOv) closeHelp(); });
   var sndBtn = $('sndBtn'), musBtn = $('musBtn');
