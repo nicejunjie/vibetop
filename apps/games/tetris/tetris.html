@@ -262,7 +262,7 @@
       <div class="box" id="keysBox"><h3>Keys</h3><div class="keys">
         <kbd>←</kbd><kbd>→</kbd> move · <kbd>↓</kbd> soft<br>
         <kbd>Space</kbd> hard drop<br>
-        <kbd>↑</kbd><kbd>X</kbd> rotate ⟳ · <kbd>Z</kbd> ↺<br>
+        <kbd>↑</kbd><kbd>X</kbd> rotate ⟳ · <kbd>Z</kbd> ↺ · <kbd>A</kbd> 180°<br>
         <kbd>C</kbd> hold · <kbd>P</kbd> pause
       </div></div>
     </div>
@@ -397,8 +397,15 @@
     O: [ [[0,0],[1,0],[0,1],[1,1]],  [[0,0],[1,0],[0,1],[1,1]],
          [[0,0],[1,0],[0,1],[1,1]],  [[0,0],[1,0],[0,1],[1,1]] ]
   };
-  var SPAWN_X = { I: 3, O: 4 };   // everything else spawns at 3; y = 1
-  var SPAWN_Y = 1;
+  var SPAWN_X = { I: 3, O: 4 };   // everything else spawns at column 3
+  // Spawn so the piece's TOPMOST cell lands on the first visible row. A single
+  // shared y cannot do that for every piece — the I's cells start one row down
+  // inside its 4x4 box — and a piece whose top row sits in the hidden buffer
+  // reads as a truncated shape for a whole gravity tick (a second at level 1).
+  var SPAWN_Y = {};
+  TYPES.forEach(function (t) {
+    SPAWN_Y[t] = BUF - Math.min.apply(null, SHAPES[t][0].map(function (c) { return c[1]; }));
+  });
   // SRS wall kicks, grid coords (dx, dy with y DOWN), tried in order after the
   // plain rotation. Keyed 'from''to'. O never kicks.
   var KICKS = {
@@ -428,6 +435,12 @@
   var FRONT = { 0: [0, 1], 1: [1, 3], 2: [2, 3], 3: [0, 2] };
 
   var LOCK_MS = 500, MAX_RESETS = 15, DAS_MS = 150, ARR_MS = 40;
+  // Soft drop is gravity ÷ 10, clamped to 25–100ms a row. The guideline's ÷20
+  // (50ms at level 1) crosses the whole well in one second, which players read
+  // as a second hard drop: the key is meant to steer a fall, not end it.
+  // The floor keeps it meaningful at high levels, where gravity is already
+  // ~16ms a row and ÷10 would be indistinguishable from hard-dropping.
+  var SOFT_DIV = 10, SOFT_MAX_MS = 100, SOFT_MIN_MS = 25;
 
   // ===================================================================== //
   //  Game state
@@ -436,6 +449,9 @@
   var score, best, lines, level, combo, b2b, maxCombo;
   var sess = '', over = false, state = 'ready';   // ready | play | paused | clearing | over
   var clearing = null;                            // {rows:[], t:0} during the flash
+  var inputBuf = [];                              // presses made while the well is flashing
+  var pausedFrom = 'play';                        // what Resume returns to
+  var autoPaused = false;                         // paused by opening a card, not by the player
   var gAcc = 0, lockAcc = 0, lockResets = 0, grounded = false;
   var lastRotated = false, lastKick = 0;          // for T-spin detection
   var tetrisCount = 0, tspinCount = 0;
@@ -598,7 +614,7 @@
     return !!bd[y][x];
   }
   function spawnOf(t) {
-    return { t: t, r: 0, x: (SPAWN_X[t] == null ? 3 : SPAWN_X[t]), y: SPAWN_Y };
+    return { t: t, r: 0, x: (SPAWN_X[t] == null ? 3 : SPAWN_X[t]), y: SPAWN_Y[t] };
   }
   // 7-bag: every 7 pieces contains every tetromino exactly once. The queue is
   // kept topped up so the 5-piece preview never sees a bag boundary.
@@ -642,9 +658,13 @@
     if (!piece) return false;
     var from = piece.r;
     var to = dir === 2 ? (from + 2) % 4 : (from + dir + 4) % 4;
+    // The 180 branch must come before the I lookup: the published kick tables
+    // are keyed by single-step transitions only, so KICKS_I['02'] does not
+    // exist and a 180 on an I piece threw (taking the page down mid-drop).
     var kicks = piece.t === 'O' ? [[0, 0]]
+              : dir === 2 ? KICKS_180
               : piece.t === 'I' ? KICKS_I['' + from + to]
-              : dir === 2 ? KICKS_180 : KICKS['' + from + to];
+              : KICKS['' + from + to];
     for (var i = 0; i < kicks.length; i++) {
       var nx = piece.x + kicks[i][0], ny = piece.y + kicks[i][1];
       if (!collides(board, cellsAt(piece.t, to, nx, ny))) {
@@ -735,6 +755,22 @@
   // ===================================================================== //
   //  Game flow
   // ===================================================================== //
+  // The clear flash holds the well for 160ms with no piece to steer, and a
+  // player pressing during it means it for the NEXT piece. Dropping those
+  // presses is exactly what makes a hard-drop chain feel like the game is
+  // ignoring you, so they are queued and applied the instant it spawns.
+  function bufPush(a) { if (state === 'clearing' && inputBuf.length < 8) inputBuf.push(a); }
+  function clearInputBuf() { inputBuf = []; }
+  function flushInputBuf() {
+    var acts = inputBuf; inputBuf = [];
+    for (var i = 0; i < acts.length; i++) {
+      var a = acts[i];
+      if (a.k === 'move') doMove(a.dx);
+      else if (a.k === 'rot') doRotate(a.dir);
+      else if (a.k === 'hard') doHard();
+      else if (a.k === 'hold') doHold();
+    }
+  }
   function newGame() {
     board = emptyBoard();
     queue = []; bag = []; holdType = null; canHold = true;
@@ -743,6 +779,9 @@
     over = false; clearing = null; flashRows = [];
     gAcc = 0; lockAcc = 0; lockResets = 0; grounded = false;
     lastRotated = false; lastKick = 0;
+    // A key held down across the end of a run must not steer the next one.
+    held.left.down = held.right.down = held.down.down = false;
+    lastDir = dasDir = 0; padDown = false; clearInputBuf();
     sess = vibeScores.session();
     refill();
     piece = spawnOf(queue.shift()); refill();
@@ -818,6 +857,7 @@
     state = 'play';
     piece = null;
     if (!spawnNext()) return;
+    flushInputBuf();          // presses made during the flash aimed at this piece
     updateHUD();
     save();
   }
@@ -873,22 +913,33 @@
       return;
     }
     if (state !== 'play' || !piece || over) return;
-    // horizontal auto-repeat (DAS/ARR)
+    // Horizontal auto-repeat. Only the most recently pressed direction drives
+    // it — holding both used to move the piece left and right on alternate
+    // ticks, which read as the piece refusing to move at all.
     var now = Date.now();
-    for (var d = 0; d < 2; d++) {
-      var dir = d ? 1 : -1;
+    var dir = activeDir();
+    if (dir !== dasDir) {
+      // A release handed the hold back to the other key: step once at once.
+      dasDir = dir;
+      if (dir) { var s0 = dir < 0 ? held.left : held.right; s0.t0 = s0.last = now; doMove(dir); }
+    } else if (dir) {
       var st = dir < 0 ? held.left : held.right;
-      if (!st.down) continue;
-      if (st.t0 == null) { st.t0 = now; st.last = now; }
       if (now - st.t0 >= DAS_MS && now - st.last >= ARR_MS) {
         st.last = now;
-        if (move(dir, 0)) { SFX.move(); haptic(5); }
-      }
+        move(dir, 0);          // deliberately silent: 25 chirps and buzzes a
+      }                        // second is noise, and the buzz drains a phone
     }
     // gravity (soft drop = 20x, and it pays 1/cell)
     var soft = held.down.down || padDown;
     var rowMs = levelMs(level);
-    if (soft) rowMs = Math.min(rowMs / 20, 50);
+    if (soft) {
+      // ÷10 with a usable floor, then clamped BOTH ways: never the slam of
+      // 50ms-a-row at level 1, and never SLOWER than free fall either — from
+      // about level 13 gravity is ~18ms a row, so a 25ms floor would make the
+      // accelerate key decelerate.
+      var sm = Math.max(rowMs / SOFT_DIV, SOFT_MIN_MS);
+      rowMs = Math.min(Math.min(sm, rowMs), SOFT_MAX_MS);
+    }
     gAcc += dt;
     var fell = false;
     while (gAcc >= rowMs) {
@@ -1127,28 +1178,48 @@
     resumeAudio(); startMusic();
     syncCarded();
   }
-  function togglePause(force) {
-    if (state === 'play' || force === true) {
-      if (state !== 'play') return;
+  // Pausing has to work during the clear flash too, and it has to survive it:
+  // the flash used to run to completion behind the pause card and set the state
+  // back to 'play', so pausing in that 160ms UN-paused the game — the well kept
+  // falling and locking pieces behind a card that said Paused. Hence pausedFrom.
+  function togglePause(force, silent) {
+    if (state === 'play' || state === 'clearing') {
+      pausedFrom = state;
       state = 'paused';
       $('pauseMsg').textContent = 'Score ' + score + ' · level ' + level + '.';
-      pauseOv.classList.add('show');
+      if (!silent) pauseOv.classList.add('show');
+      clearInputBuf();
       save();
-    } else if (state === 'paused') {
-      state = 'play';
+    } else if (state === 'paused' && force !== true) {
+      // force===true is "pause, never resume" — that is what blur/hidden call,
+      // and resuming a run the player never un-paused would be worse than not
+      // pausing at all.
+      state = pausedFrom || 'play';
       pauseOv.classList.remove('show');
       resumeAudio();
     }
     syncCarded();
   }
+  // Opening the Leaderboard or How-to-play over a live run pauses it silently:
+  // those cards are something to read, and a piece falling behind one is a run
+  // lost to a menu. Closing resumes only if WE were the ones who paused.
+  function cardPause() {
+    if (state === 'play' || state === 'clearing') { togglePause(true, true); autoPaused = true; }
+  }
+  function cardResume() {
+    var wasOurs = autoPaused;
+    autoPaused = false;
+    if (wasOurs && state === 'paused') togglePause();
+  }
   function paintLb() { vibeScores.panel($('lbBody'), 'tetris', ''); }
   function openLeaderboard() {
+    cardPause();
     helpOv.classList.remove('show');
     paintLb();
     lbOv.classList.add('show');
     syncCarded();
   }
-  function closeLb() { lbOv.classList.remove('show'); syncCarded(); }
+  function closeLb() { lbOv.classList.remove('show'); cardResume(); syncCarded(); }
 
   // The wordmark: four T-tetromino blocks in the piece colours.
   (function () {
@@ -1163,101 +1234,128 @@
   // ===================================================================== //
   //  Input — keyboard, board gestures, pad. All funnel into the same moves.
   // ===================================================================== //
-  var held = { left: { down: false }, right: { down: false }, down: { down: false } };
+  var held = { left: { down: false, t0: 0, last: 0 },
+               right: { down: false, t0: 0, last: 0 },
+               down: { down: false } };
+  var lastDir = 0, dasDir = 0;            // pressed-most-recently, and who repeats
   var padDown = false;
   var last = Date.now();
 
   function blocked() { return anyCard() || state === 'over'; }
 
+  // Both arrows down means the player slid hands, not that they want the piece
+  // to vibrate: the most recent key steers and the other one is inert.
+  function activeDir() {
+    if (held.left.down && held.right.down) return lastDir;
+    if (held.left.down) return -1;
+    if (held.right.down) return 1;
+    return 0;
+  }
+  // The press itself steps once — a key that first moves only after DAS feels
+  // dead — and the repeat clock starts at the press, not at the next frame.
+  function pressDir(dir) {
+    var st = dir < 0 ? held.left : held.right;
+    lastDir = dir; dasDir = dir;
+    st.t0 = st.last = Date.now();
+    doMove(dir);
+  }
+
   var KEYMAP = {
-    ArrowLeft: 'left', KeyA: 'leftH',       // A doubles as 180; held via leftH below
-    ArrowRight: 'right',
-    ArrowDown: 'down',
+    ArrowLeft: 'left', ArrowRight: 'right', ArrowDown: 'down',
     ArrowUp: 'rotCW', KeyX: 'rotCW',
     KeyZ: 'rotCCW', ControlLeft: 'rotCCW', ControlRight: 'rotCCW',
     KeyC: 'hold', ShiftLeft: 'hold', ShiftRight: 'hold'
+    // KeyA is deliberately NOT here: it is 180-only (below), and mapping it to
+    // a direction made releasing A drop a held ArrowLeft.
   };
   document.addEventListener('keydown', function (e) {
-    if (e.code === 'KeyP') { e.preventDefault(); togglePause(); return; }
+    // Never let the arrows or Space reach the page, card up or not.
+    if (e.code.indexOf('Arrow') === 0 || e.code === 'Space') e.preventDefault();
+    if (e.code === 'KeyP') {
+      // P belongs to the well, not to a card: resuming behind the open
+      // Leaderboard is how a run used to die while you read your scores.
+      if (!lbOv.classList.contains('show') && !helpOv.classList.contains('show')) togglePause();
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       if (lbOv.classList.contains('show')) closeLb();
       else if (helpOv.classList.contains('show')) closeHelp();
-      else if (state === 'play') togglePause();
-      else if (state === 'paused') togglePause();
-      else hideOver();
+      else if (state === 'play' || state === 'paused' || state === 'clearing') togglePause();
+      else if (state === 'over') { hideOver(); showReady(); }  // never a dead board with no card
       return;
     }
-    if (e.code === 'Enter' && readyOv.classList.contains('show') && !helpOv.classList.contains('show')) {
-      e.preventDefault(); startPlay(); return;
-    }
-    if (e.code === 'Space') {
-      e.preventDefault();
+    if (e.code === 'Enter' || e.code === 'Space') {
       if (readyOv.classList.contains('show') && !helpOv.classList.contains('show')) {
         startPlay(); return;
       }
-      if (!blocked() && !e.repeat) doHard();
+      // The over card's primary action, so a run can be restarted without
+      // hunting for the button on a phone in landscape.
+      if (ov.classList.contains('show')) { hideOver(); newGame(); startPlay(); return; }
+      if (e.code === 'Space' && !blocked() && !e.repeat) doHard();
       return;
     }
     if (blocked()) return;
+    if (e.code === 'KeyA') { if (!e.repeat) doRotate(2); return; }
     var n = KEYMAP[e.code];
-    if (e.code === 'KeyA' && !e.repeat) { doRotate(2); return; }
     if (!n) return;
-    e.preventDefault();
-    if (n === 'leftH') n = 'left';
     if (n === 'rotCW') { if (!e.repeat) doRotate(1); return; }
     if (n === 'rotCCW') { if (!e.repeat) doRotate(-1); return; }
     if (n === 'hold') { if (!e.repeat) doHold(); return; }
     if (!e.repeat) {
-      held[n].down = true; held[n].t0 = null;
-      if (n === 'left') doMove(-1);
-      if (n === 'right') doMove(1);
-      if (n === 'down') doSoft();
+      held[n].down = true;
+      if (n === 'down') doSoft(); else pressDir(n === 'left' ? -1 : 1);
     }
     resumeAudio();
   });
   document.addEventListener('keyup', function (e) {
     var n = KEYMAP[e.code];
-    if (!n) return;
-    if (n === 'leftH') n = 'left';
     if (n === 'left' || n === 'right' || n === 'down') held[n].down = false;
   });
-  // A window that loses focus must not leave a key stuck down.
+  // A window that loses focus must not leave a key stuck down, and must not go
+  // on playing itself — including during the clear flash, where it used to.
   window.addEventListener('blur', function () {
     held.left.down = held.right.down = held.down.down = false;
+    lastDir = dasDir = 0;
     padDown = false;
     releaseAllPad();
-    if (state === 'play') togglePause(true);
+    if (state === 'play' || state === 'clearing') togglePause(true);
   });
   document.addEventListener('visibilitychange', function () {
-    if (document.hidden && state === 'play') togglePause(true);
+    if (document.hidden && (state === 'play' || state === 'clearing')) togglePause(true);
   });
 
   function doMove(dx) {
-    if (blocked() || !piece) return false;
+    if (blocked()) return false;
+    if (!piece) { bufPush({ k: 'move', dx: dx }); return false; }
     var ok = move(dx, 0);
     if (ok) { SFX.move(); haptic(5); }
     return ok;
   }
   function doRotate(dir) {
-    if (blocked() || !piece) return false;
+    if (blocked()) return false;
+    if (!piece) { bufPush({ k: 'rot', dir: dir }); return false; }
     var ok = rotate(dir);
     if (ok) { SFX.rotate(); haptic(6); }
     return ok;
   }
   function doSoft() {
+    // Not buffered: a held Down is a state, not a press, and gravity applies it
+    // the moment the piece exists again.
     if (blocked() || !piece) return false;
     var ok = move(0, 1);
     if (ok) addScore(1);
     return ok;
   }
   function doHard() {
-    if (blocked() || !piece) return false;
+    if (blocked()) return false;
+    if (!piece) { bufPush({ k: 'hard' }); return false; }
     hardDrop();
     return true;
   }
   function doHold() {
     if (blocked()) return false;
+    if (!piece) { bufPush({ k: 'hold' }); return false; }
     return holdPiece();
   }
 
@@ -1279,7 +1377,9 @@
     var dx = e.clientX - gx, dy = e.clientY - gy;
     var ax = Math.abs(dx), ay = Math.abs(dy);
     if (Math.max(ax, ay) < 20) {
-      if (Date.now() - gt < 350) doRotate(1);          // tap = rotate
+      // A stationary press is a rotate; 500ms because a deliberate tap that
+      // expires at 350ms just feels like the screen ignored you.
+      if (Date.now() - gt < 500) doRotate(1);
       return;
     }
     if (ax > ay) {
@@ -1304,8 +1404,8 @@
     var b = padEl.querySelector('[data-k="' + key + '"]');
     if (b) b.classList.add('act');
     resumeAudio();
-    if (key === 'left') { held.left.down = true; held.left.t0 = null; doMove(-1); }
-    else if (key === 'right') { held.right.down = true; held.right.t0 = null; doMove(1); }
+    if (key === 'left') { held.left.down = true; pressDir(-1); }
+    else if (key === 'right') { held.right.down = true; pressDir(1); }
     else if (key === 'down') { held.down.down = true; padDown = true; doSoft(); }
     else if (key === 'cw') doRotate(1);
     else if (key === 'ccw') doRotate(-1);
@@ -1438,11 +1538,12 @@
   });
   function closeHelp() {
     helpOv.classList.remove('show');
+    cardResume();
     syncCarded();
     if (!readyOv.classList.contains('show') && state === 'ready') showReady();
   }
   $('helpBtn').addEventListener('click', function () {
-    closeLb(); helpOv.classList.add('show'); syncCarded();
+    closeLb(); cardPause(); helpOv.classList.add('show'); syncCarded();
   });
   $('helpX').addEventListener('click', closeHelp);
   helpOv.addEventListener('click', function (e) { if (e.target === helpOv) closeHelp(); });

@@ -33,6 +33,7 @@ function gameScript() {
 const SRC = gameScript();
 
 const COLS = 10, ROWS = 20, BUF = 2, H = ROWS + BUF;
+const TYPES = ["I", "O", "T", "S", "Z", "J", "L"];
 
 // --- the DOM the page needs, and not one property more ---------------------
 function makeEl(id) {
@@ -97,7 +98,10 @@ function makeEl(id) {
   return el;
 }
 
-function load({ random = Math.random, storage = {}, narrow = false } = {}) {
+// `now` is a controllable wall clock ({t}): the DAS/ARR repeat reads Date.now()
+// — as it must, to stay honest with real key repeat — so a test that talks
+// about "150ms after the press" has to be able to move it.
+function load({ random = Math.random, storage = {}, narrow = false, now = null } = {}) {
   const timers = new Map();
   let seq = 1;
   const store = new Map(Object.entries(storage));   // set BEFORE the page boots
@@ -112,7 +116,7 @@ function load({ random = Math.random, storage = {}, narrow = false } = {}) {
   const sandbox = {
     console: { log() {}, warn() {}, error() {} },
     Math: Object.assign(Object.create(Math), { random }),
-    Date,
+    Date: now ? { now: () => now.t } : Date,
     setTimeout(fn, ms) { const id = seq++; timers.set(id, fn); return id; },
     clearTimeout(id) { timers.delete(id); },
     setInterval: () => 0,
@@ -164,6 +168,7 @@ function load({ random = Math.random, storage = {}, narrow = false } = {}) {
   const fire = (type, ev) => (sandbox.document.listeners[type] || []).forEach((fn) => fn(ev));
   const key = (code, extra) => fire("keydown", Object.assign(
     { code, key: code, repeat: false, preventDefault() {} }, extra));
+  const keyUp = (code) => fire("keyup", { code, key: code, preventDefault() {} });
   const blur = () => (sandbox.listeners.blur || []).forEach((fn) => fn({}));
   const flushTimers = () => {
     let guard = 0;
@@ -187,7 +192,7 @@ function load({ random = Math.random, storage = {}, narrow = false } = {}) {
   const cellAt = (r, c) => T.getBoard()[r][c];
   const start = () => { T.setState("play"); };
 
-  return { T, sandbox, els, byId, store, calls, fire, key, blur, flushTimers,
+  return { T, sandbox, els, byId, store, calls, fire, key, keyUp, blur, flushTimers,
            blank, fill, fillExcept, cellAt, start };
 }
 
@@ -645,14 +650,18 @@ test("blur releases held keys and pauses the run", () => {
 // --- DAS --------------------------------------------------------------------------
 
 test("holding a direction auto-repeats after the DAS delay", () => {
-  const g = load();
-  g.start();
+  // Driven through a real key press (not by poking `held`): setting the flags by
+  // hand skips the press step and the dasDir bookkeeping, so it was testing a
+  // state the game can no longer be in.
+  const now = { t: 5000 };
+  const g = play({ now });
   g.T.setPiece({ t: "T", r: 0, x: 5, y: 10 });
-  g.T.held.left.down = true;
-  g.T.held.left.t0 = Date.now() - 200;        // DAS already elapsed
-  g.T.held.left.last = Date.now() - 100;
-  g.T.update(16);
-  assert.strictEqual(g.T.getPiece().x, 4, "the ARR repeat fired");
+  g.key("ArrowLeft");
+  assert.strictEqual(g.T.getPiece().x, 4, "the press itself steps");
+  now.t += 149; g.T.update(16);
+  assert.strictEqual(g.T.getPiece().x, 4, "nothing repeats before DAS");
+  now.t += 2; g.T.update(16);
+  assert.strictEqual(g.T.getPiece().x, 3, "the ARR repeat fired");
 });
 
 // --- the pad held-map (Circuit's recycled-pointerId lesson) ------------------------
@@ -777,4 +786,277 @@ test("game over records the score once and shows the card", () => {
   assert.strictEqual(g.calls.record[0].game, "tetris");
   assert.strictEqual(g.calls.record[0].value, 100);
   assert.strictEqual(g.calls.finish[0].extra.lines, 1);
+});
+
+// ====================================================================== //
+//  Playability — the felt layer: repeat feel, pause honesty, inputs that
+//  arrive while the well is busy, a piece you can actually see. These drive
+//  the page through its real input surface (keydown/keyup, the pad's pointer
+//  events, the board gesture), not through the rule functions, because every
+//  bug below was invisible to a test that called the rules directly.
+// ====================================================================== //
+
+// Boot into a live run the way a player does: first-run help dismissed, Start
+// clicked. (While any card is up every key reads as blocked, so a test that
+// presses keys has to get past the ready card for real.)
+function play(opts = {}) {
+  const g = load(Object.assign({ storage: { "vibetop:tetris-help": "1" } }, opts));
+  g.byId("ovGo").listeners.click[0]({});
+  assert.strictEqual(g.T.state(), "play");
+  return g;
+}
+
+// A well whose bottom row needs exactly one more column, so the next hard drop
+// is guaranteed to start the clear flash.
+function clearReady(g) {
+  const b = g.blank();
+  for (let c = 1; c < COLS; c++) b[H - 1][c] = "J";
+  g.T.setBoard(b);
+  g.T.setPiece({ t: "I", r: 1, x: -2, y: 5 });   // vertical I over column 0
+}
+
+function padDown(g, id, k) {
+  const btn = { dataset: { k }, classList: { add() {}, remove() {} } };
+  (g.byId("pad").listeners.pointerdown || []).forEach((fn) => fn(
+    { pointerId: id, pointerType: "touch", target: { closest: () => btn }, preventDefault() {} }));
+}
+function padUp(g, id) {
+  (g.sandbox.listeners.pointerup || []).forEach((fn) => fn({ pointerId: id }));
+}
+function swipe(g, dx, dy) {
+  const cv = g.byId("cv");
+  (cv.listeners.pointerdown || []).forEach((fn) => fn(
+    { clientX: 100, clientY: 100, pointerId: 7, pointerType: "touch", preventDefault() {} }));
+  (g.sandbox.listeners.pointerup || []).forEach((fn) => fn(
+    { clientX: 100 + dx, clientY: 100 + dy, pointerId: 7 }));
+}
+
+test("soft drop is an acceleration, not a second hard drop", () => {
+  const now = { t: 1000 };
+  const g = play({ now });
+  g.T.setPiece({ t: "O", r: 0, x: 4, y: 2 });
+  const y0 = g.T.getPiece().y;
+  g.key("ArrowDown");
+  for (let i = 0; i < 31; i++) { now.t += 16; g.T.update(16); }   // half a second
+  const fell = g.T.getPiece().y - y0;
+  assert.ok(fell >= 3, `held Down for 500ms and fell ${fell} rows — too slow to help`);
+  assert.ok(fell <= 9, `held Down for 500ms and fell ${fell} rows — that is a slam, not a soft drop`);
+  // And it must still be slower than the hard drop it is not.
+  g.keyUp("ArrowDown");
+  g.key("Space");
+  assert.ok(g.T.getBoard()[H - 1][4], "hard drop still reaches the floor");
+});
+
+test("a piece spawns fully visible, not with its top row in the hidden buffer", () => {
+  const g = play();
+  const seen = new Set();
+  for (let i = 0; i < 60 && g.T.state() === "play"; i++) {
+    const p = g.T.getPiece();
+    seen.add(p.t);
+    const top = Math.min(...g.T.cellsAt(p.t, p.r, p.x, p.y).map((c) => c[1]));
+    assert.ok(top >= BUF, `${p.t} spawned with row ${top} hidden above the field`);
+    g.T.hardDrop();
+  }
+  assert.ok(seen.size >= 5, `only saw ${seen.size} piece types in 60 drops`);
+});
+
+test("holding a direction repeats after DAS, and only for the last key pressed", () => {
+  const now = { t: 1000 };
+  const g = play({ now });
+  g.T.setPiece({ t: "O", r: 0, x: 5, y: 10 });
+  g.key("ArrowLeft");
+  assert.strictEqual(g.T.getPiece().x, 4, "the press itself steps once");
+  now.t += 100; g.T.update(16);
+  assert.strictEqual(g.T.getPiece().x, 4, "no repeat before DAS");
+  now.t += 60; g.T.update(16);
+  assert.strictEqual(g.T.getPiece().x, 3, "repeats once DAS has elapsed");
+  now.t += 40; g.T.update(16);
+  assert.strictEqual(g.T.getPiece().x, 2, "then every ARR");
+  // Reverse: the new direction takes over at once and the old one stops dead.
+  g.key("ArrowRight");
+  assert.strictEqual(g.T.getPiece().x, 3, "reversing steps right immediately");
+  let movedLeft = false;
+  for (let i = 0; i < 6; i++) {
+    const x = g.T.getPiece().x; now.t += 50; g.T.update(16);
+    if (g.T.getPiece().x < x) movedLeft = true;
+  }
+  assert.ok(!movedLeft, "the released left key must not keep pulling");
+  // Letting go of right hands the repeat back to the still-held left.
+  const xr = g.T.getPiece().x;
+  g.keyUp("ArrowRight");
+  for (let i = 0; i < 6; i++) { now.t += 50; g.T.update(16); }
+  assert.ok(g.T.getPiece().x < xr, "the still-held left key resumes on its own");
+});
+
+test("pausing during the line-clear flash freezes the game instead of resuming it", () => {
+  const g = play();
+  clearReady(g);
+  g.key("Space");
+  assert.strictEqual(g.T.state(), "clearing");
+  const before = JSON.stringify(g.T.getBoard());
+  g.key("KeyP");
+  assert.strictEqual(g.T.state(), "paused", "P during the flash must pause");
+  for (let i = 0; i < 40; i++) g.T.update(50);
+  assert.strictEqual(g.T.state(), "paused", "the flash must not run behind the pause card");
+  assert.strictEqual(JSON.stringify(g.T.getBoard()), before, "no board change while paused");
+  g.key("KeyP");
+  assert.strictEqual(g.T.state(), "clearing", "resuming finishes the clear it interrupted");
+  g.T.update(200);
+  assert.strictEqual(g.T.state(), "play");
+  assert.ok(g.T.getPiece(), "a piece is back once the rows collapse");
+});
+
+test("losing focus or tab during the flash pauses too", () => {
+  const g = play();
+  clearReady(g);
+  g.key("Space");
+  g.blur();
+  assert.strictEqual(g.T.state(), "paused", "an unfocused window must not keep playing itself");
+});
+
+test("opening the leaderboard or help mid-run pauses it, closing resumes", () => {
+  for (const which of ["lb", "help"]) {
+    const g = play();
+    const y0 = g.T.getPiece().y;
+    g.byId(which === "lb" ? "lbBtn" : "helpBtn").listeners.click[0]({});
+    assert.strictEqual(g.T.state(), "paused", `${which}: opening must pause the well`);
+    for (let i = 0; i < 30; i++) g.T.update(50);
+    assert.strictEqual(g.T.getPiece().y, y0, `${which}: nothing falls behind the card`);
+    g.key("Escape");
+    assert.strictEqual(g.T.state(), "play", `${which}: closing resumes`);
+  }
+});
+
+test("input during the clear flash is applied to the piece it was aimed at", () => {
+  const g = play();
+  clearReady(g);
+  g.key("Space");
+  assert.strictEqual(g.T.state(), "clearing");
+  g.key("ArrowLeft");
+  g.key("ArrowLeft");
+  g.T.update(200);
+  const p = g.T.getPiece();
+  const spawnX = p.t === "O" ? 4 : 3;
+  assert.strictEqual(p.x, spawnX - 2, "the two lefts pressed during the flash steered the new piece");
+});
+
+test("A is 180-only: it spins and never releases a held arrow", () => {
+  const now = { t: 1000 };
+  const g = play({ now });
+  g.T.setPiece({ t: "T", r: 0, x: 5, y: 10 });
+  g.key("ArrowLeft");
+  const x = g.T.getPiece().x;
+  g.key("KeyA");
+  assert.strictEqual(g.T.getPiece().r, 2, "A rotates 180");
+  for (let i = 0; i < 6; i++) { now.t += 50; g.T.update(16); }
+  assert.ok(g.T.getPiece().x < x, "left is still held and keeps repeating after A");
+});
+
+test("Space on the game-over card starts a new run", () => {
+  const g = play();
+  const b = g.blank();
+  for (let r = BUF; r < H; r++) for (let c = 0; c < COLS - 1; c++) b[r][c] = "J";
+  g.T.setBoard(b);
+  g.T.setPiece({ t: "O", r: 0, x: 0, y: 0 });
+  g.T.hardDrop();                       // rests entirely in the buffer: lock-out
+  assert.strictEqual(g.T.state(), "over");
+  g.key("Space");
+  assert.strictEqual(g.T.state(), "play", "Space restarts from the over card");
+  assert.strictEqual(g.T.score(), 0);
+});
+
+test("starting a run does not inherit a key still held down from the last one", () => {
+  const now = { t: 1000 };
+  const g = play({ now });
+  g.key("ArrowLeft");                   // held across the end of the run
+  g.byId("newBtn").listeners.click[0]({});
+  const x = g.T.getPiece().x;
+  for (let i = 0; i < 6; i++) { now.t += 50; g.T.update(16); }
+  assert.strictEqual(g.T.getPiece().x, x, "a fresh run starts where the piece spawned");
+});
+
+test("soak: 3000 frames of chaotic input never corrupt the well or throw", () => {
+  let seed = 987654321;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const now = { t: 0 };
+  const g = play({ random: rnd, now });
+  const CODES = ["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp", "KeyZ", "KeyX",
+                 "KeyC", "KeyA", "Space", "KeyP", "Escape"];
+  const PADS = ["left", "right", "down", "cw", "ccw", "drop", "hold"];
+  let score = 0, lines = 0, prevSt = "play";
+  for (let f = 0; f < 3000; f++) {
+    now.t += 16;
+    if (rnd() < 0.3) {
+      const c = CODES[Math.floor(rnd() * CODES.length)];
+      g.key(c);
+      if (rnd() < 0.75) g.keyUp(c);
+    }
+    if (rnd() < 0.06) { const id = 100 + Math.floor(rnd() * 3); padDown(g, id, PADS[Math.floor(rnd() * PADS.length)]); if (rnd() < 0.65) padUp(g, id); }
+    if (rnd() < 0.04) swipe(g, Math.round((rnd() - 0.5) * 240), Math.round((rnd() - 0.25) * 240));
+    g.T.update(16);
+
+    const st = g.T.state();
+    assert.ok(["ready", "play", "paused", "clearing", "over"].includes(st), `frame ${f}: state ${st}`);
+    const bd = g.T.getBoard();
+    assert.strictEqual(bd.length, H, `frame ${f}: board rows`);
+    for (let r = 0; r < H; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const v = bd[r][c];
+        assert.ok(v === null || TYPES.includes(v), `frame ${f}: junk '${v}' at ${r},${c}`);
+      }
+    }
+    const p = g.T.getPiece();
+    if (p) {
+      for (const [x, y] of g.T.cellsAt(p.t, p.r, p.x, p.y)) {
+        assert.ok(x >= 0 && x < COLS && y < H, `frame ${f}: piece out of bounds at ${x},${y}`);
+        assert.ok(!(y >= 0 && bd[y][x]), `frame ${f}: piece fused into the stack at ${x},${y}`);
+      }
+    }
+    assert.ok(g.T.getQueue().length >= 5, `frame ${f}: the next queue ran dry`);
+    // Score and lines only have to be monotonic WITHIN a run — restarting one
+    // legitimately zeroes both.
+    if (prevSt !== "over" || st === "over") {
+      assert.ok(g.T.score() >= score, `frame ${f}: score went backwards mid-run`);
+      assert.ok(g.T.lines() >= lines, `frame ${f}: lines went backwards mid-run`);
+    }
+    score = g.T.score(); lines = g.T.lines(); prevSt = st;
+    if (st === "over" && rnd() < 0.1) g.byId("ovNew").listeners.click[0]({});
+  }
+});
+
+test("180° rotates every piece — including the I, whose kick table has no 180 key", () => {
+  // The published SRS tables are keyed by single-step transitions, so looking
+  // up '02' in them returns undefined and rotate() threw mid-drop: a key on the
+  // help card that killed the page for the I piece only.
+  const g = play();
+  TYPES.forEach((t) => {
+    g.T.setBoard(g.blank());
+    g.T.setPiece({ t: t, r: 0, x: 4, y: 10 });
+    assert.strictEqual(g.T.rotate(2), true, `${t}: 180 on an open field`);
+    assert.strictEqual(g.T.getPiece().r, 2, `${t}: landed in rotation state 2`);
+    g.T.setPiece({ t: t, r: 1, x: -1, y: 10 });     // jammed against the left wall
+    assert.doesNotThrow(() => g.T.rotate(2), `${t}: 180 against the wall`);
+  });
+});
+
+test("soft drop is never slower than free fall, even where gravity is 20G-ish", () => {
+  // The ÷10 soft drop has a floor so it stays meaningful, but past ~level 13
+  // gravity itself is faster than that floor — a naive clamp makes the
+  // accelerate key decelerate. Seeded via a saved run because level is internal.
+  const bd = []; for (let r = 0; r < H; r++) bd.push(new Array(COLS).fill(null));
+  const st = { v: 1, board: bd, queue: ["O","O","O","O","O","O"], bag: [], piece: null,
+               hold: null, canHold: true, score: 0, lines: 120, level: 13, combo: 0,
+               b2b: false, maxCombo: 0, tetris: 0, tspin: 0, sess: "s", over: false };
+  const fall = (soft) => {
+    const now = { t: 0 };
+    const g = load({ now, storage: { "vibetop:tetris-help": "1", "vibetop:tetris-state": JSON.stringify(st) } });
+    g.byId("ovGo").listeners.click[0]({});
+    g.T.setPiece({ t: "O", r: 0, x: 4, y: 2 });
+    if (soft) g.key("ArrowDown");
+    const y0 = g.T.getPiece().y;
+    for (let i = 0; i < 13; i++) { now.t += 16; g.T.update(16); }
+    return g.T.getPiece().y - y0;
+  };
+  const free = fall(false), soft = fall(true);
+  assert.ok(soft >= free, `level 13: Down fell ${soft} rows vs ${free} in free fall`);
 });

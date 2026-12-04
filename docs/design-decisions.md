@@ -21,9 +21,10 @@ and why it lost).
 
 ## Contents
 
-_569 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_570 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
+- [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
 - [Tetris: what only a real-browser screenshot could see (2026-12-04)](#tetris-what-only-a-real-browser-screenshot-could-see-2026-12-04)
 - [Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)](#circuit-runner-sectors-06-and-07-belts-laser-gates-and-why-they-come-after-the-boss-2026-12-03)
 - [Circuit Runner: a checkpoint respawn that killed you before you could move (2026-12-02)](#circuit-runner-a-checkpoint-respawn-that-killed-you-before-you-could-move-2026-12-02)
@@ -636,6 +637,88 @@ during those 160ms would restore a board whose full rows have no code path to
 ever collapse (the piece is already merged, the next one spawns above a wall).
 Rewinding to the previous lock is invisible to the player; the stuck board is
 not.
+
+## Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)
+
+**What.** The first release passed 39 rule tests and looked right in a
+screenshot, and was still unpleasant to play. Playing it — and then fuzzing it
+through its own input surface — turned up eight felt-level faults, one of them a
+hard crash. The unifying cause: every test called the rule functions directly,
+so nothing exercised the key handlers, the pause paths, or the 160ms window in
+which the well has no piece.
+
+**Soft drop was a second hard drop.** Guideline soft drop is gravity ÷ 20,
+which at level 1 is 50ms a row: the piece crosses the whole well in one second,
+and the report was "they almost directly fall to the bottom, while I was just
+hoping to accelerate a bit". Now ÷10 clamped to 25–100ms, so level 1 falls
+~10 rows/s and the key steers a fall instead of ending it. The clamp needs
+**both** bounds and in the right order: with only the 25ms floor, past about
+level 13 gravity itself is ~18ms a row and the accelerate key *decelerates* —
+so the result is also clamped to never exceed free fall. Rejected: keeping
+÷20 because it is the guideline (the guideline assumes an arcade cabinet and
+its player has already chosen that feel; here it reads as a bug), and a
+ramping soft drop that accelerates the longer you hold (unpredictable landing
+distance, which is the one thing the key must not do).
+
+**180° on the I piece killed the page.** `rotate(2)` looked its kicks up as
+`KICKS_I['' + from + to]`, and the published SRS tables are keyed by
+*single-step* transitions only — `'02'` does not exist, so `kicks` was
+undefined and `kicks.length` threw mid-drop. The branch order now takes
+`dir === 2` first for every non-O piece. Found only by the soak, because
+`A` is one key among eleven and the crash needed an I specifically.
+
+**Pause lied during the line-clear flash.** `update()` tested
+`state === 'clearing'` before anything else, so the flash ran to completion
+behind the pause card and `finishClearing()` set the state back to `'play'`:
+pausing inside that 160ms *un-paused* the game, and the well went on falling
+and locking pieces behind a card that said Paused. Blur and tab-hide had the
+mirror-image hole — they only paused from `'play'`, so leaving mid-flash let
+the game play itself unattended to a game-over. Fixed with `pausedFrom`:
+pause is legal from `play` *or* `clearing` and resumes into whichever it was.
+
+**Reading a card should not cost you a run.** The Leaderboard and How-to-play
+cards are something to read, and they sat over a live well: open them mid-run
+and the stack kept growing. Opening either now pauses silently
+(`cardPause`), and closing resumes only if the card was the one that paused
+(`cardResume` — otherwise a player who paused with P stays paused). `P` itself
+is ignored while a card is up, since resuming behind the Leaderboard is just
+the same bug wearing a different hat. Rejected: leaving it to the player, on
+the grounds that the pause card is one keypress away — the whole point of the
+card is that you stop looking at the board.
+
+**Two held arrows meant no arrows.** The repeat loop iterated both directions,
+so holding left and right — which is what sliding your hands across the arrow
+keys does — moved the piece left and right on alternate ticks: visibly stuck.
+Now the most recently pressed direction owns the repeat (`lastDir`/`dasDir`),
+and releasing it hands the repeat back to the still-held key with a step at
+once, which is the reverse manoeuvre players actually use. The repeat clock
+also starts at the keypress, not at the next animation frame, and the press
+itself steps one cell — a key whose first move waits out DAS feels dead.
+
+**Presses during the flash were thrown away.** All the `do*` handlers bail on
+`!piece`, and the flash has no piece for 160ms, so every input in that window
+vanished — precisely the window a hard-drop chain lives in. They are queued
+(capped at 8) and applied the instant the next piece spawns. Soft drop is
+deliberately not queued: a held Down is a state, not a press, and gravity
+applies it as soon as there is a piece again.
+
+**Repeat ticks are silent.** A chirp and a 5ms buzz per ARR tick is 25 of each
+per second; the discrete press still clicks and buzzes, the repeat does not.
+
+**A was both 180° and the left arrow.** It mapped to `'leftH'` in `KEYMAP` and
+then returned early as a 180 — so pressing A rotated, and *releasing* A cleared
+`held.left.down`, silently stopping a left slide. It is now 180-only and absent
+from the map, and documented in the side legend as it always was in Help.
+
+**How they are caught now.** The playability tests drive the page's real input
+surface — `keydown`/`keyup`, the pad's pointer events, the board gesture — with
+a fake `Date` so DAS/ARR can be talked about in milliseconds, and they boot
+through the Start button rather than `setState`, because with a card up every
+key reads as blocked. Plus a soak: 3000 frames of random keys, pad taps and
+swipes, asserting on every frame that the well holds only tetrominoes, the
+piece is never outside the field or fused into the stack, the queue never runs
+dry, and nothing throws. That is what found the 180° crash; four seeds of
+2500 frames each run clean in CI-equivalent time.
 
 ## Tetris: what only a real-browser screenshot could see (2026-12-04)
 
