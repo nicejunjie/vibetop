@@ -659,6 +659,20 @@ test("blur releases held keys and pauses the run", () => {
   assert.strictEqual(g.T.state(), "paused");
 });
 
+test("a saved run opens on Resume, a fresh page on Start", () => {
+  // "Start" over a live board reads as "this button will throw my run away"
+  // — the card has to name what the button actually does.
+  const bd = []; for (let r = 0; r < H; r++) bd.push(new Array(COLS).fill(null));
+  const st = { v: 1, board: bd, queue: ["T", "I", "S", "Z", "J", "L", "O"], bag: [], piece: null,
+               hold: null, canHold: true, score: 900, lines: 4, level: 1, combo: 0,
+               b2b: false, maxCombo: 0, tetris: 0, tspin: 0, sess: "s", over: false };
+  const g = load({ storage: { "vibetop:tetris-help": "1",
+                              "vibetop:tetris-state": JSON.stringify(st) } });
+  assert.match(g.byId("ovGo").textContent, /Resume/, "a waiting run says Resume");
+  const fresh = load({ storage: { "vibetop:tetris-help": "1" } });
+  assert.match(fresh.byId("ovGo").textContent, /Start/, "nothing saved says Start");
+});
+
 // --- DAS --------------------------------------------------------------------------
 
 test("holding a direction auto-repeats after the DAS delay", () => {

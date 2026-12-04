@@ -9,7 +9,8 @@
   html, body { height: 100%; overflow: hidden; }
   body {
     display: flex; flex-direction: column;
-    background: #0e1117; color: #d4d8de;
+    background: radial-gradient(120% 90% at 50% 28%, #141b29 0%, #0e1117 62%) #0e1117;
+    color: #d4d8de;
     font-family: system-ui, sans-serif;
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior: none; touch-action: none;
@@ -325,6 +326,7 @@
       <div class="word" id="wordMark"></div>
       <h1>TETRIS</h1>
       <div class="sub">the Russian block classic</div>
+      <div class="sub" id="readyBest" style="margin-top:-10px"></div>
       <div class="btns">
         <button class="primary" id="ovGo">▶ Start</button>
         <button class="ghost" id="ovHelp">How to play</button>
@@ -574,8 +576,12 @@
     drop:   function () { tone(180, 0.09, 'square', 0.2, 50); noise(0.07, 0.16);
                           tone(58, 0.13, 'sine', 0.32, 34); },
     hold:   function () { tone(500, 0.06, 'triangle', 0.18, 700); },
-    clear:  function () { seq([[523, 0.06], [659, 0.06], [784, 0.1], [1047, 0.12]],
-                              'square', 0.2, 0); noise(0.08, 0.05); },
+    // combo pitch: each chained clear lifts the arpeggio — the ear hears the
+    // streak building exactly like the eye sees the chips stacking.
+    clear:  function (cb) { var m = 1 + Math.min(6, cb || 0) * 0.08;
+                            seq([[523 * m, 0.06], [659 * m, 0.06], [784 * m, 0.1],
+                                 [1047 * m, 0.12]], 'square', 0.2, 0);
+                            noise(0.08, 0.05); },
     tetris: function () { seq([[523, 0.07], [659, 0.07], [784, 0.07], [1047, 0.07],
                                [1319, 0.07], [1568, 0.22]], 'square', 0.22, 0);
                           tone(52, 0.3, 'sine', 0.36, 38); },
@@ -612,11 +618,11 @@
     ]
   };
   function nf(semi) { return 440 * Math.pow(2, (semi - 9) / 12); }
-  var musicTimer = null, musicStep = 0;
+  var musicTimer = null, musicStep = 0, musicRate = 1;
   function startMusic() {
     if (musicTimer || !soundOn) return;
     var a = audio(); if (!a) return;
-    var beat = 60000 / TUNE.bpm / 2;      // one eighth note
+    var beat = 60000 / (TUNE.bpm * musicRate) / 2;      // one eighth note
     musicStep = 0;
     musicTimer = setInterval(function () {
       if (!soundOn) return;
@@ -823,7 +829,7 @@
     queue = []; bag = []; holdType = null; canHold = true;
     score = 0; lines = 0; level = 1; combo = 0; b2b = false; maxCombo = 0;
     tetrisCount = 0; tspinCount = 0;
-    over = false; clearing = null; flashRows = [];
+    over = false; clearing = null; flashRows = []; resumable = false;
     gAcc = 0; lockAcc = 0; lockResets = 0; grounded = false;
     lastRotated = false; lastKick = 0;
     // A key held down across the end of a run must not steer the next one.
@@ -879,7 +885,8 @@
       state = 'clearing';
       if (rows.length === 4 && !spin) SFX.tetris();
       else if (spin) SFX.tspin();
-      else SFX.clear();
+      else SFX.clear(combo + 1);   // pitched UP by the combo it just fed
+      haptic(rows.length === 4 ? [25, 45, 25] : 14);
       return;
     }
     // A lock that clears no rows breaks the combo, spin or not.
@@ -912,7 +919,15 @@
     var newLevel = Math.floor(lines / 10) + 1;
     if (newLevel > level) {
       level = newLevel;
-      SFX.level();
+      SFX.level(); haptic(12);
+      if (!REDUCED) sweep = { t: 450 };
+      // The Korobeiniki speeds up with the level (circuit's hurry-up trick,
+      // capped so it never turns to noise) — the interval must be re-made.
+      var newRate = Math.min(1.35, 1 + (level - 1) * 0.04);
+      if (musicTimer && newRate !== musicRate) {
+        musicRate = newRate;
+        var keep = musicStep; stopMusic(); startMusic(); musicStep = keep;
+      } else musicRate = newRate;
       // A beat later, so the level-up does not overwrite the clear's banner.
       setTimeout(function () { toast('LEVEL ' + level); }, 650);
     }
@@ -955,6 +970,7 @@
       piece = null; gameOver();
       return false;
     }
+    pieceFlash = 60;   // the incoming piece confirms the swap landed
     holdBox.classList.remove('pop'); void holdBox.offsetWidth; holdBox.classList.add('pop');
     drawSide();
     save();
@@ -1089,6 +1105,7 @@
     SPR = {};
     wellBg = bakeWell(w, h);
     dangerBg = bakeDanger(w);
+    sweepBg = bakeSweep(w);
     drawSide();
     render();
   }
@@ -1164,7 +1181,7 @@
   }
   // The well's gradient + grid + frame are static between layouts — one blit
   // replaces 28 per-frame strokes and gives the field real depth.
-  var wellBg = null, dangerBg = null;
+  var wellBg = null, dangerBg = null, sweepBg = null;
   function bakeWell(W, HH) {
     var c = document.createElement('canvas');
     c.width = Math.round(W * dpr); c.height = Math.round(HH * dpr);
@@ -1182,6 +1199,19 @@
     }
     x.strokeStyle = 'rgba(138,74,219,.22)'; x.lineWidth = 2;
     x.strokeRect(1, 1, W - 2, HH - 2);
+    return c;
+  }
+  function bakeSweep(W) {
+    var h = cell * 3;
+    var c = document.createElement('canvas');
+    c.width = Math.round(W * dpr); c.height = Math.round(h * dpr);
+    var x = c.getContext('2d');
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    var gr = x.createLinearGradient(0, 0, 0, h);
+    gr.addColorStop(0, 'rgba(183,139,240,0)');
+    gr.addColorStop(0.5, 'rgba(220,200,255,.55)');
+    gr.addColorStop(1, 'rgba(183,139,240,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, W, h);
     return c;
   }
   function bakeDanger(W) {
@@ -1217,6 +1247,7 @@
   var lockFlash = { t: 0, cells: [] };
   var settle = { t: 0, above: 0, off: 0 };
   var spawnT = 0;
+  var sweep = { t: 0 };                    // level-up light band across the well
   function puff(x, y, n, col) {
     for (var i = 0; i < n; i++) parts.push({ x: x, y: y, vx: (Math.random() - 0.5) * 2.4,
       vy: -Math.random() * 1.2, g: 0.06, t: 0, life: 260 + Math.random() * 200,
@@ -1265,6 +1296,7 @@
     for (i = 0; i < texts.length; i++) texts[i].t += dt;
     texts = texts.filter(function (x) { return x.t < 750; });
     if (shakeT > 0) shakeT = Math.max(0, shakeT - dt);
+    if (sweep.t > 0) sweep.t = Math.max(0, sweep.t - dt);
     if (trail.t > 0) trail.t = Math.max(0, trail.t - dt);
     if (lockFlash.t > 0) lockFlash.t = Math.max(0, lockFlash.t - dt);
     if (settle.t > 0) settle.t = Math.max(0, settle.t - dt);
@@ -1357,13 +1389,28 @@
         if (gc[i][1] >= BUF)
           drawBlock(g, gc[i][0] * cell + 1, (gc[i][1] - BUF) * cell + 1, cell - 2, piece.t, true);
       }
-      if (spawnT > 0) g.globalAlpha = 1 - 0.55 * (spawnT / 90);
+      // The piece must SHOW its own clock: while the lock timer runs it fades,
+      // and blinks fast over the last 180ms — a piece locking "on its own" with
+      // no warning is the classic "the game cheated" complaint.
+      var pa = spawnT > 0 ? 1 - 0.55 * (spawnT / 90) : 1;
+      if (grounded && lockAcc > 0 && state === 'play') {
+        var left = LOCK_MS - lockAcc;
+        pa *= left < 180 ? ((Math.floor(Date.now() / 70) % 2) ? 0.45 : 1) : 0.72;
+      }
+      g.globalAlpha = pa;
       var pc = cellsAt(piece.t, piece.r, piece.x, piece.y);
       for (i = 0; i < pc.length; i++) {
         if (pc[i][1] >= BUF)
           drawBlock(g, pc[i][0] * cell + 1, (pc[i][1] - BUF) * cell + 1, cell - 2,
                     piece.t, false, pieceFlash > 0);
       }
+      g.globalAlpha = 1;
+    }
+    // level-up sweep: one baked light band travelling down the well
+    if (sweep.t > 0 && sweepBg) {
+      var sp = 1 - sweep.t / 450;
+      g.globalAlpha = Math.sin(Math.PI * sp) * 0.9;
+      g.drawImage(sweepBg, 0, cell * ROWS * sp - cell * 1.5, W, cell * 3);
       g.globalAlpha = 1;
     }
     // particles, then floating score text (two-pass for readability)
@@ -1483,6 +1530,10 @@
     relayout();
   }
   function showReady() {
+    // A saved run must say RESUME — "Start" over a live board reads as "this
+    // button will throw my run away", and players believe the button.
+    $('ovGo').textContent = resumable && !over ? '▶ Resume' : '▶ Start';
+    $('readyBest').textContent = best ? 'Best ' + best : '';
     readyOv.classList.add('show');
     $('ovHelp').style.display = lsGet('vibetop:tetris-help') ? 'none' : 'block';
     syncCarded();
@@ -1582,6 +1633,7 @@
   var last = Date.now();
   var repN = 0;                           // repeat counter (every-other tick sound)
   var pieceFlash = 0;                     // ms left of "the piece just stepped"
+  var resumable = false;                  // a saved run is waiting behind the card
 
   function blocked() { return anyCard() || state === 'over'; }
 
@@ -1678,7 +1730,7 @@
     if (blocked()) return false;
     if (!piece) { bufPush({ k: 'rot', dir: dir }); return false; }
     var ok = rotate(dir);
-    if (ok) { SFX.rotate(); haptic(6); }
+    if (ok) { SFX.rotate(); haptic(6); pieceFlash = 60; }
     return ok;
   }
   function doSoft() {
@@ -1868,6 +1920,7 @@
     // still has to learn the restored score/level/lines before it returns.
     if (!piece && !over && !spawnNext()) { updateHUD(); return true; }
     updateHUD();
+    resumable = !over;
     return true;
   }
 
