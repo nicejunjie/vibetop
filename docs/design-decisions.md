@@ -21,12 +21,13 @@ and why it lost).
 
 ## Contents
 
-_571 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_572 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
 - [Tetris: what only a real-browser screenshot could see (2026-12-04)](#tetris-what-only-a-real-browser-screenshot-could-see-2026-12-04)
 - [Tetris: "deployed but I don't see it" — the build tag, and two hosts (2026-12-04)](#tetris-deployed-but-i-dont-see-it-the-build-tag-and-two-hosts-2026-12-04)
+- [Tetris: production polish pass — what the 52 tests pinned, and what moved (2026-12-04)](#tetris-production-polish-pass-what-the-52-tests-pinned-and-what-moved-2026-12-04)
 - [Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)](#circuit-runner-sectors-06-and-07-belts-laser-gates-and-why-they-come-after-the-boss-2026-12-03)
 - [Circuit Runner: a checkpoint respawn that killed you before you could move (2026-12-02)](#circuit-runner-a-checkpoint-respawn-that-killed-you-before-you-could-move-2026-12-02)
 - [A share link opened on the owner's own browser landed on the desktop (2026-12-01)](#a-share-link-opened-on-the-owners-own-browser-landed-on-the-desktop-2026-12-01)
@@ -793,6 +794,58 @@ verified per host (`sw.js` + `/api/update?version=1` on each).
 the client's rendered file is what matters, and it adds a request to a
 self-contained game); a hand-bumped version string in the game source (drifts
 the first time someone forgets — stamping is why desktop.html does it too).
+
+## Tetris: production polish pass — what the 52 tests pinned, and what moved (2026-12-04)
+
+**What.** "Still terrible controls, terrible graphics, everything is
+unpolished." The rule engine was fine; the presentation layer was bare
+(flat fillRect blocks, a sine-flash clear, teleport drops, silent repeats,
+transition-less cards). The overhaul ported Circuit Runner's proven
+systems — baked sprites, `parts` particles, frame-timer shake, fixed-step
+loop — into the one-file game. The interesting part is what a mature test
+suite pins that you only discover when you try to make things pretty.
+
+**The test harness's ctx Proxy killed gradients at boot.** The harness
+returns a bare `function(){}` for unknown canvas methods, so the first
+`createLinearGradient().addColorStop()` threw and took down **all 52
+tests** — before a single game change ran. Fix landed first, alone:
+gradient/`measureText` stubs and `drawImage` recorded into `_rects` as
+destination rects, so the NEXT-strip paint-span tests survive previews
+moving from fillRect to sprite blits. (circuit.test.js had learned this
+already; the stubs were copied, not re-derived.)
+
+**The 160ms `clearing` gate is load-bearing.** Eight tests assert
+`state()==='clearing'` after a lock and `'play'` after one `update(200)`
+— and the pause/inputBuf tests pin behavior *inside* the window. The new
+clear sequence therefore layers visuals on the existing gate (flash +
+rows squeezed from both edges), and the "rows settle" phase is render-only
+FX that plays during `'play'` after `collapse()` commits. "Rules commit
+instantly, visuals lag" is the design; "rules wait for the animation"
+breaks everything.
+
+**Hitstop and the accumulator live in `frame()` only.** A freeze or a
+dt-skip inside `update()` breaks `update(200)`/`update(6000)` tests; the
+70ms hard-drop freeze and the fixed 60Hz accumulator are the render loop's
+business, and the tests call `update(dt)` directly so they never see them.
+DAS deliberately stayed `Date.now()`-driven — it must agree with real key
+repeat; converting it to dt accumulation breaks both DAS tests. Two more
+pins found the same way: boot bakes sprites lazily because `newGame() →
+drawSide()` paints the NEXT strip *before* the first `layout()`; and
+overlay transitions animate on `.show` **addition** only, because
+`anyCard()`/`blocked()` read `classList.contains('show')` synchronously —
+a fade-out would make the Enter-starts-the-game keypress read blocked.
+
+**Rejected:** extending the clear gate to 260ms (rewrites eight pinned
+tests for a visual that layers fine), moving DAS to dt (fights real key
+repeat), and a fade-out on cards (the blocked() contract). Rejected for
+scope: rotation feint, spawn board / 3-2-1 countdown, IRS input delay —
+each is a state machine, none is what "unpolished" meant.
+
+**Pattern to reuse:** when overhauling a page whose tests drive internals
+directly, harden the harness first in its own commit, then let the pinned
+numbers tell you where the seams are — every one of them was a real
+contract (boot order, synchronous class reads, wall-clock input), not
+test brittleness.
 
 ## Circuit Runner sectors 06 and 07: belts, laser gates, and why they come after the boss (2026-12-03)
 
