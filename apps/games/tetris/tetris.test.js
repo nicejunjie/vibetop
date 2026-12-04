@@ -673,6 +673,20 @@ test("a saved run opens on Resume, a fresh page on Start", () => {
   assert.match(fresh.byId("ovGo").textContent, /Start/, "nothing saved says Start");
 });
 
+test("the danger band flips as the stack nears the ceiling", () => {
+  const g = play();
+  assert.strictEqual(g.T.danger(), false, "an empty well is not danger");
+  const bd = g.T.getBoard().map((r) => r.slice());
+  bd[5][0] = "O";                       // row 5 < BUF+4 → inside the top-4 band
+  g.T.setBoard(bd);
+  g.T.update(16);
+  assert.strictEqual(g.T.danger(), true, "a stack at row 5 arms the warning");
+  bd[5][0] = null;
+  g.T.setBoard(bd);
+  g.T.update(16);
+  assert.strictEqual(g.T.danger(), false, "relieving the stack re-arms the cue");
+});
+
 // --- DAS --------------------------------------------------------------------------
 
 test("holding a direction auto-repeats after the DAS delay", () => {

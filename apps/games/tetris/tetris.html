@@ -591,6 +591,9 @@
                                [1319, 0.06], [1568, 0.24]], 'triangle', 0.22, 0); },
     level:  function () { seq([[440, 0.08], [554, 0.08], [659, 0.08], [880, 0.18]],
                               'square', 0.2, 0); },
+    // one-shot low pulse the moment the stack enters the danger band
+    warn:   function () { tone(140, 0.09, 'square', 0.2, 110);
+                          setTimeout(function () { tone(120, 0.11, 'square', 0.2, 90); }, 120); },
     over:   function () { seq([[392, 0.2], [330, 0.2], [262, 0.2], [196, 0.5, 80]],
                               'triangle', 0.26, 0.02); }
   };
@@ -829,7 +832,7 @@
     queue = []; bag = []; holdType = null; canHold = true;
     score = 0; lines = 0; level = 1; combo = 0; b2b = false; maxCombo = 0;
     tetrisCount = 0; tspinCount = 0;
-    over = false; clearing = null; flashRows = []; resumable = false;
+    over = false; clearing = null; flashRows = []; resumable = false; dangerOn = false;
     gAcc = 0; lockAcc = 0; lockResets = 0; grounded = false;
     lastRotated = false; lastKick = 0;
     // A key held down across the end of a run must not steer the next one.
@@ -921,6 +924,7 @@
       level = newLevel;
       SFX.level(); haptic(12);
       if (!REDUCED) sweep = { t: 450 };
+      wellBg = bakeWell(cell * COLS, cell * ROWS);   // new level, new tint
       // The Korobeiniki speeds up with the level (circuit's hurry-up trick,
       // capped so it never turns to noise) — the interval must be re-made.
       var newRate = Math.min(1.35, 1 + (level - 1) * 0.04);
@@ -971,6 +975,7 @@
       return false;
     }
     pieceFlash = 60;   // the incoming piece confirms the swap landed
+    spawnT = REDUCED ? 0 : 90;   // ... and fades in like a fresh spawn
     holdBox.classList.remove('pop'); void holdBox.offsetWidth; holdBox.classList.add('pop');
     drawSide();
     save();
@@ -1051,6 +1056,16 @@
       if (!fell) lockAcc += dt;
       if (lockAcc >= LOCK_MS) lockPiece();
     } else lockAcc = 0;
+    // Danger band: entering it fires a one-shot warning cue, leaving re-arms
+    // it. Checked here, not in render, so the cue cannot double-fire per frame.
+    var topRow = H;
+    for (var rr = BUF; rr < H && topRow === H; rr++)
+      for (var cc = 0; cc < COLS; cc++) if (board[rr][cc]) { topRow = rr; break; }
+    var danger = topRow < BUF + 4;
+    if (danger !== dangerOn) {
+      dangerOn = danger;
+      if (danger && !REDUCED) { SFX.warn(); haptic([25, 60, 25]); }
+    }
   }
   // Tetris Worlds gravity: seconds per row at a level.
   function levelMs(l) {
@@ -1182,13 +1197,17 @@
   // The well's gradient + grid + frame are static between layouts — one blit
   // replaces 28 per-frame strokes and gives the field real depth.
   var wellBg = null, dangerBg = null, sweepBg = null;
+  // The well's top tint drifts per level — progression you feel rather than
+  // read off the HUD. Dark enough that block colors stay the loudest thing.
+  var LEVEL_TINT = ['#151d2e', '#1a1a2e', '#122431', '#152a22', '#2a1e26', '#26202b'];
   function bakeWell(W, HH) {
     var c = document.createElement('canvas');
     c.width = Math.round(W * dpr); c.height = Math.round(HH * dpr);
     var x = c.getContext('2d');
     x.setTransform(dpr, 0, 0, dpr, 0, 0);
     var gr = x.createLinearGradient(0, 0, 0, HH);
-    gr.addColorStop(0, '#151d2e'); gr.addColorStop(1, '#090c12');
+    gr.addColorStop(0, LEVEL_TINT[(level - 1) % LEVEL_TINT.length]);
+    gr.addColorStop(1, '#090c12');
     x.fillStyle = gr; x.fillRect(0, 0, W, HH);
     x.strokeStyle = 'rgba(255,255,255,.05)'; x.lineWidth = 1;
     for (var c2 = 1; c2 < COLS; c2++) {
@@ -1384,11 +1403,15 @@
     // ghost (outline + faint fill) + current piece (brief fade-in on spawn)
     if (piece && !over) {
       var gy = ghostY();
+      // The drop preview breathes while the piece is grounded — it is the
+      // landing target, and a little motion says "this is where it stops".
+      if (grounded) g.globalAlpha = 0.72 + 0.28 * Math.abs(Math.sin(Date.now() / 260));
       var gc = cellsAt(piece.t, piece.r, piece.x, gy);
       for (i = 0; i < gc.length; i++) {
         if (gc[i][1] >= BUF)
           drawBlock(g, gc[i][0] * cell + 1, (gc[i][1] - BUF) * cell + 1, cell - 2, piece.t, true);
       }
+      g.globalAlpha = 1;
       // The piece must SHOW its own clock: while the lock timer runs it fades,
       // and blinks fast over the last 180ms — a piece locking "on its own" with
       // no warning is the classic "the game cheated" complaint.
@@ -1633,6 +1656,7 @@
   var last = Date.now();
   var repN = 0;                           // repeat counter (every-other tick sound)
   var pieceFlash = 0;                     // ms left of "the piece just stepped"
+  var dangerOn = false;                   // danger cue armed state (fires on entry)
   var resumable = false;                  // a saved run is waiting behind the card
 
   function blocked() { return anyCard() || state === 'over'; }
@@ -1911,7 +1935,7 @@
     piece = p ? { t: p.t, r: p.r, x: p.x, y: p.y } : null;
     grounded = piece ? onGround() : false;
     lockAcc = 0; gAcc = 0; lockResets = 0;
-    lastRotated = false; lastKick = 0; clearing = null; flashRows = [];
+    lastRotated = false; lastKick = 0; clearing = null; flashRows = []; dangerOn = false;
     // Trust the board over the stored flag: a piece that no longer fits is over.
     if (piece && collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
       piece = null; over = true;
@@ -2028,6 +2052,7 @@
     move: move, rotate: rotate, hardDrop: hardDrop, holdPiece: holdPiece,
     ghostY: ghostY, scoreClear: scoreClear, update: update, newGame: newGame,
     render: render, fxStep: fxStep,
+    danger: function () { return dangerOn; },
     spawnNext: spawnNext, refill: refill, levelMs: levelMs, detectTSpin: detectTSpin,
     state: function () { return state; },
     setState: function (s) { state = s; },
