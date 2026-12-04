@@ -86,6 +86,16 @@ function makeEl(id) {
         el._ctx = new Proxy({}, {
           get(t, k) {
             if (k === "fillRect") return (x, y, w, h) => { rects.push([x, y, w, h]); };
+            // Sprite blits record the DESTINATION as if they were rects — the
+            // NEXT-strip paint-span tests assert positions whether previews are
+            // drawn with fillRect or baked-sprite drawImage (img, dx, dy[, dw, dh]).
+            if (k === "drawImage") return (img, x, y, w, h) => { rects.push([x, y, w, h]); };
+            // A bare function(){} for these would throw on the first chained
+            // call (gradient.addColorStop / measureText().width) and take down
+            // every test at boot — circuit.test.js learned this the same way.
+            if (k === "createLinearGradient" || k === "createRadialGradient")
+              return () => ({ addColorStop() {} });
+            if (k === "measureText") return () => ({ width: 0 });
             return k in t ? t[k] : function () {};
           },
           set(t, k, v) { t[k] = v; return true; },
