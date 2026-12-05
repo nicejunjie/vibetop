@@ -192,6 +192,9 @@
     background: #161b22; border: 1px solid #2a3040; border-radius: 12px;
     padding: 22px 28px; text-align: center; min-width: 200px;
     box-shadow: 0 12px 40px rgba(0,0,0,.5);
+    /* The ready card now carries three setting rows — a 390px-tall landscape
+       phone must scroll it, never clip the Start button. */
+    max-height: calc(100vh - 24px); overflow-y: auto;
   }
   .card .big { font-size: 30px; margin-bottom: 6px; }
   .card h2 { font-size: 17px; margin-bottom: 4px; color: #e6edf3; }
@@ -222,7 +225,7 @@
   /* Repeat-speed segments — same chip, text instead of ±. */
   .card .lvbtn.seg { width: auto; padding: 0 10px; font-size: 11px; }
   .card .lvbtn.seg.on { border-color: #8a4adb; background: #2a2140; color: #fff; }
-  #repRow span { min-width: 0; }
+  #repRow span, #modeRow span { min-width: 0; }
   /* Pieces box: two letter/count columns, mono so the digits do not jitter. */
   .cnts { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 2px 6px;
           font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #8b98ab; }
@@ -294,6 +297,7 @@
     <div class="stat"><span class="lbl">Best</span><span class="val" id="best">0</span></div>
     <div class="stat"><span class="lbl">Level</span><span class="val" id="level">1</span></div>
     <div class="stat"><span class="lbl">Lines</span><span class="val" id="lines">0</span></div>
+    <div class="stat"><span class="lbl">Time</span><span class="val" id="etime">0:00</span></div>
     <span class="chip" id="chipB2b">B2B</span>
     <span class="chip" id="chipCombo"></span>
     <span class="spacer"></span>
@@ -351,6 +355,11 @@
         <button class="lvbtn" id="lvlDn" aria-label="Lower start level">−</button>
         <span id="lvlVal">Start level 1</span>
         <button class="lvbtn" id="lvlUp" aria-label="Raise start level">+</button>
+      </div>
+      <div class="lvlrow" id="modeRow">
+        <span>Mode</span>
+        <button class="lvbtn seg" id="modeMarathon">Marathon</button>
+        <button class="lvbtn seg" id="modeSprint" title="Clear 40 lines to win">Sprint 40</button>
       </div>
       <div class="lvlrow" id="repRow">
         <span>Repeat</span>
@@ -434,6 +443,8 @@
           (with <b>Restart</b>) · <b>New</b> asks before abandoning a live run</li>
         <li>The start card sets your <b>start level</b> and arrow <b>repeat</b>
           speed — both stick for every next run</li>
+        <li>Pick <b>Marathon</b> (endless) or <b>Sprint 40</b> on the start card —
+          sprint is <i>won</i> by clearing 40 lines, and your best time is kept</li>
         <li>The <b>Pieces</b> box counts every lock; when the stack nears the
           ceiling the well glows red and sounds a warning — once</li>
       </ul>
@@ -533,6 +544,14 @@
   // "New personal best" cannot be derived at game over — updateHUD folds a new
   // high into `best` the moment it happens — so the run remembers beating it.
   var beatBest = false;
+  // Run clock: accumulated from update(dt) — NOT Date.now() — so it stops
+  // behind every pause card for free and stays deterministic under the tests.
+  var elapsed = 0, winTime = 0, beatTime = false;
+  function fmtClock(ms) {
+    var s = Math.floor(ms / 1000);
+    return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+  }
+  function fmtTime(ms) { return fmtClock(ms) + '.' + Math.floor(ms / 100 % 10); }
   var sess = '', over = false, state = 'ready';   // ready | play | paused | clearing | over
   var clearing = null;                            // {rows:[], t:0} during the flash
   var inputBuf = [];                              // presses made while the well is flashing
@@ -550,6 +569,7 @@
   var nextC = $('nextC'), nextG = nextC.getContext('2d');
   var scoreEl = $('score'), bestEl = $('best'), levelEl = $('level'), linesEl = $('lines');
   var toastEl = $('toast'), boardWrap = $('boardWrap'), boardArea = $('boardArea');
+  var etimeEl = $('etime');
   var holdBox = $('holdBox');
   var chipCombo = $('chipCombo'), chipB2b = $('chipB2b');
 
@@ -562,6 +582,11 @@
   // Repeat speed: DAS/ARR are the two numbers that decide whether steering
   // feels sharp or sluggish, and hands differ. Presets, not raw ms — nobody
   // knows what they want at "ARR 22". Normal is exactly the shipped default.
+  // Mode: Marathon is endless; Sprint 40 is WON by clearing 40 lines — the
+  // only way this game can end in something other than a graveyard.
+  var MODE_KEY = 'vibetop:tetris-mode';
+  var mode = lsGet(MODE_KEY) === 'sprint' ? 'sprint' : 'marathon';
+  var SPRINT_LINES = 40;
   var REPEAT_KEY = 'vibetop:tetris-repeat';
   var REPEATS = { slow: [170, 50], normal: [130, 28], fast: [100, 16] };
   var repeatName = 'normal';
@@ -921,7 +946,7 @@
     score = 0; lines = 0; level = startLevel; combo = 0; b2b = false; maxCombo = 0;
     tetrisCount = 0; tspinCount = 0; counts = freshCounts(); paintCounts();
     over = false; clearing = null; flashRows = []; resumable = false; dangerOn = false;
-    beatBest = false;
+    beatBest = false; elapsed = 0; winTime = 0; beatTime = false;
     gAcc = 0; lockAcc = 0; lockResets = 0; grounded = false;
     lastRotated = false; lastKick = 0;
     // A key held down across the end of a run must not steer the next one.
@@ -1027,6 +1052,9 @@
       // A beat later, so the level-up does not overwrite the clear's banner.
       setTimeout(function () { toast('LEVEL ' + level); }, 650);
     }
+    // Sprint finish line: the 40th cleared line WINS — checked after scoring
+    // so the winning Tetris is counted, celebrated and saved like any other.
+    if (mode === 'sprint' && lines >= SPRINT_LINES) { winRun(); return; }
     state = 'play';
     piece = null;
     if (!spawnNext()) return;
@@ -1073,6 +1101,24 @@
     save();
     return true;
   }
+  function winRun() {
+    // The victory beat: same celebration grammar as a perfect clear, plus a
+    // best-time record kept per mode (vibeScores ranks values DESCENDING, so
+    // a time would sort backwards there — it gets its own localStorage key).
+    over = true; state = 'over';
+    stopMusic();
+    SFX.tetris(); haptic([40, 80, 40, 80, 160]);
+    if (!REDUCED) { fireworks(cell * ROWS * 0.4); confetti(); }
+    winTime = elapsed;
+    var key = 'vibetop:tetris-sprint:best', prev = parseInt(lsGet(key), 10) || 0;
+    beatTime = !prev || winTime < prev;
+    if (beatTime) lsSet(key, String(Math.round(winTime)));
+    vibeScores.finish('tetris', '', true,
+      { level: level, lines: lines, tetris: tetrisCount, combo: maxCombo });
+    updateHUD();   // the HUD must show the winning 40, not the pre-clear 36
+    showOver(true);
+    save();
+  }
   function gameOver() {
     if (over) return;
     over = true; state = 'over';
@@ -1088,11 +1134,13 @@
   // explicit dt (so tests can drive it deterministically).
   function update(dt) {
     if (state === 'clearing') {
+      elapsed += dt;          // the clear flash is part of the run's time
       clearing.t += dt;
       if (clearing.t >= 160) finishClearing();
       return;
     }
     if (state !== 'play' || !piece || over) return;
+    elapsed += dt;            // paused / ready / over never charge the clock
     // Hold-Down slam: a tap accelerates (the soft block below), but a
     // deliberate hold commits — the piece goes straight down. One slam per
     // press (the hold disarms until the key is pressed again), and only the
@@ -1184,6 +1232,7 @@
   function updateHUD() {
     linesEl.textContent = lines;
     levelEl.textContent = level;
+    etimeEl.textContent = fmtClock(elapsed);
     if (score > best) { if (score > 0) beatBest = true; best = score; lsSet('vibetop:tetris:best', String(best)); }
     bestEl.textContent = best;
     if (combo > 1) {
@@ -1661,19 +1710,26 @@
     $('readyBest').textContent = best ? 'Best ' + best : '';
     // The stepper only shows when the next Start rolls a NEW run — over a
     // resumable board the run's own level is the only truth.
-    $('lvlRow').style.display = (!resumable || over) ? 'flex' : 'none';
+    // Mode and start level describe the NEXT FRESH run — hidden over a
+    // resumable board (whose own mode/level are the truth); repeat always shows.
+    var fresh = !resumable || over;
+    $('lvlRow').style.display = fresh ? 'flex' : 'none';
+    $('modeRow').style.display = fresh ? 'flex' : 'none';
     paintLvl();
+    paintMode();
     paintRep();   // repeat speed applies to a resumed run too — always shown
     readyOv.classList.add('show');
     $('ovHelp').style.display = lsGet('vibetop:tetris-help') ? 'none' : 'block';
     syncCarded();
   }
   function hideReady() { readyOv.classList.remove('show'); syncCarded(); }
-  function showOver() {
-    $('ovIcon').textContent = '🧱';
-    $('ovTitle').textContent = 'Game over';
-    $('ovMsg').textContent = 'Score ' + score +
-      (beatBest && score > 0 ? ' · ★ new personal best!' : '');
+  function showOver(win) {
+    $('ovIcon').textContent = win ? '🏆' : '🧱';
+    $('ovTitle').textContent = win ? 'Sprint complete!' : 'Game over';
+    $('ovMsg').textContent = win
+      ? SPRINT_LINES + ' lines in ' + fmtTime(winTime) +
+        (beatTime ? ' · ★ best time!' : ' · best ' + fmtTime(parseInt(lsGet('vibetop:tetris-sprint:best'), 10) || 0))
+      : 'Score ' + score + (beatBest && score > 0 ? ' · ★ new personal best!' : '');
     $('ovStats').textContent = lines + ' lines · level ' + level +
       (tetrisCount ? ' · ' + tetrisCount + ' Tetris' + (tetrisCount > 1 ? 'es' : '') : '') +
       (maxCombo > 1 ? ' · max combo ×' + maxCombo : '') +
@@ -2078,7 +2134,8 @@
       hold: holdType, canHold: canHold,
       score: score, lines: lines, level: level, combo: combo, b2b: b2b,
       maxCombo: maxCombo, tetris: tetrisCount, tspin: tspinCount,
-      counts: counts, sess: sess, over: over
+      counts: counts, sess: sess, over: over,
+      elapsed: elapsed, mode: mode
     }));
   }
   function restore() {
@@ -2106,6 +2163,10 @@
       for (var ck = 0; ck < TYPES.length; ck++)
         if (okInt(st.counts[TYPES[ck]])) counts[TYPES[ck]] = st.counts[TYPES[ck]];
     paintCounts();
+    // A resumed run keeps ITS mode — a saved Sprint must still end at 40,
+    // whatever the picker says for the next fresh run.
+    elapsed = okInt(st.elapsed) ? st.elapsed : 0;
+    mode = st.mode === 'sprint' ? 'sprint' : 'marathon';
     sess = typeof st.sess === 'string' && st.sess ? st.sess : vibeScores.session();
     over = !!st.over;
     piece = p ? { t: p.t, r: p.r, x: p.x, y: p.y } : null;
@@ -2225,6 +2286,20 @@
       $('rep' + n).classList.toggle('on', repeatName === n.toLowerCase());
     });
   }
+  function paintMode() {
+    $('modeMarathon').classList.toggle('on', mode === 'marathon');
+    $('modeSprint').classList.toggle('on', mode === 'sprint');
+  }
+  function pickMode(n) {
+    mode = n === 'sprint' ? 'sprint' : 'marathon';
+    lsSet(MODE_KEY, mode);
+    paintMode();
+    // Re-roll the ready board so the Lines chip tells the truth about the
+    // goal that was just chosen. Safe exactly when the row is visible.
+    if (!resumable || over) newGame();
+  }
+  $('modeMarathon').addEventListener('click', function () { pickMode('marathon'); });
+  $('modeSprint').addEventListener('click', function () { pickMode('sprint'); });
   function pickRepeat(n) {
     applyRepeat(n);
     lsSet(REPEAT_KEY, repeatName);
@@ -2300,6 +2375,9 @@
     bumpLevel: bumpLvl,
     repeatName: function () { return repeatName; },
     pickRepeat: pickRepeat,
+    modeName: function () { return mode; },
+    pickMode: pickMode,
+    elapsedMs: function () { return elapsed; },
     sfxEnabled: function () { return sfxOn; },
     musicEnabled: function () { return musicOn; },
     spawnNext: spawnNext, refill: refill, levelMs: levelMs, detectTSpin: detectTSpin,

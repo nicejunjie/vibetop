@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_577 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_578 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
@@ -600,6 +600,7 @@ _577 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Tetris: why "new personal best" needs a flag, and what New may throw away (2026-12-04)](#tetris-why-new-personal-best-needs-a-flag-and-what-new-may-throw-away-2026-12-04)
 - [Tetris: rotation feint, and why it may only walk through rotate() (2026-12-04)](#tetris-rotation-feint-and-why-it-may-only-walk-through-rotate-2026-12-04)
 - [Tetris: Down-tap accelerates, Down-hold slams, and Space became rotate (2026-12-04)](#tetris-down-tap-accelerates-down-hold-slams-and-space-became-rotate-2026-12-04)
+- [Tetris: Sprint mode — why the game had to become winnable (2026-12-04)](#tetris-sprint-mode-why-the-game-had-to-become-winnable-2026-12-04)
 
 <!-- END TOC -->
 
@@ -23028,3 +23029,31 @@ now call `hardDrop()` directly — they were always about the flash, not the key
 one key is exactly the ambiguity being removed); changing the pad (it already
 has a dedicated ⤓); keeping Space=hard-drop for muscle memory (the player
 asked, explicitly, twice in one sentence).
+
+## Tetris: Sprint mode — why the game had to become winnable (2026-12-04)
+
+**Symptom.** Seven rounds of polish and the run still ended exactly one way:
+top-out. Every session's last beat was a graveyard card, which is a strange
+emotional arc for a casual game — there was no goal a player could reach, no
+"one more quick run" shape, nothing to be *done* with.
+
+**Cause.** The design inherited Marathon's premise wholesale: endless play,
+score as the only ambition. Score is a weak goal for casual players — it has
+no finish.
+
+**Fix.** A second mode, **Sprint 40**: the 40th cleared line calls `winRun()`
+instead of spawning again — checked in `finishClearing` AFTER scoring, so the
+winning Tetris is counted and celebrated like any other clear. The victory
+reuses the perfect-clear grammar (fireworks + confetti + the fanfare) plus a
+per-mode best time. The **run clock accumulates `update(dt)` deltas, not
+`Date.now()`** — which buys pause-correctness for free (paused/ready/over
+never reach the accumulation line) and keeps the clock deterministic under the
+tests; it rides the save so a reload keeps the time. A resumed run restores
+its OWN mode from the save — the picker (hidden over a resumable run, like
+start level) only describes the next fresh run.
+
+**Rejected.** Storing the time as the vibeScores `value` (that board sorts
+values DESCENDING — a time would rank backwards; a separate localStorage key
+is honest); Ultra/timed modes (a countdown competes with the fall for
+attention — line goals are calmer); replacing Marathon (Sprint is an addition
+on the segment pattern; the default stays the classic).

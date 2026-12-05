@@ -855,6 +855,69 @@ test("a rotation key held across a spawn cannot feint the new piece", () => {
   assert.strictEqual(g.T.getPiece().r, p.r, "the new piece keeps its spawn rotation");
 });
 
+// --- sprint mode / run clock ----------------------------------------------------------
+function sprintSeed(over) {
+  const bd = []; for (let r = 0; r < H; r++) bd.push(new Array(COLS).fill(null));
+  return { v: 1, board: bd, queue: ["I", "O", "T", "S", "Z", "J", "L"], bag: [], piece: null,
+           hold: null, canHold: true, score: 1000, lines: 36, level: 4, combo: 0,
+           b2b: false, maxCombo: 0, tetris: 0, tspin: 0, sess: "s", over: false,
+           elapsed: 100000, mode: over || "marathon" };
+}
+function setupTetris(g) {   // four rows one column short, a vertical I over the gap
+  const b = g.T.getBoard().map((r) => r.slice());
+  for (let r = H - 4; r < H; r++) for (let c = 1; c < COLS; c++) b[r][c] = "J";
+  g.T.setBoard(b);
+  g.T.setPiece({ t: "I", r: 1, x: -2, y: 5 });
+}
+
+test("Sprint ends in a WIN card at 40 lines and records a best time", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1",
+                              "vibetop:tetris-state": JSON.stringify(sprintSeed("sprint")) } });
+  g.byId("ovGo").listeners.click[0]({});
+  setupTetris(g);
+  g.T.hardDrop();
+  g.T.update(200);                       // finish the clear flash
+  assert.strictEqual(g.T.state(), "over", "the 40th line ends the run");
+  assert.match(g.byId("ovTitle").textContent, /Sprint complete/);
+  assert.match(g.byId("ovMsg").textContent, /40 lines in 1:4\d\.\d/, "the card shows the time");
+  assert.match(g.byId("ovMsg").textContent, /best time/, "first finish is always a record");
+  assert.ok(parseInt(g.store.get("vibetop:tetris-sprint:best"), 10) >= 100000, "time was kept");
+});
+
+test("Marathon never wins at 40 — the same clear just keeps playing", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1",
+                              "vibetop:tetris-state": JSON.stringify(sprintSeed()) } });
+  g.byId("ovGo").listeners.click[0]({});
+  setupTetris(g);
+  g.T.hardDrop();
+  g.T.update(200);
+  assert.strictEqual(g.T.state(), "play", "endless means endless");
+});
+
+test("the mode segment persists, and a resumed Sprint still ends at 40", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1" } });
+  assert.strictEqual(g.T.modeName(), "marathon", "the default stays the classic");
+  g.byId("modeSprint").listeners.click[0]({});
+  assert.strictEqual(g.T.modeName(), "sprint");
+  assert.strictEqual(g.store.get("vibetop:tetris-mode"), "sprint");
+  // The picker hides over a resumable run, but the run carries its own mode:
+  const g2 = load({ storage: { "vibetop:tetris-help": "1",
+                               "vibetop:tetris-state": JSON.stringify(sprintSeed("sprint")) } });
+  assert.strictEqual(g2.T.modeName(), "sprint", "a saved Sprint stays a Sprint");
+  assert.strictEqual(g2.byId("modeRow").style.display, "none", "no mode row over a live run");
+});
+
+test("the run clock accumulates only while playing", () => {
+  const now = { t: 0 };
+  const g = play({ now });
+  for (let i = 0; i < 63; i++) { now.t += 16; g.T.update(16); }
+  assert.ok(g.T.elapsedMs() >= 900 && g.T.elapsedMs() <= 1100, "about a second of run time");
+  g.key("KeyP");
+  const e0 = g.T.elapsedMs();
+  for (let i = 0; i < 10; i++) { now.t += 16; g.T.update(16); }
+  assert.strictEqual(g.T.elapsedMs(), e0, "the clock stops behind the pause card");
+});
+
 // --- DAS --------------------------------------------------------------------------
 
 test("holding a direction auto-repeats after the DAS delay", () => {
