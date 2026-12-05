@@ -624,18 +624,18 @@ test("locking entirely inside the hidden buffer is a lock-out", () => {
 
 // --- keyboard -------------------------------------------------------------------
 
-test("Enter starts the game; arrows move; Space hard-drops", () => {
+test("Enter starts the game; arrows move; Space rotates", () => {
   const g = load({ storage: { "vibetop:tetris-help": "1" } });
-  const x0 = g.T.getPiece().x, y0 = g.T.getPiece().y;
+  const x0 = g.T.getPiece().x;
   g.key("ArrowLeft");
   assert.strictEqual(g.T.getPiece().x, x0, "keys are ignored on the ready card");
   g.key("Enter");
   assert.strictEqual(g.T.state(), "play");
   g.key("ArrowLeft");
   assert.strictEqual(g.T.getPiece().x, x0 - 1, "ArrowLeft moved the piece");
+  const r0 = g.T.getPiece().r;
   g.key("Space");
-  // The drop pays 2/cell, and the piece that answers is the one left standing.
-  assert.ok(g.T.score() > 0 || g.T.state() === "clearing", "Space hard-dropped it");
+  assert.strictEqual(g.T.getPiece().r, (r0 + 1) % 4, "Space rotates — no letters needed");
 });
 
 test("Escape pauses a run and unpauses it", () => {
@@ -1039,23 +1039,32 @@ function swipe(g, dx, dy) {
     { clientX: 100 + dx, clientY: 100 + dy, pointerId: 7 }));
 }
 
-test("soft drop is an acceleration, not a second hard drop", () => {
+test("a short Down hold accelerates gently and never slams", () => {
   const now = { t: 1000 };
   const g = play({ now });
   g.T.setPiece({ t: "O", r: 0, x: 4, y: 2 });
   const y0 = g.T.getPiece().y;
   g.key("ArrowDown");
-  for (let i = 0; i < 63; i++) { now.t += 16; g.T.update(16); }   // one second
+  for (let i = 0; i < 13; i++) { now.t += 16; g.T.update(16); }   // ~208ms, under the 300ms slam hold
   const fell = g.T.getPiece().y - y0;
-  // Level 1 gravity is 1s a row (0 rows in one second), so 3–5 rows is the
-  // gentle ~4x the user asked for. The old ÷20 guideline rate (20) and the
-  // first-fix ÷10 capped at 100ms (10) both read as a slam in play.
-  assert.ok(fell >= 3, `held Down for 1s and fell ${fell} rows — too slow to help`);
-  assert.ok(fell <= 5, `held Down for 1s and fell ${fell} rows — that is a slam, not a soft drop`);
-  // And it must still be slower than the hard drop it is not.
+  assert.ok(fell <= 2, `208ms of Down fell ${fell} rows — that is a slam, not an accelerate`);
   g.keyUp("ArrowDown");
-  g.key("Space");
-  assert.ok(g.T.getBoard()[H - 1][4], "hard drop still reaches the floor");
+  assert.ok(g.T.getPiece().y < H - 3, "the piece is still mid-well — nothing was committed");
+});
+
+test("a held Down slams straight down, once per press", () => {
+  const now = { t: 1000 };
+  const g = play({ now });
+  g.T.setPiece({ t: "O", r: 0, x: 4, y: 2 });
+  g.key("ArrowDown");
+  for (let i = 0; i < 25; i++) { now.t += 16; g.T.update(16); }   // 400ms > SLAM_MS
+  assert.ok(g.T.getBoard()[H - 1][4], "the slam drove the piece into the floor");
+  const p = g.T.getPiece();
+  assert.ok(p && p.y < 5, "a new piece spawned after the slam");
+  // The still-held key must NOT slam the new piece too — one slam per press.
+  const y = p.y;
+  for (let i = 0; i < 40; i++) { now.t += 16; g.T.update(16); }
+  assert.strictEqual(g.T.getPiece().y, y, "a still-held Down does not slam the next piece");
 });
 
 test("a piece spawns fully visible, not with its top row in the hidden buffer", () => {
@@ -1102,7 +1111,7 @@ test("holding a direction repeats after DAS, and only for the last key pressed",
 test("pausing during the line-clear flash freezes the game instead of resuming it", () => {
   const g = play();
   clearReady(g);
-  g.key("Space");
+  g.T.hardDrop();   // (Space is rotate now; these tests are about the flash, not the key)
   assert.strictEqual(g.T.state(), "clearing");
   const before = JSON.stringify(g.T.getBoard());
   g.key("KeyP");
@@ -1120,7 +1129,7 @@ test("pausing during the line-clear flash freezes the game instead of resuming i
 test("losing focus or tab during the flash pauses too", () => {
   const g = play();
   clearReady(g);
-  g.key("Space");
+  g.T.hardDrop();   // (Space is rotate now; these tests are about the flash, not the key)
   g.blur();
   assert.strictEqual(g.T.state(), "paused", "an unfocused window must not keep playing itself");
 });
@@ -1141,7 +1150,7 @@ test("opening the leaderboard or help mid-run pauses it, closing resumes", () =>
 test("input during the clear flash is applied to the piece it was aimed at", () => {
   const g = play();
   clearReady(g);
-  g.key("Space");
+  g.T.hardDrop();   // (Space is rotate now; these tests are about the flash, not the key)
   assert.strictEqual(g.T.state(), "clearing");
   g.key("ArrowLeft");
   g.key("ArrowLeft");

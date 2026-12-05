@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_576 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_577 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
@@ -599,6 +599,7 @@ _576 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Tetris: split audio switches, and how one tone() knows which switch mutes it (2026-12-04)](#tetris-split-audio-switches-and-how-one-tone-knows-which-switch-mutes-it-2026-12-04)
 - [Tetris: why "new personal best" needs a flag, and what New may throw away (2026-12-04)](#tetris-why-new-personal-best-needs-a-flag-and-what-new-may-throw-away-2026-12-04)
 - [Tetris: rotation feint, and why it may only walk through rotate() (2026-12-04)](#tetris-rotation-feint-and-why-it-may-only-walk-through-rotate-2026-12-04)
+- [Tetris: Down-tap accelerates, Down-hold slams, and Space became rotate (2026-12-04)](#tetris-down-tap-accelerates-down-hold-slams-and-space-became-rotate-2026-12-04)
 
 <!-- END TOC -->
 
@@ -22997,3 +22998,33 @@ rotate INTO a wall the normal rotation would have kicked out of); a feint
 "commit" timer (real feints are decided by fingers, not clocks); deferring
 again (the feature costs ~40 lines once the walk-through-rotate() rule is
 fixed, and three tests now pin its semantics).
+
+## Tetris: Down-tap accelerates, Down-hold slams, and Space became rotate (2026-12-04)
+
+**Symptom.** After seven rounds the player's verdict was still "bad control",
+with a concrete scheme proposed: a single ↓ press should accelerate while a
+long press should "go straight down", and Space — the key everyone presses
+without reading the legend — should rotate, so no letter keys are needed at
+all. This **supersedes the soft-drop contract of the playability round**
+(held ↓ = ÷4 soft, Space = hard drop): that contract was a compromise for a
+guideline-shaped player; this player is not one, and they are the customer.
+
+**Cause.** Two actions were on the wrong keys: hard drop sat on Space (rarely
+pressed by keyboard novices, who hunt for a slam on ↓), and soft drop hogged
+held-↓ (a state that, in practice, people HOLD when they mean "commit"). The
+old pinned test ("held Down for 1s fell 3–5 rows") encoded the compromise, not
+a law.
+
+**Fix.** `SLAM_MS = 300`: past a deliberate hold, `update()` hard-drops once
+and disarms the press (`held.down.down = false`) so a still-held key cannot
+slam the next piece too. Arming is keyboard-only — `t0` is set on keydown and
+the slam check requires `t0 > 0` — so the pad's ▼ (which sets the flag
+directly) stays a pure soft-drop state and its ⤓ button stays the pad's slam.
+Space now calls `doRotate(1)`; the card paths (Enter/Space starts/restarts)
+are untouched. Three tests that used `key("Space")` to enter the clear flash
+now call `hardDrop()` directly — they were always about the flash, not the key.
+
+**Rejected.** Space-by-hold-duration (tap rotate, hold slam — two actions on
+one key is exactly the ambiguity being removed); changing the pad (it already
+has a dedicated ⤓); keeping Space=hard-drop for muscle memory (the player
+asked, explicitly, twice in one sentence).

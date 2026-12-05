@@ -311,10 +311,10 @@
       <div class="box"><h3>Next</h3><canvas id="nextC"></canvas></div>
       <div class="box" id="cntBox"><h3>Pieces</h3><div class="cnts" id="cnts"></div></div>
       <div class="box" id="keysBox"><h3>Keys</h3><div class="keys">
-        <kbd>←</kbd><kbd>→</kbd> move · <kbd>↓</kbd> soft<br>
-        <kbd>Space</kbd> hard drop<br>
-        <kbd>↑</kbd><kbd>X</kbd> rotate ⟳ · <kbd>Z</kbd> ↺ · <kbd>A</kbd> 180°<br>
-        <kbd>C</kbd> hold · <kbd>P</kbd> pause
+        <kbd>←</kbd><kbd>→</kbd> move · <kbd>Space</kbd> rotate ⟳<br>
+        <kbd>↓</kbd> tap soft · <b>hold = slam</b><br>
+        <kbd>Z</kbd> ↺ · <kbd>A</kbd> 180° · <kbd>C</kbd> hold<br>
+        <kbd>P</kbd> pause · <kbd>H</kbd> help
       </div></div>
     </div>
     <div id="boardArea">
@@ -411,8 +411,8 @@
         block has nowhere to spawn.</p>
       <h3>Keyboard</h3>
       <ul>
-        <li><kbd>←</kbd> <kbd>→</kbd> move · <kbd>↓</kbd> soft drop (1/cell)</li>
-        <li><kbd>Space</kbd> hard drop (2/cell)</li>
+        <li><kbd>←</kbd> <kbd>→</kbd> move · <kbd>Space</kbd> rotate ⟳ — no letters needed</li>
+        <li><kbd>↓</kbd> <b>tap</b> = soft drop (1/cell) · <b>hold</b> = slam straight down (2/cell)</li>
         <li><kbd>↑</kbd> / <kbd>X</kbd> rotate ⟳ · <kbd>Z</kbd> / <kbd>Ctrl</kbd> ↺ · <kbd>A</kbd> 180°</li>
         <li><kbd>C</kbd> / <kbd>Shift</kbd> hold · <kbd>P</kbd> pause</li>
         <li><kbd>H</kbd> this help · <kbd>Enter</kbd> start / restart · <kbd>Esc</kbd> close a card</li>
@@ -521,6 +521,9 @@
   // floor keeps it meaningful at mid levels; past ~level 12 gravity beats the
   // floor and the min() in update() lets Down ride free fall, not decelerate.
   var SOFT_DIV = 4, SOFT_MAX_MS = 250, SOFT_MIN_MS = 40;
+  // A held Down past this becomes a hard drop (see update()); a tap stays the
+  // gentle ÷4 accelerate. 300ms is deliberately past any soft-drop tap.
+  var SLAM_MS = 300;
 
   // ===================================================================== //
   //  Game state
@@ -1090,6 +1093,16 @@
       return;
     }
     if (state !== 'play' || !piece || over) return;
+    // Hold-Down slam: a tap accelerates (the soft block below), but a
+    // deliberate hold commits — the piece goes straight down. One slam per
+    // press (the hold disarms until the key is pressed again), and only the
+    // keyboard arms it: t0 is set on keydown, so the pad's ▼ stays a pure
+    // soft-drop state and the ⤓ button remains the pad's slam.
+    if (held.down.down && held.down.t0 > 0 && Date.now() - held.down.t0 >= SLAM_MS) {
+      held.down.down = false;
+      hardDrop();
+      return;
+    }
     // Horizontal auto-repeat. Only the most recently pressed direction drives
     // it — holding both used to move the piece left and right on alternate
     // ticks, which read as the piece refusing to move at all.
@@ -1750,7 +1763,7 @@
   // ===================================================================== //
   var held = { left: { down: false, t0: 0, last: 0 },
                right: { down: false, t0: 0, last: 0 },
-               down: { down: false } };
+               down: { down: false, t0: 0 } };
   var lastDir = 0, dasDir = 0;            // pressed-most-recently, and who repeats
   var padDown = false;
   // Rotation feint: hold one rotate key, tap the opposite, and the piece
@@ -1816,7 +1829,9 @@
       // The over card's primary action, so a run can be restarted without
       // hunting for the button on a phone in landscape.
       if (ov.classList.contains('show')) { hideOver(); newGame(); startPlay(); return; }
-      if (e.code === 'Space' && !blocked() && !e.repeat) doHard();
+      // Space is rotate — the one key everyone presses without reading. Hard
+      // drop lives on held-Down now, so the two actions never share a key.
+      if (e.code === 'Space' && !blocked() && !e.repeat) doRotate(1);
       return;
     }
     if (e.code === 'KeyH') {
@@ -1850,7 +1865,8 @@
     if (n === 'hold') { if (!e.repeat) doHold(); return; }
     if (!e.repeat) {
       held[n].down = true;
-      if (n === 'down') doSoft(); else pressDir(n === 'left' ? -1 : 1);
+      if (n === 'down') { held.down.t0 = Date.now(); doSoft(); }
+      else pressDir(n === 'left' ? -1 : 1);
     }
     resumeAudio();
   });
