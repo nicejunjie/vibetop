@@ -821,6 +821,40 @@ test("H opens the help over a live run; Esc closes it and resumes", () => {
   assert.strictEqual(g.T.state(), "play", "closing resumes what the card paused");
 });
 
+// --- rotation feint -----------------------------------------------------------------
+test("rotation feint: tapping the opposite key previews; releasing lands the held promise", () => {
+  const g = play();
+  g.T.setPiece({ t: "T", r: 0, x: 4, y: 10 });
+  g.key("KeyX");                       // hold CW: r 0→1, base=0
+  assert.strictEqual(g.T.getPiece().r, 1);
+  g.key("KeyZ");                       // tap CCW while X is held
+  assert.strictEqual(g.T.getPiece().r, 3, "the tap previews the other spin from the base");
+  g.keyUp("KeyZ");                     // the tap lets go; X still promises CW
+  assert.strictEqual(g.T.getPiece().r, 1, "releasing the tap lands on the held key's spin");
+  g.keyUp("KeyX");
+  assert.strictEqual(g.T.getPiece().r, 1, "releasing the last key changes nothing");
+});
+
+test("plain rotation taps are unchanged by the feint machine", () => {
+  const g = play();
+  g.T.setPiece({ t: "T", r: 0, x: 4, y: 10 });
+  g.key("KeyX"); g.keyUp("KeyX");
+  assert.strictEqual(g.T.getPiece().r, 1);
+  g.key("KeyZ"); g.keyUp("KeyZ");
+  assert.strictEqual(g.T.getPiece().r, 0, "a released tap rotates normally — net zero");
+});
+
+test("a rotation key held across a spawn cannot feint the new piece", () => {
+  const g = play();
+  g.T.setPiece({ t: "T", r: 0, x: 4, y: 10 });
+  g.key("KeyX");                       // held into the lock
+  g.T.hardDrop();                      // locks and spawns; the feint resets
+  const p = g.T.getPiece();
+  assert.ok(p, "a new piece is live");
+  g.keyUp("KeyX");                     // this release belongs to the dead piece
+  assert.strictEqual(g.T.getPiece().r, p.r, "the new piece keeps its spawn rotation");
+});
+
 // --- DAS --------------------------------------------------------------------------
 
 test("holding a direction auto-repeats after the DAS delay", () => {

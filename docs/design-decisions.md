@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_575 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_576 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
@@ -598,6 +598,7 @@ _575 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Tetris: the start-level picker, and why an untouched saved board is not a run (2026-12-04)](#tetris-the-start-level-picker-and-why-an-untouched-saved-board-is-not-a-run-2026-12-04)
 - [Tetris: split audio switches, and how one tone() knows which switch mutes it (2026-12-04)](#tetris-split-audio-switches-and-how-one-tone-knows-which-switch-mutes-it-2026-12-04)
 - [Tetris: why "new personal best" needs a flag, and what New may throw away (2026-12-04)](#tetris-why-new-personal-best-needs-a-flag-and-what-new-may-throw-away-2026-12-04)
+- [Tetris: rotation feint, and why it may only walk through rotate() (2026-12-04)](#tetris-rotation-feint-and-why-it-may-only-walk-through-rotate-2026-12-04)
 
 <!-- END TOC -->
 
@@ -22968,3 +22969,31 @@ indistinguishable, false positives); confirming every New (the ready card and
 the over card both route through New too — a modal there is pure friction);
 an undo-last-new (a second save slot for one button is more state than the
 answer is worth).
+
+## Tetris: rotation feint, and why it may only walk through rotate() (2026-12-04)
+
+**Symptom.** Every modern Tetris lets you hold one rotate key, tap the opposite
+to preview that spin, and release to decide; ours collapsed both presses into
+"rotate CW then rotate CCW = nothing", so the competitive staple was simply
+absent (three rounds deliberately deferred for test risk).
+
+**Cause.** The rotation keys were fire-and-forget keydowns — no held state
+existed, and the pinned tests drive rotation mostly through the exported
+`rotate()` directly, while the chaos soak hammers `KeyX`/`KeyZ` with ~25% of
+releases missing. Any feint machine that could corrupt `piece` on a stuck key
+would either break the pinned rotation tests or the soak.
+
+**Fix.** `rotHeld['1'/'-1']` + `feintBase` (the rotation before the first held
+press), living entirely in the keydown/keyup handlers — `rotate()`/`doRotate()`
+are untouched. Previewing is `snapTo(target)`, which walks to the absolute
+rotation **through `rotate()`**, the one function that owns SRS kicks and
+collision — so a feint into a tight spot degrades to "stays put", never an
+illegal shape. `feintReset()` on spawn, new game, restore, pause and blur
+guarantees a key held across a lock cannot feint the next piece (the soak's
+missing keyups exercise exactly this).
+
+**Rejected.** Setting `piece.r` directly in snapTo (skips kicks — a feint could
+rotate INTO a wall the normal rotation would have kicked out of); a feint
+"commit" timer (real feints are decided by fingers, not clocks); deferring
+again (the feature costs ~40 lines once the walk-through-rotate() rule is
+fixed, and three tests now pin its semantics).

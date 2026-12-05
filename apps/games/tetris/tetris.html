@@ -711,7 +711,9 @@
     var beat = 60000 / (TUNE.bpm * musicRate) / 2;      // one eighth note
     musicStep = 0;
     musicTimer = setInterval(function () {
-      if (!musicOn) return;
+      // A backgrounded tab must not keep playing itself: the interval keeps
+      // its bar position, only the notes stop until the page is visible.
+      if (!musicOn || document.hidden) return;
       // Duck while paused instead of cutting out: a dead-silent pause reads as
       // "the game broke", and the resume had no ramp back into the melody.
       if (musicGain) musicGain.gain.value = state === 'paused' ? 0.1 : 0.3;
@@ -921,6 +923,7 @@
     lastRotated = false; lastKick = 0;
     // A key held down across the end of a run must not steer the next one.
     held.left.down = held.right.down = held.down.down = false;
+    feintReset();
     lastDir = dasDir = 0; padDown = false; clearInputBuf();
     sess = vibeScores.session();
     refill();
@@ -932,6 +935,7 @@
   function spawnNext() {
     piece = spawnOf(queue.shift()); refill();
     canHold = true; lastRotated = false; lastKick = 0;
+    feintReset();   // a rotation key held across a lock belongs to the dead piece
     gAcc = 0; lockAcc = 0; lockResets = 0;
     grounded = onGround();
     if (collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
@@ -1695,6 +1699,7 @@
     if (state === 'play' || state === 'clearing') {
       pausedFrom = state;
       state = 'paused';
+      feintReset();
       $('pauseMsg').textContent = 'Score ' + score + ' · level ' + level + '.';
       if (!silent) pauseOv.classList.add('show');
       clearInputBuf();
@@ -1748,6 +1753,12 @@
                down: { down: false } };
   var lastDir = 0, dasDir = 0;            // pressed-most-recently, and who repeats
   var padDown = false;
+  // Rotation feint: hold one rotate key, tap the opposite, and the piece
+  // previews the TAP's rotation from the pre-hold base; releasing a key lands
+  // the piece on whatever the still-held key promises. Keyed '1'/'-1';
+  // feintBase -1 means no rotation key is in play.
+  var rotHeld = { '1': false, '-1': false }, feintBase = -1;
+  function feintReset() { rotHeld['1'] = rotHeld['-1'] = false; feintBase = -1; }
   var last = Date.now();
   var repN = 0;                           // repeat counter (every-other tick sound)
   var pieceFlash = 0;                     // ms left of "the piece just stepped"
@@ -1818,8 +1829,24 @@
     if (e.code === 'KeyA') { if (!e.repeat) doRotate(2); return; }
     var n = KEYMAP[e.code];
     if (!n) return;
-    if (n === 'rotCW') { if (!e.repeat) doRotate(1); return; }
-    if (n === 'rotCCW') { if (!e.repeat) doRotate(-1); return; }
+    if (n === 'rotCW' || n === 'rotCCW') {
+      if (e.repeat) return;
+      var rdir = n === 'rotCW' ? 1 : -1, rother = rdir === 1 ? '-1' : '1';
+      if (state === 'play' && piece && !over) {
+        if (rotHeld[rother]) {
+          // The opposite key is held: this is a FEINT tap — preview this
+          // direction from the base without dropping the held key's claim.
+          snapTo(feintBase < 0 ? piece.r + rdir : feintBase + rdir);
+        } else {
+          if (feintBase < 0) feintBase = piece.r;
+          doRotate(rdir);
+        }
+      } else {
+        doRotate(rdir);   // during the clear flash: the existing buffer path
+      }
+      rotHeld[String(rdir)] = true;
+      return;
+    }
     if (n === 'hold') { if (!e.repeat) doHold(); return; }
     if (!e.repeat) {
       held[n].down = true;
@@ -1830,6 +1857,14 @@
   document.addEventListener('keyup', function (e) {
     var n = KEYMAP[e.code];
     if (n === 'left' || n === 'right' || n === 'down') held[n].down = false;
+    if (n === 'rotCW' || n === 'rotCCW') {
+      var rdir = n === 'rotCW' ? 1 : -1;
+      rotHeld[String(rdir)] = false;
+      var rother = rdir === 1 ? '-1' : '1';
+      // Letting go lands the piece on what the still-held key promised.
+      if (rotHeld[rother] && feintBase >= 0) snapTo(feintBase + (rother === '1' ? 1 : -1));
+      if (!rotHeld['1'] && !rotHeld['-1']) feintBase = -1;
+    }
   });
   // A window that loses focus must not leave a key stuck down, and must not go
   // on playing itself — including during the clear flash, where it used to.
@@ -1837,6 +1872,7 @@
     held.left.down = held.right.down = held.down.down = false;
     lastDir = dasDir = 0;
     padDown = false;
+    feintReset();
     releaseAllPad();
     if (state === 'play' || state === 'clearing') togglePause(true);
   });
@@ -1850,6 +1886,23 @@
     var ok = move(dx, 0);
     if (ok) { SFX.move(); haptic(5); }
     return ok;
+  }
+  function snapTo(target) {
+    // Walk to an absolute rotation through rotate() — the one function that
+    // owns kicks and collision, so a feint can never force an illegal shape.
+    if (!piece || over || state !== 'play') return false;
+    target = ((target % 4) + 4) % 4;
+    var moved = false;
+    for (var i = 0; i < 3 && piece.r !== target; i++) {
+      var d = (target - piece.r + 4) % 4, before = piece.r;
+      if (d === 1) rotate(1);
+      else if (d === 3) rotate(-1);
+      else if (!rotate(1)) rotate(-1);
+      if (piece.r === before) break;      // kicked out all the way — stay put
+      moved = true;
+    }
+    if (moved) { SFX.rotate(); haptic(6); pieceFlash = 60; }
+    return moved;
   }
   function doRotate(dir) {
     if (blocked()) return false;
@@ -2044,6 +2097,7 @@
     lockAcc = 0; gAcc = 0; lockResets = 0;
     lastRotated = false; lastKick = 0; clearing = null; flashRows = []; dangerOn = false;
     beatBest = false;   // the pre-reload record was already celebrated (or wasn't)
+    feintReset();
     // Trust the board over the stored flag: a piece that no longer fits is over.
     if (piece && collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
       piece = null; over = true;
