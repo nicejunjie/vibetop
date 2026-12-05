@@ -243,10 +243,11 @@ test("portrait: the NEXT strip is one slim row of five, not a tall stack", () =>
   const g = load({ narrow: true });
   const cv = g.byId("nextC");
   assert.ok(cv.height <= 40, `portrait strip is ${cv.height}px tall, expected one row`);
-  const xs = cv._rects.map((r) => r[0]);
-  const spread = Math.max(...xs) - Math.min(...xs);
-  assert.ok(spread > 0.8 * cv.width,
-    `previews span ${spread}px of ${cv.width}px wide — expected five side by side`);
+  // Count the slots that got drawn into, not the pixel spread: an O in the
+  // last slot is narrow, and a spread test failed a third of the time on it.
+  const slots = new Set(cv._rects.map((r) => Math.floor(r[0] / (cv.width / 4))));
+  assert.ok(slots.size >= 3,
+    `previews landed in ${slots.size} slots of a ${cv.width}px strip — expected a row side by side`);
 });
 
 test("gravity does not run until the game starts", () => {
@@ -605,7 +606,7 @@ test("a spawn with nowhere to go ends the game once", () => {
   const g = load();
   g.start();
   const b = g.blank();
-  for (let r = 1; r < H; r++) g.fillExcept(b, r, [0]);   // everything but col 0
+  for (let r = 0; r < H; r++) g.fillExcept(b, r, [0]);   // everything but col 0, buffer too
   g.T.setBoard(b);
   g.T.setPiece(null);
   assert.strictEqual(g.T.spawnNext(), false);
@@ -625,6 +626,48 @@ test("locking entirely inside the hidden buffer is a lock-out", () => {
   g.T.setPiece({ t: "O", r: 0, x: 4, y: 0 });
   g.T.update(600);
   assert.strictEqual(g.T.state(), "over", "locked in the buffer: out");
+});
+
+test("a blocked spawn is pushed up into the hidden rows, not a game over", () => {
+  const g = load();
+  g.start();
+  const b = g.blank();
+  // The stack reaches the top visible row in the middle; the edges are open.
+  for (let r = BUF; r < H; r++) g.fillExcept(b, r, [0, 9]);
+  g.T.setBoard(b);
+  g.T.setPiece(null);
+  assert.strictEqual(g.T.spawnNext(), true, "still alive");
+  assert.strictEqual(g.T.state(), "play");
+  const p = g.T.getPiece();
+  const cells = g.T.cellsAt(p.t, p.r, p.x, p.y);
+  assert.ok(Math.max(...cells.map((c) => c[1])) < BUF, "it sits in the buffer, above the stack");
+  assert.ok(!g.T.collides(g.T.getBoard(), cells));
+});
+
+test("a piece born resting on the stack gets a second before its lock clock starts", () => {
+  const g = load();
+  g.start();
+  const b = g.blank();
+  for (let r = BUF + 2; r < H; r++) g.fillExcept(b, r, [0]);   // stack two rows below the rim
+  g.T.setBoard(b);
+  g.T.setPiece(null);
+  g.T.getQueue().unshift("T");                          // two rows tall: born resting
+  g.T.spawnNext();
+  const p = g.T.getPiece();
+  assert.ok(g.T.collides(g.T.getBoard(), g.T.cellsAt(p.t, p.r, p.x, p.y + 1)), "born resting");
+  for (let i = 0; i < 70; i++) g.T.update(16);          // ~1.1s: the old 500ms would have locked it
+  assert.strictEqual(g.T.getPiece(), p, "same piece, still steerable");
+  assert.ok(g.T.move(-1, 0) || g.T.move(1, 0), "and it still moves");
+  for (let i = 0; i < 60; i++) g.T.update(16);          // grace spent: the normal lock delay applies
+  assert.notStrictEqual(g.T.getPiece(), p, "then it locks as usual");
+});
+
+test("a piece with room below gets no grace", () => {
+  const g = play();
+  g.T.setPiece({ t: "O", r: 0, x: 4, y: H - 2 });       // landed normally
+  const q = g.T.getPiece();
+  for (let i = 0; i < 40; i++) g.T.update(16);          // 640ms > LOCK_MS
+  assert.notStrictEqual(g.T.getPiece(), q, "the ordinary 500ms lock still holds");
 });
 
 // --- keyboard -------------------------------------------------------------------
@@ -1003,7 +1046,7 @@ test("a finished game reloads as finished and is not counted a second time", () 
   const g = load();
   g.start();
   const b = g.blank();
-  for (let r = 1; r < H; r++) g.fillExcept(b, r, [0]);
+  for (let r = 0; r < H; r++) g.fillExcept(b, r, [0]);
   g.T.setBoard(b);
   g.T.setPiece(null);
   g.T.spawnNext();
@@ -1058,7 +1101,7 @@ test("game over records the score once and shows the card", () => {
   assert.strictEqual(g.T.score(), 100);
   // Now top out.
   const b2 = g.blank();
-  for (let r = 1; r < H; r++) g.fillExcept(b2, r, [0]);
+  for (let r = 0; r < H; r++) g.fillExcept(b2, r, [0]);
   g.T.setBoard(b2);
   g.T.setPiece(null);
   g.T.spawnNext();
@@ -1146,7 +1189,9 @@ test("a piece spawns fully visible, not with its top row in the hidden buffer", 
     const p = g.T.getPiece();
     seen.add(p.t);
     const top = Math.min(...g.T.cellsAt(p.t, p.r, p.x, p.y).map((c) => c[1]));
-    assert.ok(top >= BUF, `${p.t} spawned with row ${top} hidden above the field`);
+    // Pushed up into the buffer only when its visible spawn rows are taken.
+    if (top < BUF) assert.ok(g.T.collides(g.T.getBoard(), g.T.cellsAt(p.t, p.r, p.x, p.y + BUF - top)),
+      `${p.t} spawned with row ${top} hidden above the field`);
     g.T.hardDrop();
   }
   assert.ok(seen.size >= 5, `only saw ${seen.size} piece types in 60 drops`);

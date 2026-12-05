@@ -105,6 +105,10 @@
   #boardArea { grid-area: board; min-width: 0; min-height: 0; display: flex;
                align-items: flex-start; justify-content: center; position: relative; }
   #boardWrap { position: relative; }
+  /* The last hidden row, shown ABOVE the well's rim: a piece pushed up out of
+     a full well sticks out of the top instead of vanishing. Transparent and
+     click-through — it only ever paints the cells that are up there. */
+  #peek { position: absolute; left: 1px; bottom: 100%; pointer-events: none; }
   #cv {
     display: block; background: #0b0e14;
     border: 1px solid #2a3040; border-radius: 8px;
@@ -376,6 +380,7 @@
     <div id="boardArea">
       <div id="boardWrap">
         <canvas id="cv"></canvas>
+        <canvas id="peek" aria-hidden="true"></canvas>
         <div id="toast"></div>
       </div>
     </div>
@@ -585,6 +590,10 @@
 
   // DAS/ARR at competitive-tuning values: 130ms to first repeat and 28ms
   // between steps. 150/40 measured as "mushy" next to every modern falling-block game.
+  // SPAWN_GRACE_MS: a piece that arrives already resting on a stack at the
+  // ceiling gets this long before its lock clock even starts — 500ms of lock
+  // delay alone ended the run before a thumb could reach the pad.
+  var SPAWN_GRACE_MS = 1000;
   var LOCK_MS = 500, MAX_RESETS = 15, DAS_MS = 130, ARR_MS = 28;
   // Soft drop is gravity ÷ 4, clamped to 40–250ms a row. The guideline's ÷20
   // (50ms at level 1) crosses the whole well in one second, which players read
@@ -637,6 +646,7 @@
 
   var $ = function(id) { return document.getElementById(id); };
   var cv = $('cv'), g = cv.getContext('2d');
+  var peekC = $('peek'), peekG = peekC.getContext('2d');
   var holdC = $('holdC'), holdG = holdC.getContext('2d');
   var nextC = $('nextC'), nextG = nextC.getContext('2d');
   var scoreEl = $('score'), bestEl = $('best'), levelEl = $('level'), linesEl = $('lines');
@@ -873,6 +883,21 @@
     if (y < 0) return false;
     return !!bd[y][x];
   }
+  // Place a fresh piece: at its spawn rows if they are free, else one or two
+  // rows higher, up into the hidden buffer (the guideline's rule). Only a
+  // piece that fits nowhere is a block-out. Spawning ONLY at the visible top
+  // ended the run the instant the stack touched row 2 — no chance to steer.
+  function fitSpawn(p) {
+    for (var up = 0; up <= BUF; up++) {
+      if (!collides(board, cellsAt(p.t, p.r, p.x, p.y - up))) { p.y -= up; return true; }
+    }
+    return false;
+  }
+  // The grace starts the piece's life when it is born resting (or pushed up).
+  function spawnGrace() {
+    graceT = (grounded || piece.y < SPAWN_Y[piece.t]) ? SPAWN_GRACE_MS : 0;
+  }
+  var graceT = 0;
   function spawnOf(t) {
     return { t: t, r: 0, x: (SPAWN_X[t] == null ? 3 : SPAWN_X[t]), y: SPAWN_Y[t] };
   }
@@ -1067,12 +1092,13 @@
     canHold = true; lastRotated = false; lastKick = 0;
     feintReset();   // a rotation key held across a lock belongs to the dead piece
     gAcc = 0; lockAcc = 0; lockResets = 0;
-    grounded = onGround();
-    if (collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
+    if (!fitSpawn(piece)) {
       piece = null;
       gameOver();
       return false;
     }
+    grounded = onGround();
+    spawnGrace();
     spawnT = REDUCED ? 0 : 90;
     lowestY = piece.y;
     drawSide();
@@ -1197,11 +1223,12 @@
     canHold = false;
     lastRotated = false; lastKick = 0;
     gAcc = 0; lockAcc = 0; lockResets = 0;
-    grounded = onGround();
-    if (collides(board, cellsAt(piece.t, piece.r, piece.x, piece.y))) {
+    if (!fitSpawn(piece)) {
       piece = null; gameOver();
       return false;
     }
+    grounded = onGround();
+    spawnGrace();
     pieceFlash = 60;   // the incoming piece confirms the swap landed
     spawnT = REDUCED ? 0 : 90;   // ... and fades in like a fresh spawn
     lowestY = piece.y;
@@ -1316,7 +1343,8 @@
     if (grounded) {
       // A frame in which the piece was still falling must not also charge the
       // lock timer with its whole dt — the timer starts when the fall ends.
-      if (!fell) lockAcc += dt;
+      if (graceT > 0) graceT = Math.max(0, graceT - dt);
+      else if (!fell) lockAcc += dt;
       if (lockAcc >= LOCK_MS) lockPiece();
     } else lockAcc = 0;
     // Danger band: entering it fires a one-shot warning cue, leaving re-arms
@@ -1412,6 +1440,8 @@
     var w = cell * COLS, h = cell * ROWS;
     cv.style.width = w + 'px'; cv.style.height = h + 'px';
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    peekC.style.width = w + 'px'; peekC.style.height = cell + 'px';
+    peekC.width = Math.round(w * dpr); peekC.height = Math.round(cell * dpr);
     // Sprites are baked at device resolution for THIS cell size; drop the
     // cache here and let the lazy bake refill only the sizes actually drawn.
     SPR = {};
@@ -1760,6 +1790,24 @@
       }
       g.globalAlpha = 1;
     }
+    drawPeek();
+  }
+  // Row BUF-1 (the hidden row just above the rim) on the peek canvas.
+  var peekShown = false;
+  function drawPeek() {
+    var r = BUF - 1, c, i, any = false;
+    var pc = (piece && !over) ? cellsAt(piece.t, piece.r, piece.x, piece.y) : [];
+    for (c = 0; c < COLS && !any; c++) if (board[r][c]) any = true;
+    for (i = 0; i < pc.length && !any; i++) if (pc[i][1] === r) any = true;
+    if (!any && !peekShown) return;          // the common case: nothing up there
+    peekG.setTransform(dpr, 0, 0, dpr, 0, 0);
+    peekG.clearRect(0, 0, cell * COLS, cell);
+    peekShown = any;
+    if (!any) return;
+    for (c = 0; c < COLS; c++)
+      if (board[r][c]) drawBlock(peekG, c * cell + 1, 1, cell - 2, board[r][c]);
+    for (i = 0; i < pc.length; i++)
+      if (pc[i][1] === r) drawBlock(peekG, pc[i][0] * cell + 1, 1, cell - 2, piece.t, false, pieceFlash > 0);
   }
   // (left, top) is the slot to draw in — the Next strip packs five slots into
   // one canvas, and centering each piece in the WHOLE canvas drew all five on
@@ -2379,6 +2427,7 @@
     lowestY = piece ? piece.y : 0;
     lockAcc = 0; gAcc = 0; lockResets = 0;
     lastRotated = false; lastKick = 0; clearing = null; flashRows = []; dangerOn = false;
+    graceT = 0;
     beatBest = false;   // the pre-reload record was already celebrated (or wasn't)
     feintReset();
     // Trust the board over the stored flag: a piece that no longer fits is over.

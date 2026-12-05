@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_579 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_580 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
@@ -602,6 +602,7 @@ _579 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Tetris: Down-tap accelerates, Down-hold slams, and Space became rotate (2026-12-04)](#tetris-down-tap-accelerates-down-hold-slams-and-space-became-rotate-2026-12-04)
 - [Tetris: Sprint mode — why the game had to become winnable (2026-12-04)](#tetris-sprint-mode-why-the-game-had-to-become-winnable-2026-12-04)
 - [Blockfall (was Tetris): the mobile layout is chosen by measuring, not by a breakpoint (2026-12-05)](#blockfall-was-tetris-the-mobile-layout-is-chosen-by-measuring-not-by-a-breakpoint-2026-12-05)
+- [Blockfall: a full well pushes the new piece up and gives it a second, instead of ending the run (2026-12-05)](#blockfall-a-full-well-pushes-the-new-piece-up-and-gives-it-a-second-instead-of-ending-the-run-2026-12-05)
 
 <!-- END TOC -->
 
@@ -23097,3 +23098,28 @@ keeping chips in the bar with `flex-wrap: nowrap` (they overflow off-screen
 instead of wrapping — still lost); the trademarked name (renamed in every
 player-facing string; the `tetris` id, URL and storage keys stay so saves,
 scores and the sw PRECACHE keep working).
+
+## Blockfall: a full well pushes the new piece up and gives it a second, instead of ending the run (2026-12-05)
+
+**Symptom.** With the stack near the ceiling, the next piece ended the game the
+instant it appeared — no chance to slide it into the open column beside it.
+
+**Cause.** Two rules, both stricter than the guideline. (1) Pieces spawned with
+their top row on the first VISIBLE row, and any overlap there was a block-out,
+so a stack reaching visible row 2 in the middle columns killed the run even with
+both edges open. (2) A piece born already resting on the stack had only the
+500ms lock delay — less than the time to find the pad with a thumb.
+
+**Fix.** `fitSpawn()` tries the spawn rows, then one and two rows higher into the
+hidden buffer; only a piece that fits nowhere is a block-out (spawn AND hold
+swap). A piece born resting, or pushed up, gets `SPAWN_GRACE_MS` (1000ms) during
+which its lock clock does not run, then the normal 500ms. The last hidden row is
+drawn on a transparent, click-through `#peek` canvas sitting above the well's
+rim, so a pushed-up piece visibly sticks out of the top instead of vanishing.
+Lock-out (a piece locking entirely in the buffer) still ends the run.
+
+**Rejected.** A longer LOCK_MS for every piece (makes all play floaty to fix the
+last second of a run); spawning in the buffer always, like the guideline's rows
+21-22 (every piece would arrive half-hidden); growing the canvas by a row of
+headroom (costs every player ~5% of cell size for a moment that comes once per
+run).
