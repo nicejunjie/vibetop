@@ -62,6 +62,7 @@ function makeEl(id) {
       },
     },
     appendChild(ch) { ch.parentNode = el; el.children.push(ch); return ch; },
+    insertBefore(ch) { ch.parentNode = el; el.children.push(ch); return ch; },
     remove() {
       const p = el.parentNode;
       if (!p) return;
@@ -141,6 +142,7 @@ function load({ random = Math.random, storage = {}, narrow = false, now = null }
       migrate(o) { calls.migrate.push(o); },
       session() { calls.session++; return "sess-" + calls.session; },
       record(o) { calls.record.push(o); return { entry: { id: 1 }, rank: 1, list: [] }; },
+      list(o) { calls.list = (calls.list || []).concat([o]); return []; },
       render(el, o) { calls.render.push(o); },
       finish(game, board, won, extra) { calls.finish.push({ game, board, won, extra }); },
       panel(el, game, board) { calls.panel.push({ game, board }); },
@@ -157,6 +159,9 @@ function load({ random = Math.random, storage = {}, narrow = false, now = null }
   sandbox.devicePixelRatio = 1;
   sandbox.innerWidth = narrow ? 390 : 1280;
   sandbox.innerHeight = narrow ? 844 : 800;
+  // layout() sizes the well from the stage's padding and its --colw column.
+  sandbox.getComputedStyle = () => ({ paddingLeft: "0", paddingRight: "0", paddingTop: "0",
+    paddingBottom: "0", columnGap: "8", rowGap: "8", getPropertyValue: () => "" });
   sandbox.matchMedia = () => ({ matches: narrow, addListener() {}, addEventListener() {} });
   sandbox.navigator = { maxTouchPoints: 0, vibrate: null };
   sandbox.document = {
@@ -881,7 +886,10 @@ test("Sprint ends in a WIN card at 40 lines and records a best time", () => {
   assert.match(g.byId("ovTitle").textContent, /Sprint complete/);
   assert.match(g.byId("ovMsg").textContent, /40 lines in 1:4\d\.\d/, "the card shows the time");
   assert.match(g.byId("ovMsg").textContent, /best time/, "first finish is always a record");
-  assert.ok(parseInt(g.store.get("vibetop:tetris-sprint:best"), 10) >= 100000, "time was kept");
+  const rec = g.calls.record.filter((o) => o.game === "tetris-sprint");
+  assert.strictEqual(rec.length, 1, "the time goes to the Sprint table");
+  assert.ok(rec[0].lower && rec[0].value >= 100000, "ranked lower-is-better, in ms");
+  assert.ok(!g.calls.record.some((o) => o.game === "tetris"), "a Sprint is not a Marathon score");
 });
 
 test("Marathon never wins at 40 — the same clear just keeps playing", () => {
@@ -1032,7 +1040,8 @@ test("the legacy best is migrated at boot, before play can rewrite it", () => {
   // Spread into host objects: the call args were built inside the vm sandbox,
   // and deepStrictEqual compares prototypes across contexts.
   assert.deepStrictEqual(g.calls.migrate.map((m) => ({ ...m })),
-    [{ game: "tetris", seed: "vibetop:tetris:best" }]);
+    [{ game: "tetris", seed: "vibetop:tetris:best" },
+     { game: "tetris-sprint", seed: "vibetop:tetris-sprint:best", lower: true }]);
   assert.strictEqual(Number(g.byId("best").textContent), 4242);
 });
 
@@ -1235,14 +1244,20 @@ test("A is 180-only: it spins and never releases a held arrow", () => {
   assert.ok(g.T.getPiece().x < x, "left is still held and keeps repeating after A");
 });
 
-test("Space on the game-over card starts a new run", () => {
-  const g = play();
+test("Space on the game-over card starts a new run — but not the press that was mashing rotate", () => {
+  const now = { t: 1e6 };
+  const g = play({ now });
   const b = g.blank();
   for (let r = BUF; r < H; r++) for (let c = 0; c < COLS - 1; c++) b[r][c] = "J";
   g.T.setBoard(b);
   g.T.setPiece({ t: "O", r: 0, x: 0, y: 0 });
   g.T.hardDrop();                       // rests entirely in the buffer: lock-out
   assert.strictEqual(g.T.state(), "over");
+  g.key("Space");
+  assert.strictEqual(g.T.state(), "over", "a Space right at top-out keeps the result card");
+  now.t += 1000;
+  g.key("Space", { repeat: true });
+  assert.strictEqual(g.T.state(), "over", "a held (auto-repeating) Space never restarts");
   g.key("Space");
   assert.strictEqual(g.T.state(), "play", "Space restarts from the over card");
   assert.strictEqual(g.T.score(), 0);
@@ -1347,4 +1362,109 @@ test("soft drop is never slower than free fall, even where gravity is 20G-ish", 
   };
   const free = fall(false), soft = fall(true);
   assert.ok(soft >= free, `level 13: Down fell ${soft} rows vs ${free} in free fall`);
+});
+
+// --- review round (2026-12-05): mobile rework + the fixes it surfaced --------
+
+test("the pad's ▼ stays a soft drop after the keyboard ↓ was used", () => {
+  const now = { t: 1000 };
+  const g = play({ now });
+  g.key("ArrowDown"); g.keyUp("ArrowDown");       // one keyboard tap
+  now.t += 5000;                                   // later, on the pad
+  const y0 = g.T.getPiece().y;
+  g.T.padPress("down", 7);
+  g.T.update(16);
+  assert.ok(g.T.getPiece().y - y0 <= 2, "the stale keyboard clock did not slam the piece");
+  g.T.padRelease(7);
+});
+
+test("Reset scores erases both tables and their seeds", async () => {
+  const g = play({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris:best": "900",
+                              "vibetop:tetris-sprint:best": "61000" } });
+  g.sandbox.vibeConfirm = () => Promise.resolve(true);
+  g.byId("lbReset").listeners.click[0]({});
+  await new Promise((r) => setImmediate(r));
+  const games = g.calls.reset.map((r) => r.game).sort();
+  assert.deepStrictEqual(games, ["tetris", "tetris-sprint"]);
+  assert.ok(!g.store.has("vibetop:tetris:best") && !g.store.has("vibetop:tetris-sprint:best"));
+  assert.strictEqual(g.byId("best").textContent, "0");
+});
+
+test("a run started at level 5 reaches 6 after 10 lines, not after 50", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris-startlevel": "5" } });
+  g.byId("ovGo").listeners.click[0]({});
+  assert.strictEqual(g.T.level(), 5);
+  for (let i = 0; i < 10; i++) {
+    const b = g.blank();
+    for (let c = 0; c < COLS - 1; c++) b[H - 1][c] = "J";
+    g.T.setBoard(b);
+    g.T.setPiece({ t: "I", r: 1, x: COLS - 3, y: H - 4 });   // vertical I in the last column
+    g.T.hardDrop();
+    g.T.update(200);
+  }
+  assert.strictEqual(g.T.lines(), 10);
+  assert.strictEqual(g.T.level(), 6);
+});
+
+test("a board drag is not capped at four columns", () => {
+  const g = play();
+  const cv = g.byId("cv");
+  g.T.setPiece({ t: "O", r: 0, x: 0, y: 5 });
+  const down = cv.listeners.pointerdown[0], mv = cv.listeners.pointermove[0];
+  down({ clientX: 0, clientY: 100, pointerId: 3, pointerType: "touch", preventDefault() {} });
+  for (let x = 10; x <= 400; x += 10) mv({ clientX: x, clientY: 100, pointerId: 3 });
+  (g.sandbox.listeners.pointerup || []).forEach((fn) => fn({ clientX: 400, clientY: 100, pointerId: 3 }));
+  assert.strictEqual(g.T.getPiece().x, COLS - 2, "wall to wall in one drag");
+});
+
+test("a flick up on the board holds; a tap rotates", () => {
+  const now = { t: 5000 };
+  const g = play({ now });
+  const cv = g.byId("cv");
+  const t0 = g.T.getPiece().t;
+  const down = cv.listeners.pointerdown[0], mv = cv.listeners.pointermove[0];
+  const up = (x, y) => (g.sandbox.listeners.pointerup || []).forEach((fn) => fn({ clientX: x, clientY: y, pointerId: 4 }));
+  down({ clientX: 100, clientY: 300, pointerId: 4, pointerType: "touch", preventDefault() {} });
+  now.t += 60;
+  mv({ clientX: 100, clientY: 230, pointerId: 4 });
+  up(100, 200);
+  assert.strictEqual(g.T.getHold(), t0, "flick up = hold");
+  const r0 = g.T.getPiece().r;
+  down({ clientX: 100, clientY: 300, pointerId: 4, pointerType: "touch", preventDefault() {} });
+  now.t += 80;
+  up(102, 301);
+  assert.notStrictEqual(g.T.getPiece().r, r0, "tap = rotate");
+});
+
+test("tapping the HOLD box holds", () => {
+  const g = play();
+  const t0 = g.T.getPiece().t;
+  g.byId("holdBox").listeners.click[0]({});
+  assert.strictEqual(g.T.getHold(), t0);
+});
+
+test("the ⋯ menu pauses the run; dismissing it resumes", () => {
+  const g = play();
+  g.byId("moreBtn").listeners.click[0]({});
+  assert.strictEqual(g.T.state(), "paused");
+  g.byId("menuOv").listeners.click[0]({ target: g.byId("menuOv") });
+  assert.strictEqual(g.T.state(), "play");
+});
+
+test("New's are-you-sure pauses the run until it is answered", async () => {
+  const g = play();
+  g.T.hardDrop();                                   // a touched board
+  let answer;
+  g.sandbox.vibeConfirm = () => new Promise((r) => { answer = r; });
+  g.byId("newBtn").listeners.click[0]({});
+  assert.strictEqual(g.T.state(), "paused", "nothing falls behind the dialog");
+  answer(false);
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(g.T.state(), "play", "declining hands the run back");
+});
+
+test("Sprint shows the goal in the Lines stat", () => {
+  const g = load({ storage: { "vibetop:tetris-help": "1", "vibetop:tetris-mode": "sprint" } });
+  g.byId("ovGo").listeners.click[0]({});
+  assert.strictEqual(String(g.byId("lines").textContent), "0/40");
 });

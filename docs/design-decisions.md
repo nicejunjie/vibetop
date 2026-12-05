@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_578 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_579 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
@@ -601,6 +601,7 @@ _578 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Tetris: rotation feint, and why it may only walk through rotate() (2026-12-04)](#tetris-rotation-feint-and-why-it-may-only-walk-through-rotate-2026-12-04)
 - [Tetris: Down-tap accelerates, Down-hold slams, and Space became rotate (2026-12-04)](#tetris-down-tap-accelerates-down-hold-slams-and-space-became-rotate-2026-12-04)
 - [Tetris: Sprint mode — why the game had to become winnable (2026-12-04)](#tetris-sprint-mode-why-the-game-had-to-become-winnable-2026-12-04)
+- [Blockfall (was Tetris): the mobile layout is chosen by measuring, not by a breakpoint (2026-12-05)](#blockfall-was-tetris-the-mobile-layout-is-chosen-by-measuring-not-by-a-breakpoint-2026-12-05)
 
 <!-- END TOC -->
 
@@ -23057,3 +23058,37 @@ values DESCENDING — a time would rank backwards; a separate localStorage key
 is honest); Ultra/timed modes (a countdown competes with the fall for
 attention — line goals are calmer); replacing Marathon (Sprint is an addition
 on the segment pattern; the default stays the classic).
+
+## Blockfall (was Tetris): the mobile layout is chosen by measuring, not by a breakpoint (2026-12-05)
+
+**Symptom.** "The UI on mobile is basically garbage." Measured on a 390×844
+phone: the bar wrapped to two rows (85px), a hold/next strip took 69px, a
+seven-button pad wrapped to two rows (141px) — 35% of the height before the
+well, which got 25px cells and 64% of the width; 10px cells at 320px; 11px in
+landscape with the NEXT column clipped into the pad. Every combo start wrapped
+the bar again and pushed the well 19px down mid-run (`layout()` only re-ran on
+resize), and opening any card resized the well behind it (the pad was
+`display:none` while carded).
+
+**Cause.** The layout was a fixed breakpoint (`max-width: 760px` → strip above
+the well), and `layout()` measured the board's own area — so it could only
+ever re-confirm the canvas size it already had. On a phone the scarce axis
+flips with the aspect ratio (a tall phone is width-bound, a short one
+height-bound), and no single breakpoint picks the right arrangement.
+
+**Fix.** The stage is a grid with the same three blocks (hold column, well,
+next column). `layout()` measures the *stage* and computes the cell for both
+arrangements — columns, or hold+next as a strip above — and keeps the bigger
+cell (columns on ties). A landscape touch screen floats the pad's two groups
+in the bottom corners and reserves their width in the same calculation. Things
+that appear mid-run (B2B/COMBO chips) have reserved room (`visibility`, not
+`display`), and the carded pad keeps its room too, so nothing the game does
+moves the well. Phone width folds the bar into one row plus a ⋯ menu; the pad
+drops to six buttons in one row by making the HOLD box itself the hold control.
+
+**Rejected.** More breakpoints (each new phone shape is a new bug); shrinking
+the pad buttons to fit seven in a row (below a thumb's target at 320px);
+keeping chips in the bar with `flex-wrap: nowrap` (they overflow off-screen
+instead of wrapping — still lost); the trademarked name (renamed in every
+player-facing string; the `tetris` id, URL and storage keys stay so saves,
+scores and the sw PRECACHE keep working).

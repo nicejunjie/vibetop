@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>Tetris — Vibetop</title>
+<title>Blockfall — Vibetop</title>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; }
@@ -49,32 +49,61 @@
     background: #253044; border-color: #3a4358;
   }
   #lbBtn { font-size: 14px; }
+  #moreBtn { display: none; font-size: 16px; }
+  /* Phone width: ONE bar row. Five stats and six buttons wrapped to two rows
+     (three at 320px) and cost the well a fifth of its height; the rarely-used
+     buttons fold into the ⋯ menu, Best moves to the cards, and the clock only
+     shows where it is the goal (Sprint). */
+  @media (max-width: 640px) {
+    .bar { flex-wrap: nowrap; gap: 5px; }
+    .bar .title, #statBest, #lbBtn, #helpBtn, #musBtn, #sndBtn, #newBtn { display: none; }
+    body:not(.sprint) #statTime { display: none; }
+    #moreBtn { display: inline-block; }
+    .stat { padding: 2px 7px; min-width: 0; flex: 0 1 auto; }
+    .bar button { min-height: 38px; min-width: 42px; }
+  }
+  @media (max-height: 500px) {
+    .bar { min-height: 36px; padding-top: 2px; padding-bottom: 2px; }
+    .stat .lbl { font-size: 8px; }
+    .stat .val { font-size: 13px; }
+  }
 
-  /* ---- stage: side panel + board ---------------------------------------- */
-  .stage { flex: 1; min-height: 0; display: flex; align-items: stretch;
-           justify-content: center; gap: 14px; padding: 10px;
+  /* ---- stage: hold column | board | next column ------------------------- */
+  /* A grid so the SAME three blocks can be columns (desktop, landscape, a
+     short phone) or a strip above the board (a tall narrow phone, where width
+     is the scarce axis). layout() picks the mode that yields the bigger cell
+     and sets .strip — CSS alone cannot know which one wins. The board column
+     is `auto` and the board is sized by JS from the STAGE, never measured from
+     its own area, so the columns hug the well instead of fleeing to the edges. */
+  .stage { --colw: 118px; flex: 1; min-height: 0; display: grid;
+           grid-template-columns: var(--colw) auto var(--colw);
+           grid-template-rows: minmax(0, 1fr);
+           grid-template-areas: "side board side2";
+           justify-content: center; align-items: start; column-gap: 14px; row-gap: 8px;
+           padding: 10px;
            padding-left: calc(10px + env(safe-area-inset-left, 0px));
            padding-right: calc(10px + env(safe-area-inset-right, 0px));
            position: relative; }
-  .side { display: flex; flex-direction: column; gap: 10px; width: 118px; flex: none;
-          justify-content: flex-start; padding-top: 6px; }
+  .side { grid-area: side; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+  .side2 { grid-area: side2; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .box { background: #161b22; border: 1px solid #2a3040; border-radius: 10px;
          padding: 7px 8px 8px; text-align: center; }
   .box h3 { font: 600 9px system-ui, sans-serif; letter-spacing: .1em;
             text-transform: uppercase; color: #6b7488; margin-bottom: 5px; }
   .box canvas { display: block; width: 100%; height: auto; }
-  .keys { font-size: 11px; color: #6b7488; line-height: 1.9; padding: 0 4px; }
+  /* The hold box IS the hold control on touch (and a click target anywhere). */
+  #holdBox { cursor: pointer; touch-action: manipulation; }
+  body.touch .stage.strip #holdBox h3::after { content: ' · tap'; color: #4d5567; }
+  .keys { font-size: 11px; color: #6b7488; line-height: 1.9; padding: 0 2px;
+          display: grid; grid-template-columns: auto 1fr; column-gap: 6px; text-align: left; }
+  .keys > span:nth-child(odd) { text-align: right; white-space: nowrap; }
   .keys kbd {
     background: #0e1117; border: 1px solid #2a3040; border-bottom-width: 2px;
     border-radius: 4px; padding: 0 5px;
     font: 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: #aab4c5;
   }
-  /* min-height:0 is load-bearing: a column flex item floors at its CONTENT
-     height (min-height:auto), so with a stale canvas size #boardArea refused
-     to shrink when the pad appeared — the centered .stage then spilled its
-     children over the bar and the pad. */
-  #boardArea { flex: 1; min-width: 0; min-height: 0; display: flex; align-items: center;
-               justify-content: center; position: relative; }
+  #boardArea { grid-area: board; min-width: 0; min-height: 0; display: flex;
+               align-items: flex-start; justify-content: center; position: relative; }
   #boardWrap { position: relative; }
   #cv {
     display: block; background: #0b0e14;
@@ -86,11 +115,15 @@
   #holdBox.pop { animation: holdpop .22s ease-out; }
   @keyframes holdpop { 0% { transform: scale(.86); } 60% { transform: scale(1.06); }
                        100% { transform: scale(1); } }
-  /* Persistent streak indicators — the two facts a raw score cannot show. */
-  .chip { display: none; align-items: center; padding: 4px 10px; border-radius: 999px;
+  /* Streak chips live in the hold column with their room RESERVED (visibility,
+     not display): in the top bar they wrapped it onto a new row the moment a
+     combo started, and the whole well jumped down mid-run. */
+  .chips { display: flex; flex-direction: column; gap: 6px; }
+  .chip { visibility: hidden; display: flex; align-items: center; justify-content: center;
+          padding: 4px 6px; border-radius: 999px;
           background: #241a3a; border: 1px solid #8a4adb; color: #b78bf0;
-          font: 700 11px system-ui, sans-serif; letter-spacing: .08em; white-space: nowrap; }
-  .chip.on { display: inline-flex; animation: chippop .25s ease-out; }
+          font: 700 11px system-ui, sans-serif; letter-spacing: .06em; white-space: nowrap; }
+  .chip.on { visibility: visible; animation: chippop .25s ease-out; }
   @keyframes chippop { 0% { transform: scale(.7); } 60% { transform: scale(1.12); }
                        100% { transform: scale(1); } }
   .conf { position: absolute; top: -12px; width: 7px; height: 12px; border-radius: 2px;
@@ -117,59 +150,61 @@
     100% { opacity: 0; transform: translateY(-10px); }
   }
 
-  /* Narrow (portrait) layout: the side panel becomes a slim strip ABOVE the
-     board so the playfield keeps its full height; the keyboard hint is a
-     physical-keyboard thing and goes away. */
-  @media (max-width: 760px) {
-    .stage { flex-direction: column; gap: 8px; padding: 8px;
-             padding-left: calc(8px + env(safe-area-inset-left, 0px));
-             padding-right: calc(8px + env(safe-area-inset-right, 0px)); }
-    .side { flex-direction: row; width: auto; gap: 8px; padding-top: 0; }
-    .side .box { flex: 1; min-width: 0; padding: 5px 6px 6px; }
-    .side .box h3 { margin-bottom: 3px; }
-    #keysBox, #cntBox { display: none; }
-  }
+  /* Compact: a phone, a tablet, or a small desktop window. Slim columns, and
+     the desktop-only boxes (piece counts, the key legend) go away. */
+  body.compact .stage { --colw: 62px; column-gap: 8px; padding: 8px;
+    padding-left: calc(8px + env(safe-area-inset-left, 0px));
+    padding-right: calc(8px + env(safe-area-inset-right, 0px)); }
+  body.compact #keysBox, body.compact #cntBox { display: none; }
+  body.compact .box { padding: 5px 5px 6px; border-radius: 8px; }
+  body.compact .box h3 { margin-bottom: 3px; font-size: 8.5px; letter-spacing: .08em; }
+  body.compact .chip { font-size: 9.5px; padding: 3px 4px; letter-spacing: .03em; }
+  /* Strip: hold + chips | next, in one row above the board. */
+  .stage.strip { grid-template-columns: auto minmax(0, 1fr);
+                 grid-template-rows: auto minmax(0, 1fr);
+                 grid-template-areas: "side side2" "board board";
+                 justify-content: stretch; }
+  .stage.strip .side { flex-direction: row; align-items: stretch; gap: 6px; }
+  .stage.strip #holdBox { width: 76px; }
+  .stage.strip .chips { justify-content: center; width: 70px; }
+  .stage.strip #boardArea { justify-content: center; }
 
-  /* ---- touch pad (this game's own, like Circuit Runner's) ---------------- */
+  /* ---- touch pad: ONE row, a group per thumb --------------------------- */
+  /* Left thumb steers (◀ ▼ ▶), right thumb acts (↺ ⟳ ⤓). Hold is the HOLD box
+     itself (and a flick up on the board) — a seventh button forced a second
+     row that put rotate and drop in the middle, where no thumb rests. */
   .pad { position: relative; display: none; flex: none;
-         justify-content: space-between; align-items: flex-end; gap: 6px;
-         padding: 8px calc(12px + env(safe-area-inset-right, 0px))
-                 calc(10px + env(safe-area-inset-bottom, 0px))
-                 calc(12px + env(safe-area-inset-left, 0px));
+         justify-content: space-between; align-items: center; gap: 8px;
+         padding: 8px calc(10px + env(safe-area-inset-right, 0px))
+                 calc(8px + env(safe-area-inset-bottom, 0px))
+                 calc(10px + env(safe-area-inset-left, 0px));
          background: #12161f; border-top: 1px solid #232a38;
          user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   body.touch .pad { display: flex; }
-  /* Paused or carded: the pad would only invite stray presses behind the card. */
-  body.touch.paused .pad, body.touch.carded .pad { display: none; }
-  .pad .grp { display: flex; gap: 8px; align-items: flex-end; }
+  /* Paused or carded: hidden, but still holding its room — display:none here
+     resized the well behind every card and it jumped back on close. */
+  body.touch.paused .pad, body.touch.carded .pad { visibility: hidden; }
+  .pad .grp { display: flex; gap: 8px; align-items: center; }
   .pad .btn {
-    width: 64px; height: 60px; border-radius: 14px;
+    width: clamp(42px, 13vw, 64px); height: clamp(42px, 13vw, 60px); border-radius: 14px;
     display: flex; align-items: center; justify-content: center;
     background: rgba(24,31,44,.85); border: 1px solid rgba(120,140,170,.35);
     color: #cdd5e1; font: 700 22px system-ui, sans-serif;
     user-select: none; -webkit-user-select: none; touch-action: none;
   }
   .pad .btn.act { background: rgba(138,74,219,.72); border-color: #b98bf0; }
-  .pad .btn.sm { width: 56px; height: 46px; font-size: 12px; letter-spacing: .04em; }
-  .pad .btn.cw { width: 74px; height: 74px; }
-  .pad .btn.drop { width: 74px; height: 74px; font-size: 26px;
+  .pad .btn.drop { font-size: 26px;
                    background: rgba(150,60,60,.55); border-color: rgba(240,160,160,.45); }
   .pad .btn.drop.act { background: rgba(214,80,66,.85); border-color: #f8c0b8; }
-  /* A phone is narrower than the seven buttons are wide (~520px): wrap the
-     groups onto a second row instead of clipping the drop button off-screen. */
-  @media (max-width: 560px) {
-    .pad { justify-content: center; flex-wrap: wrap; gap: 8px 10px;
-           padding-left: calc(8px + env(safe-area-inset-left, 0px));
-           padding-right: calc(8px + env(safe-area-inset-right, 0px)); }
-    .pad .btn { width: 56px; height: 52px; font-size: 20px; }
-    .pad .btn.sm { width: 48px; height: 42px; font-size: 11px; }
-    .pad .btn.cw, .pad .btn.drop { width: 62px; height: 62px; }
-  }
-  @media (max-height: 620px) {
-    .pad .btn { width: 56px; height: 50px; font-size: 19px; }
-    .pad .btn.sm { width: 48px; height: 40px; font-size: 11px; }
-    .pad .btn.cw, .pad .btn.drop { width: 62px; height: 62px; }
-  }
+  /* Landscape phone: the well is short and centred, the sides are empty —
+     the two groups float in the bottom corners, beside the well, not under it. */
+  body.padside .pad { position: fixed; left: 0; right: 0; bottom: 0; z-index: 2;
+                      background: none; border: none; pointer-events: none;
+                      padding: 0 calc(14px + env(safe-area-inset-right, 0px))
+                               calc(12px + env(safe-area-inset-bottom, 0px))
+                               calc(14px + env(safe-area-inset-left, 0px)); }
+  body.padside .pad .grp { pointer-events: auto; }
+  body.padside .pad .btn { width: 58px; height: 58px; }
 
   /* ---- overlay cards ------------------------------------------------------ */
   .overlay {
@@ -261,6 +296,18 @@
     min-height: 0; padding: 0; border-radius: 6px;
   }
   .help .x:hover { color: #d4d8de; background: #1f2733; }
+  /* ⋯ menu: a dropdown under the bar's right edge, every row a 44px target. */
+  .overlay.menu { z-index: 8; align-items: flex-start; justify-content: flex-end;
+                  background: rgba(14,17,23,.35); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .menu .card { margin: 46px calc(8px + env(safe-area-inset-right, 0px)) 0 0; padding: 6px;
+                min-width: 210px; text-align: left; display: flex; flex-direction: column; gap: 2px; }
+  .menu .card button { background: none; border: none; color: #d4d8de; text-align: left;
+                       min-height: 44px; padding: 0 12px; font-size: 14px; border-radius: 8px; }
+  .menu .card button:hover, .menu .card button:active { background: #253044; }
+  .lbtabs { display: flex; gap: 6px; justify-content: center; margin: -2px 0 10px; }
+  .lbtabs button { background: #1f2733; border: 1px solid #2a3040; color: #aab4c5;
+                   font-size: 12px; min-height: 32px; padding: 4px 12px; border-radius: 8px; }
+  .lbtabs button.on { border-color: #8a4adb; background: #2a2140; color: #fff; }
   .help .goal { font-size: 12.5px; color: #aab4c5; line-height: 1.5; margin-bottom: 4px; }
   .help h3 { font-size: 10px; letter-spacing: .1em; text-transform: uppercase;
              color: #6b7488; margin: 12px 0 4px; }
@@ -292,14 +339,12 @@
 </head>
 <body>
   <div class="bar">
-    <span class="title"><span class="ic">🧱</span><span class="txt">Tetris</span></span>
+    <span class="title"><span class="ic">🧱</span><span class="txt">Blockfall</span></span>
     <div class="stat"><span class="lbl">Score</span><span class="val" id="score">0</span></div>
-    <div class="stat"><span class="lbl">Best</span><span class="val" id="best">0</span></div>
+    <div class="stat" id="statBest"><span class="lbl">Best</span><span class="val" id="best">0</span></div>
     <div class="stat"><span class="lbl">Level</span><span class="val" id="level">1</span></div>
     <div class="stat"><span class="lbl">Lines</span><span class="val" id="lines">0</span></div>
-    <div class="stat"><span class="lbl">Time</span><span class="val" id="etime">0:00</span></div>
-    <span class="chip" id="chipB2b">B2B</span>
-    <span class="chip" id="chipCombo"></span>
+    <div class="stat" id="statTime"><span class="lbl">Time</span><span class="val" id="etime">0:00</span></div>
     <span class="spacer"></span>
     <button id="lbBtn" title="Leaderboard — best scores and stats">🏆</button>
     <button id="helpBtn" title="How to play">?</button>
@@ -307,18 +352,22 @@
     <button id="sndBtn" title="Sound effects on/off">🔊</button>
     <button id="pauseBtn" title="Pause (P)">⏸</button>
     <button id="newBtn">New</button>
+    <button id="moreBtn" title="Menu" aria-label="Menu">⋯</button>
   </div>
 
   <div class="stage" id="stage">
     <div class="side" id="side">
-      <div class="box" id="holdBox"><h3>Hold</h3><canvas id="holdC"></canvas></div>
-      <div class="box"><h3>Next</h3><canvas id="nextC"></canvas></div>
+      <div class="box" id="holdBox" title="Hold (C)"><h3>Hold</h3><canvas id="holdC"></canvas></div>
+      <div class="chips"><span class="chip" id="chipB2b">B2B</span><span class="chip" id="chipCombo">COMBO</span></div>
       <div class="box" id="cntBox"><h3>Pieces</h3><div class="cnts" id="cnts"></div></div>
       <div class="box" id="keysBox"><h3>Keys</h3><div class="keys">
-        <kbd>←</kbd><kbd>→</kbd> move · <kbd>Space</kbd> rotate ⟳<br>
-        <kbd>↓</kbd> tap soft · <b>hold = slam</b><br>
-        <kbd>Z</kbd> ↺ · <kbd>A</kbd> 180° · <kbd>C</kbd> hold<br>
-        <kbd>P</kbd> pause · <kbd>H</kbd> help
+        <span><kbd>←</kbd><kbd>→</kbd></span><span>move</span>
+        <span><kbd>Space</kbd></span><span>rotate</span>
+        <span><kbd>↓</kbd></span><span>tap: faster</span>
+        <span></span><span>hold: drop</span>
+        <span><kbd>Z</kbd></span><span>rotate ↺</span>
+        <span><kbd>C</kbd></span><span>hold</span>
+        <span><kbd>P</kbd></span><span>pause</span>
       </div></div>
     </div>
     <div id="boardArea">
@@ -327,29 +376,29 @@
         <div id="toast"></div>
       </div>
     </div>
+    <div class="side2" id="side2">
+      <div class="box" id="nextBox"><h3>Next</h3><canvas id="nextC"></canvas></div>
+    </div>
   </div>
 
   <div class="pad" id="pad">
     <div class="grp">
-      <div class="btn" data-k="left">◀</div>
-      <div class="btn" data-k="down">▼</div>
-      <div class="btn" data-k="right">▶</div>
+      <div class="btn" data-k="left" aria-label="Move left">◀</div>
+      <div class="btn" data-k="down" aria-label="Soft drop">▼</div>
+      <div class="btn" data-k="right" aria-label="Move right">▶</div>
     </div>
     <div class="grp">
-      <div class="btn sm" data-k="ccw">↺</div>
-      <div class="btn sm" data-k="hold">HOLD</div>
-    </div>
-    <div class="grp">
-      <div class="btn cw" data-k="cw">⟳</div>
-      <div class="btn drop" data-k="drop">⤓</div>
+      <div class="btn" data-k="ccw" aria-label="Rotate left">↺</div>
+      <div class="btn" data-k="cw" aria-label="Rotate right">⟳</div>
+      <div class="btn drop" data-k="drop" aria-label="Hard drop">⤓</div>
     </div>
   </div>
 
   <div class="overlay" id="readyOv">
     <div class="card">
       <div class="word" id="wordMark"></div>
-      <h1>TETRIS</h1>
-      <div class="sub">the Russian block classic</div>
+      <h1>BLOCKFALL</h1>
+      <div class="sub">stack the falling blocks, clear the rows</div>
       <div class="sub" id="readyBest" style="margin-top:-10px"></div>
       <div class="lvlrow" id="lvlRow">
         <button class="lvbtn" id="lvlDn" aria-label="Lower start level">−</button>
@@ -359,10 +408,10 @@
       <div class="lvlrow" id="modeRow">
         <span>Mode</span>
         <button class="lvbtn seg" id="modeMarathon">Marathon</button>
-        <button class="lvbtn seg" id="modeSprint" title="Clear 40 lines to win">Sprint 40</button>
+        <button class="lvbtn seg" id="modeSprint" title="Clear 40 lines as fast as you can">Sprint 40</button>
       </div>
       <div class="lvlrow" id="repRow">
-        <span>Repeat</span>
+        <span title="How fast a held ◀ ▶ slides the piece">Slide</span>
         <button class="lvbtn seg" id="repSlow">Slow</button>
         <button class="lvbtn seg" id="repNormal">Normal</button>
         <button class="lvbtn seg" id="repFast">Fast</button>
@@ -402,10 +451,21 @@
     </div>
   </div>
 
+  <div class="overlay menu" id="menuOv">
+    <div class="card" role="menu">
+      <button id="mNew" role="menuitem">＋ New game</button>
+      <button id="mLb" role="menuitem">🏆 Leaderboard</button>
+      <button id="mHelp" role="menuitem">？ How to play</button>
+      <button id="mMus" role="menuitem">🎵 Music: on</button>
+      <button id="mSnd" role="menuitem">🔊 Sound: on</button>
+    </div>
+  </div>
+
   <div class="overlay help lb" id="lbOv">
     <div class="card">
       <button class="x" id="lbX" title="Close">✕</button>
       <h2>🏆 Leaderboard</h2>
+      <div class="lbtabs"><button id="lbMarathon">Marathon</button><button id="lbSprint">Sprint 40</button></div>
       <div id="lbBody"></div>
       <div class="lbfoot"><button id="lbReset">Reset scores</button></div>
     </div>
@@ -415,38 +475,38 @@
     <div class="card">
       <button class="x" id="helpX" title="Close">✕</button>
       <h2>How to play</h2>
-      <p class="goal">Steer the falling blocks to form full rows — they clear and
-        you score. The stack grows faster every 10 lines. It is over when a new
-        block has nowhere to spawn.</p>
+      <p class="goal">Steer the falling blocks to fill whole rows — full rows clear
+        and score. Every 10 lines the level rises and blocks fall faster. The run
+        ends when a new block has no room to appear.</p>
+      <div id="helpKb">
       <h3>Keyboard</h3>
       <ul>
-        <li><kbd>←</kbd> <kbd>→</kbd> move · <kbd>Space</kbd> rotate ⟳ — no letters needed</li>
-        <li><kbd>↓</kbd> <b>tap</b> = soft drop (1/cell) · <b>hold</b> = slam straight down (2/cell)</li>
+        <li><kbd>←</kbd> <kbd>→</kbd> move · <kbd>Space</kbd> rotate ⟳</li>
+        <li><kbd>↓</kbd> <b>tap</b> = drop a little faster · <b>hold</b> = drop straight down</li>
         <li><kbd>↑</kbd> / <kbd>X</kbd> rotate ⟳ · <kbd>Z</kbd> / <kbd>Ctrl</kbd> ↺ · <kbd>A</kbd> 180°</li>
-        <li><kbd>C</kbd> / <kbd>Shift</kbd> hold · <kbd>P</kbd> pause</li>
-        <li><kbd>H</kbd> this help · <kbd>Enter</kbd> start / restart · <kbd>Esc</kbd> close a card</li>
+        <li><kbd>C</kbd> / <kbd>Shift</kbd> hold · <kbd>P</kbd> / <kbd>Esc</kbd> pause · <kbd>Enter</kbd> start</li>
       </ul>
+      </div>
+      <div id="helpTouch">
       <h3>Touch</h3>
       <ul>
-        <li>Pad: ◀ ▶ move (hold to repeat), ▼ soft, ⤓ hard, ⟳ ↺ rotate, HOLD</li>
-        <li>On the board: tap = rotate · swipe ←→ = move · swipe ↓ = drop</li>
+        <li>Left thumb: ◀ ▶ move (hold to slide) · ▼ faster</li>
+        <li>Right thumb: ↺ ⟳ rotate · ⤓ drop straight down</li>
+        <li>Tap the <b>HOLD</b> box to put a piece aside for later</li>
+        <li>On the board: tap = rotate · drag ←→ = move · drag ↓ = faster ·
+          flick ↓ = drop · flick ↑ = hold</li>
       </ul>
+      </div>
       <h3>Scoring</h3>
       <ul>
-        <li>1/2/3 rows = 100/300/500 · <b>Tetris</b> (4 at once) = 800, ×level</li>
-        <li>T-spins, combos and back-to-backs score extra; clearing the whole
-          board at once is a Perfect Clear</li>
+        <li>1/2/3/4 rows at once = 100/300/500/800 × level — four is a <b>Quad</b></li>
+        <li>T-spins, combos and back-to-back Quads score extra; clearing the
+          whole board is a Perfect Clear</li>
       </ul>
-      <h3>Bar &amp; cards</h3>
+      <h3>Modes</h3>
       <ul>
-        <li>🏆 scores · 🎵 music and 🔊 effects mute separately · ⏸ pause
-          (with <b>Restart</b>) · <b>New</b> asks before abandoning a live run</li>
-        <li>The start card sets your <b>start level</b> and arrow <b>repeat</b>
-          speed — both stick for every next run</li>
-        <li>Pick <b>Marathon</b> (endless) or <b>Sprint 40</b> on the start card —
-          sprint is <i>won</i> by clearing 40 lines, and your best time is kept</li>
-        <li>The <b>Pieces</b> box counts every lock; when the stack nears the
-          ceiling the well glows red and sounds a warning — once</li>
+        <li><b>Marathon</b> is endless — chase a high score</li>
+        <li><b>Sprint 40</b> is won by clearing 40 lines — chase your best time</li>
       </ul>
     </div>
   </div>
@@ -522,7 +582,7 @@
   var FRONT = { 0: [0, 1], 1: [1, 3], 2: [2, 3], 3: [0, 2] };
 
   // DAS/ARR at competitive-tuning values: 130ms to first repeat and 28ms
-  // between steps. 150/40 measured as "mushy" next to every modern Tetris.
+  // between steps. 150/40 measured as "mushy" next to every modern falling-block game.
   var LOCK_MS = 500, MAX_RESETS = 15, DAS_MS = 130, ARR_MS = 28;
   // Soft drop is gravity ÷ 4, clamped to 40–250ms a row. The guideline's ÷20
   // (50ms at level 1) crosses the whole well in one second, which players read
@@ -553,6 +613,16 @@
   }
   function fmtTime(ms) { return fmtClock(ms) + '.' + Math.floor(ms / 100 % 10); }
   var sess = '', over = false, state = 'ready';   // ready | play | paused | clearing | over
+  // What kind of pause: 'player' (P, ⏸, a card) ducks the music; 'away' (the
+  // window lost focus, the tab hid) silences it — see musicAudible().
+  var pauseKind = 'player', pausedAt = 0;
+  // The level a run STARTED at: the level rises every 10 lines FROM there. It
+  // used to be max(start, lines/10+1), so a start at 10 sat frozen for 100 lines.
+  var runStart = 1;
+  // When the game-over card appeared: Space is the rotate key players mash, and
+  // the card's Space-to-restart used to eat the next mash — a run thrown away
+  // before its result was even read.
+  var overShownAt = 0;
   var clearing = null;                            // {rows:[], t:0} during the flash
   var inputBuf = [];                              // presses made while the well is flashing
   var pausedFrom = 'play';                        // what Resume returns to
@@ -617,8 +687,8 @@
   // ===================================================================== //
   //  Sound: WebAudio, synthesised — no assets, and no context until the
   //  first real gesture (browsers refuse to start one before that).
-  //  The music is Korobeiniki ("On the Hill in the Village"), the Russian
-  //  folk song that made Tetris sound like Tetris (NES Type A, first half).
+  //  The music is Korobeiniki ("The Peddlers"), a public-domain Russian
+  //  folk song.
   // ===================================================================== //
   var AC = null, master = null, sfxGain = null, musicGain = null;
   // Music and effects are separate switches: "love the melody, hate the clicks"
@@ -709,48 +779,67 @@
                               'triangle', 0.26, 0.02); }
   };
 
-  // Korobeiniki, Type A first half. Semitone offsets from C4 (0 = C4, 9 = A4),
-  // one slot per eighth; -99 = rest. Bass alternates root/octave under the
-  // Em–Am–B7 harmony — a square lead over a triangle bass, like a 2-vote NES.
-  var TUNE = {
-    bpm: 150,
-    lead: [
-      16,16,11,12, 14,14,12,11,   // E5 B4 C5 D5 C5 B4
-       9, 9, 9,-99, 12,12,16,16,  // A4 . A4 - C5 E5
-      14,14,12,11, 12,12,12, 9,   // D5 C5 B4 C5.. A4
-      16,16,11,12, 14,14,12,11,
-       9, 9, 9,-99, 12,12,16,16,
-      14,14,12,11, 12,12, 9, 9    // ... C5 A4 — back to the top
-    ],
-    bass: [
-     -20,-99,-8,-99, -20,-99,-8,-99,    // Em
-     -15,-99,-3,-99, -15,-99,-3,-99,    // Am
-     -13,-99,-1,-99, -13,-99,-1,-99,    // B7
-     -20,-99,-8,-99, -20,-99,-8,-99,
-     -15,-99,-3,-99, -15,-99,-3,-99,
-     -13,-99,-1,-99, -20,-99,-8,-99
-    ]
-  };
+  // Korobeiniki (a 19th-century Russian folk song, public domain) — the whole
+  // A section: two 4-bar phrases, as [semitones from C4 (9 = A4), eighths],
+  // R = rest. The first version re-struck every eighth, had the second and
+  // third bars wrong, and looped three bars; its bass sat an octave under what
+  // laptop and phone speakers can play (41Hz). Bass: root/octave eighths under
+  // E–A–E–A | Dm–C–E–A.
+  var R = null;
+  var MELODY = [
+    [16,2],[11,1],[12,1],[14,2],[12,1],[11,1],
+    [9,2],[9,1],[12,1],[16,2],[14,1],[12,1],
+    [11,3],[12,1],[14,2],[16,2],
+    [12,2],[9,2],[9,2],[R,2],
+    [R,1],[14,2],[17,1],[21,2],[19,1],[17,1],
+    [16,3],[12,1],[16,2],[14,1],[12,1],
+    [11,2],[11,1],[12,1],[14,2],[16,2],
+    [12,2],[9,2],[9,2],[R,2]
+  ];
+  var ROOTS = [-20, -15, -20, -15, -10, -12, -20, -15];   // E2 A2 E2 A2 D3 C3 E2 A2
+  var LEAD = [], BASS = [];   // one slot per eighth: [semi, eighths] | null, semi
+  (function () {
+    MELODY.forEach(function (n) {
+      LEAD.push(n[0] === R ? null : n);
+      for (var k = 1; k < n[1]; k++) LEAD.push(null);
+    });
+    ROOTS.forEach(function (r) { for (var k = 0; k < 8; k++) BASS.push(k % 2 ? r + 12 : r); });
+  })();
+  var TEMPO = 150;            // quarter notes per minute at level 1
   function nf(semi) { return 440 * Math.pow(2, (semi - 9) / 12); }
-  var musicTimer = null, musicStep = 0, musicRate = 1;
+  var musicTimer = null, musicStep = 0, musicRate = 1, nextNoteT = 0;
+  function musicAudible() {
+    // Silent behind an AWAY pause (window blur, hidden tab — the player left;
+    // inside the desktop a blur is "they clicked another window", and a tune
+    // playing on under a Terminal is noise) and after 20s of any pause;
+    // ducked under a short pause the player chose.
+    if (!musicOn || document.hidden) return false;
+    if (state === 'paused' && (pauseKind === 'away' || Date.now() - pausedAt > 20000)) return false;
+    return true;
+  }
+  function musicTick() {
+    var a = AC; if (!a) return;
+    if (!musicAudible()) { nextNoteT = a.currentTime + 0.06; return; }   // hold the bar position
+    if (musicGain) musicGain.gain.value = state === 'paused' ? 0.1 : 0.3;
+    if (nextNoteT < a.currentTime) nextNoteT = a.currentTime + 0.02;
+    var beat = 60 / (TEMPO * musicRate) / 2;   // one eighth, in seconds
+    while (nextNoteT < a.currentTime + 0.12) {
+      var i = musicStep % LEAD.length, ln = LEAD[i], bn = BASS[i];
+      if (ln) tone(nf(ln[0]), beat * ln[1] * 0.92, 'square', 0.12, 0, nextNoteT, musicGain);
+      tone(nf(bn), beat * 0.9, 'triangle', 0.2, 0, nextNoteT, musicGain);
+      musicStep++;
+      nextNoteT += beat;
+    }
+  }
+  // The timer only LOOKS AHEAD; every note is placed on the audio clock, so a
+  // busy main thread cannot make the melody limp (one setInterval per note
+  // did, audibly, under the particle bursts). The tempo is read per note, so
+  // a level-up speeds the tune without restarting it.
   function startMusic() {
     if (musicTimer || !musicOn) return;
     var a = audio(); if (!a) return;
-    var beat = 60000 / (TUNE.bpm * musicRate) / 2;      // one eighth note
-    musicStep = 0;
-    musicTimer = setInterval(function () {
-      // A backgrounded tab must not keep playing itself: the interval keeps
-      // its bar position, only the notes stop until the page is visible.
-      if (!musicOn || document.hidden) return;
-      // Duck while paused instead of cutting out: a dead-silent pause reads as
-      // "the game broke", and the resume had no ramp back into the melody.
-      if (musicGain) musicGain.gain.value = state === 'paused' ? 0.1 : 0.3;
-      var n = musicStep % TUNE.lead.length;
-      var ln = TUNE.lead[n], bn = TUNE.bass[n];
-      if (ln > -90) tone(nf(ln), beat / 1000 * 0.92, 'square', 0.12, 0, 0, musicGain);
-      if (bn > -90) tone(nf(bn) / 2, beat / 1000 * 1.1, 'triangle', 0.2, 0, 0, musicGain);
-      musicStep++;
-    }, beat);
+    nextNoteT = a.currentTime + 0.06;
+    musicTimer = setInterval(musicTick, 25);
   }
   function stopMusic() { clearInterval(musicTimer); musicTimer = null; }
 
@@ -811,6 +900,10 @@
   // MAX_RESETS times, or a player could hold a piece alive forever.
   // Only horizontal moves and rotations count as steering: the step that
   // LANDS the piece must start the timer fresh, not eat one of its resets.
+  // The 15-reset budget refills when the piece reaches a row lower than it has
+  // ever been: it caps stalling in place, not a piece that is still descending.
+  var lowestY = 0;
+  function newLow() { if (piece && piece.y > lowestY) { lowestY = piece.y; lockResets = 0; } }
   function resetLock() {
     if (grounded && lockResets < MAX_RESETS) { lockAcc = 0; lockResets++; }
   }
@@ -820,6 +913,7 @@
     piece.x += dx; piece.y += dy;
     lastRotated = false;
     grounded = onGround();
+    if (dy > 0) newLow();
     if (dx !== 0) resetLock();
     return true;
   }
@@ -839,6 +933,7 @@
       if (!collides(board, cellsAt(piece.t, to, nx, ny))) {
         piece.r = to; piece.x = nx; piece.y = ny;
         lastRotated = true; lastKick = i;
+        newLow();
         grounded = onGround();
         resetLock();
         return true;
@@ -888,16 +983,17 @@
     var base = 0, label = null, difficult = false;
     if (spin) {
       difficult = n > 0;
-      if (n === 0) { base = spin === 'mini' ? 100 : 400; label = spin === 'mini' ? 'T-SPIN' : 'T-SPIN'; }
-      if (n === 1) { base = spin === 'mini' ? 200 : 800; label = spin === 'mini' ? 'T-SPIN SINGLE' : 'T-SPIN SINGLE'; }
-      if (n === 2) { base = 1200; label = 'T-SPIN DOUBLE'; }
+      var mini = spin === 'mini';
+      if (n === 0) { base = mini ? 100 : 400; label = mini ? 'MINI T-SPIN' : 'T-SPIN'; }
+      if (n === 1) { base = mini ? 200 : 800; label = mini ? 'MINI T-SPIN SINGLE' : 'T-SPIN SINGLE'; }
+      if (n === 2) { base = mini ? 400 : 1200; label = mini ? 'MINI T-SPIN DOUBLE' : 'T-SPIN DOUBLE'; }
       if (n === 3) { base = 1600; label = 'T-SPIN TRIPLE'; }
       tspinCount++;
     } else {
       if (n === 1) { base = 100; label = 'SINGLE'; }
       if (n === 2) { base = 300; label = 'DOUBLE'; }
       if (n === 3) { base = 500; label = 'TRIPLE'; }
-      if (n === 4) { base = 800; label = 'TETRIS!'; difficult = true; tetrisCount++; }
+      if (n === 4) { base = 800; label = 'QUAD!'; difficult = true; tetrisCount++; }
     }
     if (!n && !spin) return { gained: 0, label: null };
     // B2B is only decided by a CLEAR: a no-line lock (spin or not) leaves the
@@ -943,7 +1039,7 @@
   function newGame() {
     board = emptyBoard();
     queue = []; bag = []; holdType = null; canHold = true;
-    score = 0; lines = 0; level = startLevel; combo = 0; b2b = false; maxCombo = 0;
+    score = 0; lines = 0; level = startLevel; runStart = startLevel; combo = 0; b2b = false; maxCombo = 0;
     tetrisCount = 0; tspinCount = 0; counts = freshCounts(); paintCounts();
     over = false; clearing = null; flashRows = []; resumable = false; dangerOn = false;
     beatBest = false; elapsed = 0; winTime = 0; beatTime = false;
@@ -956,8 +1052,12 @@
     sess = vibeScores.session();
     refill();
     piece = spawnOf(queue.shift()); refill();
+    lowestY = piece.y;
+    document.body.classList.toggle('sprint', mode === 'sprint');
+    wellBg = null;    // the tint follows the level the run starts at
     updateHUD();
     drawSide();
+    render();
     save();
   }
   function spawnNext() {
@@ -972,6 +1072,7 @@
       return false;
     }
     spawnT = REDUCED ? 0 : 90;
+    lowestY = piece.y;
     drawSide();
     return true;
   }
@@ -1022,6 +1123,15 @@
   function finishClearing() {
     var rows = clearing.rows;
     clearing = null; flashRows = [];
+    // How far each SURVIVING row falls, by its post-collapse index: the count
+    // of cleared rows below where it was. One offset for "everything above the
+    // top cleared row" (the old settle) snapped the rows just above the clear
+    // into place and slid the rest — a visible gap for the length of the slide.
+    var shift = [], k = 0;
+    for (var ro = H - 1; ro >= 0; ro--) {
+      if (rows.indexOf(ro) >= 0) k++;
+      else shift[ro + k] = k;
+    }
     collapse(board, rows);
     var res = scoreClear(rows.length, pendingSpin);
     pendingSpin = null;
@@ -1029,31 +1139,27 @@
     toast(res.label);
     if (!REDUCED) {
       var topRow = Math.min.apply(null, rows);
-      settle = { t: 90, above: topRow, off: rows.length * cell };
+      settle = { t: 90, shift: shift };
       texts.push({ x: cell * COLS / 2, y: (topRow - BUF) * cell, txt: '+' + res.gained, t: 0 });
-      if (res.label && (res.label.indexOf('TETRIS') >= 0 || res.label.indexOf('PERFECT') >= 0))
+      if (res.label && (res.label.indexOf('QUAD') >= 0 || res.label.indexOf('PERFECT') >= 0))
         fireworks(cell * ROWS * 0.35);
       if (res.label && res.label.indexOf('PERFECT') >= 0) confetti();
     }
     lines += rows.length;
-    var newLevel = Math.floor(lines / 10) + 1;
+    var newLevel = runStart + Math.floor(lines / 10);
     if (newLevel > level) {
       level = newLevel;
       SFX.level(); haptic(12);
       if (!REDUCED) sweep = { t: 450 };
       wellBg = bakeWell(cell * COLS, cell * ROWS);   // new level, new tint
-      // The Korobeiniki speeds up with the level (circuit's hurry-up trick,
-      // capped so it never turns to noise) — the interval must be re-made.
-      var newRate = Math.min(1.35, 1 + (level - 1) * 0.04);
-      if (musicTimer && newRate !== musicRate) {
-        musicRate = newRate;
-        var keep = musicStep; stopMusic(); startMusic(); musicStep = keep;
-      } else musicRate = newRate;
+      // The tune speeds up with the level (circuit's hurry-up trick, capped
+      // so it never turns to noise); the scheduler reads the rate per note.
+      musicRate = Math.min(1.35, 1 + (level - 1) * 0.04);
       // A beat later, so the level-up does not overwrite the clear's banner.
       setTimeout(function () { toast('LEVEL ' + level); }, 650);
     }
     // Sprint finish line: the 40th cleared line WINS — checked after scoring
-    // so the winning Tetris is counted, celebrated and saved like any other.
+    // so the winning Quad is counted, celebrated and saved like any other.
     if (mode === 'sprint' && lines >= SPRINT_LINES) { winRun(); return; }
     state = 'play';
     piece = null;
@@ -1096,6 +1202,7 @@
     }
     pieceFlash = 60;   // the incoming piece confirms the swap landed
     spawnT = REDUCED ? 0 : 90;   // ... and fades in like a fresh spawn
+    lowestY = piece.y;
     holdBox.classList.remove('pop'); void holdBox.offsetWidth; holdBox.classList.add('pop');
     drawSide();
     save();
@@ -1109,11 +1216,14 @@
     stopMusic();
     SFX.tetris(); haptic([40, 80, 40, 80, 160]);
     if (!REDUCED) { fireworks(cell * ROWS * 0.4); confetti(); }
-    winTime = elapsed;
-    var key = 'vibetop:tetris-sprint:best', prev = parseInt(lsGet(key), 10) || 0;
-    beatTime = !prev || winTime < prev;
-    if (beatTime) lsSet(key, String(Math.round(winTime)));
-    vibeScores.finish('tetris', '', true,
+    winTime = Math.max(1, Math.round(elapsed));
+    // Sprint times are their own table, ranked lower-is-better — ranking them
+    // with Marathon SCORES mixed two different games into one list.
+    var r = vibeScores.record({ game: 'tetris-sprint', value: winTime, lower: true,
+                                session: sess, seed: SPRINT_SEED });
+    sprintEntry = r.entry;
+    beatTime = r.rank === 1;
+    vibeScores.finish('tetris-sprint', '', true,
       { level: level, lines: lines, tetris: tetrisCount, combo: maxCombo });
     updateHUD();   // the HUD must show the winning 40, not the pre-clear 36
     showOver(true);
@@ -1124,7 +1234,7 @@
     over = true; state = 'over';
     stopMusic();
     SFX.over(); haptic([30, 60, 30]);
-    vibeScores.finish('tetris', '', false,
+    vibeScores.finish(mode === 'sprint' ? 'tetris-sprint' : 'tetris', '', false,
       { level: level, lines: lines, tetris: tetrisCount, combo: maxCombo });
     showOver();
     save();
@@ -1191,6 +1301,7 @@
       gAcc -= rowMs;
       if (!onGround()) {
         piece.y++;
+        newLow();
         // Gravity moved the piece: whatever rotation came before is no longer
         // the last action, so a lock after a fall is not a T-spin.
         lastRotated = false;
@@ -1217,7 +1328,7 @@
       if (danger && !REDUCED) { SFX.warn(); haptic([25, 60, 25]); }
     }
   }
-  // Tetris Worlds gravity: seconds per row at a level.
+  // The guideline gravity curve: seconds per row at a level.
   function levelMs(l) {
     var s = Math.pow(0.8 - (l - 1) * 0.007, l - 1);
     return Math.max(1000 / 60, s * 1000);
@@ -1229,16 +1340,22 @@
   // The score ROLLS to its target (render drives it per frame); big jumps —
   // new game, restore — snap, because nobody wants to watch 40k count up.
   var scoreShown = 0;
+  var comboShown = 0;
   function updateHUD() {
-    linesEl.textContent = lines;
+    linesEl.textContent = mode === 'sprint' ? lines + '/' + SPRINT_LINES : lines;
     levelEl.textContent = level;
     etimeEl.textContent = fmtClock(elapsed);
     if (score > best) { if (score > 0) beatBest = true; best = score; lsSet('vibetop:tetris:best', String(best)); }
     bestEl.textContent = best;
+    // Re-pop only when the count CHANGES: updateHUD runs on every point (each
+    // soft-drop row), and restarting the pop there made the chip twitch.
     if (combo > 1) {
-      chipCombo.textContent = 'COMBO ×' + combo;
-      chipCombo.classList.remove('on'); void chipCombo.offsetWidth; chipCombo.classList.add('on');
+      if (combo !== comboShown) {
+        chipCombo.textContent = 'COMBO ×' + combo;
+        chipCombo.classList.remove('on'); void chipCombo.offsetWidth; chipCombo.classList.add('on');
+      }
     } else chipCombo.classList.remove('on');
+    comboShown = combo > 1 ? combo : 0;
     if (b2b) chipB2b.classList.add('on'); else chipB2b.classList.remove('on');
     if (scoreShown === 0 && score === 0) scoreEl.textContent = 0;
   }
@@ -1258,16 +1375,43 @@
   //  Rendering — one canvas for the well, two small ones for hold/next.
   // ===================================================================== //
   var cell = 20, dpr = 1;
+  var STRIP_H = 64;                       // the strip row's height budget (see drawSide)
+  var stageEl = $('stage');
   function layout() {
     dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
-    var availW = boardArea.clientWidth - 8, availH = boardArea.clientHeight - 8;
-    cell = Math.max(6, Math.floor(Math.min(availW / COLS, availH / ROWS)));
+    var vw = window.innerWidth || 1024, vh = window.innerHeight || 768;
+    // Compact = a phone, a tablet, or a desktop window too small for the
+    // 118px columns. Padside = a landscape phone: the pad's two groups float
+    // in the bottom corners beside the well instead of a band under it.
+    var compact = isTouch || vw < 760 || vh < 520;
+    var padside = isTouch && vw > vh && vh < 520;
+    document.body.classList.toggle('compact', compact);
+    document.body.classList.toggle('padside', padside);
+    // Size from the STAGE, for each candidate arrangement, and keep the one
+    // with the bigger cell. Measuring the board's own area (the old way) only
+    // ever re-confirmed the canvas size it already had.
+    var cs = getComputedStyle(stageEl);
+    var px = function (v) { return parseFloat(v) || 0; };
+    var W = stageEl.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight);
+    var Hh = stageEl.clientHeight - px(cs.paddingTop) - px(cs.paddingBottom);
+    var colW = px(cs.getPropertyValue('--colw')) || 118;
+    var gap = px(cs.columnGap) || 8, rgap = px(cs.rowGap) || 8;
+    var padRoom = 0;
+    if (padside) {
+      var grp = padEl.querySelector('.grp');
+      padRoom = 2 * ((grp && grp.offsetWidth) || 190) + 24;
+    }
+    var colsCell = Math.floor(Math.min((W - padRoom - 2 * colW - 2 * gap - 2) / COLS,
+                                       (Hh - 2) / ROWS));
+    var stripCell = Math.floor(Math.min((W - 2) / COLS, (Hh - STRIP_H - rgap - 2) / ROWS));
+    var strip = compact && !padside && stripCell > colsCell + 1;
+    stageEl.classList.toggle('strip', strip);
+    cell = Math.max(6, strip ? stripCell : colsCell);
     var w = cell * COLS, h = cell * ROWS;
     cv.style.width = w + 'px'; cv.style.height = h + 'px';
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-    // Sprites are baked at device resolution for THIS cell size; relayout fires
-    // on every card show/hide, so drop the cache here and let the lazy bake
-    // refill only the sizes actually drawn.
+    // Sprites are baked at device resolution for THIS cell size; drop the
+    // cache here and let the lazy bake refill only the sizes actually drawn.
     SPR = {};
     wellBg = bakeWell(w, h);
     dangerBg = bakeDanger(w);
@@ -1415,7 +1559,7 @@
   var hitstopT = 0, shakeT = 0;
   var trail = { t: 0, cells: [], from: 0, to: 0, type: 'I' };
   var lockFlash = { t: 0, cells: [] };
-  var settle = { t: 0, above: 0, off: 0 };
+  var settle = { t: 0, shift: [] };
   var spawnT = 0;
   var sweep = { t: 0 };                    // level-up light band across the well
   function puff(x, y, n, col) {
@@ -1493,10 +1637,13 @@
     // settle offset down into place — the collapse commits instantly, the
     // eye gets the fall (minesweeper's rule: state first, animation cosmetic).
     var r, c, i;
-    var so = settle.t > 0 ? -settle.off * (settle.t / 90) : 0;
-    for (r = BUF; r < H; r++) for (c = 0; c < COLS; c++) {
-      var t = board[r][c];
-      if (t) drawBlock(g, c * cell + 1, (r - BUF) * cell + 1 + (r < settle.above ? so : 0), cell - 2, t);
+    var sk = settle.t > 0 ? -cell * (settle.t / 90) : 0;
+    for (r = BUF; r < H; r++) {
+      var so = sk ? sk * (settle.shift[r] || 0) : 0;
+      for (c = 0; c < COLS; c++) {
+        var t = board[r][c];
+        if (t) drawBlock(g, c * cell + 1, (r - BUF) * cell + 1 + so, cell - 2, t);
+      }
     }
     // danger: the stack is within 4 rows of the ceiling
     if (!over) {
@@ -1567,9 +1714,13 @@
       // and blinks fast over the last 180ms — a piece locking "on its own" with
       // no warning is the classic "the game cheated" complaint.
       var pa = spawnT > 0 ? 1 - 0.55 * (spawnT / 90) : 1;
+      // Softer than it was: every resting piece sat at 72% and then strobed,
+      // which on a phone read as the game flickering. Now a slight dim, and a
+      // gentle pulse (no strobe, and none at all under reduced motion) only in
+      // the last 180ms.
       if (grounded && lockAcc > 0 && state === 'play') {
         var left = LOCK_MS - lockAcc;
-        pa *= left < 180 ? ((Math.floor(Date.now() / 70) % 2) ? 0.45 : 1) : 0.72;
+        pa *= (left < 180 && !REDUCED) ? 0.7 + 0.3 * Math.abs(Math.cos(Date.now() / 45)) : 0.88;
       }
       g.globalAlpha = pa;
       var pc = cellsAt(piece.t, piece.r, piece.x, piece.y);
@@ -1628,14 +1779,14 @@
     });
   }
   function drawSide() {
-    // Landscape: side column — hold on top, five 4x2 next-slots stacked below.
-    // Portrait (the .side row above the board): a slim strip — hold capped
-    // small, five next-slots SIDE BY SIDE. A vertical stack there would be
-    // ~370px tall on a phone and steal half the playfield's height.
-    var portrait = matchMedia('(max-width: 760px)').matches;
-    var hw = holdC.clientWidth || 100;
-    var hs = Math.max(6, Math.floor(hw / 4.6));
-    if (portrait) hs = Math.min(hs, 20);
+    // Strip (tall narrow phone): hold is a small box, NEXT a row of four.
+    // Columns: a vertical stack — five on a desktop, four in a slim column.
+    // Every size is capped so the strip stays inside STRIP_H.
+    var strip = stageEl.classList.contains('strip');
+    var compact = document.body.classList.contains('compact');
+    var hw = holdC.clientWidth || 60;
+    var hs = Math.max(6, Math.floor(hw / 4.4));
+    if (strip) hs = Math.min(hs, 15);
     holdC.width = Math.round(hw * dpr); holdC.height = Math.round(hs * 2 * dpr);
     holdC.style.height = (hs * 2) + 'px';
     holdG.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1645,26 +1796,28 @@
     holdG.globalAlpha = 1;
 
     var nw = nextC.clientWidth || 100;
-    var n = 5, i;
-    if (portrait) {
+    var n, i;
+    if (strip) {
+      n = nw < 200 ? 3 : 4;      // a 320px phone: three readable beats four specks
       var slotW = nw / n;
-      var s = Math.max(5, Math.floor(slotW / 4.3));   // the I piece is 4 cells wide
+      var s = Math.max(5, Math.min(15, Math.floor(slotW / 4.4)));   // the I is 4 wide
       var h = s * 2 + 4;
       nextC.width = Math.round(nw * dpr); nextC.height = Math.round(h * dpr);
       nextC.style.height = h + 'px';
       nextG.setTransform(dpr, 0, 0, dpr, 0, 0);
       nextG.clearRect(0, 0, nw, h);
       for (i = 0; i < n && i < queue.length; i++) {
-        nextG.globalAlpha = i === 0 ? 1 : Math.max(0.55, 1 - i * 0.11);  // depth cue
-        drawPreview(nextG, queue[i], slotW, h, s, 0, i * slotW);
+        nextG.globalAlpha = i === 0 ? 1 : Math.max(0.55, 1 - i * 0.13);  // depth cue
+        drawPreview(nextG, queue[i], slotW, h, i === 0 ? s : Math.max(5, Math.floor(s * 0.85)), 0, i * slotW);
       }
       nextG.globalAlpha = 1;
     } else {
+      n = compact ? 4 : 5;
       var ns = Math.max(5, Math.floor(nw / 4.6));
-      // Landscape phone (844x390): the side column is viewport-tall, and five
-      // width-derived slots overflowed the bottom — cap by height too.
-      ns = Math.min(ns, Math.max(8, Math.floor((window.innerHeight || 800) / 16)));
-      var slotH = ns * 2, gap = 4;
+      // A short window: the column is viewport-tall, and width-derived slots
+      // overflowed the bottom — cap by height too.
+      ns = Math.min(ns, Math.max(6, Math.floor((window.innerHeight || 800) / (compact ? 22 : 16))));
+      var slotH = ns * 2, gap = compact ? 6 : 4;
       var totalH = n * slotH + (n - 1) * gap;
       nextC.width = Math.round(nw * dpr); nextC.height = Math.round(totalH * dpr);
       nextC.style.height = totalH + 'px';
@@ -1682,11 +1835,14 @@
   //  Cards: ready / pause / game-over / leaderboard / help
   // ===================================================================== //
   var ov = $('ov'), readyOv = $('readyOv'), pauseOv = $('pauseOv'),
-      helpOv = $('helpOv'), lbOv = $('lbOv');
+      helpOv = $('helpOv'), lbOv = $('lbOv'), menuOv = $('menuOv');
+  var SPRINT_SEED = 'vibetop:tetris-sprint:best';   // the pre-table single best time
+  var sprintEntry = null;
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
   function anyCard() {
     return ov.classList.contains('show') || readyOv.classList.contains('show') ||
            pauseOv.classList.contains('show') || helpOv.classList.contains('show') ||
-           lbOv.classList.contains('show');
+           lbOv.classList.contains('show') || menuOv.classList.contains('show');
   }
   var layRAF = null;
   // The pad is display:none while a card is up, so showing/hiding it changes
@@ -1707,7 +1863,9 @@
     // A saved run must say RESUME — "Start" over a live board reads as "this
     // button will throw my run away", and players believe the button.
     $('ovGo').textContent = resumable && !over ? '▶ Resume' : '▶ Start';
-    $('readyBest').textContent = best ? 'Best ' + best : '';
+    var sb = vibeScores.list({ game: 'tetris-sprint', lower: true, seed: SPRINT_SEED })[0];
+    $('readyBest').textContent = (best ? 'Best ' + best : '') +
+      (sb ? (best ? ' · ' : '') + 'Sprint ' + fmtTime(sb.v) : '');
     // The stepper only shows when the next Start rolls a NEW run — over a
     // resumable board the run's own level is the only truth.
     // Mode and start level describe the NEXT FRESH run — hidden over a
@@ -1727,20 +1885,29 @@
     $('ovIcon').textContent = win ? '🏆' : '🧱';
     $('ovTitle').textContent = win ? 'Sprint complete!' : 'Game over';
     $('ovMsg').textContent = win
-      ? SPRINT_LINES + ' lines in ' + fmtTime(winTime) +
-        (beatTime ? ' · ★ best time!' : ' · best ' + fmtTime(parseInt(lsGet('vibetop:tetris-sprint:best'), 10) || 0))
+      ? SPRINT_LINES + ' lines in ' + fmtTime(winTime) + (beatTime ? ' · ★ best time!' : '')
       : 'Score ' + score + (beatBest && score > 0 ? ' · ★ new personal best!' : '');
-    $('ovStats').textContent = lines + ' lines · level ' + level +
-      (tetrisCount ? ' · ' + tetrisCount + ' Tetris' + (tetrisCount > 1 ? 'es' : '') : '') +
+    $('ovStats').textContent = plural(lines, 'line', 'lines') + ' · level ' + level +
+      (tetrisCount ? ' · ' + plural(tetrisCount, 'Quad', 'Quads') : '') +
       (maxCombo > 1 ? ' · max combo ×' + maxCombo : '') +
-      (tspinCount ? ' · ' + tspinCount + ' T-spin' + (tspinCount > 1 ? 's' : '') : '') +
-      (piecesTotal() ? ' · ' + piecesTotal() + ' pieces' : '');
-    showScores();
+      (tspinCount ? ' · ' + plural(tspinCount, 'T-spin', 'T-spins') : '') +
+      (piecesTotal() ? ' · ' + plural(piecesTotal(), 'piece', 'pieces') : '');
+    showScores(win);
+    overShownAt = Date.now();
     ov.classList.add('show');
     syncCarded();
   }
   function hideOver() { ov.classList.remove('show'); syncCarded(); }
-  function showScores() {
+  function showScores(win) {
+    if (mode === 'sprint') {
+      // A Sprint is ranked by TIME: the win already recorded its row (winRun);
+      // a top-out shows the table without adding to it.
+      vibeScores.render($('scores'), {
+        game: 'tetris-sprint', lower: true, seed: SPRINT_SEED, title: 'Fastest Sprint 40',
+        fmt: fmtTime, highlight: win ? sprintEntry : null, empty: 'No finished sprint yet.'
+      });
+      return;
+    }
     var r = score > 0
       ? vibeScores.record({ game: 'tetris', value: score, session: sess,
                             seed: 'vibetop:tetris:best' })
@@ -1768,6 +1935,8 @@
     if (state === 'play' || state === 'clearing') {
       pausedFrom = state;
       state = 'paused';
+      pausedAt = Date.now();
+      pauseKind = force === true && !silent ? 'away' : 'player';
       feintReset();
       $('pauseMsg').textContent = 'Score ' + score + ' · level ' + level + '.';
       if (!silent) pauseOv.classList.add('show');
@@ -1794,9 +1963,15 @@
     autoPaused = false;
     if (wasOurs && state === 'paused') togglePause();
   }
-  function paintLb() { vibeScores.panel($('lbBody'), 'tetris', ''); }
+  var lbTab = 'marathon';
+  function paintLb() {
+    $('lbMarathon').classList.toggle('on', lbTab === 'marathon');
+    $('lbSprint').classList.toggle('on', lbTab === 'sprint');
+    vibeScores.panel($('lbBody'), lbTab === 'sprint' ? 'tetris-sprint' : 'tetris', '');
+  }
   function openLeaderboard() {
     cardPause();
+    lbTab = mode;
     helpOv.classList.remove('show');
     paintLb();
     lbOv.classList.add('show');
@@ -1804,7 +1979,7 @@
   }
   function closeLb() { lbOv.classList.remove('show'); cardResume(); syncCarded(); }
 
-  // The wordmark: four T-tetromino blocks in the piece colours.
+  // The wordmark: four blocks in the piece colours.
   (function () {
     var w = $('wordMark');
     ['T', 'J', 'L', 'I'].forEach(function (t) {
@@ -1867,12 +2042,14 @@
     if (e.code === 'KeyP') {
       // P belongs to the well, not to a card: resuming behind the open
       // Leaderboard is how a run used to die while you read your scores.
-      if (!lbOv.classList.contains('show') && !helpOv.classList.contains('show')) togglePause();
+      if (!lbOv.classList.contains('show') && !helpOv.classList.contains('show') &&
+          !menuOv.classList.contains('show')) togglePause();
       return;
     }
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (lbOv.classList.contains('show')) closeLb();
+      if (menuOv.classList.contains('show')) closeMenu(true);
+      else if (lbOv.classList.contains('show')) closeLb();
       else if (helpOv.classList.contains('show')) closeHelp();
       else if (state === 'play' || state === 'paused' || state === 'clearing') togglePause();
       else if (state === 'over') { hideOver(); showReady(); }  // never a dead board with no card
@@ -1884,7 +2061,14 @@
       }
       // The over card's primary action, so a run can be restarted without
       // hunting for the button on a phone in landscape.
-      if (ov.classList.contains('show')) { hideOver(); newGame(); startPlay(); return; }
+      // Not in the first 700ms, and never from a held key: Space is rotate,
+      // and the press that was mashing it when the stack topped out must not
+      // throw the result card away before it is read.
+      if (ov.classList.contains('show')) {
+        if (!e.repeat && Date.now() - overShownAt > 700 && !lbOv.classList.contains('show') &&
+            !helpOv.classList.contains('show')) { hideOver(); newGame(); startPlay(); }
+        return;
+      }
       // Space is rotate — the one key everyone presses without reading. Hard
       // drop lives on held-Down now, so the two actions never share a key.
       if (e.code === 'Space' && !blocked() && !e.repeat) doRotate(1);
@@ -1929,6 +2113,9 @@
   document.addEventListener('keyup', function (e) {
     var n = KEYMAP[e.code];
     if (n === 'left' || n === 'right' || n === 'down') held[n].down = false;
+    // Disarm the slam clock with the key: the pad's ▼ sets held.down too, and
+    // a t0 left over from an old keyboard press made a pad press slam at once.
+    if (n === 'down') held.down.t0 = 0;
     if (n === 'rotCW' || n === 'rotCCW') {
       var rdir = n === 'rotCW' ? 1 : -1;
       rotHeld[String(rdir)] = false;
@@ -1942,6 +2129,7 @@
   // on playing itself — including during the clear flash, where it used to.
   window.addEventListener('blur', function () {
     held.left.down = held.right.down = held.down.down = false;
+    held.down.t0 = 0;
     lastDir = dasDir = 0;
     padDown = false;
     feintReset();
@@ -2004,24 +2192,39 @@
   }
 
   // ---- board gestures (one pointer, 2048's discipline) -------------------
-  var gx = 0, gy = 0, gt = 0, gTracking = false, gSid = null, gApplied = 0;
+  // The first 12px pick an AXIS and the gesture keeps it: a drag that wanders
+  // diagonally must not both slide and drop. Both axes act LIVE as the finger
+  // crosses cell boundaries — a drag down steers a fall the way a drag sideways
+  // steers a slide (it used to jump N rows on release). No column cap: the old
+  // ±4 meant no single swipe could carry a piece wall to wall.
+  //   tap = rotate · drag ←→ = move · drag ↓ = soft · flick ↓ = hard · flick ↑ = hold
+  var gx = 0, gy = 0, gt = 0, gTracking = false, gSid = null, gAxis = null;
+  var gApplied = 0, gAppliedY = 0;
   cv.addEventListener('pointerdown', function (e) {
     gx = e.clientX; gy = e.clientY; gt = Date.now();
-    gTracking = true; gSid = e.pointerId; gApplied = 0;
+    gTracking = true; gSid = e.pointerId; gAxis = null; gApplied = 0; gAppliedY = 0;
     if (e.pointerType !== 'mouse') e.preventDefault();
     resumeAudio();
   });
-  // Horizontal swipes step the piece LIVE as the thumb crosses cell
-  // boundaries — the old resolve-on-release made a deliberate slide feel like
-  // the screen ignored you and then teleported. Vertical intent is left alone
-  // here and resolved on release (soft steps / fling hard-drop).
   cv.addEventListener('pointermove', function (e) {
     if (!gTracking || e.pointerId !== gSid || blocked() || !piece) return;
     var dx = e.clientX - gx, dy = e.clientY - gy;
-    if (Math.abs(dy) > Math.abs(dx)) return;
-    var want = Math.max(-4, Math.min(4, Math.round(dx / (cell * 0.9))));
-    while (gApplied < want) { move(1, 0); gApplied++; }
-    while (gApplied > want) { move(-1, 0); gApplied--; }
+    if (!gAxis) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 12) return;
+      gAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    }
+    if (gAxis === 'x') {
+      var want = Math.round(dx / (cell * 0.9));
+      var stepped = false;
+      while (gApplied < want && move(1, 0)) { gApplied++; stepped = true; }
+      while (gApplied > want && move(-1, 0)) { gApplied--; stepped = true; }
+      gApplied = want;    // a wall eats the rest; walking back must not owe steps
+      if (stepped) SFX.move();
+    } else if (dy > 0) {
+      var wantY = Math.floor(dy / (cell * 0.9));
+      while (gAppliedY < wantY && doSoft()) gAppliedY++;
+      gAppliedY = Math.max(gAppliedY, wantY);
+    }
   });
   function disarm() { gTracking = false; gSid = null; }
   window.addEventListener('pointercancel', disarm);
@@ -2030,25 +2233,24 @@
     if (!gTracking || e.pointerId !== gSid) return;
     disarm();
     if (blocked() || !piece) return;
-    var dx = e.clientX - gx, dy = e.clientY - gy;
-    var ax = Math.abs(dx), ay = Math.abs(dy);
-    if (Math.max(ax, ay) < 20) {
+    var dx = e.clientX - gx, dy = e.clientY - gy, ms = Math.max(1, Date.now() - gt);
+    if (!gAxis) {
       // A stationary press is a rotate; 500ms because a deliberate tap that
       // expires at 350ms just feels like the screen ignored you.
-      if (Date.now() - gt < 500) doRotate(1);
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 12 && ms < 500) doRotate(1);
       return;
     }
-    if (ax > ay) {
-      // Apply only what the live tracking has not already moved (pointermove
-      // may have applied nothing at all — e.g. a fast flick reports one event).
-      var want = (dx > 0 ? 1 : -1) * Math.max(1, Math.min(4, Math.round(ax / (cell * 0.9))));
-      var rem = want - gApplied;
+    if (gAxis === 'x') {
+      // A fast flick may report a single move event: settle what live
+      // tracking has not applied yet.
+      var want = Math.round(dx / (cell * 0.9)), rem = want - gApplied;
       for (var i = 0; i < Math.abs(rem); i++) move(rem > 0 ? 1 : -1, 0);
       if (rem) SFX.move();
-    } else if (dy > 0) {
-      if (ay > 140 && Date.now() - gt < 400) doHard();  // fast fling = hard drop
-      else { var s = Math.max(1, Math.round(ay / cell)); for (var k = 0; k < s; k++) doSoft(); }
-    } else doRotate(1);
+      return;
+    }
+    var fast = Math.abs(dy) > 40 && Math.abs(dy) / ms > 0.6;   // px/ms: a flick, not a drag
+    if (dy > 0 && fast) doHard();
+    else if (dy < 0 && (fast || dy < -cell * 3)) doHold();
   });
 
   // ---- on-screen pad (Circuit Runner's proven held-map) ------------------
@@ -2065,11 +2267,10 @@
     resumeAudio();
     if (key === 'left') { held.left.down = true; pressDir(-1); }
     else if (key === 'right') { held.right.down = true; pressDir(1); }
-    else if (key === 'down') { held.down.down = true; padDown = true; doSoft(); }
+    else if (key === 'down') { held.down.down = true; held.down.t0 = 0; padDown = true; doSoft(); }
     else if (key === 'cw') doRotate(1);
     else if (key === 'ccw') doRotate(-1);
     else if (key === 'drop') doHard();
-    else if (key === 'hold') doHold();
   }
   function padRelease(id) {
     var key = padHeld[id];
@@ -2135,7 +2336,7 @@
       score: score, lines: lines, level: level, combo: combo, b2b: b2b,
       maxCombo: maxCombo, tetris: tetrisCount, tspin: tspinCount,
       counts: counts, sess: sess, over: over,
-      elapsed: elapsed, mode: mode
+      elapsed: elapsed, mode: mode, start: runStart
     }));
   }
   function restore() {
@@ -2152,6 +2353,8 @@
     board = st.board; queue = st.queue.slice(); bag = st.bag.slice();
     holdType = st.hold; canHold = !!st.canHold;
     score = st.score; lines = st.lines; level = st.level;
+    runStart = okInt(st.start) && st.start >= 1 && st.start <= level ? st.start
+             : Math.max(1, level - Math.floor(lines / 10));
     combo = okInt(st.combo) ? st.combo : 0;
     b2b = !!st.b2b;
     maxCombo = okInt(st.maxCombo) ? st.maxCombo : 0;
@@ -2167,10 +2370,12 @@
     // whatever the picker says for the next fresh run.
     elapsed = okInt(st.elapsed) ? st.elapsed : 0;
     mode = st.mode === 'sprint' ? 'sprint' : 'marathon';
+    document.body.classList.toggle('sprint', mode === 'sprint');
     sess = typeof st.sess === 'string' && st.sess ? st.sess : vibeScores.session();
     over = !!st.over;
     piece = p ? { t: p.t, r: p.r, x: p.x, y: p.y } : null;
     grounded = piece ? onGround() : false;
+    lowestY = piece ? piece.y : 0;
     lockAcc = 0; gAcc = 0; lockResets = 0;
     lastRotated = false; lastKick = 0; clearing = null; flashRows = []; dangerOn = false;
     beatBest = false;   // the pre-reload record was already celebrated (or wasn't)
@@ -2199,7 +2404,9 @@
   $('ovGo').addEventListener('click', startPlay);
   $('ovHelp').addEventListener('click', function () { helpOv.classList.add('show'); syncCarded(); });
   $('ovNew').addEventListener('click', function () { hideOver(); newGame(); startPlay(); });
-  $('ovClose').addEventListener('click', hideOver);
+  // Close goes back to the start card, like Esc: a dead board with no card
+  // and no way forward but finding New was the old Close.
+  $('ovClose').addEventListener('click', function () { hideOver(); showReady(); });
   $('ovLb').addEventListener('click', openLeaderboard);
   $('pauseResume').addEventListener('click', function () { togglePause(); });
   $('pauseRestart').addEventListener('click', function () {
@@ -2234,23 +2441,33 @@
     var touched = score > 0 || !!holdType ||
       board.some(function (r) { return r.some(Boolean); });
     if (live && touched) {
+      // The question pauses the run: the well kept falling behind the dialog,
+      // so "No, keep my run" could hand back a run that had just topped out.
+      cardPause();
       vibeConfirm('Abandon this run? The board and score will be lost.',
                   { title: 'New game', okText: 'Abandon', danger: true })
-        .then(function (ok) { if (ok) rollNew(); });
+        .then(function (ok) { if (ok) rollNew(); else { cardResume(); syncCarded(); } });
       return;
     }
     rollNew();
   });
   $('pauseBtn').addEventListener('click', function () {
-    if (state === 'play' || state === 'paused') togglePause();
+    if (state === 'play' || state === 'clearing' || state === 'paused') togglePause();
   });
   $('lbBtn').addEventListener('click', openLeaderboard);
   $('lbX').addEventListener('click', closeLb);
   lbOv.addEventListener('click', function (e) { if (e.target === lbOv) closeLb(); });
   $('lbReset').addEventListener('click', function () {
-    vibeConfirm('Erase every Tetris score and stat on this browser?\n\nThis cannot be undone.',
-                { title: 'Reset Tetris', okText: 'Erase', danger: true }).then(function (ok) {
-      if (ok) { best = 0; bestEl.textContent = '0'; paintLb(); }
+    vibeConfirm('Erase every Blockfall score, time and stat on this browser?\n\nThis cannot be undone.',
+                { title: 'Reset scores', okText: 'Erase', danger: true }).then(function (ok) {
+      if (!ok) return;
+      // Both tables AND their legacy seeds: the old handler only zeroed the
+      // header, so the list survived and the next reload brought Best back.
+      vibeScores.reset('tetris', vibeScores.seedOf('tetris'));
+      vibeScores.reset('tetris-sprint', vibeScores.seedOf('tetris-sprint'));
+      try { localStorage.removeItem('vibetop:tetris:best'); localStorage.removeItem(SPRINT_SEED); } catch (e) {}
+      best = 0; bestEl.textContent = '0'; beatBest = false;
+      paintLb();
     });
   });
   function closeHelp() {
@@ -2264,7 +2481,10 @@
   $('helpX').addEventListener('click', closeHelp);
   helpOv.addEventListener('click', function (e) { if (e.target === helpOv) closeHelp(); });
   var sndBtn = $('sndBtn'), musBtn = $('musBtn');
-  function paintSnd() { sndBtn.textContent = sfxOn ? '🔊' : '🔇'; }
+  function paintSnd() {
+    sndBtn.textContent = sfxOn ? '🔊' : '🔇';
+    $('mSnd').textContent = (sfxOn ? '🔊' : '🔇') + ' Sound effects: ' + (sfxOn ? 'on' : 'off');
+  }
   sndBtn.addEventListener('click', function () {
     sfxOn = !sfxOn;
     lsSet('vibetop:tetris:sfx', sfxOn ? '1' : '0');
@@ -2272,7 +2492,10 @@
     if (sfxOn) resumeAudio();
   });
   paintSnd();
-  function paintMus() { musBtn.textContent = musicOn ? '🎵' : '🔇'; }
+  function paintMus() {
+    musBtn.textContent = musicOn ? '🎵' : '🔇';
+    $('mMus').textContent = (musicOn ? '🎵' : '🔇') + ' Music: ' + (musicOn ? 'on' : 'off');
+  }
   musBtn.addEventListener('click', function () {
     musicOn = !musicOn;
     lsSet('vibetop:tetris:music', musicOn ? '1' : '0');
@@ -2311,6 +2534,36 @@
   $('repNormal').addEventListener('click', function () { pickRepeat('normal'); });
   $('repFast').addEventListener('click', function () { pickRepeat('fast'); });
 
+  // ---- ⋯ menu (phone width: the bar keeps only the stats, ⏸ and ⋯) ------
+  // Opening it pauses like any card; picking an action hands the pause to
+  // that action's own card, closing it plainly resumes.
+  function openMenu() { cardPause(); menuOv.classList.add('show'); syncCarded(); }
+  function closeMenu(resume) {
+    menuOv.classList.remove('show');
+    if (resume) cardResume();
+    syncCarded();
+  }
+  $('moreBtn').addEventListener('click', openMenu);
+  menuOv.addEventListener('click', function (e) { if (e.target === menuOv) closeMenu(true); });
+  $('mNew').addEventListener('click', function () { closeMenu(true); $('newBtn').click(); });
+  $('mLb').addEventListener('click', function () { closeMenu(false); openLeaderboard(); });
+  $('mHelp').addEventListener('click', function () { closeMenu(false); openHelp(); });
+  $('mMus').addEventListener('click', function () { musBtn.click(); });
+  $('mSnd').addEventListener('click', function () { sndBtn.click(); });
+  $('lbMarathon').addEventListener('click', function () { lbTab = 'marathon'; paintLb(); });
+  $('lbSprint').addEventListener('click', function () { lbTab = 'sprint'; paintLb(); });
+  // The HOLD box is the hold control on touch (and works with a mouse).
+  $('holdBox').addEventListener('click', function () { doHold(); });
+  // A bar button keeps focus after a click, and Enter then "clicked" it again
+  // — with New focused, that was an Abandon dialog in the middle of a run.
+  document.querySelector('.bar').addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('button') : null;
+    if (b && b.blur) b.blur();
+  });
+  // Touch first in the help on a touch device: a phone's first launch used to
+  // open on a wall of Ctrl/Shift/Esc it cannot press.
+  if (isTouch) $('helpKb').parentNode.insertBefore($('helpTouch'), $('helpKb'));
+
   // The card is a menu — a backdrop tap is not an answer (see minesweeper).
   ov.addEventListener('click', function (e) { e.stopPropagation(); });
 
@@ -2323,6 +2576,7 @@
   //  Boot
   // ===================================================================== //
   vibeScores.migrate({ game: 'tetris', seed: 'vibetop:tetris:best' });
+  vibeScores.migrate({ game: 'tetris-sprint', seed: SPRINT_SEED, lower: true });
   best = parseInt(lsGet('vibetop:tetris:best'), 10) || 0;
   bestEl.textContent = best;
   if (!restore()) newGame();
@@ -2338,7 +2592,7 @@
   // so a 120Hz phone or a throttled tab cannot change how the run plays.
   // DAS deliberately stays wall-clock inside update() — it must agree with
   // real key repeat. Tests call update(dt) directly and never see this loop.
-  var STEP = 1000 / 60, acc = 0;
+  var STEP = 1000 / 60, acc = 0, idleSince = Date.now();
   function frame() {
     var now = Date.now();
     var dt = Math.min(120, now - last);
@@ -2351,7 +2605,14 @@
       while (acc >= STEP && n < 5) { acc -= STEP; update(STEP); n++; }
     }
     fxStep(dt);
-    render();
+    // Behind a card (ready / paused / over) nothing on the board moves once the
+    // last effects have played out — stop repainting it 60 times a second
+    // (a phone's battery, a desktop with ten windows). Anything that changes
+    // the board while idle repaints directly (layout, newGame, restore).
+    var live = state === 'play' || state === 'clearing';
+    if (live || parts.length || texts.length || shakeT || settle.t || scoreShown !== score ||
+        Date.now() - idleSince < 1200) render();
+    if (live) idleSince = Date.now();
     rafId = requestAnimationFrame(frame);
   }
   rafId = requestAnimationFrame(frame);
