@@ -170,7 +170,9 @@
   .stage.strip #boardArea { justify-content: center; }
 
   /* ---- touch pad: ONE row, a group per thumb --------------------------- */
-  /* Left thumb steers (◀ ▼ ▶), right thumb acts (↺ ⟳ ⤓). Hold is the HOLD box
+  /* Left thumb steers (◀ ▼ ▶), right thumb acts (⟳ ⤓). ONE rotate button: a
+     ↺ beside ⟳ read as two near-identical arrows and players hit the wrong one
+     (a 3-turn costs one more tap; Z still turns left on a keyboard). Hold is the HOLD box
      itself (and a flick up on the board) — a seventh button forced a second
      row that put rotate and drop in the middle, where no thumb rests. */
   .pad { position: relative; display: none; flex: none;
@@ -192,6 +194,7 @@
     color: #cdd5e1; font: 700 22px system-ui, sans-serif;
     user-select: none; -webkit-user-select: none; touch-action: none;
   }
+  .pad .btn.rot { font-size: 26px; }
   .pad .btn.act { background: rgba(138,74,219,.72); border-color: #b98bf0; }
   .pad .btn.drop { font-size: 26px;
                    background: rgba(150,60,60,.55); border-color: rgba(240,160,160,.45); }
@@ -388,8 +391,7 @@
       <div class="btn" data-k="right" aria-label="Move right">▶</div>
     </div>
     <div class="grp">
-      <div class="btn" data-k="ccw" aria-label="Rotate left">↺</div>
-      <div class="btn" data-k="cw" aria-label="Rotate right">⟳</div>
+      <div class="btn rot" data-k="cw" aria-label="Rotate">⟳</div>
       <div class="btn drop" data-k="drop" aria-label="Hard drop">⤓</div>
     </div>
   </div>
@@ -491,7 +493,7 @@
       <h3>Touch</h3>
       <ul>
         <li>Left thumb: ◀ ▶ move (hold to slide) · ▼ faster</li>
-        <li>Right thumb: ↺ ⟳ rotate · ⤓ drop straight down</li>
+        <li>Right thumb: ⟳ rotate · ⤓ drop straight down</li>
         <li>Tap the <b>HOLD</b> box to put a piece aside for later</li>
         <li>On the board: tap = rotate · drag ←→ = move · drag ↓ = faster ·
           flick ↓ = drop · flick ↑ = hold</li>
@@ -2269,7 +2271,6 @@
     else if (key === 'right') { held.right.down = true; pressDir(1); }
     else if (key === 'down') { held.down.down = true; held.down.t0 = 0; padDown = true; doSoft(); }
     else if (key === 'cw') doRotate(1);
-    else if (key === 'ccw') doRotate(-1);
     else if (key === 'drop') doHard();
   }
   function padRelease(id) {

@@ -1280,7 +1280,7 @@ test("soak: 3000 frames of chaotic input never corrupt the well or throw", () =>
   const g = play({ random: rnd, now });
   const CODES = ["ArrowLeft", "ArrowRight", "ArrowDown", "ArrowUp", "KeyZ", "KeyX",
                  "KeyC", "KeyA", "Space", "KeyP", "Escape"];
-  const PADS = ["left", "right", "down", "cw", "ccw", "drop", "hold"];
+  const PADS = ["left", "right", "down", "cw", "drop", "hold"];
   let score = 0, lines = 0, prevSt = "play";
   for (let f = 0; f < 3000; f++) {
     now.t += 16;

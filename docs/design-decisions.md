@@ -23086,6 +23086,11 @@ that appear mid-run (B2B/COMBO chips) have reserved room (`visibility`, not
 moves the well. Phone width folds the bar into one row plus a ⋯ menu; the pad
 drops to six buttons in one row by making the HOLD box itself the hold control.
 
+**Follow-up (v1.38.233): one rotate button, not two.** The player found ↺ beside
+⟳ confusing — two near-identical arrows, one thumb, and the wrong one gets hit.
+The pad is now ◀ ▼ ▶ | ⟳ ⤓; a tap on the well also rotates. A left turn costs
+three taps on touch, which is the trade; Z/Ctrl still turn left on a keyboard.
+
 **Rejected.** More breakpoints (each new phone shape is a new bug); shrinking
 the pad buttons to fit seven in a row (below a thumb's target at 320px);
 keeping chips in the bar with `flex-wrap: nowrap` (they overflow off-screen
