@@ -23092,6 +23092,15 @@ drops to six buttons in one row by making the HOLD box itself the hold control.
 The pad is now ◀ ▼ ▶ | ⟳ ⤓; a tap on the well also rotates. A left turn costs
 three taps on touch, which is the trade; Z/Ctrl still turn left on a keyboard.
 
+**Follow-up (v1.38.235): the pad is staggered, not a flat row.** With ◀ ▼ ▶ and
+⟳ ⤓ each 8px apart in one row, a thumb slightly off target pressed the
+neighbour — ▼ while steering, ⤓ while rotating. Now ◀ and ▶ are a whole button
+apart with ▼ half a row lower between them, and ⟳ sits low with ⤓ high on a
+diagonal, so no two buttons share an edge. Cost: the pad is 1.5 buttons tall
+(three half-rows), ~20px of well height on an iPhone (cell 31→30). Rejected: two
+full rows (twice the height cost) and simply wider gaps in one row (a 320px
+phone has no room for gaps big enough to matter).
+
 **Rejected.** More breakpoints (each new phone shape is a new bug); shrinking
 the pad buttons to fit seven in a row (below a thumb's target at 320px);
 keeping chips in the bar with `flex-wrap: nowrap` (they overflow off-screen

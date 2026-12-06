@@ -174,7 +174,7 @@
   .stage.strip #boardArea { justify-content: center; }
 
   /* ---- touch pad: ONE row, a group per thumb --------------------------- */
-  /* Left thumb steers (◀ ▼ ▶), right thumb acts (⟳ ⤓). ONE rotate button: a
+  /* Left thumb steers (◀ ▶, ▼ below), right thumb acts (⟳ low, ⤓ high). ONE rotate button: a
      ↺ beside ⟳ read as two near-identical arrows and players hit the wrong one
      (a 3-turn costs one more tap; Z still turns left on a keyboard). Hold is the HOLD box
      itself (and a flick up on the board) — a seventh button forced a second
@@ -190,9 +190,23 @@
   /* Paused or carded: hidden, but still holding its room — display:none here
      resized the well behind every card and it jumped back on close. */
   body.touch.paused .pad, body.touch.carded .pad { visibility: hidden; }
-  .pad .grp { display: flex; gap: 8px; align-items: center; }
+  /* Staggered like a gamepad, so no two buttons share an edge: in one flat
+     row ◀ ▼ ▶ and ⟳ ⤓ sat 8px apart and a thumb slightly off target pressed
+     the neighbour (▼ when steering, ⤓ when rotating). Now ◀ and ▶ are a
+     whole button apart with ▼ half a row below between them; ⟳ sits low and
+     ⤓ high on a diagonal. Three half-rows: 1.5 buttons tall, not two rows. */
+  .pad { --b: clamp(42px, 13vw, 58px); }
+  .pad .grp { display: grid; column-gap: 10px; row-gap: 0;
+              grid-template-rows: repeat(3, calc(var(--b) / 2 + 2px)); }
+  .pad .grp.steer { grid-template-columns: repeat(3, var(--b)); }
+  .pad .grp.act { grid-template-columns: repeat(2, var(--b)); column-gap: 16px; }
+  .pad .btn[data-k=left]  { grid-area: 1 / 1 / 3 / 2; }
+  .pad .btn[data-k=right] { grid-area: 1 / 3 / 3 / 4; }
+  .pad .btn[data-k=down]  { grid-area: 2 / 2 / 4 / 3; }
+  .pad .btn[data-k=cw]    { grid-area: 2 / 1 / 4 / 2; }
+  .pad .btn[data-k=drop]  { grid-area: 1 / 2 / 3 / 3; }
   .pad .btn {
-    width: clamp(42px, 13vw, 64px); height: clamp(42px, 13vw, 60px); border-radius: 14px;
+    width: var(--b); height: var(--b); align-self: center; border-radius: 14px;
     display: flex; align-items: center; justify-content: center;
     background: rgba(24,31,44,.85); border: 1px solid rgba(120,140,170,.35);
     color: #cdd5e1; font: 700 22px system-ui, sans-serif;
@@ -211,7 +225,7 @@
                                calc(12px + env(safe-area-inset-bottom, 0px))
                                calc(14px + env(safe-area-inset-left, 0px)); }
   body.padside .pad .grp { pointer-events: auto; }
-  body.padside .pad .btn { width: 58px; height: 58px; }
+  body.padside .pad { --b: 56px; }
 
   /* ---- overlay cards ------------------------------------------------------ */
   .overlay {
@@ -390,12 +404,12 @@
   </div>
 
   <div class="pad" id="pad">
-    <div class="grp">
+    <div class="grp steer">
       <div class="btn" data-k="left" aria-label="Move left">◀</div>
       <div class="btn" data-k="down" aria-label="Soft drop">▼</div>
       <div class="btn" data-k="right" aria-label="Move right">▶</div>
     </div>
-    <div class="grp">
+    <div class="grp act">
       <div class="btn rot" data-k="cw" aria-label="Rotate">⟳</div>
       <div class="btn drop" data-k="drop" aria-label="Hard drop">⤓</div>
     </div>
