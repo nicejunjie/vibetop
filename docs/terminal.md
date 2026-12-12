@@ -435,9 +435,12 @@ or typed at the prompt; see below).
   waits, or after it was typed but not run, does not lose it. While a command
   is being put back the daemon holds `/tmp/vibetop-session-<user>-<N>.restoring`.
   After a run it keeps the marker until the program holds the terminal and has
-  been quiet 2s, or 30s at most. A scheduled message to a terminal that is
-  waiting to be restored starts it and waits (up to 45s) for the marker to go,
-  counting the marker only if the user owns it.
+  been quiet 2s, or 30s at most. An idle restored shell holds the marker until
+  its login prompt is ready. A command staged for manual confirmation holds it
+  until you press Enter or Ctrl+C. The scheduler starts a restorable target and
+  checks its marker for up to 45 seconds per attempt. It retries a target that
+  is still restoring while the scheduled time is within the two-hour catch-up
+  window. The manager only trusts a marker owned by the terminal's user.
 
   Config → "After a restart" (`restoreCommands` in
   `/var/lib/vibetop/terminal.json`, passed as `VIBETOP_TERM_RESTORE_CMDS` when
@@ -498,7 +501,7 @@ Services:
   - Office **download**: `GET /api/office/download?path=` serves the ORIGINAL file as an attachment (the viewer shows a PDF rendition, so its Download button must give the real `.docx/.xlsx/…`; the preview iframe uses `#toolbar=0` to hide the browser's native PDF download).
   - Public share links (Files app **Share** button — passwordless read-only links): `POST /api/share {path, ttl}` mints a `/s/<token>` capability URL (`secrets.token_urlsafe(16)`), `GET /api/share/list` + `POST /api/share/revoke {token}` manage them, and the **public** `GET/HEAD /s/<token>[?dl=1]` serves the file (no auth — the token is the gate). Files stream with `Range`; a shared **folder** streams as an on-the-fly `.zip`. Registry `~/.local/share/vibetop-shares.json`; fenced to `SHARE_ROOT` (default home) with **no dotfiles** (`_safe_share_target`); same-origin-XSS guard (`nosniff` + sandbox CSP, `attachment` for `.html`/`.svg`, `inline` only for images/PDF/text/av); default 7-day expiry + revoke. Reachable over the tunnel only after a manual Cloudflare Access **Bypass** app for `/s/*` (`tunnel/README.md` §8; the `/s/` nginx location is in `server/install.sh`). See `docs/design-decisions.md`.
   - Opening an office/video file in Files (`filesx.html`/`filesx-core.js`): a single click/**tap** only **selects**, a **double-click / double-tap** opens (detected on the click events). Touch uses the same double-tap path as mouse (a single tap must never play a video). A video opens in the **Video player** — `APPS.video` (`/video.html`), a `hidden:true` app that never appears in the Start menu and is registered only so the taskbar/title bar can render it; Files opens it by pushing `'video'` into `openApps` directly. (Why a custom player rather than an inline preview, and why it must reach files **outside** `~`: `docs/design-decisions.md`.)
-  - Notes (multi-document — see `docs/apps.md` §Notes): `GET /api/notes` (tab index) · `GET /api/notes?id=N` (one note's content) · `POST /api/notes {id,content}` (save) · `POST /api/notes/tabs {tabs,active}` (rename/reorder/add/close). Files under `~/.local/share/desktop-notes/` (`<id>.md` + `index.json`); ids sanitized by `_safe_note_id`
+  - Notes (multi-document — see `docs/apps.md` §Notes): `GET /api/notes` (tab index) · `GET /api/notes?id=N` (one note's content) · `POST /api/notes {id,content,rev}` (save) · `POST /api/notes/tabs {tabs,active,rev}` (rename/reorder/add/close). Files under `~/.local/share/desktop-notes/` (`<id>.md` + `index.json`); ids sanitized by `_safe_note_id`
   - X11 Launcher (GUI apps on the `:98` X11 display — see `docs/browser.md` §X11 Launcher): `POST /api/x/launch {cmd}`, `GET /api/x/windows`, `POST /api/x/activate|close {id}`
   - Files tabs: `GET/POST /api/files/tabs` — the Files app's shared, live-synced folder-tab set (`~/.local/share/desktop-files-tabs.json`)
   - Auto-refresh: `GET /api/events` (SSE) — pushes a `reload` event when the deployed `sw.js` VERSION changes, so every client refreshes on deploy (see `docs/desktop.md` §PWA / service worker)
@@ -547,6 +550,11 @@ Because the overlay would otherwise eat every touch, gestures are routed: **tap*
 Mechanism + derivations: §"Architecture: vibetop-session + ttyd + nginx" above (socket nudge, self-heal, focus fix) and `docs/design-decisions.md` §"Killing the terminal 'shake'…" / §"Mobile terminal resize" (why two-finger tap, and why a single-finger double-tap is deliberately NOT a resize — it belongs to iOS's Paste bubble).
 
 ## Scheduled terminal messages (⏱ on the Terminal tab bar)
+
+Pending one-shot and repeating messages are saved on disk before the server
+confirms them. The manager loads the same queue after boot and delivers due
+messages without an open browser. One-shots due during an outage can catch up
+for two hours. Repeating messages keep their cadence and skip stale slots.
 
 Queue text to be **typed into a terminal and submitted at a given time** — the answer to a Claude Code session that stops at its 5h token limit overnight. A `⏱` button sits at the right of the Terminal tab bar (outside the scrolling `.tabs` strip, so a long tab list scrolls *under* it — the same `flex:1 1 auto` + fixed-sibling split as the desktop taskbar), badged with the **active terminal's** pending count; it opens a panel listing this user's entries (the active terminal's first, others tagged with their tab name) plus a form: message, `datetime-local`, and `+30m / +1h / +5h` quick-fill. The client sends an **epoch** (`at`), so the server does no timezone parsing. A **Send now** button sits beside Schedule and posts `at = now`: it takes the same path as any scheduled message — typed in **by the server** — so it reaches the right session even when that tab is not the one on screen, and it is listed like any other entry. For that to mean anything, `POST /schedules` **fires an already-due entry in the request itself** rather than leaving it for the sweeper: `SCHED_TICK` is 15s, and a button labelled "now" that does nothing for fifteen seconds reads as broken. Future entries are untouched by that path, and a delivery failure is recorded on the entry (`status: failed`) which the client re-reads immediately — so a Send-now into a dead terminal says so instead of falsely reporting success.
 

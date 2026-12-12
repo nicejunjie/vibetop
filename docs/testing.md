@@ -52,12 +52,15 @@ of them ships with one; existing gaps are closed as each is touched.
 **One command — `./run-tests.sh`** runs the whole hermetic regression suite (no
 root/systemd/nginx/Docker; external processes are stubbed): the two Python roots
 (`server/tests/` + `apps/utilities/claude-usage/tests/`) and every JS unit (`node --test`).
-`--live` additionally runs the live-host smoke test (below). It's a **dev-only
+`--strict` fails if a runner or its test dependencies are missing. The default
+reports skipped coverage and still runs available suites. `--live` additionally
+runs the live-host smoke test (below). It's a **dev-only
 tool** — no installer runs it and it deploys nothing; CI (`.github/workflows/
 tests.yml`) and the pre-commit hook both call it, so the suites can't drift.
 
 ```bash
-./run-tests.sh                 # all hermetic tiers (what CI + pre-commit run)
+./run-tests.sh                 # all available hermetic tiers (pre-commit)
+./run-tests.sh --strict        # require every hermetic tier (CI)
 ./run-tests.sh --live          # + tools/smoke-test.sh against 127.0.0.1
 ./run-tests.sh --live --base http://z20.local
 ```

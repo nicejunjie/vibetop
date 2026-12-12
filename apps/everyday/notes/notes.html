@@ -33,6 +33,10 @@
   .status { margin-left: auto; align-self: center; padding: 0 14px; font-size: 12px; color: #556; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
   .status.saved { color: #4a8; }
   .status.err { color: #d66; }
+  .conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0; padding: 8px 14px; background: #302415; color: #ffe1ad; font: 13px system-ui, sans-serif; }
+  .conflict[hidden] { display: none; }
+  .conflict button { min-height: 44px; padding: 0 12px; border: 1px solid #9c7441; border-radius: 6px; background: #46321d; color: inherit; font: inherit; cursor: pointer; }
+  .conflict button:disabled { opacity: .55; cursor: default; }
   /* Link bar: tappable chips for every URL in the active note. */
   .links { display: none; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto; padding: 6px 14px; flex-shrink: 0; background: #12161d; border-bottom: 1px solid #20262f; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
   .links::-webkit-scrollbar { display: none; }
@@ -40,7 +44,8 @@
   .link-chip { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; max-width: 240px; padding: 4px 10px 4px 9px; border-radius: 14px; background: #1a3a6b; color: #cfe0f5; border: 1px solid #2d6cc0; font: 12px system-ui, sans-serif; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
   .link-chip:hover { background: #245089; color: #fff; }
   .link-chip .lbl { overflow: hidden; text-overflow: ellipsis; }
-  textarea { flex: 1; width: 100%; resize: none; background: #0e1117; color: #d4d8de; border: none; outline: none; padding: 16px 20px; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; }
+  textarea { flex: 1; min-height: 0; width: 100%; resize: none; background: #0e1117; color: #d4d8de; border: none; outline: none; padding: 16px 20px; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; }
+  textarea:focus-visible { box-shadow: inset 0 0 0 1px #2e9e92; }
   textarea::placeholder { color: #3a4050; }
   textarea:disabled { color: #46506a; }
 </style>
@@ -50,26 +55,34 @@
   <div class="tabbar">
     <div class="tabs" id="tabs"></div>
     <button class="add" id="add" title="New note">+</button>
-    <span class="status" id="status"></span>
+    <span class="status" id="status" role="status"></span>
+  </div>
+  <div id="conflict" class="conflict" hidden>
+    <span role="status" id="conflictStatus"></span>
+    <button type="button" id="copyDraft">Save draft as copy</button>
+    <button type="button" id="useSaved">Use saved version</button>
   </div>
   <div class="links" id="links"></div>
-  <textarea id="editor" placeholder="Type anything here. Auto-saves as you type." spellcheck="false" disabled></textarea>
+  <textarea id="editor" aria-label="Note text" aria-keyshortcuts="Control+]" title="Ctrl+] inserts a tab" placeholder="Type anything here. Auto-saves as you type." spellcheck="false" disabled></textarea>
 <script>
 (function() {
   var tabsEl = document.getElementById('tabs');
   var addBtn = document.getElementById('add');
   var statusEl = document.getElementById('status');
+  var conflictEl = document.getElementById('conflict');
+  var conflictStatus = document.getElementById('conflictStatus');
+  var copyDraftBtn = document.getElementById('copyDraft');
+  var useSavedBtn = document.getElementById('useSaved');
   var linksEl = document.getElementById('links');
   var editor = document.getElementById('editor');
 
   var tabs = [];               // [{id, name}]
   var active = null;           // active id
-  var cache = {};              // id -> content (loaded)
+  var cache = Object.create(null), noteRevs = Object.create(null);
+  var conflicts = Object.create(null), draftCopies = Object.create(null);
   var ready = false;           // active note's content is loaded → safe to autosave
   var saveTimer = null, scanTimer = null;
   var pendingSaves = Object.create(null), noteSaving = Object.create(null), saveRetries = Object.create(null);
-  var savingInFlight = false;  // a save POST is in flight — treat as "busy" like a pending edit
-  var unsaved = false;         // local edits not yet CONFIRMED saved (stays true if a save fails)
   var initDone = false;        // don't live-sync before the first load lands
   var tabsRev = 0, tabsBase = [], tabsSaving = false;
   var _lastTabsSig = null;     // last tab set (ids+names+order) known to match the server
@@ -79,6 +92,9 @@
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     } : undefined);
+  }
+  function hasRevision(note) {
+    return note && (note.rev === null || typeof note.rev === 'string');
   }
   function genId() { return 'n-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   function setStatus(msg, cls) { statusEl.textContent = msg || ''; statusEl.className = 'status' + (cls ? ' ' + cls : ''); }
@@ -133,6 +149,7 @@
           tabsRev = idx.rev == null ? tabsRev : idx.rev;
           tabsBase = sent;
           _lastTabsSig = sig;
+          sent.forEach(function(t) { pumpSave(t.id); });
         });
       }).catch(function() { _lastTabsSig = null; })
       .then(function() {
@@ -156,30 +173,78 @@
 
   var editEpoch = 0, noteLoadEpoch = Object.create(null), noteSyncing = Object.create(null);
   var draftKey = null, drafts = Object.create(null);
+  var draftStores = ['localStorage', 'sessionStorage'];
+  function readDrafts(store) {
+    var saved;
+    try { saved = JSON.parse(window[store].getItem(draftKey) || '{}'); } catch (_) {}
+    return Object.assign(Object.create(null), saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : null);
+  }
   function initDrafts() {
     return fetch('/api/me').then(function(r) { if (!r.ok) throw new Error('identity unavailable'); return r.json(); }).then(function(me) {
       if (!me.user) return;
       draftKey = 'vibetop:notes-drafts:' + me.user;
-      try { var saved = JSON.parse(localStorage.getItem(draftKey) || '{}'); if (saved && typeof saved === 'object' && !Array.isArray(saved)) drafts = saved; } catch (_) {}
+      // Prefer this tab's draft if another tab changed the shared storage.
+      var saved = Object.assign(readDrafts('localStorage'), readDrafts('sessionStorage'));
+      Object.keys(saved).forEach(function(id) {
+        var draft = saved[id];
+        // Older drafts contain text alone. Keep them for explicit recovery.
+        if (typeof draft === 'string') drafts[id] = { content: draft };
+        else if (draft && typeof draft.content === 'string') drafts[id] = draft;
+      });
     }).catch(function() {});
   }
   function storeDraft(id, content) {
-    drafts[id] = content;
-    if (draftKey) { try { localStorage.setItem(draftKey, JSON.stringify(drafts)); } catch (_) {} }
+    drafts[id] = { content: content, rev: noteRevs[id] };
+    if (!draftKey) return;
+    draftStores.forEach(function(store) {
+      try {
+        var saved = readDrafts(store);
+        saved[id] = drafts[id];
+        window[store].setItem(draftKey, JSON.stringify(saved));
+      } catch (_) {}
+    });
   }
-  function clearDraft(id, content) {
-    if (content !== undefined && drafts[id] !== content) return;
+  function clearDraft(id) {
+    var draft = drafts[id];
     delete drafts[id];
-    if (draftKey) { try { localStorage.setItem(draftKey, JSON.stringify(drafts)); } catch (_) {} }
+    if (!draftKey || !draft) return;
+    draftStores.forEach(function(store) {
+      try {
+        var saved = readDrafts(store), entry = saved[id];
+        if (entry === draft.content || (entry && entry.content === draft.content && entry.rev === draft.rev)) {
+          delete saved[id];
+          window[store].setItem(draftKey, JSON.stringify(saved));
+        }
+      } catch (_) {}
+    });
   }
 
   function loadContent(id) {
-    // Returns a promise resolving when cache[id] is populated.
-    if (cache.hasOwnProperty(id)) return Promise.resolve();
+    if (Object.prototype.hasOwnProperty.call(cache, id)) return Promise.resolve();
     var epoch = noteLoadEpoch[id] = (noteLoadEpoch[id] || 0) + 1;
     return api('/api/notes?id=' + encodeURIComponent(id))
       .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
-      .then(function(d) { if (noteLoadEpoch[id] === epoch) cache[id] = typeof drafts[id] === 'string' ? drafts[id] : (d.content || ''); });
+      .then(function(note) {
+        if (noteLoadEpoch[id] !== epoch) return;
+        if (!hasRevision(note)) throw new Error('note revision unavailable');
+        cache[id] = note.content;
+        noteRevs[id] = note.rev;
+        var draft = drafts[id];
+        if (!draft) return;
+        if (draft.content === note.content) { clearDraft(id); return; }
+        cache[id] = draft.content;
+        if (draft.rev !== note.rev) {
+          conflicts[id] = note;
+          noteRevs[id] = draft.rev;
+        }
+      });
+  }
+
+  function renderConflict() {
+    conflictEl.hidden = !conflicts[active];
+    if (conflictEl.hidden) { conflictStatus.textContent = ''; return; }
+    copyDraftBtn.disabled = Object.keys(draftCopies).some(function(id) { return draftCopies[id].source === active; });
+    conflictStatus.textContent = copyDraftBtn.disabled ? 'Saving a copy…' : 'The saved note has changed. This editor shows your draft.';
   }
 
   function switchTo(id) {
@@ -188,15 +253,16 @@
     var viewEpoch = ++editEpoch;
     active = id;
     ready = false;
-    unsaved = Object.prototype.hasOwnProperty.call(pendingSaves, id) || !!noteSaving[id];
     editor.disabled = true; editor.value = '';
     setStatus('loading…');
+    renderConflict();
     renderTabs();
     loadContent(id).then(function() {
       if (active !== id || editEpoch !== viewEpoch) return;            // user switched again meanwhile
       editor.value = cache[id]; editor.disabled = false; ready = true;
       setStatus('');
-      if (typeof drafts[id] === 'string') { unsaved = true; doSave(id, editor.value); }
+      renderConflict();
+      if (drafts[id] && !conflicts[id] && !noteSaving[id]) doSave(id, editor.value);
       scanLinks();
       editor.focus();
     }).catch(function() {
@@ -209,7 +275,7 @@
 
   function flushSave() {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    if (ready && active != null) doSave(active, editor.value);
+    if (ready && drafts[active] && !conflicts[active]) doSave(active, editor.value);
   }
   function doSave(id, content) {
     cache[id] = content; storeDraft(id, content);
@@ -218,24 +284,43 @@
     pumpSave(id);
   }
   function pumpSave(id) {
-    if (noteSaving[id] || !Object.prototype.hasOwnProperty.call(pendingSaves, id)) return;
-    if (!tabs.some(function(t) { return t.id === id; })) { delete pendingSaves[id]; return; }
+    if (noteSaving[id] || conflicts[id] || !Object.prototype.hasOwnProperty.call(pendingSaves, id)) return;
+    if (!tabsBase.some(function(t) { return t.id === id; })) return;  // new tab must be registered first
     var content = pendingSaves[id];
-    delete pendingSaves[id]; noteSaving[id] = true; savingInFlight = true;
+    delete pendingSaves[id]; noteSaving[id] = true;
     var failed = false;
     if (active === id) setStatus('saving…');
-    api('/api/notes', { id: id, content: content }).then(function(r) {
-      if (!r.ok) throw new Error('save failed: HTTP ' + r.status);
-      clearDraft(id, content);
-      if (active === id && editor.value === content && !Object.prototype.hasOwnProperty.call(pendingSaves, id)) {
-        unsaved = false; setStatus('saved', 'saved');
+    api('/api/notes', { id: id, content: content, rev: noteRevs[id] }).then(function(r) {
+      if (!r.ok && r.status !== 409) throw new Error('save failed: HTTP ' + r.status);
+      return r.json();
+    }).then(function(result) {
+      if (!tabs.some(function(t) { return t.id === id; })) return;
+      if (!hasRevision(result)) throw new Error('save revision unavailable');
+      if (result.conflict) {
+        delete pendingSaves[id];
+        conflicts[id] = result;
+        if (active === id) { setStatus(''); renderConflict(); }
+        return;
       }
+      noteRevs[id] = result.rev;
+      if (drafts[id] && drafts[id].content === content) clearDraft(id);
+      else if (drafts[id]) storeDraft(id, drafts[id].content);
+      if (active === id && !drafts[id]) setStatus('saved', 'saved');
+      var copy = draftCopies[id];
+      if (!copy) return;
+      delete draftCopies[id];
+      if (content === copy.draft.content && drafts[copy.source] === copy.draft) {
+        useSavedVersion(copy.source);
+        if (active === copy.source) switchTo(id);
+      } else if (active === copy.source) renderConflict();
     }).catch(function() {
+      if (!tabs.some(function(t) { return t.id === id; })) return;
       failed = true;
       if (!Object.prototype.hasOwnProperty.call(pendingSaves, id)) pendingSaves[id] = cache[id];
-      if (active === id) { unsaved = true; setStatus('save failed — retrying', 'err'); }
+      if (active === id) setStatus('save failed — retrying', 'err');
+      if (draftCopies[id] && active === draftCopies[id].source) conflictStatus.textContent = 'Could not save the copy. Retrying…';
     }).then(function() {
-      delete noteSaving[id]; savingInFlight = Object.keys(noteSaving).length > 0;
+      delete noteSaving[id];
       if (failed) {
         saveRetries[id] = setTimeout(function() { delete saveRetries[id]; pumpSave(id); }, 3000);
       } else pumpSave(id);
@@ -248,27 +333,66 @@
     var id = genId();
     tabs.push({ id: id, name: 'Note ' + (tabs.length + 1) });
     cache[id] = '';
+    noteRevs[id] = null;
     renderTabs();
     persistTabs();
     switchTo(id);
   }
+
+  function useSavedVersion(id) {
+    var saved = conflicts[id];
+    if (!saved) return;
+    delete conflicts[id];
+    clearDraft(id);
+    cache[id] = saved.content; noteRevs[id] = saved.rev;
+    if (active !== id) return;
+    ++editEpoch;
+    editor.value = saved.content;
+    setStatus('');
+    renderConflict();
+    scanLinks();
+    editor.focus();
+  }
+
+  copyDraftBtn.addEventListener('click', function() {
+    if (!conflicts[active] || copyDraftBtn.disabled) return;
+    if (tabs.length >= 64) { conflictStatus.textContent = 'Close a note to make room for a copy.'; return; }
+    var id = genId(), draft = drafts[active];
+    var name = tabs.find(function(t) { return t.id === active; }).name;
+    draftCopies[id] = { source: active, draft: draft };
+    tabs.push({ id: id, name: name.slice(0, 57) + ' (copy)' });
+    noteRevs[id] = null;
+    doSave(id, draft.content);
+    renderTabs();
+    renderConflict();
+    persistTabs();
+  });
+  useSavedBtn.addEventListener('click', function() {
+    var id = active, draft = drafts[id];
+    vibeConfirm('Discard this draft and open the saved version?', { okText: 'Discard draft', danger: true }).then(function(ok) {
+      if (ok && drafts[id] === draft) useSavedVersion(id);
+    });
+  });
 
   function closeNote(id) {
     function doClose() {
       var i = tabs.findIndex(function(t) { return t.id === id; });
       if (i === -1) return;
       tabs.splice(i, 1);
-      delete cache[id]; delete pendingSaves[id]; clearDraft(id);
+      delete cache[id]; delete noteRevs[id]; delete pendingSaves[id]; delete conflicts[id]; clearDraft(id);
+      var copy = draftCopies[id];
+      delete draftCopies[id];
+      if (copy && copy.source === active) renderConflict();
       if (saveRetries[id]) { clearTimeout(saveRetries[id]); delete saveRetries[id]; }
       if (!tabs.length) {                         // never zero notes
-        var nid = genId(); tabs.push({ id: nid, name: 'Notes' }); cache[nid] = '';
+        var nid = genId(); tabs.push({ id: nid, name: 'Notes' }); cache[nid] = ''; noteRevs[nid] = null;
       }
       renderTabs();
       persistTabs();                              // server deletes the closed note's file
       if (active === id) { active = null; switchTo(tabs[Math.max(0, i - 1)].id); }
     }
     function decide(content) {
-      if ((content || '').trim()) {
+      if (conflicts[id] || (content || '').trim()) {
         vibeConfirm('Delete this note? This can’t be undone.', { okText: 'Delete', danger: true }).then(function(ok) { if (ok) doClose(); });
       } else { doClose(); }
     }
@@ -347,22 +471,24 @@
   });
 
   // --- editor autosave ---
-  editor.addEventListener('input', function() {
+  function queueEdit() {
     if (!ready) return;
     ++editEpoch;
-    unsaved = true;              // dirty until a save confirms
-    if (ready && active != null) { cache[active] = editor.value; storeDraft(active, editor.value); }
-    clearTimeout(saveTimer); setStatus('editing…');
-    saveTimer = setTimeout(function() { saveTimer = null; doSave(active, editor.value); }, 800);
+    cache[active] = editor.value;
+    storeDraft(active, editor.value);
+    if (!conflicts[active]) {
+      clearTimeout(saveTimer); setStatus('editing…');
+      saveTimer = setTimeout(flushSave, 800);
+    }
     clearTimeout(scanTimer); scanTimer = setTimeout(scanLinks, 300);
-  });
+  }
+  editor.addEventListener('input', queueEdit);
   editor.addEventListener('keydown', function(e) {
     if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); flushSave(); }
-    if (e.key === 'Tab') {
+    if (e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing && e.key === ']') {
       e.preventDefault();
-      var s = this.selectionStart;
-      this.value = this.value.substring(0, s) + '\t' + this.value.substring(this.selectionEnd);
-      this.selectionStart = this.selectionEnd = s + 1;
+      this.setRangeText('\t', this.selectionStart, this.selectionEnd, 'end');
+      queueEdit();
     }
   });
 
@@ -418,8 +544,9 @@
     tabs = idx.tabs.map(function(t) { return { id: t.id, name: t.name }; });
     var keep = {}; tabs.forEach(function(t) { keep[t.id] = true; });
     Object.keys(cache).forEach(function(id) { if (!keep[id]) delete cache[id]; });
+    Object.keys(draftCopies).forEach(function(id) { if (!keep[id]) delete draftCopies[id]; });
     _lastTabsSig = tabsSig();
-    if (keep[active]) { renderTabs(); }               // our note survives → stay put
+    if (keep[active]) { renderTabs(); renderConflict(); } // our note survives → stay put
     else {                                            // it was closed elsewhere → move
       var act = (idx.active && keep[idx.active]) ? idx.active : (tabs[0] && tabs[0].id);
       active = null; renderTabs();
@@ -427,23 +554,23 @@
     }
   }
   // Live-sync the OPEN note's body: pull the active note and apply a remote change
-  // (edited on another device) into the editor — but only while WE aren't mid-edit
-  // (pending debounce or a save in flight), so our own typing always wins and is
-  // never clobbered. Same last-writer-wins model as the autosave. Caret is kept
-  // best-effort so a background refresh doesn't jump the cursor.
+  // (edited on another device) into a clean editor. Caret is kept best-effort
+  // so a background refresh doesn't jump the cursor.
   function syncContent() {
     if (!ready || active == null) return;
-    if (unsaved || saveTimer !== null || savingInFlight || Object.prototype.hasOwnProperty.call(pendingSaves, active)) return;  // local edit unsaved/in progress → skip
+    if (drafts[active] || noteSaving[active]) return;
     var id = active, epoch = editEpoch;
     if (noteSyncing[id]) return;
     noteSyncing[id] = true;
     api('/api/notes?id=' + encodeURIComponent(id))
       .then(function(r) { return r.ok ? r.json() : null; })
       .then(function(d) {
-        if (!d || active !== id || editEpoch !== epoch) return;                   // switched away while awaiting
-        if (unsaved || saveTimer !== null || savingInFlight || Object.prototype.hasOwnProperty.call(pendingSaves, active)) return;  // started editing while awaiting
-        var remote = d.content || '';
+        if (!hasRevision(d) || active !== id || editEpoch !== epoch) return;
+        if (drafts[id] || noteSaving[id]) return;
+        var remote = d.content;
         cache[id] = remote;
+        if (noteRevs[id] === d.rev) return;
+        noteRevs[id] = d.rev;
         if (remote === editor.value) return;               // already in sync
         var s = editor.selectionStart, e = editor.selectionEnd;
         editor.value = remote;

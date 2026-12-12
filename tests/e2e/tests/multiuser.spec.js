@@ -34,9 +34,12 @@ test.describe('multi-user isolation (backend)', () => {
     const b = await browser.newContext({ storageState: stateFor(baseURL, CK_B) });
     const secretA = 'A-only-' + Date.now();
     const secretB = 'B-only-' + Date.now();
-    // Each writes their own note id "1".
-    expect((await a.request.post(baseURL + '/api/notes', { data: { id: '1', content: secretA } })).ok()).toBeTruthy();
-    expect((await b.request.post(baseURL + '/api/notes', { data: { id: '1', content: secretB } })).ok()).toBeTruthy();
+    // Each writes from their own note's current revision.
+    for (const [context, content] of [[a, secretA], [b, secretB]]) {
+      const { rev } = await (await context.request.get(baseURL + '/api/notes?id=1')).json();
+      const saved = await context.request.post(baseURL + '/api/notes', { data: { id: '1', content, rev } });
+      expect(saved.ok()).toBeTruthy();
+    }
     // Each reads back ONLY their own — proving per-user home resolution.
     expect((await (await a.request.get(baseURL + '/api/notes?id=1')).json()).content).toBe(secretA);
     expect((await (await b.request.get(baseURL + '/api/notes?id=1')).json()).content).toBe(secretB);

@@ -24,4 +24,3 @@ if ! ./run-tests.sh; then
     echo "pre-commit: tests FAILED — commit aborted (override with --no-verify)." >&2
     exit 1
 fi
-echo "pre-commit: all tests passed."

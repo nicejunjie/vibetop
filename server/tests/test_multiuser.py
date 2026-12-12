@@ -22,9 +22,9 @@ from conftest import ANON
 def test_notes_separated_by_user(client, mgr, users):
     (alice_home, alice_ck) = users["alice"]
     (bob_home, bob_ck) = users["bob"]
-    assert client.post("/api/notes", {"id": "1", "content": "alice secret"},
+    assert client.post("/api/notes", {"id": "1", "content": "alice secret", "rev": None},
                        cookie=alice_ck)[0] == 200
-    assert client.post("/api/notes", {"id": "1", "content": "bob secret"},
+    assert client.post("/api/notes", {"id": "1", "content": "bob secret", "rev": None},
                        cookie=bob_ck)[0] == 200
     # each reads only their own note body
     assert client.get("/api/notes?id=1", cookie=alice_ck)[1]["content"] == "alice secret"

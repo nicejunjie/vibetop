@@ -23,8 +23,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.x'
-      - name: Install pytest
-        run: python -m pip install --upgrade pip pytest cryptography
+      - name: Install Python test dependencies
+        run: python -m pip install --upgrade pip pytest cryptography Pillow
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -35,4 +35,4 @@ jobs:
         run: shellcheck --version || { sudo apt-get update && sudo apt-get install -y shellcheck; }
 
       - name: Run the regression suite
-        run: ./run-tests.sh
+        run: ./run-tests.sh --strict

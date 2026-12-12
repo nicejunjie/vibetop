@@ -17,7 +17,7 @@ Endpoints:
 
 import base64
 import browser_lite
-from browser_proxy_deploy import production_activation
+from browser_proxy_deploy import production_activation, sync_directory
 import browser_proxy
 import collections
 import contextlib
@@ -475,6 +475,19 @@ def _safe_note_id(nid):
 
 def _note_file(nid):
     return os.path.join(_notes_dir(), nid + ".md")
+
+
+def _note_revision(content):
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _read_note(nid):
+    try:
+        with open(_note_file(nid), encoding="utf-8", newline="") as f:
+            content = f.read()
+    except FileNotFoundError:
+        return {"content": "", "rev": None}
+    return {"content": content, "rev": _note_revision(content)}
 
 
 def _read_notes_index():
@@ -4787,11 +4800,13 @@ def _content_disposition(name, inline=False):
         urllib.parse.quote(name, safe=""))
 
 
-def _atomic_write(path, text, owner=None):
+def _atomic_write(path, text, owner=None, *, durable=False):
     """Write `text` to `path` atomically: a temp file in the same dir + os.replace.
     A crash or a concurrent reader then never sees a truncated/half-written file
     (a plain open('w')+write/json.dump can be observed mid-write — which for the
     desktop registry would reset reset_epoch and drop every instance's state).
+    Durable writes also flush the file and its containing directory before
+    reporting success, so an acknowledged write survives sudden power loss.
 
     `owner` overrides who the result is chown'd to (default: the request user).
     The default is right for PER-USER state in that user's own home, and wrong
@@ -4807,6 +4822,9 @@ def _atomic_write(path, text, owner=None):
     try:
         with os.fdopen(fd, "w") as f:
             f.write(text)
+            if durable:
+                f.flush()
+                os.fsync(f.fileno())
         os.replace(tmp, path)   # atomic on the same filesystem
     except Exception:
         try:
@@ -4815,6 +4833,8 @@ def _atomic_write(path, text, owner=None):
             pass
         raise
     _chown_app(path, owner)     # written by root; keep it owned by the state's user
+    if durable:
+        sync_directory(d)
 
 
 def _read_tab_names(user=None):
@@ -5184,6 +5204,7 @@ def _var_lib_dir():
     user. Locking the directory closes that for every registry inside it at once.
     Nothing but the (root) manager reads this path."""
     d = os.path.dirname(SCHEDULES_FILE)
+    existed = os.path.isdir(d)
     os.makedirs(d, mode=0o700, exist_ok=True)
     try:
         if os.geteuid() == 0:
@@ -5191,6 +5212,8 @@ def _var_lib_dir():
         os.chmod(d, 0o700)
     except OSError:
         pass
+    if not existed:
+        sync_directory(os.path.dirname(d) or ".")
     return d
 
 
@@ -5215,7 +5238,7 @@ def _write_schedules(reg):
     see _var_lib_dir — the sweeper trusts this file's `user` key to pick whose PTY
     to write to, so it must not be tenant-writable."""
     _var_lib_dir()
-    _atomic_write(SCHEDULES_FILE, json.dumps(reg), owner="root")
+    _atomic_write(SCHEDULES_FILE, json.dumps(reg), owner="root", durable=True)
     try:
         os.chmod(SCHEDULES_FILE, 0o600)
     except OSError:
@@ -5327,8 +5350,15 @@ def _term_socket(user, n):
     return f"/tmp/vibetop-session-{_term_instance(user, n)}.sock"
 
 
+class _TerminalRestorePending(Exception):
+    """The target is recovering and no scheduled keystrokes have been sent."""
+
+
 def _inject_terminal(user, n, text):
     """Type `text` + Enter into (user, N)'s PTY. Returns (ok, error).
+
+    Raises _TerminalRestorePending before sending bytes if the target needs
+    more time to restore.
 
     Deliberately does NOT cold-start a stopped terminal: a fresh bash has none of
     the session the message was written for, so "continue" would land as
@@ -5386,13 +5416,13 @@ def _inject_terminal(user, n, text):
         ok, res = _start_user_terminal(user, int(n))
         _cache.pop("running_terminals:" + user, None)
         if not ok:
-            return False, f"terminal {int(n)} could not be restored: {res}"
+            raise _TerminalRestorePending(f"terminal {int(n)} could not be restored: {res}")
         if not _wait_terminal_restored(user, int(n)):
-            return False, f"terminal {int(n)} did not finish restoring in time"
+            raise _TerminalRestorePending(f"terminal {int(n)} is still restoring")
         running = [int(n)]
     elif int(n) in running and os.path.lexists(_term_restoring_marker(user, int(n))) \
             and not _wait_terminal_restored(user, int(n)):
-        return False, f"terminal {int(n)} did not finish restoring in time"
+        raise _TerminalRestorePending(f"terminal {int(n)} is still restoring")
     if int(n) not in running or not os.path.exists(sock_path):
         return False, f"terminal {int(n)} is not running"
 
@@ -5518,6 +5548,11 @@ def _run_due_schedules(now=None):
         else:
             try:
                 ok, err = _inject_terminal(user, n, text)
+            except _TerminalRestorePending as e:
+                # Preserve the slot. Try again while it is inside the same
+                # catch-up window as any other late delivery.
+                log.info("schedule %s waiting for restore: %s", eid, e)
+                continue
             except Exception as e:                  # never let one bad entry kill the pass
                 ok, err = False, str(e)
             log.info("schedule %s fired: %s term %s -> %s", eid, user, n,
@@ -5550,6 +5585,9 @@ def _run_due_schedules(now=None):
         if upd["status"] != "pending":
             upd["fired"] = now
         results[eid] = upd
+    if not results:
+        _prune_expired_schedules(now)
+        return []
     fired = []
     with _schedules_lock:
         reg = _read_schedules()
@@ -7434,8 +7472,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "removed": removed})
 
     def _handle_notes_save(self):
-        # POST {id, content} — save one note's body. id defaults to "1" (legacy
-        # single-note clients). temp+rename so a crash mid-save can't truncate it.
+        # POST {id, content, rev}. Match the exact body the editor started from.
+        # A content hash keeps the Markdown file authoritative across restarts.
         body = self._read_body(1048576)
         if body is None:
             self._json(400, {"error": "invalid or too-large body (1MB max)"})
@@ -7453,10 +7491,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         content = data.get("content", "")
         if not isinstance(content, str):
             return self._json(400, {"error": "content must be a string"})
-        os.makedirs(_notes_dir(), exist_ok=True)
-        _chown_app(_notes_dir())
-        _atomic_write(_note_file(nid), content)
-        self._json(200, {"ok": True})
+        try:
+            rev = _note_revision(content)
+        except UnicodeEncodeError:
+            return self._json(400, {"error": "invalid note text"})
+        try:
+            with _notes_lock:
+                current = _read_note(nid)
+                if "rev" not in data or (data["rev"] != current["rev"] and rev != current["rev"]):
+                    return self._json(409, {"ok": False, "conflict": True, **current})
+                if rev != current["rev"]:
+                    os.makedirs(_notes_dir(), exist_ok=True)
+                    _chown_app(_notes_dir())
+                    _atomic_write(_note_file(nid), content)
+        except (OSError, UnicodeError):
+            log.exception("could not save note")
+            return self._json(500, {"error": "could not save note"})
+        self._json(200, {"ok": True, "rev": rev})
 
     def _handle_files_tabs_save(self):
         # Loopback is NOT a trust boundary here: nginx's auth_request gates the
@@ -9656,7 +9707,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             _metric_inc("terminals_started_total")
         # POSIX single-quoting: the only unsafe character inside '' is ' itself.
         quoted = "'" + path.replace("'", "'\\''") + "'"
-        ok, err = _inject_terminal(user, n, "cd -- " + quoted)
+        try:
+            ok, err = _inject_terminal(user, n, "cd -- " + quoted)
+        except _TerminalRestorePending as e:
+            ok, err = False, str(e)
         if not ok:
             # The terminal is up either way — say so, and let the UI still switch
             # to it rather than pretending nothing happened.
@@ -11071,7 +11125,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._json(200, {"paths": paths, "active": active, "rev": rev})
             return
         if self.path == "/api/notes" or self.path.startswith("/api/notes?"):
-            # No id -> the tab index {tabs, active}; ?id=N -> {content} of note N.
+            # No id -> tab index; ?id=N -> body and its revision.
             nid = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id", [None])[0]
             if nid is None:
                 self._json(200, _read_notes_index())
@@ -11080,11 +11134,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._json(400, {"error": "bad note id"})
                 return
             try:
-                with open(_note_file(nid)) as f:
-                    content = f.read()
-            except (FileNotFoundError, OSError):
-                content = ""
-            self._json(200, {"content": content})
+                note = _read_note(nid)
+            except (OSError, UnicodeError):
+                log.exception("could not read note")
+                return self._json(500, {"error": "could not read note"})
+            self._json(200, note)
             return
         if self.path.startswith("/api/desktop"):
             # GET /api/desktop?instance=<id>: this instance's own windows (for

@@ -13,22 +13,24 @@
 #     (node's built-in runner, no deps).
 #
 #   ./run-tests.sh                # all hermetic tiers (CI + pre-commit)
+#   ./run-tests.sh --strict       # fail if a suite or its dependencies are missing
 #   ./run-tests.sh --live         # ALSO run the live-host smoke test (needs the
 #                                 # deployed stack — see tools/smoke-test.sh)
 #   ./run-tests.sh --live --base http://z20.local
 #
-# Each runner self-skips (with a warning) if its tool isn't installed, so a box
-# missing node or pytest still runs what it can. Exit 0 iff every suite passed.
+# By default, run available suites and report skips. CI requires full coverage.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 cd "$ROOT" || exit 1
 
 RUN_LIVE=0
+STRICT=0
 BASE_ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
         --live) RUN_LIVE=1 ;;
+        --strict) STRICT=1 ;;
         --base) BASE_ARGS+=(--base "${2:-}"); shift ;;
         --base=*) BASE_ARGS+=("$1") ;;
         --fast) : ;;   # accepted for symmetry with pre-commit; hermetic is the default
@@ -39,19 +41,41 @@ while [ $# -gt 0 ]; do
 done
 
 fail=0
+skipped=0
 hr() { printf '\033[1m── %s\033[0m\n' "$1"; }
 ok() { printf '\033[32m✓ %s\033[0m\n' "$1"; }
 no() { printf '\033[31m✗ %s\033[0m\n' "$1"; fail=1; }
+skip() {
+    if [ "$STRICT" = 1 ]; then
+        no "$1"
+    else
+        printf 'Skipped: %s\n' "$1" >&2
+        skipped=1
+    fi
+}
 
 # --- Python: terminal manager (endpoints + pure logic + static) -------------
-if command -v python >/dev/null 2>&1 && python -m pytest --version >/dev/null 2>&1; then
+PYTHON_RUNNER=
+for candidate in python python3; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -m pytest --version >/dev/null 2>&1; then
+        PYTHON_RUNNER=$candidate
+        break
+    fi
+done
+if [ -n "$PYTHON_RUNNER" ]; then
+    if ! "$PYTHON_RUNNER" -c 'from PIL import Image' >/dev/null 2>&1; then
+        skip "Pillow unavailable — image API tests require it"
+    fi
+    if ! command -v shellcheck >/dev/null 2>&1; then
+        skip "shellcheck unavailable — shell source checks require it"
+    fi
     hr "pytest — manager (server/tests)"
-    if ( cd server && python -m pytest tests/ -q ); then ok "manager (server/)"; else no "manager (server/)"; fi
+    if ( cd server && "$PYTHON_RUNNER" -m pytest tests/ -q ); then ok "manager (server/)"; else no "manager (server/)"; fi
 
     hr "pytest — claude-usage proxy (apps/utilities/claude-usage/tests)"
-    if ( cd apps/utilities/claude-usage && python -m pytest tests/ -q ); then ok "claude-usage proxy"; else no "claude-usage proxy"; fi
+    if ( cd apps/utilities/claude-usage && "$PYTHON_RUNNER" -m pytest tests/ -q ); then ok "claude-usage proxy"; else no "claude-usage proxy"; fi
 else
-    echo "pytest unavailable — skipping Python suites." >&2
+    skip "pytest unavailable — Python suites require it"
 fi
 
 # --- JavaScript: node's built-in runner -------------------------------------
@@ -65,7 +89,7 @@ if command -v node >/dev/null 2>&1; then
         no "no JS test files found"
     elif node --test "${JS_TESTS[@]}"; then ok "JS units"; else no "JS units"; fi
 else
-    echo "node unavailable — skipping JS suites." >&2
+    skip "node unavailable — JavaScript suites require it"
 fi
 
 # --- Optional: live-host smoke test -----------------------------------------
@@ -83,5 +107,11 @@ if [ "$RUN_LIVE" = 1 ]; then
 fi
 
 echo
-if [ "$fail" = 0 ]; then printf '\033[32mALL SUITES PASSED\033[0m\n'; else printf '\033[31mSOME SUITES FAILED\033[0m\n'; fi
+if [ "$fail" = 1 ]; then
+    printf '\033[31mTEST RUN FAILED\033[0m\n'
+elif [ "$skipped" = 1 ]; then
+    printf '\033[33mAVAILABLE SUITES PASSED WITH SKIPS\033[0m\n'
+else
+    printf '\033[32mALL SUITES PASSED\033[0m\n'
+fi
 exit "$fail"

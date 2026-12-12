@@ -257,8 +257,13 @@
         var url = rawUrl(w.path) + '&refresh=' + (++refreshSerial);
         return new Promise(function(resolve) {
           fresh.onload = function() {
-            if (imageWatch === w && img === w.img) {
-              w.img.src = url;
+            if (imageWatch === w) {
+              if (img) img.src = url;
+              else {
+                stage.querySelectorAll('.msg').forEach(function(n) { n.remove(); });
+                fresh.onload = null;
+                showImage(fresh, w.path);
+              }
               w.mtime = st.mtime; w.size = st.size;
             }
             resolve();
@@ -271,23 +276,27 @@
   setInterval(watchImage, 1500);
 
   // ---- navigation ----
+  function showImage(image, imagePath) {
+    img = image;
+    image.alt = baseOf(imagePath);
+    image.onerror = function() {
+      if (img !== image) return;
+      image.remove(); img = null; resetGesture();
+      if (imageWatch) { delete imageWatch.mtime; delete imageWatch.size; }
+      showMsg('Could not load ' + baseOf(imagePath));
+    };
+    stage.appendChild(image);
+  }
+
   function render() {
     resetGesture();
     stage.querySelectorAll('img, .msg').forEach(function(n) { n.remove(); });
     zoom = 1; panX = panY = 0;
     nameEl.textContent = baseOf(path);
     document.title = baseOf(path) + ' — Vibetop';
-    img = document.createElement('img');
-    img.alt = baseOf(path);
+    imageWatch = { path: path, busy: false };
+    showImage(document.createElement('img'), path);
     img.src = rawUrl(path);
-    var currentImg = img, currentPath = path;
-    img.onerror = function() {
-      if (img !== currentImg) return;
-      currentImg.remove(); img = null; resetGesture();
-      showMsg('Could not load ' + baseOf(currentPath));
-    };
-    stage.appendChild(img);
-    imageWatch = { path: path, img: img, busy: false };
     watchImage();
     if (list) {
       cntEl.textContent = (idx + 1) + ' / ' + list.length;

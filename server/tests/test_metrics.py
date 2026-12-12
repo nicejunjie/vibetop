@@ -729,6 +729,12 @@ def test_skipping_the_process_scan_really_skips_it(mgr, monkeypatch):
 
 def test_the_idle_ticker_asks_for_the_cheap_collection(mgr, rec, monkeypatch):
     """Only when nobody else has filled the bucket, and then without procs."""
+    # Earlier recorder tests use synthetic timestamps. This test starts with
+    # its own clock and cadence state so that test order cannot suppress a tick.
+    monkeypatch.setattr(mgr.time, "time", lambda: 1_790_000_000.0)
+    monkeypatch.setattr(mgr.time, "monotonic", lambda: 1_000.0)
+    monkeypatch.setattr(mgr, "_hist_self_at", 0.0)
+    monkeypatch.setattr(mgr, "_hist_demand", 0.0)
     seen = []
     monkeypatch.setattr(mgr.system_status, "get_system_status",
                         lambda rt, c, want_procs=True: (seen.append(want_procs),
@@ -750,6 +756,7 @@ def test_the_idle_ticker_asks_for_the_cheap_collection(mgr, rec, monkeypatch):
     # And with a bucket already open — someone IS watching — it collects nothing,
     # because the request path already paid for that sample.
     seen.clear()
+    mgr._hist_saw_monitor()
     mgr._hist_note({"cpu_percent": 5.0})
     assert rec.pending() is True
     n["sleeps"] = 0

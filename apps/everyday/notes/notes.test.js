@@ -18,6 +18,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { createHash } = require("node:crypto");
+
+function revision(content) {
+  return content === undefined ? null : createHash("sha256").update(content).digest("hex");
+}
 
 const HTML_PATH = path.join(__dirname, "notes.html");
 const SRC = (() => {
@@ -111,8 +116,10 @@ function makeHarness(opts = {}) {
     notes: Object.assign({ a: "alpha body", b: "beta body" }, opts.notes),
   };
   const storage = opts.storage || new Map();
+  const session = opts.session || new Map();
+  const storageAdapter = map => ({ getItem: key => map.get(key), setItem: (key, value) => map.set(key, String(value)) });
   const calls = [];
-  const h = { state, calls, storage, onFetch: opts.onFetch || null, confirms: [], confirmAnswer: true };
+  const h = { state, calls, storage, session, onFetch: opts.onFetch || null, confirms: [], confirmAnswer: true };
 
   // virtual clock
   let now = 0, seq = 1;
@@ -123,7 +130,8 @@ function makeHarness(opts = {}) {
     clearTimeout(id) { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
     setInterval(fn, ms) { const id = seq++; timers.push({ id, fn, at: now + (ms || 0), every: ms || 1 }); return id; },
     clearInterval(id) { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
-    localStorage: { getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,String(v)) },
+    localStorage: storageAdapter(storage),
+    sessionStorage: storageAdapter(session),
     JSON, Math, Date, Object, Array, String, Number, Error, RegExp, Promise, URL, encodeURIComponent,
     CSS: { escape: (s) => String(s).replace(/["\\]/g, "\\$&") },
     fetch(url, init) {
@@ -140,11 +148,21 @@ function makeHarness(opts = {}) {
         return json({ ok: true, rev: state.index.rev });
       }
       if (url === "/api/me") return json({user:opts.user || "test"});
-      if (rec.method === "POST" && url === "/api/notes") { state.notes[body.id] = body.content; return json({ ok: true }); }
+      if (rec.method === "POST" && url === "/api/notes") {
+        const current = state.notes[body.id];
+        if (body.rev === undefined || (body.rev !== revision(current) && body.content !== current)) {
+          return Promise.resolve({
+            ok: false, status: 409,
+            json: () => Promise.resolve({ conflict: true, content: current ?? "", rev: revision(current) }),
+          });
+        }
+        state.notes[body.id] = body.content;
+        return json({ ok: true, rev: revision(body.content) });
+      }
       if (url === "/api/notes") return json(state.index);
       if (url.startsWith("/api/notes?id=")) {
         const id = decodeURIComponent(url.slice("/api/notes?id=".length));
-        return json({ content: state.notes[id] === undefined ? "" : state.notes[id] });
+        return json({ content: state.notes[id] ?? "", rev: revision(state.notes[id]) });
       }
       return json({ ok: true });
     },
@@ -173,10 +191,17 @@ function makeHarness(opts = {}) {
   h.els = {
     tabs: makeEl("div"), add: makeEl("button"), status: makeEl("span"),
     links: makeEl("div"), editor: makeEl("textarea"),
+    conflict: makeEl("div"), conflictStatus: makeEl("span"),
+    copyDraft: makeEl("button"), useSaved: makeEl("button"),
   };
   h.els.editor.value = "";
   h.els.editor.disabled = true;
   h.els.editor.selectionStart = h.els.editor.selectionEnd = 0;
+  h.els.editor.setRangeText = (text, start, end) => {
+    const editor = h.els.editor;
+    editor.value = editor.value.slice(0, start) + text + editor.value.slice(end);
+    editor.selectionStart = editor.selectionEnd = start + text.length;
+  };
 
   vm.createContext(sandbox);
   new vm.Script(SRC, { filename: "notes.html#inline" }).runInContext(sandbox);
@@ -339,6 +364,15 @@ test("Ctrl+S saves at once without waiting for the debounce", async () => {
   fire(h.editor, "keydown", { key: "s", ctrlKey: true });
   await flush();
   assert.deepEqual(h.posts("/api/notes").map((c) => c.body.content), ["urgent"]);
+});
+
+test("Tab navigates normally and Ctrl+] inserts an indentation that autosaves", async () => {
+  const h = await boot();
+  assert.equal(fire(h.editor, "keydown", { key: "Tab" }).defaultPrevented, undefined);
+  assert.equal(fire(h.editor, "keydown", { key: "Tab", shiftKey: true }).defaultPrevented, undefined);
+  assert.equal(fire(h.editor, "keydown", { key: "]", ctrlKey: true }).defaultPrevented, true);
+  h.advance(800); await flush();
+  assert.equal(h.state.notes.a, "\talpha body");
 });
 
 test("hiding the page flushes unsaved content instead of dropping it", async () => {
@@ -536,7 +570,10 @@ test('saving the same note is serialized so an old request cannot win last', asy
   const h=await boot(); let finish, posts=0;
   h.onFetch=c=>{
     if(c.url==='/api/notes' && c.method==='POST' && ++posts===1) return new Promise(resolve=>{
-      finish=()=>{h.state.notes.a=c.body.content;resolve({ok:true,status:200});};
+      finish = () => {
+        h.state.notes.a = c.body.content;
+        resolve({ ok: true, status: 200, json: () => Promise.resolve({ rev: revision(c.body.content) }) });
+      };
     });
   };
   h.type('first version'); h.advance(800); await flush();
@@ -563,6 +600,73 @@ test('a draft survives refresh before autosave has even started', async () => {
   assert.equal(reloaded.state.notes.a,'typed just before refresh');
 });
 
+test('a recovered draft leaves a newer saved edit intact and can be saved as a copy', async () => {
+  const h = await boot();
+  h.type('offline draft');
+  const reloaded = await boot({ storage: h.storage, notes: { a: 'newer saved edit' } });
+  assert.equal(reloaded.editor.value, 'offline draft');
+  assert.equal(reloaded.els.conflict.hidden, false);
+  assert.equal(reloaded.posts('/api/notes').length, 0);
+
+  reloaded.onFetch = c => c.url === '/api/notes/tabs' && c.method === 'POST' ? null : undefined;
+  fire(reloaded.els.copyDraft, 'click');
+  await flush();
+  assert.equal(reloaded.posts('/api/notes').length, 0, 'wait until the copy is registered');
+  assert.equal(reloaded.editor.value, 'offline draft');
+  reloaded.onFetch = null;
+  reloaded.advance(2000); await flush();
+
+  const copyId = reloaded.tabIds().find(id => id !== 'a' && id !== 'b');
+  assert.equal(reloaded.state.notes[copyId], 'offline draft');
+  assert.equal(reloaded.state.notes.a, 'newer saved edit');
+  assert.equal(reloaded.els.conflict.hidden, true);
+  assert.equal(reloaded.activeTab().id, copyId);
+  reloaded.clickTab('a'); await flush();
+  assert.equal(reloaded.editor.value, 'newer saved edit');
+});
+
+test('a stale save pauses retries and waits for an explicit draft resolution', async () => {
+  const h = await boot();
+  h.type('locally edited');
+  h.state.notes.a = 'recent remote edit';
+  h.advance(800); await flush();
+  assert.equal(h.els.conflict.hidden, false);
+  h.advance(3000); await flush();
+  assert.equal(h.posts('/api/notes').length, 1);
+  assert.equal(h.editor.value, 'locally edited');
+  h.confirmAnswer = false;
+  fire(h.els.useSaved, 'click'); await flush();
+  assert.equal(h.editor.value, 'locally edited');
+  h.confirmAnswer = true;
+  fire(h.els.useSaved, 'click'); await flush();
+  assert.equal(h.editor.value, 'recent remote edit');
+  assert.equal(h.els.conflict.hidden, true);
+});
+
+test('another browser tab saving a note cannot erase this tab’s unsaved draft on reload', async () => {
+  const first = await boot();
+  const second = await boot({ storage: first.storage });
+  first.type('pending in first tab');
+  second.type('saved by second tab');
+  second.advance(800); await flush();
+  assert.equal(second.state.notes.a, 'saved by second tab');
+
+  const restored = await boot({
+    storage: first.storage, session: first.session, notes: { a: second.state.notes.a },
+  });
+  assert.equal(restored.editor.value, 'pending in first tab');
+  assert.equal(restored.els.conflict.hidden, false);
+  assert.equal(restored.posts('/api/notes').length, 0);
+});
+
+test('a pre-upgrade draft is displayed without a blind save', async () => {
+  const storage = new Map([['vibetop:notes-drafts:test', JSON.stringify({ a: 'legacy draft' })]]);
+  const h = await boot({ storage });
+  assert.equal(h.editor.value, 'legacy draft');
+  assert.equal(h.els.conflict.hidden, false);
+  assert.equal(h.posts('/api/notes').length, 0);
+});
+
 test('drafts from another authenticated user are not loaded', async () => {
   const storage=new Map([['vibetop:notes-drafts:alice',JSON.stringify({a:'private draft'})]]);
   const h=await boot({storage,user:'bob'});
@@ -585,7 +689,7 @@ test('an old sync response cannot overwrite a newer edit even after save succeed
   h.onFetch=c=>c.url==='/api/notes?id=a'?new Promise(r=>respond=r):undefined;
   h.advance(2000);await flush();
   h.type('new edit');h.advance(800);await flush();
-  respond({ok:true,json:()=>Promise.resolve({content:'old snapshot'})});await flush();
+  respond({ok:true,json:()=>Promise.resolve({content:'old snapshot',rev:revision('old snapshot')})});await flush();
   assert.equal(h.editor.value,'new edit');
 });
 

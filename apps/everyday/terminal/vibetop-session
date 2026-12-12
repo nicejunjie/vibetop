@@ -976,6 +976,8 @@ def cmd_serve(instance):
     carry_job = None
     user_typed = False     # a client sent keystrokes while the command was pending
     restoring_path = f'/tmp/vibetop-session-{instance}.restoring'
+    waiting_for_prompt = False
+    staged_restore = False
     settle_until = None    # (quiet_since_needed, hard_deadline) after a resumed command starts
     last_pty_out = 0.0
     scrollback_saved_at = None     # wall-clock time the scrollback file was last written
@@ -987,6 +989,7 @@ def cmd_serve(instance):
         if restore_cwd and not (os.path.isdir(restore_cwd) and os.access(restore_cwd, os.X_OK)):
             lost_cwd, restore_cwd = restore_cwd, None
         pending_cmd = restore_plan(old_job, os.environ.get('VIBETOP_TERM_RESTORE_CMDS', 'auto'))
+        waiting_for_prompt = pending_cmd is None
         if pending_cmd:
             carry_job = old_job
         ring.write(strip_terminal_queries(old_output)
@@ -1322,10 +1325,8 @@ def cmd_serve(instance):
             sys.stderr.write('vibetop-session: saving state failed: %s\n' % e)
 
     def set_restoring(on):
-        """/tmp/vibetop-session-<instance>.restoring exists while a restored
-        command is still being put back. The manager waits for it to go before
-        typing a scheduled message, so the message reaches the resumed Claude
-        Code and not the login profile or the bare shell."""
+        """Keep scheduled input out of the login profile and partially
+        restored command lines."""
         try:
             os.unlink(restoring_path)
         except FileNotFoundError:
@@ -1421,6 +1422,8 @@ def cmd_serve(instance):
             return None
         return (st.st_dev, st.st_ino)
 
+    # Publish the gate before either socket can receive scheduled input.
+    set_restoring(waiting_for_prompt or bool(pending_cmd))
     resume_path = sock_path + ".resume"
     resume_server = make_listener(resume_path)
     sel.register(resume_server, selectors.EVENT_READ, "resume-server")
@@ -1429,7 +1432,6 @@ def cmd_serve(instance):
     resume_sig = sock_sig(resume_path)
     sel.register(server, selectors.EVENT_READ, 'server')
 
-    set_restoring(bool(pending_cmd))
     spawn_shell(restore_cwd)
 
     # -- main loop --
@@ -1464,6 +1466,9 @@ def cmd_serve(instance):
 
         if reap_child():
             ring.clear()
+            if staged_restore:
+                staged_restore = False
+                waiting_for_prompt = True  # the staged line died with the shell
             # If the shell barely lived, back off before respawning so a shell
             # that can't start (missing/unexecutable /bin/bash) can't spin into a
             # tight fork loop. Capped exponential backoff + jitter; reset once a
@@ -1485,6 +1490,10 @@ def cmd_serve(instance):
         if state_dir and now >= next_save:
             next_save = now + SAVE_INTERVAL
             save_state()
+
+        if waiting_for_prompt and pty_fd >= 0 and shell_at_prompt(pty_fd, child_pid):
+            waiting_for_prompt = False
+            set_restoring(False)
 
         # A restored terminal's command goes in only once the shell is at its
         # prompt: it holds the terminal, its login profile has nothing left
@@ -1515,7 +1524,7 @@ def cmd_serve(instance):
                 if run:
                     settle_until = now + RESTORE_SETTLE_MAX
                 else:
-                    set_restoring(False)
+                    staged_restore = True  # manual prefill still occupies the prompt
         if settle_until is not None:
             # A resumed program is up once it holds the terminal and has drawn
             # its screen (gone quiet), or after RESTORE_SETTLE_MAX regardless.
@@ -1526,7 +1535,7 @@ def cmd_serve(instance):
 
         # Apply a debounced resize once the burst has settled (see RESIZE_DEBOUNCE).
         # While one is pending, shorten the select timeout so we apply promptly.
-        timeout = 0.1 if pending_cmd or settle_until is not None else 1.0
+        timeout = 0.1 if waiting_for_prompt or pending_cmd or settle_until is not None else 1.0
         if pending_resize:
             if now >= resize_deadline:
                 apply_resize()
@@ -1708,6 +1717,10 @@ def cmd_serve(instance):
                             user_typed = True
                         if carry_job is not None and not pending_cmd and b'\r' in data:
                             carry_job = None    # Enter: the user ran (or replaced) the typed line
+                        if staged_restore and any(key in data for key in (b'\r', b'\x03')):
+                            staged_restore = False  # Enter or Ctrl+C resolved the line
+                            carry_job = None
+                            set_restoring(False)
                         # Write ALL the bytes: the master is non-blocking, so a
                         # large paste can short-write or raise EAGAIN — the old
                         # single os.write silently dropped the remainder. Loop on

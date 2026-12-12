@@ -34,6 +34,8 @@ function makeEl(tag) {
     _listeners: {},
     style: {},
     attrs: {},
+    get className() { return [...cls].join(" "); },
+    set className(value) { cls = new Set(value.split(/\s+/).filter(Boolean)); },
     children: [],
     parentNode: null,
     classList: {
@@ -373,6 +375,21 @@ test('failed refresh keeps the graph and retries without overlapping polls', asy
   assert.strictEqual(w.images.length, 2);
   w.images[1].onload(); await flush();
   assert.notStrictEqual(img.src, src);
+});
+
+test('the first successful refresh restores a viewer whose initial image failed', async () => {
+  const w = watchedViewer(), s = w.viewer;
+  const original = s.stage.children.find(c => c.tagName === 'IMG');
+  original.onerror();
+  assert.ok(s.stage.children.some(c => c.className === 'msg'));
+  await flush();
+  w.images[0].onerror(); await flush();
+  s.sandbox._poll(); await flush();
+  const loaded = w.images[1];
+  loaded.onload(); await flush();
+  assert.strictEqual(s.stage.children.find(c => c.tagName === 'IMG'), loaded);
+  assert.strictEqual(loaded.alt, 'graph #1.png');
+  assert.ok(!s.stage.children.some(c => c.className === 'msg'));
 });
 
 test('a delayed refresh cannot change an image after navigation', async () => {

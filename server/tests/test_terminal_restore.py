@@ -7,6 +7,7 @@ home, and the manager treats a terminal with saved state as an open tab that
 restores on its first request. Closing a tab or logging out still forgets it."""
 import json
 import os
+import shlex
 import signal
 import socket
 import stat
@@ -622,8 +623,8 @@ def test_saved_output_keeps_a_fullscreen_program_s_screen_mode(tmp_path):
 
 
 @needs_proc
-def test_the_restoring_marker_lasts_until_the_command_is_in(tmp_path):
-    (tmp_path / ".bash_profile").write_text("sleep 1.5\n")
+def test_the_restoring_marker_stays_until_a_staged_command_is_cleared(tmp_path):
+    (tmp_path / ".bash_profile").write_text("sleep 1.5\nPS1='RESTORE> '\n")
     state = tmp_path / "state"
     _seed(state, _job(USER_SLEEP.split()))
     instance = "restoremark-" + uuid.uuid4().hex[:8]
@@ -631,6 +632,10 @@ def test_the_restoring_marker_lasts_until_the_command_is_in(tmp_path):
     proc, sock = _serve(instance, state, tmp_path)
     try:
         assert os.path.exists(marker), "set while the command waits for the prompt"
+        staged_line = b"RESTORE> " + USER_SLEEP.encode()
+        assert staged_line in _talk(sock, until=staged_line, wait=8)
+        assert os.path.exists(marker), "the staged line must stay protected from scheduled input"
+        _talk(sock, b"\x03", wait=1)
         deadline = time.time() + 8
         while os.path.exists(marker) and time.time() < deadline:
             time.sleep(0.1)
@@ -638,6 +643,54 @@ def test_the_restoring_marker_lasts_until_the_command_is_in(tmp_path):
     finally:
         _stop(proc)
     assert not os.path.exists(marker)
+
+
+@needs_proc
+def test_a_pending_schedule_reaches_the_shell_after_reboot(mgr, home, monkeypatch, tmp_path):
+    instance = "restoreschedule-" + uuid.uuid4().hex[:8]
+    user, term = mgr.APP_USER, 4
+    home.mkdir(exist_ok=True)
+    state = home / ".local/state/vibetop/terminals" / str(term)
+    sent_file = tmp_path / "scheduled-output"
+    proc, sock = _serve(instance, state, home)
+    try:
+        assert b"BEFORE-4" in _talk(sock, b"echo BEFORE-$((2+2))\r", until=b"BEFORE-4")
+        due = time.time() + 300
+        mgr._write_schedules({user: [{
+            "id": "reboot", "term": term, "status": "pending", "at": due,
+            "text": "echo delivered >> " + shlex.quote(str(sent_file)) + " && echo SCHEDULE-$((3+4))-DONE",
+        }]})
+    finally:
+        _stop(proc)
+    assert json.loads((state / "meta.json").read_text())["job"] is None
+    # A login profile that reads from the terminal would swallow the message
+    # if the scheduler delivered as soon as the daemon opened its socket.
+    (home / ".bash_profile").write_text("IFS= read -r -t 2 ignored\n")
+    monkeypatch.setattr(mgr, "_list_running_terminals", lambda user: [])
+    monkeypatch.setattr(mgr, "_term_socket", lambda user, term: sock)
+    marker = f"/tmp/vibetop-session-{instance}.restoring"
+    monkeypatch.setattr(mgr, "_term_restoring_marker", lambda user, term: marker)
+    restarted = None
+
+    def start(user, term):
+        nonlocal restarted
+        restarted, _ = _serve(instance, state, home)
+        assert os.path.exists(marker), "the restore gate must exist when the socket opens"
+        return True, 0
+
+    monkeypatch.setattr(mgr, "_start_user_terminal", start)
+    try:
+        result = mgr._run_due_schedules(due + 30)
+        assert [entry["status"] for entry in result] == ["sent"]
+        # "sent" confirms the keystrokes. Wait for the shell's command output
+        # before checking the file it writes.
+        output = _talk(sock, until=b"SCHEDULE-7-DONE")
+        assert b"SCHEDULE-7-DONE" in output, output
+        assert sent_file.read_text() == "delivered\n"
+        assert mgr._run_due_schedules(due + 45) == []
+    finally:
+        if restarted is not None:
+            _stop(restarted)
 
 
 # ---- the manager: bringing terminals back without a click -------------------

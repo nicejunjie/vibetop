@@ -8,10 +8,12 @@ and a REAL AF_UNIX injection asserting the exact bytes that reach the PTY socket
 import json
 import os
 import socket
+import stat
 import threading
 import time
 
 import pytest
+from conftest import _load
 
 
 def _read_reg(mgr):
@@ -44,6 +46,65 @@ def test_create_persists_entry_owned_by_the_session_user(client, mgr, home, op_c
     reg = _read_reg(mgr)
     assert list(reg) == [mgr.APP_USER]            # keyed by the AUTHENTICATED user
     assert reg[mgr.APP_USER][0]["id"] == body["id"]
+
+
+def test_create_flushes_schedule_and_directory_before_ack(client, mgr, op_cookie, monkeypatch):
+    fsync = os.fsync
+    finished = []
+
+    def record_fsync(fd):
+        mode = os.fstat(fd).st_mode
+        fsync(fd)
+        if stat.S_ISREG(mode):
+            assert not os.path.exists(mgr.SCHEDULES_FILE), "flush the temporary file before rename"
+            finished.append("file")
+        elif stat.S_ISDIR(mode):
+            assert os.path.exists(mgr.SCHEDULES_FILE), "flush the directory after rename"
+            finished.append("directory")
+
+    monkeypatch.setattr(os, "fsync", record_fsync)
+    status, _ = client.post("/api/terminals/schedules",
+                            {"term": 3, "text": "continue", "at": time.time() + 300},
+                            cookie=op_cookie)
+    assert status == 200
+    assert finished == ["file", "directory"]
+
+
+def test_pending_one_shots_and_repeats_survive_a_new_manager(client, mgr, op_cookie, monkeypatch):
+    at = time.time() + 300
+    for body in ({"term": 3, "text": "one shot", "at": at},
+                 {"term": 4, "text": "repeat", "at": at, "every": 600, "until": at + 1200}):
+        status, _ = client.post("/api/terminals/schedules", body, cookie=op_cookie)
+        assert status == 200
+
+    restarted = _load()
+    monkeypatch.setattr(restarted, "SCHEDULES_FILE", mgr.SCHEDULES_FILE)
+    sent = []
+    monkeypatch.setattr(restarted, "_inject_terminal",
+                        lambda *args: sent.append(args) or (True, None))
+    assert restarted._run_due_schedules(at - 1) == []
+    restarted._run_due_schedules(at + 10)
+    assert sent == [(mgr.APP_USER, 3, "one shot"), (mgr.APP_USER, 4, "repeat")]
+    shots = {entry["term"]: entry for entry in restarted._user_schedules(mgr.APP_USER)}
+    assert shots[3]["status"] == "sent"
+    assert shots[4]["status"] == "pending" and shots[4]["runs"] == 1
+    assert shots[4]["at"] == at + 600
+    assert restarted._run_due_schedules(at + 20) == []
+
+
+def test_a_booting_terminal_keeps_its_overdue_schedule_pending(mgr, home, monkeypatch):
+    now = time.time()
+    entry = _mk(mgr, "u", at=now - 90)
+    mgr._write_schedules({"u": [entry]})
+    monkeypatch.setattr(mgr, "_list_running_terminals", lambda user: [])
+    monkeypatch.setattr(mgr, "_restorable_terminals", lambda user: [1])
+    monkeypatch.setattr(mgr, "_start_user_terminal", lambda user, term: (False, "temporarily unavailable"))
+
+    assert mgr._run_due_schedules(now) == []
+    assert mgr._read_schedules()["u"] == [entry]
+
+    monkeypatch.setattr(mgr, "_inject_terminal", lambda *args: (True, None))
+    assert mgr._run_due_schedules(now + 15)[0]["status"] == "sent"
 
 
 def test_owner_cannot_be_spoofed_via_the_body(client, mgr, home, op_cookie):

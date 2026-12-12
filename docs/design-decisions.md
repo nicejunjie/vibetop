@@ -21,8 +21,10 @@ and why it lost).
 
 ## Contents
 
-_580 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_582 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
+- [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
+- [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
 - [Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)](#tetris-srs-kicks-a-pad-and-gestures-and-a-russian-theme-with-no-audio-files-2026-12-04)
 - [Tetris: playability round — soft drop, a crash on 180°, and pauses that lied (2026-12-04)](#tetris-playability-round-soft-drop-a-crash-on-180-and-pauses-that-lied-2026-12-04)
 - [Tetris: what only a real-browser screenshot could see (2026-12-04)](#tetris-what-only-a-real-browser-screenshot-could-see-2026-12-04)
@@ -605,6 +607,45 @@ _580 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Blockfall: a full well pushes the new piece up and gives it a second, instead of ending the run (2026-12-05)](#blockfall-a-full-well-pushes-the-new-piece-up-and-gives-it-a-second-instead-of-ending-the-run-2026-12-05)
 
 <!-- END TOC -->
+
+## Notes drafts use a revision for the saved Markdown body (2026-12-10)
+
+**Symptom.** A draft recovered after a connection failure could silently replace
+a newer edit saved by another device.
+
+**Cause.** The tab index had revision checks. Body saves accepted the contents
+of any editor, including a local draft based on an earlier version.
+
+**Fix.** Every save sends the revision of the body the editor read. The manager
+compares it under the Notes lock and returns the saved body on conflict. The
+editor keeps the local draft visible and can save it under a new tab. It retains
+the original draft until the new tab and body are both confirmed. A SHA-256 hash
+of the existing Markdown serves as the revision and continues to work with
+existing files. A retry of already-saved text receives the same revision.
+
+**Rejected.** A separate revision file would need to stay in sync with Markdown
+through failed writes and direct file edits. Recovering a legacy draft without
+its base revision calls for a user decision when the text differs.
+
+## The terminal scheduler keeps pending messages through reboot (2026-12-11)
+
+**Symptom.** A successful queue response could be lost in a sudden power cut.
+A queued message due during boot could reach an idle shell's login profile
+before it reached the prompt.
+
+**Cause.** The scheduler replaced its registry atomically, but it reported
+success before flushing the file and directory. A restored daemon only held
+its readiness marker while restoring a foreground command. A timeout looking
+for the restored terminal also consumed a one-shot.
+
+**Fix.** Flush the registry file before the rename and the directory afterward.
+Publish the terminal marker before exposing the socket and hold it until the
+idle shell reaches its prompt or the restored program is ready. A manually
+staged line holds the marker until confirmation or cancellation. The scheduler
+keeps waiting entries pending and applies the usual catch-up window.
+
+**Rejected.** A fixed boot delay cannot distinguish a quick login from a slow
+profile or a prefilled command waiting for confirmation.
 
 ## Tetris: SRS kicks, a pad AND gestures, and a Russian theme with no audio files (2026-12-04)
 
