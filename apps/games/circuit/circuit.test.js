@@ -973,3 +973,27 @@ test("a reload during the last life's death ends the run once, on the new page",
   assert.strictEqual(byId(c, "ovGo").textContent, "Start");
   assert.strictEqual(c.vibeScores.stats("circuit", "").n, 1, "counted once");
 });
+
+test("Pixel can boost once per jump and recharge by landing", () => {
+  const { ground, input, step, snap } = game();
+  ground();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    input({ jump: true });
+    step(10);
+    input({});
+    step(4);
+    const before = snap().vy;
+    input({ jump: true });
+    step();
+    assert.ok(snap().vy < before - 1);
+    input({});
+    step(4);
+    const boosted = snap().vy;
+    input({ jump: true });
+    step();
+    assert.ok(snap().vy > boosted, "third press cannot boost again");
+    input({});
+    step(70);
+    assert.ok(snap().onGround);
+  }
+});

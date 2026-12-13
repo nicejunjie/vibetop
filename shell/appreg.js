@@ -46,7 +46,7 @@
     minesweeper: svgIcon('M4 16V3L14 7 4 11 M2 16H6 M10 16a5 5 0 1 0 10 0a5 5 0 1 0-10 0 M15 9V11 M15 21V23 M8 16H10 M20 16H22 M10 11L12 13 M18 19L20 21 M10 21L12 19 M18 13L20 11'),
     solitaire:   svgIcon('M6 19L2 6 14 2 15 5 M8 7H21V22H8Z M14.5 18L11 14C9 11 13 10 14.5 12C16 10 20 11 18 14Z'),
     game2048:    svgIcon('M5 4Q5 3 6 3H10V6L5 10H10 M14 3H19V10H14Z M5 14V18H11 M9 14V21 M14 14H19V21H14Z M14 17.5H19'),
-    circuit:     svgIcon('M9 4H20V12H9Z M14 4V2 M13 8V8.5 M17 8V8.5 M3 8H5 M2 12H5 M14 12L11 17 5 17 M11 17L16 18 15 22 M12 15L18 16 22 13'),
+    circuit:     svgIcon('M3 3L9 7H15L21 3 20 13 12 21 4 13Z M4 12L12 16 20 12 M9 11V12 M15 11V12 M11 16H13'),
     tetris:      svgIcon('M4 2H19V7H14V12H9V7H4Z M9 2V7H14V2 M2 16H6V21H2Z M12 21H22V11H17V16H12Z M17 16H22 M17 16V21'),
     rts:         svgIcon('M3 20L7 10 13 13 17 10 22 20 15 22 9 19Z M12 12V2L21 5 12 8 M7 15L9 16 M16 17L17 16')
   };
@@ -104,7 +104,7 @@
     minesweeper: { label: 'Minesweeper', icon: '💣', src: '/minesweeper.html', desc: 'Classic mine hunt', section: 'games' },
     solitaire:   { label: 'Solitaire',   icon: '🃏', src: '/solitaire.html',   desc: 'Klondike patience',  section: 'games' },
     game2048:    { label: '2048',        icon: '🔢', src: '/game2048.html',    desc: 'Slide & merge tiles', section: 'games' },
-    circuit:     { label: 'Circuit Runner', icon: '🤖', src: '/circuit.html', desc: 'Side-scrolling platformer', section: 'games' },
+    circuit:     { label: 'Circuit Runner', icon: '🦊', src: '/circuit.html', desc: 'Double-jump across Neon City', section: 'games' },
     tetris:      { label: 'Blockfall', icon: '🧱', src: '/tetris.html', desc: 'Stack the falling blocks', section: 'games' },
     // `optional` = the page is NOT in this repo. Iron Frontier lives in its own
     // project (rts-war) that shell/install.sh deploys only when a sibling

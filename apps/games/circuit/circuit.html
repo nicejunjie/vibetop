@@ -295,7 +295,7 @@
 <body>
   <div id="app">
   <div class="bar">
-    <span class="title"><span class="ic">🤖</span><span class="txt">Circuit Runner</span></span>
+    <span class="title"><span class="ic">🦊</span><span class="txt">Circuit Runner</span></span>
     <span class="spacer"></span>
     <div class="stat" id="stScore"><span class="lbl">Score</span><span class="val" id="score">0</span></div>
     <div class="stat" id="stCoins"><span class="lbl">Coins</span><span class="val" id="coins">0</span></div>
@@ -330,7 +330,7 @@
 
     <div class="overlay" id="overlay">
       <div class="card">
-        <div class="big" id="ovIcon">🤖</div>
+        <div class="big" id="ovIcon">🦊</div>
         <h2 id="ovTitle">Circuit Runner</h2>
         <p id="ovMsg"></p>
         <div id="ovScores"></div>
@@ -361,7 +361,7 @@
       <div class="card">
         <button class="x" id="helpX" title="Close">✕</button>
         <h2>How to play</h2>
-        <p class="goal">Run right, crush what moves, reach the uplink mast before
+        <p class="goal">Guide Pixel across Neon City. Press jump again in midair for one extra boost. Reach the uplink mast before
           the clock runs out. A power cell armours you up, a plasma core lets you
           shoot, an overclock makes you untouchable. Seven sectors: one flooded
           with coolant, the Mainframe waiting in sector 05, and beyond it the
@@ -506,9 +506,7 @@
   var ART = {};      // name -> rows
   var SPR = {};      // name -> baked {c,f,w,h}
 
-  // Relay is a courier, not a generic appliance: violet field suit, warm
-  // signal jacket, cyan mono-visor and graphite boots. Keeping this palette
-  // local prevents the hero's identity colours leaking into tiles or foes.
+  // Pixel's orange ears, cream muzzle and cyan optics stay legible at 1x.
   var HERO_PAL = {};
   for (var hp in PAL) HERO_PAL[hp] = PAL[hp];
   HERO_PAL.W = '#6957d9'; HERO_PAL.B = '#9b8cff';
@@ -516,19 +514,29 @@
   HERO_PAL.S = '#34415f'; HERO_PAL.s = '#202943';
   HERO_PAL.K = '#12182f'; HERO_PAL.N = '#62efff'; HERO_PAL.n = '#26bdd8';
 
+  HERO_PAL.F = '#ff7635'; HERO_PAL.M = '#fff1ce'; HERO_PAL.E = '#ffad54';
+
   // ---- the unit, small (16x16) ----------------------------------------- //
-  // A character, not a box: antenna, a head NARROWER than the shoulders so it
-  // reads as having a neck, two round eyes rather than a letterbox slot, arms
-  // at both sides, and feet. The first pass was two stacked rectangles.
-  ART.pS_idle = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    '.....KKKKKK.....',
-    '...KKKKKKKKKK...',
+  var foxHead = [
+    '..FK.......KF...',
+    '..FEK.....KEF...',
+    '..FMFKEEEKFMF...',
+    '..KFFFFEFFFFK...',
+    '..KFKKKKKKKFK...',
+    '..KFKNNKKNNEK...',
+    '...FMMMKMMMF....',
+    '....KMMMMMK.....'
+  ];
+  var flyingHead = foxHead.slice();
+  flyingHead[0] = '.FFK.......KFF..';
+  var stunnedHead = foxHead.slice();
+  stunnedHead[5] = '..KFKMMKKMMEK...';
+  var climbingHead = foxHead.slice();
+  climbingHead[4] = '..KFFFFFFFFFK...';
+  climbingHead[5] = '..KEFFFFFFFEK...';
+  climbingHead[6] = '...KFFFFFFFK....';
+
+  ART.pS_idle = foxHead.concat([
     '..KWKWWWWWWKWK..',
     '..KWKWRRRRWKWK..',
     '..KWKWRRRRWKWK..',
@@ -537,16 +545,8 @@
     '....KWWKKWWK....',
     '....KWWKKWWK....',
     '...KKKKKKKKKK...'
-  ];
-  ART.pS_walk1 = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    '.....KKKKKK.....',
-    '...KKKKKKKKKK...',
+  ]);
+  ART.pS_walk1 = foxHead.concat([
     '.KKWKWWWWWWKWK..',
     '.KWWKWRRRRWKWWK.',
     '..KKKWRRRRWKWWK.',
@@ -555,16 +555,8 @@
     '..KWWKKKKKWWK...',
     '..KWWK...KWWK...',
     '.KKKKK...KKKKK..'
-  ];
-  ART.pS_walk2 = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    '.....KKKKKK.....',
-    '...KKKKKKKKKK...',
+  ]);
+  ART.pS_walk2 = foxHead.concat([
     '..KWKWWWWWWKWK..',
     '..KWKWRRRRWKWK..',
     '..KWKWRRRRWKWK..',
@@ -573,16 +565,8 @@
     '.....KWWWWK.....',
     '.....KWWWWK.....',
     '....KKKKKKKK....'
-  ];
-  ART.pS_walk3 = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    '.....KKKKKK.....',
-    '...KKKKKKKKKK...',
+  ]);
+  ART.pS_walk3 = foxHead.concat([
     '..KWKWWWWWWKWKK.',
     '.KWWKWRRRRWKWWK.',
     '.KWWKWRRRRWKKK..',
@@ -591,16 +575,8 @@
     '...KWWKKKKKWWK..',
     '...KWWK...KWWK..',
     '..KKKKK...KKKKK.'
-  ];
-  ART.pS_jump = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    'KK...KKKKKK...KK',
-    'KWKKKKKKKKKKKKWK',
+  ]);
+  ART.pS_jump = flyingHead.concat([
     'KWWKWWWWWWWWKWWK',
     '.KKKWRRRRRRWKKK.',
     '...KWRRRRRRWK...',
@@ -609,16 +585,8 @@
     '..KWWKKKKKKWWK..',
     '..KWK......KWK..',
     '..KKK......KKK..'
-  ];
-  ART.pS_skid = [
-    '........KK......',
-    '.....KKKKKKKK...',
-    '.....KWWWWWWK...',
-    '.....KNNWWNNK...',
-    '.....KNNWWNNK...',
-    '.....KWWWWWWK...',
-    '......KKKKKK....',
-    '....KKKKKKKKKK..',
+  ]);
+  ART.pS_skid = foxHead.concat([
     'KKKKWKWWWWWWKWK.',
     'KWWWWKWRRRRWKWK.',
     'KKKKKKWRRRRWKWK.',
@@ -627,16 +595,8 @@
     '...KKWWKKKWWK...',
     '..KWWK...KWWK...',
     '.KKKKK...KKKKK..'
-  ];
-  ART.pS_dead = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KKWWWWKK....',
-    '....KWKWWKWK....',
-    '....KWWWWWWK....',
-    '.....KKKKKK.....',
-    '...KKKKKKKKKK...',
+  ]);
+  ART.pS_dead = stunnedHead.concat([
     '.KKWKWWWWWWKWKK.',
     'KWWKWWSSSSWWKWWK',
     '.KKKWWSSSSWWKKK.',
@@ -645,16 +605,8 @@
     '..KWWKKKKKKWWK..',
     '..KWK......KWK..',
     '..KKK......KKK..'
-  ];
-  ART.pS_swim1 = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    'KK...KKKKKK.....',
-    'KWKKKKKKKKKKK...',
+  ]);
+  ART.pS_swim1 = flyingHead.concat([
     'KWWKWWWWWWWWKKK.',
     '.KKKWRRRRRRWKWWK',
     '...KWRRRRRRWKKK.',
@@ -663,16 +615,8 @@
     '....KnnnnnnK....',
     '.....nnnnnn.....',
     '......nnnn......'
-  ];
-  ART.pS_swim2 = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    '.....KKKKKK.....',
-    'KKKKKKKKKKKKKKK.',
+  ]);
+  ART.pS_swim2 = flyingHead.concat([
     'KWWKKWWWWWWWWK..',
     'KKKKKWRRRRRRWK..',
     '...KWWRRRRRRWKK.',
@@ -681,16 +625,8 @@
     '.....KnnnnK.....',
     '......nnnn......',
     '.......nn.......'
-  ];
-  ART.pS_climb1 = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KWWWWWWK....',
-    'KKK.KNNWWNNK.KKK',
-    'KWWKKWWWWWWKKWWK',
-    'KKKKKKKKKKKKKKKK',
-    '...KKKKKKKKKK...',
+  ]);
+  ART.pS_climb1 = climbingHead.concat([
     '...KWWWWWWWWK...',
     '...KWRRRRRRWK...',
     '...KWRRRRRRWK...',
@@ -699,16 +635,8 @@
     '..KWWKKKKKKWWK..',
     '..KWWK....KWWK..',
     '.KKKKK....KKKKK.'
-  ];
-  ART.pS_climb2 = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    'KKK.KWWWWWWK....',
-    'KWWKKNNWWNNK.KKK',
-    'KKKKKWWWWWWKKWWK',
-    '.....KKKKKKKKKKK',
-    '...KKKKKKKKKK...',
+  ]);
+  ART.pS_climb2 = climbingHead.concat([
     '...KWWWWWWWWK...',
     '...KWRRRRRRWK...',
     '...KWRRRRRRWK...',
@@ -717,18 +645,10 @@
     '..KWWKKKKKKWWK..',
     '..KWWK....KWWK..',
     '.KKKKK....KKKKK.'
-  ];
+  ]);
 
   // ---- the unit, armoured: a shared upper body + swappable legs -------- //
-  ART.pB_up = [
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    '.....KKKKKK.....',
-    '...KKKKKKKKKK...',
+  ART.pB_up = foxHead.concat([
     '.KKWKWWWWWWKWKK.',
     '.KWWKWRRRRWKWWK.',
     '.KWWKWRRNRWKWWK.',
@@ -737,7 +657,7 @@
     '.KKWKWWWWWWKWKK.',
     '..KKKWWWWWWKKK..',
     '...KWWWWWWWWK...'
-  ];
+  ]);
   ART.pB_stand = [
     '...KWWWWWWWWK...',
     '...KWWWWWWWWK...',
@@ -865,14 +785,14 @@
     '................'
   ];
   ART.pB_crouch = [
-    '................',
-    '.......KK.......',
-    '....KKKKKKKK....',
-    '....KWWWWWWK....',
-    '....KNNWWNNK....',
-    '....KWWWWWWK....',
-    '.....KKKKKK.....',
-    '...KKKKKKKKKK...',
+    '..FK.......KF...',
+    '..FEK.....KEF...',
+    '..FMFKEEEKFMF...',
+    '..KFFFFEFFFFK...',
+    '..KFKKKKKKKFK...',
+    '..KFKNNKKNNEK...',
+    '...FMMMKMMMF....',
+    '....KMMMMMK.....',
     '.KKWKWWWWWWKWKK.',
     '.KWWKWRRRRWKWWK.',
     '.KWWKWRRRRWKWWK.',
@@ -1954,15 +1874,23 @@
     L.ground(0, 68); L.ground(71, 85); L.ground(89, 152); L.ground(155, 215);
     L.startX = 3; L.time = 400; L.checkpoint = 100;
 
-    L.dec('hill3', 0, GY - 3); L.dec('bush2', 11, GY - 1); L.dec('hill1', 16, GY - 1);
-    L.dec('bush1', 23, GY - 1); L.dec('hill3', 32, GY - 3); L.dec('bush3', 41, GY - 1);
-    L.dec('hill1', 48, GY - 1); L.dec('bush2', 59, GY - 1); L.dec('hill3', 64, GY - 3);
-    L.dec('bush1', 89, GY - 1); L.dec('hill1', 96, GY - 1); L.dec('bush3', 108, GY - 1);
-    L.dec('hill3', 120, GY - 3); L.dec('bush2', 131, GY - 1); L.dec('hill1', 144, GY - 1);
-    L.dec('bush1', 158, GY - 1); L.dec('hill3', 168, GY - 3); L.dec('bush2', 183, GY - 1);
-    L.clouds([8, 3, 1, 19, 2, 2, 27, 4, 1, 44, 2, 3, 56, 3, 1, 71, 2, 2,
-              84, 4, 1, 99, 2, 3, 116, 3, 2, 132, 2, 1, 147, 4, 2, 163, 3, 3,
-              177, 2, 1, 192, 3, 2]);
+    // Elevated courier lanes. Keep the street and pipe entrances clear.
+    function roof(x, y, width) {
+      L.rect(x, y, x + width - 1, y, T_TREE_TOP);
+      for (var column = x; column < x + width; column++) L.set(column, y - 2, T_COIN);
+    }
+    roof(9, 7, 3);
+    roof(15, 4, 3);
+    roof(30, 6, 4);
+    L.spawn('plat', 36, 5, { dx: 0.75, dy: 0, min: 36, max: 42, w: 3 });
+    roof(48, 5, 4);
+    roof(62, 7, 3);
+    roof(69, 4, 3);
+    roof(90, 6, 3);
+    roof(136, 5, 3);
+    L.spawn('plat', 142, 6, { dx: 0.8, dy: 0, min: 142, max: 148, w: 3 });
+    roof(175, 5, 3);
+    roof(182, 6, 4);
 
     // first contact: one lonely block, then the classic five
     L.q(16, 9, 'coin');
@@ -2644,7 +2572,7 @@
     return {
       x: 0, y: 0, vx: 0, vy: 0, w: 11, h: 15,
       big: false, fire: false, star: 0, onGround: false, faceR: true, crouch: false,
-      invuln: 0, anim: 0, jumping: false, coyote: 0, stomps: 0, jumpMin: 0,
+      invuln: 0, anim: 0, jumping: false, airJump: false, coyote: 0, stomps: 0, jumpMin: 0,
       mode: 'normal', modeT: 0, pipeDir: 0, warpTo: null, fireCool: 0,
       wet: false, swimCool: 0, boost: 0, climbCol: -1
     };
@@ -3106,6 +3034,7 @@
 
     // jump: a buffered press plus a few frames of coyote time. SMB has
     // neither; on a touch screen, without them, half your jumps are eaten.
+    if (p.onGround || p.wet || p.mode === 'climb') p.airJump = false;
     if (p.onGround) p.coyote = COYOTE;
     else if (p.coyote > 0) p.coyote--;
     if (jumpBuffer > 0) jumpBuffer--;
@@ -3149,7 +3078,19 @@
       p.vy = JUMP_V + Math.min(1, Math.abs(p.vx) / MAX_RUN) * JUMP_BONUS;
       p.jumping = true; p.onGround = false; p.coyote = 0; jumpBuffer = 0;
       p.jumpMin = JUMP_MIN;
+      p.airJump = true;
       (p.big ? SFX.bigjump : SFX.jump)();
+    } else if (jumpBuffer > 0 && p.airJump && !p.onGround && !p.jumping) {
+      p.airJump = false;
+      p.jumping = true;
+      p.vy = JUMP_V * 0.9;
+      p.jumpMin = JUMP_MIN;
+      jumpBuffer = 0;
+      SFX.bigjump();
+      for (var jet = -2; jet <= 2; jet++) {
+        parts.push({ kind: 'dust', color: '#62efff', x: p.x + p.w / 2, y: p.y + p.h,
+                     vx: jet * 0.7, vy: 0.8, t: 0 });
+      }
     }
     if (!IN.jump) p.jumping = false;
     if (p.jumpMin > 0) p.jumpMin--;
@@ -3179,7 +3120,10 @@
       parts.push({ kind: 'dust', x: p.x + p.w / 2, y: p.y + p.h - 2,
                    vx: p.faceR ? 0.8 : -0.8, vy: -0.15, t: 0 });
     }
-    if (p.onGround) p.jumping = p.jumping && p.vy < 0;
+    if (p.onGround) {
+      p.airJump = false;
+      p.jumping = p.jumping && p.vy < 0;
+    }
 
     if (p.x < cam.x) { p.x = cam.x; p.vx = Math.max(0, p.vx); }
     if (p.x + p.w > L.w * TS) p.x = L.w * TS - p.w;
@@ -3943,7 +3887,7 @@
                   hw: '#9fb0e0', hwHi: '#e4ecff', hwLo: '#4a5a90', glow: '#8ff4ff',
                   qFrame: '#e4ecff', qFace: '#a8b8ec', qGlyph: '#101a3c', uFace: '#8c96b8' }
   };
-  function th() { return THEME[L.theme] || THEME.overworld; }
+  function th() { return L.name === '01' ? THEME.skyline : THEME[L.theme] || THEME.overworld; }
   function themeMusic() {
     if (L.theme === 'castle' || L.theme === 'skyline') return 'castle';
     if (L.theme === 'underground' || L.theme === 'water' || L.theme === 'foundry') return 'underground';
@@ -3968,6 +3912,14 @@
     }
     switch (t) {
       case T_GROUND:
+        if (L.name === '01') {
+          rect(x, y, 16, 16, '#23294e');
+          rect(x + 1, y + 4, 14, 10, '#363d69');
+          rect(x + 3, y + 7, 10, 4, '#141832');
+          if (ty === GY) rect(x, y, 16, 3, '#75ecff');
+          if (tx % 3 === 0) rect(x + 4, y + 8, 5, 2, '#ff81bb');
+          break;
+        }
         // Two offset courses with mortar and a lit top edge per brick. It was
         // a flat square with a dark plus sign through it.
         rect(x, y, 16, 16, T.ground);
@@ -4250,18 +4202,20 @@
     var s = playerSprite();
     var sx = p.x - cam.x + (p.w - 16) / 2;
     var set = p.fire ? FIRE : SPR;
-    // The signal ribbon breaks up the old square silhouette and responds to
-    // speed. It sits behind the body, so every existing pose benefits.
+    // The tail rises at rest and streams behind Pixel at speed.
     if (p.mode !== 'dead' && p.mode !== 'climb') {
-      var back = p.faceR ? -1 : 1;
-      var shoulderX = sx + (p.faceR ? 3 : 12);
-      var shoulderY = p.y + (big ? 10 : 8);
-      var trail = 3 + Math.min(5, Math.round(Math.abs(p.vx) * 1.5));
-      ctx.fillStyle = p.fire ? '#fff4c7' : '#ffb33f';
-      ctx.fillRect(Math.round(shoulderX), Math.round(shoulderY), 2, 2);
-      ctx.fillRect(Math.round(back < 0 ? shoulderX - trail : shoulderX), Math.round(shoulderY + 2), trail, 2);
-      ctx.fillStyle = p.fire ? '#dc6a24' : '#b96020';
-      ctx.fillRect(Math.round(back < 0 ? shoulderX - trail - 2 : shoulderX + trail), Math.round(shoulderY + 3), 3, 2);
+      var dir = p.faceR ? -1 : 1;
+      var rootX = Math.round(sx) + (p.faceR ? 4 : 11);
+      var rootY = Math.round(p.y + p.h) - (big && !p.crouch ? 12 : 5);
+      var lift = Math.abs(p.vx) > 1 ? 1 : 4;
+      var wag = Math.round(Math.sin(frame / 9) * 1.5);
+      for (var i = 0; i < 6; i++) {
+        var x = rootX + dir * i * 2;
+        var y = rootY - Math.round((lift + wag) * i / 5);
+        var radius = i === 5 ? 1 : i === 2 || i === 3 ? 3 : 2;
+        rect(x - 1, y - radius, 3, radius * 2, i >= 4 ? HERO_PAL.M : HERO_PAL.F);
+      }
+      if (p.airJump) rect(x - 1, y - 2, 3, 3, '#53ffff');
     }
     // `big` differs from p.big ONLY during the grow/shrink flicker. This used
     // to read `if (!big)`, which is true for every frame a SMALL player is
@@ -4483,6 +4437,52 @@
     return 0;
   }
 
+  function drawCity() {
+    // Dusk bands, a striped sun and two independently scrolling skylines.
+    var dusk = ['#111633', '#201d49', '#362458', '#542966', '#813965', '#b35469'];
+    for (var band = 0; band < dusk.length; band++) {
+      rect(0, band * 32, VW, 32, dusk[band]);
+    }
+    for (var star = 0; star < 38; star++) {
+      rect((star * 137 + 17) % VW, (star * star * 11 + 9) % 72, 1, 1,
+           (frame + star * 11) % 120 < 18 ? '#ffe3c2' : '#8275b0');
+    }
+    var sun = Math.floor(VW * 0.74);
+    for (var row = -24; row <= 24; row++) {
+      if (row > 0 && row % 4 === 0) continue;
+      var half = Math.round(Math.sqrt(576 - row * row));
+      rect(sun - half, 69 + row, half * 2, 1, row < 0 ? '#ffbe78' : '#ff7689');
+    }
+    for (var layer = 0; layer < 2; layer++) {
+      var pitch = layer ? 44 : 26;
+      var scroll = Math.floor(cam.x * (layer ? 0.42 : 0.17));
+      for (var n = Math.floor(scroll / pitch); n * pitch < scroll + VW; n++) {
+        var left = n * pitch - scroll;
+        var top = (layer ? 121 : 75) + (n * 37 + n * n * 7) % 61;
+        var wall = layer ? '#131834' : '#302554';
+        rect(left, top, pitch - 2, VH - top, wall);
+        rect(left + 4, top - 6, 11, 6, wall);
+        if (n % 3 === 0) {
+          rect(left + 8, top - 22, 1, 17, wall);
+          rect(left + 7, top - 23, 3, 2, '#ff6999');
+        }
+        for (var wy = top + 6; wy < GY * TS; wy += 10) {
+          var light = (wy + n) % 3 ? '#435184' : '#996085';
+          for (var wx = 4; wx < pitch - 5; wx += 8) {
+            if ((wx + wy + n) % 5 < 3) rect(left + wx, wy, 4, 3, light);
+          }
+        }
+        if (layer && n % 4 === 1) rect(left + 2, top + 2, 2, 34, '#e64a97');
+      }
+    }
+    // Traffic in the distance, above the playable rooftops.
+    var car = Math.floor((frame * 0.65 + VW / 3) % (VW + 42)) - 25;
+    rect(car - 12, 39, 15, 1, '#a54d97');
+    rect(car, 37, 17, 4, '#63579b');
+    rect(car + 5, 35, 8, 2, '#73d4ea');
+    rect(car + 15, 38, 3, 2, '#fff2ab');
+  }
+
   function render() {
     var T = th();
     ctx.fillStyle = T.sky;
@@ -4493,6 +4493,8 @@
     if (shakeT > 0) { shakeT--; ctx.translate(((Math.random() * 4) | 0) - 2, ((Math.random() * 3) | 0) - 1); }
 
     if (state === 'intro') { drawIntro(); ctx.restore(); return; }
+
+    if (L.name === '01') drawCity();
 
     // Sky above the waterline, column by column — otherwise the shore and the
     // whole dry ending sit under the deep-water backdrop, which reads as night.
@@ -4571,7 +4573,7 @@
         rect(px, pa.y, 2, 3, '#9ff0e4');
       } else if (pa.kind === 'dust') {
         var ds = pa.t < 5 ? 3 : pa.t < 10 ? 2 : 1;
-        rect(px, pa.y, ds, ds, L.theme === 'overworld' || L.theme === 'water' ? '#e8d7ad' : '#8791a8');
+        rect(px, pa.y, ds, ds, pa.color || (L.theme === 'overworld' || L.theme === 'water' ? '#e8d7ad' : '#8791a8'));
       } else if (pa.kind === 'fw') {
         var fade = pa.t > 20 ? 2 : 3;
         rect(px, pa.y, fade - 1, fade - 1,
@@ -4616,7 +4618,7 @@
     ctx.textAlign = 'center';
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 16px ui-monospace, monospace';
-    ctx.fillText('SECTOR ' + L.name, VW / 2, VHR / 2 - 26);
+    ctx.fillText(L.name === '01' ? '01 · NEON CITY' : 'SECTOR ' + L.name, VW / 2, VHR / 2 - 26);
     draw(ctx, SPR.pS_idle, VW / 2 - 26, VHR / 2 - 4);
     ctx.font = 'bold 14px ui-monospace, monospace';
     ctx.fillText('×  ' + lives, VW / 2 + 8, VHR / 2 + 9);
@@ -5207,8 +5209,8 @@
              function () { beginLevel(levelIdx, true); },
              function () { closeHelp(); newGame(); });
   } else {
-    showCard('🤖', 'Circuit Runner',
-             best > 0 ? 'Best score so far: ' + best + '.' : 'Five sectors. Three units. Good luck.',
+    showCard('🦊', 'Circuit Runner',
+             best > 0 ? 'Best score so far: ' + best + '.' : 'Run the rooftops of Neon City as Pixel. Jump again in midair to boost.',
              'Start', 'How to play', function () { newGame(); }, openHelp, true);
     ovLb.hidden = false;
     showPick(true);
