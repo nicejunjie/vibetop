@@ -36,6 +36,7 @@
     board:       svgIcon('M4 5h7v6H4V5zm9 0h7v4h-7V5zM4 13h7v6H4v-6zm9-2h7v8h-7v-8z'),
     notes:       svgIcon('M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34c-.39-.39-1.02-.39-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z'),
     monitor:     svgIcon('M5 9.2h3V19H5V9.2zM10.6 5h2.8v14h-2.8V5zm5.6 8H19v6h-2.8v-6z'),
+    speedtest:   svgIcon('M12 4a10 10 0 0 0-9.1 14.15A3 3 0 0 0 5.62 20h12.76a3 3 0 0 0 2.72-1.85A10 10 0 0 0 12 4zm7.28 13.32a1 1 0 0 1-.9.68H5.62a1 1 0 0 1-.9-.68A8 8 0 1 1 20 14c0 1.17-.25 2.3-.72 3.32zM10.59 15.41a2 2 0 0 0 2.82 0l3.59-5.41-5.41 3.59a2 2 0 0 0-1 .41 1 1 0 0 0 0 1.41z'),
     upload:      svgIcon('M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z'),
     update:      svgIcon('M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z'),
     // Utilities — same Material 24-grid SVG style as the apps above (a gauge for
@@ -67,6 +68,7 @@
     office:   { label: 'Office',   icon: '📄', src: '/office-editor.html',   desc: 'Edit Office docs' },
     notes:    { label: 'Notes',    icon: '📝', src: '/notes.html',           desc: 'Persistent scratchpad' },
     monitor:  { label: 'System Monitor', icon: '📊', src: '/monitor.html',  desc: 'Live CPU, memory and GPU', section: 'utilities' },
+    speedtest: { label: 'Speed Test', icon: '⏱️', src: '/speed-test.html', desc: 'Speed and latency to Vibetop', section: 'utilities' },
     board:    { label: 'Work Board', icon: '🗂', src: '/board.html', desc: 'What every terminal is doing', section: 'utilities' },
     upload:   { label: 'Upload',   icon: '⬆',  src: '/upload.html',          desc: 'Quick upload to ~/Uploads' },
     update:   { label: 'Update',   icon: '🔄', src: '/update.html',          desc: 'Pull latest & redeploy', section: 'system' },

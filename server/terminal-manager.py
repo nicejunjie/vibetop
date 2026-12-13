@@ -6673,7 +6673,72 @@ class _LimitedReader:
         return data
 
 
+_SPEED_TEST_MAX_BYTES = 16 * 1024 * 1024
+_SPEED_TEST_PAYLOAD = memoryview(os.urandom(256 * 1024))
+_SPEED_TEST_SLOTS = threading.BoundedSemaphore(4)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    def _handle_speed_test(self):
+        upload = self.command == "POST"
+        if upload:
+            size_arg = self.headers.get("Content-Length", "")
+            if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/octet-stream":
+                return self._json(400, {"error": "expected a binary upload with a known length"})
+        else:
+            query = self.path.partition("?")[2]
+            size_arg = query.removeprefix("bytes=") if query.startswith("bytes=") else ""
+            if not query:
+                self.send_response(204)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+
+        if not re.fullmatch(r"[0-9]{1,8}", size_arg) or int(size_arg) < 1:
+            return self._json(400, {"error": "expected a positive byte count"})
+        size = int(size_arg)
+        if size > _SPEED_TEST_MAX_BYTES:
+            return self._json(413, {"error": "speed test sample is too large"})
+        if not _SPEED_TEST_SLOTS.acquire(blocking=False):
+            return self._json(429, {"error": "speed test is busy"})
+
+        # Bound the total transfer time as well as memory, even if a slow
+        # client keeps making enough progress to evade an idle timeout.
+        deadline = time.monotonic() + 20
+        self.close_connection = True
+        try:
+            if not upload:
+                self.connection.settimeout(20)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store, no-transform")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+
+            remaining = size
+            while remaining:
+                seconds_left = deadline - time.monotonic()
+                if seconds_left <= 0:
+                    return
+                self.connection.settimeout(seconds_left)
+                chunk_size = min(remaining, len(_SPEED_TEST_PAYLOAD))
+                if upload:
+                    chunk = self.rfile.read1(chunk_size)
+                    if not chunk:
+                        return self._json(400, {"error": "incomplete speed test upload"})
+                    remaining -= len(chunk)
+                else:
+                    self.wfile.write(_SPEED_TEST_PAYLOAD[:chunk_size])
+                    remaining -= chunk_size
+            if upload:
+                return self._json(200, {"bytes": size})
+        except OSError:
+            # A canceled or timed-out transfer ends when this connection closes.
+            pass
+        finally:
+            _SPEED_TEST_SLOTS.release()
+
     def _get_running_terminals(self):
         # 2s TTL, per-user: both /api/system/status and /api/terminals/status poll
         # this, and each miss forks `systemctl list-units`. Scoped to the request
@@ -7263,6 +7328,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/api/terminal-transport":
             return terminal_transport.handle(self, MAX_INSTANCE)
+        if self.path == "/api/speed-test":
+            return self._handle_speed_test()
         if self.path == "/api/login":
             return self._handle_login()
         if self.path == "/api/browser-lite/bootstrap":
@@ -10912,6 +10979,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # any external monitor hit this to confirm the HTTP loop is answering.
             self._json(200, {"ok": True})
             return
+        if self.path.partition("?")[0] == "/api/speed-test":
+            return self._handle_speed_test()
         if self.path == "/api/me":
             # Never answer a cookieless caller with the service account's
             # identity — see the /api/fs/* rule (v1.19.106).

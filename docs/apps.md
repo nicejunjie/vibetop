@@ -110,6 +110,21 @@ one).
 
 A **Token Stats** app (Start ▸ Utilities ▸ Token Stats) — a read-only analytics dashboard with **Combined**, **Claude**, **Codex** and **Antigravity** tabs (Antigravity: `server/agy_stats.py`, `GET /api/agy/stats`, read from `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl`). Claude is reconstructed from `~/.claude/projects/**/*.jsonl`; Codex is reconstructed from each `event_msg.payload.info.last_token_usage` snapshot in `~/.codex/sessions/**/*.jsonl`, using the active `turn_context.payload.model`. `GET /api/claude/stats` and `GET /api/codex/stats` return the same aggregation shape and are memoized per user for ~45s. The Combined tab adds their matching time buckets client-side. Costs are explicitly **API-equivalent estimates**, not subscription charges: each provider's public per-token pricing is applied to local input/output/cache counts. The response aggregates into `windows` (`today`/`d7`/`d30`/`all`), `byDay`, `byHour`, and `byModel`, plus sessions, active days, retained span, and cache-hit rate. The page renders concise cards, averages, cost/token charts, and a model breakdown. Purely local; no API or admin key is required.
 
+## Speed Test
+
+Open **Start ▸ Utilities ▸ Speed Test** to measure download and upload
+throughput between your browser and the Vibetop host. The results reflect the
+route you connected through, including any tunnel.
+
+Latency is the median HTTP round-trip time, sampled at idle and during each
+transfer. Jitter is the average absolute change between consecutive idle
+samples. The loaded latency readings show how quickly the host can respond
+to small requests while a transfer is active.
+
+Each run uses up to 128 MiB of synthetic test data via the authenticated
+`/api/speed-test` endpoint. The host discards uploaded bytes and the app
+keeps the results in the open window.
+
 ## System Monitor — 7 days of history
 
 The GPU card shows all discrete devices together, each with labeled usage and

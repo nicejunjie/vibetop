@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speed Test</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 15px/1.5 system-ui, sans-serif;
+    background: #0e1117;
+    color: #e6edf3;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 760px; margin: 0 auto; padding: clamp(16px, 4vw, 36px); }
+  h1 { margin: 0; font-size: clamp(24px, 4vw, 32px); line-height: 1.2; letter-spacing: -.025em; }
+  p { margin: 0; }
+  .intro { margin: 8px 0 24px; color: #aab4c5; }
+  .panel { padding: clamp(12px, 3vw, 24px); border: 1px solid #2a3442; border-radius: 14px; background: #161b22; }
+  .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(6px, 2vw, 12px); margin: 0; }
+  .latency { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  h2 { margin: 18px 0 8px; font-size: 1rem; font-weight: 650; }
+  .metric { display: flex; flex-direction: column; padding: clamp(8px, 2.5vw, 18px); border: 1px solid #273141; border-radius: 10px; background: #0e141d; }
+  dt { color: #aab4c5; font-size: .87rem; font-weight: 600; }
+  dd { margin: auto 0 0; padding-top: 6px; }
+  .value { display: block; color: #edf4ff; font-size: clamp(20px, 5vw, 38px); line-height: 1.2; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .latency .value { font-size: clamp(20px, 4vw, 28px); }
+  .unit { color: #aab4c5; font-size: .8rem; }
+  progress {
+    display: block;
+    appearance: none;
+    width: 100%;
+    height: 5px;
+    border: 0;
+    border-radius: 6px;
+    background: #2a3442;
+    color: #58a6ff;
+    overflow: hidden;
+    margin: 10px 0 18px;
+  }
+  progress::-webkit-progress-bar { background: #2a3442; }
+  progress::-webkit-progress-value { border-radius: 6px; background: #58a6ff; }
+  progress::-moz-progress-bar { border-radius: 6px; background: #58a6ff; }
+  .controls { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; margin-top: 8px; }
+  #status { flex: 1 1 200px; color: #b8c4d4; padding: 10px 0; }
+  #status.error { color: #ffb2ad; }
+  button {
+    min-width: 120px;
+    min-height: 44px;
+    padding: 8px 16px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: #58a6ff;
+    color: #0b1727;
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  button:hover { background: #79b8ff; }
+  button:focus-visible { outline: 2px solid #e6edf3; outline-offset: 3px; }
+  button[data-running] { background: #242e3d; border-color: #40516a; color: #e6edf3; }
+  button[data-running]:hover { background: #303e51; }
+  .hint { color: #aab4c5; font-size: .8rem; margin-top: 8px; }
+  #usage { margin-top: 0; }
+  @media (max-width: 560px) {
+    .latency { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 420px) {
+    .latency dt { font-size: .8rem; }
+    button { width: 100%; }
+    #status { padding: 0; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Speed Test</h1>
+  <p class="intro">Measure the connection between this browser and your Vibetop host.</p>
+  <div class="panel">
+    <p class="hint" id="usage">Uses up to 128 MiB of test data per run.</p>
+    <div class="controls">
+      <p id="status" role="status" aria-atomic="true">Ready to test.</p>
+      <button id="action" type="button" aria-describedby="usage">Start test</button>
+    </div>
+    <progress id="progress" max="100" value="0" aria-label="Test progress"></progress>
+    <dl class="metrics">
+      <div class="metric"><dt>Download</dt><dd><span id="download" class="value">—</span><span class="unit">Mbps</span></dd></div>
+      <div class="metric"><dt>Upload</dt><dd><span id="upload" class="value">—</span><span class="unit">Mbps</span></dd></div>
+    </dl>
+    <h2>Latency</h2>
+    <dl class="metrics latency">
+      <div class="metric"><dt>Idle</dt><dd><span id="idle" class="value">—</span><span class="unit">ms</span></dd></div>
+      <div class="metric"><dt>Jitter</dt><dd><span id="jitter" class="value">—</span><span class="unit">ms</span></dd></div>
+      <div class="metric"><dt>During download</dt><dd><span id="download-latency" class="value">—</span><span class="unit">ms</span></dd></div>
+      <div class="metric"><dt>During upload</dt><dd><span id="upload-latency" class="value">—</span><span class="unit">ms</span></dd></div>
+    </dl>
+    <p class="hint">Jitter shows how much idle latency varies from one request to the next.</p>
+  </div>
+</main>
+<script>
+  'use strict';
+
+  const endpoint = '/api/speed-test';
+  const blockSize = 64 * 1024;
+  const maxSample = 16 * 1024 * 1024;
+  const maxPhaseBytes = 64 * 1024 * 1024;
+  const phaseDuration = 4000;
+  const statusMessage = document.getElementById('status');
+  const progress = document.getElementById('progress');
+  const action = document.getElementById('action');
+  const idle = document.getElementById('idle');
+  const jitter = document.getElementById('jitter');
+  const download = document.getElementById('download');
+  const upload = document.getElementById('upload');
+  const downloadLatency = document.getElementById('download-latency');
+  const uploadLatency = document.getElementById('upload-latency');
+  let activeRun;
+
+  class TestError extends Error {}
+
+  async function request(signal, query = '', body) {
+    const response = await fetch(endpoint + query, {
+      method: body ? 'POST' : 'GET',
+      body,
+      cache: 'no-store',
+      credentials: 'same-origin',
+      redirect: 'manual',
+      signal
+    });
+    if (response.status === 401 || response.status === 403 || response.type === 'opaqueredirect') {
+      throw new TestError('Sign in to Vibetop again, then retry the test.');
+    }
+    if (response.status === 429) {
+      throw new TestError('The host is busy running speed tests. Try again shortly.');
+    }
+    if (!response.ok) {
+      throw new TestError('The host could not run the test. Try again shortly.');
+    }
+    return response;
+  }
+
+  async function latencySample(signal) {
+    const start = performance.now();
+    const response = await request(signal);
+    if (response.status !== 204) throw new TestError('The host returned an unexpected test response.');
+    return performance.now() - start;
+  }
+
+  function median(samples) {
+    if (!samples.length) return null;
+    const sorted = samples.slice().sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    return (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[middle]) / 2;
+  }
+
+  async function measureIdle(signal) {
+    await latencySample(signal); // warm the connection before recording samples
+    const samples = [];
+    let variation = 0;
+    for (let i = 0; i < 8; i++) {
+      if (i > 0) await new Promise(resolve => setTimeout(resolve, 75));
+      const sample = await latencySample(signal);
+      if (i > 0) variation += Math.abs(sample - samples[i - 1]);
+      samples.push(sample);
+      progress.value = samples.length / 8 * 10;
+    }
+    return { latency: median(samples), jitter: variation / (samples.length - 1) };
+  }
+
+  async function downloadSample(size, signal) {
+    const response = await request(signal, '?bytes=' + size);
+    const encoding = response.headers.get('Content-Encoding');
+    if (response.headers.get('Content-Type') !== 'application/octet-stream' ||
+        (encoding && encoding !== 'identity') || (await response.arrayBuffer()).byteLength !== size) {
+      throw new TestError('The host returned an unexpected download sample.');
+    }
+  }
+
+  async function measureTransfer(signal, sendSample, progressStart) {
+    const probeController = new AbortController();
+    const stopProbes = () => probeController.abort();
+    signal.addEventListener('abort', stopProbes, { once: true });
+    const latencies = [];
+    let pendingProbe;
+    function probe() {
+      if (pendingProbe) return;
+      pendingProbe = latencySample(probeController.signal).then(
+        sample => latencies.push(sample),
+        () => {} // An unavailable probe can leave latency blank without losing throughput.
+      ).finally(() => { pendingProbe = undefined; });
+    }
+
+    let bytes = 0;
+    let elapsed = 0;
+    let size = blockSize;
+    const interval = setInterval(probe, 200);
+    try {
+      while (elapsed < phaseDuration && bytes < maxPhaseBytes) {
+        size = Math.min(size, maxPhaseBytes - bytes);
+        const start = performance.now();
+        const transfer = sendSample(size, signal);
+        if (!elapsed) probe();
+        await transfer;
+        const duration = Math.max(1, performance.now() - start);
+        elapsed += duration;
+        bytes += size;
+        progress.value = progressStart + 45 * Math.min(1, Math.max(elapsed / phaseDuration, bytes / maxPhaseBytes));
+        // Aim for a one-second sample, growing the payload on faster links.
+        size = Math.max(blockSize, Math.min(maxSample, Math.round(size * 1000 / duration / blockSize) * blockSize));
+      }
+      clearInterval(interval);
+      if (pendingProbe) {
+        // Count a delayed probe that started during the transfer, with a bound
+        // on how long a stalled response can hold up the next phase.
+        const probeDeadline = setTimeout(stopProbes, 1000);
+        try { await pendingProbe; }
+        finally { clearTimeout(probeDeadline); }
+      }
+      signal.throwIfAborted();
+      return { mbps: bytes * 8 / elapsed / 1000, latency: median(latencies) };
+    } finally {
+      clearInterval(interval);
+      stopProbes();
+      signal.removeEventListener('abort', stopProbes);
+    }
+  }
+
+  async function runTest() {
+    if (activeRun) {
+      activeRun.abort();
+      return;
+    }
+
+    const controller = new AbortController();
+    activeRun = controller;
+    const signal = controller.signal;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 30000);
+    const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 });
+    const format = value => value === null ? '—' : number.format(value);
+    progress.value = 0;
+    for (const value of [idle, jitter, download, upload, downloadLatency, uploadLatency]) value.textContent = '—';
+    statusMessage.classList.remove('error');
+    action.setAttribute('data-running', '');
+    action.textContent = 'Cancel';
+
+    try {
+      statusMessage.textContent = 'Measuring idle latency…';
+      const idleResult = await measureIdle(signal);
+      idle.textContent = format(idleResult.latency);
+      jitter.textContent = format(idleResult.jitter);
+      statusMessage.textContent = 'Measuring download…';
+      const downloadResult = await measureTransfer(signal, downloadSample, 10);
+      download.textContent = format(downloadResult.mbps);
+      downloadLatency.textContent = format(downloadResult.latency);
+      statusMessage.textContent = 'Measuring upload…';
+      const block = crypto.getRandomValues(new Uint8Array(blockSize));
+      const uploadSample = async (size, signal) => {
+        const body = new Blob(Array(size / blockSize).fill(block), { type: 'application/octet-stream' });
+        const response = await request(signal, '', body);
+        const result = await response.json();
+        if (result.bytes !== size) throw new TestError('The host returned an unexpected upload result.');
+      };
+      const uploadResult = await measureTransfer(signal, uploadSample, 55);
+      upload.textContent = format(uploadResult.mbps);
+      uploadLatency.textContent = format(uploadResult.latency);
+      statusMessage.textContent = downloadResult.latency === null || uploadResult.latency === null
+        ? 'Test complete. Some latency readings were unavailable.'
+        : 'Test complete.';
+    } catch (error) {
+      const canceled = signal.aborted && !timedOut;
+      statusMessage.classList.toggle('error', !canceled);
+      if (canceled) statusMessage.textContent = 'Test canceled.';
+      else if (timedOut) statusMessage.textContent = 'The test timed out. Try again.';
+      else if (error instanceof TestError) statusMessage.textContent = error.message;
+      else statusMessage.textContent = 'The connection to the host was interrupted. Try again.';
+      progress.value = 0;
+    } finally {
+      clearTimeout(timer);
+      activeRun = undefined;
+      action.removeAttribute('data-running');
+      action.textContent = 'Test again';
+    }
+  }
+
+  action.addEventListener('click', runTest);
+  window.__vibetopClosing = () => activeRun?.abort();
+  window.addEventListener('pagehide', window.__vibetopClosing);
+</script>
+</body>
+</html>
