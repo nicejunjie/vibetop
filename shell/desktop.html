@@ -413,37 +413,6 @@
     background: linear-gradient(135deg, #b3540f, #d2691e);
     border: 1px solid rgba(255,255,255,0.12);
   }
-  /* Temporary Start B comparison, including flyouts moved to body. */
-  #start-alt { background: #384c70; padding: 8px 12px; }
-  .start-btn.open { outline: 2px solid #ffc088; outline-offset: -2px; }
-  #start-alt.open { outline-color: #90caff; }
-  @media (max-width: 736px) {
-    #start-alt { padding: 8px; }
-  }
-  body.app-colors .sm-item[data-id="terminal"] .sm-icon { background: #087653 !important; color: white; }
-  body.app-colors .sm-item[data-id="browser"] .sm-icon { background: #2856ba !important; color: white; }
-  body.app-colors .sm-item[data-id="browserlite"] .sm-icon { background: #087fa8 !important; color: white; }
-  body.app-colors .sm-item[data-id="x11launcher"] .sm-icon { background: #8746b3 !important; color: white; }
-  body.app-colors .sm-item[data-id="files"] .sm-icon { background: #ac7100 !important; color: white; }
-  body.app-colors .sm-item[data-id="office"] .sm-icon { background: #c34c11 !important; color: white; }
-  body.app-colors .sm-item[data-id="notes"] .sm-icon { background: #977c00 !important; color: white; }
-  body.app-colors .sm-item[data-id="upload"] .sm-icon { background: #007d88 !important; color: white; }
-  body.app-colors .sm-item[data-id="home"] .sm-icon { background: #50609a !important; color: white; }
-  body.app-colors .sm-item[data-id="monitor"] .sm-icon { background: #518012 !important; color: white; }
-  body.app-colors .sm-item[data-id="speedtest"] .sm-icon { background: #005df5 !important; color: white; }
-  body.app-colors .sm-item[data-id="board"] .sm-icon { background: #753ac9 !important; color: white; }
-  body.app-colors .sm-item[data-id="planlimits"] .sm-icon { background: #b52f67 !important; color: white; }
-  body.app-colors .sm-item[data-id="tokenstats"] .sm-icon { background: #99532e !important; color: white; }
-  body.app-colors .sm-item[data-id="notify"] .sm-icon { background: #cd4147 !important; color: white; }
-  body.app-colors .sm-item[data-id="sysstats"] .sm-icon { background: #266574 !important; color: white; }
-  body.app-colors .sm-item[data-id="update"] .sm-icon { background: #3c6c99 !important; color: white; }
-  body.app-colors .sm-item[data-id="config"] .sm-icon { background: #536173 !important; color: white; }
-  body.app-colors .sm-item[data-id="minesweeper"] .sm-icon { background: #9e3744 !important; color: white; }
-  body.app-colors .sm-item[data-id="solitaire"] .sm-icon { background: #147248 !important; color: white; }
-  body.app-colors .sm-item[data-id="game2048"] .sm-icon { background: #a06210 !important; color: white; }
-  body.app-colors .sm-item[data-id="circuit"] .sm-icon { background: #77359c !important; color: white; }
-  body.app-colors .sm-item[data-id="tetris"] .sm-icon { background: #146c9c !important; color: white; }
-  body.app-colors .sm-item[data-id="rts"] .sm-icon { background: #756133 !important; color: white; }
   .start-btn:hover { filter: brightness(1.12); }
   .start-btn.open { box-shadow: 0 0 0 2px rgba(210,105,30,0.5) inset; filter: brightness(1.12); }
   .start-btn .icon { font-size: 18px; line-height: 1; }
@@ -723,10 +692,33 @@
     color: #c0d0e0; border: 1px solid transparent;
   }
   .sm-parent:hover { background: rgba(255,255,255,0.06); border-color: rgba(255,255,255,0.08); }
-  #sm-apps .sm-icon { background: #24558b; }
-  #sm-system .sm-icon { background: #4b5266; }
-  #sm-utilities .sm-icon, #sm-util-parent .sm-icon { background: #14625c; }
-  #sm-games .sm-icon, #sm-games-parent .sm-icon { background: #884626; }
+  .sm-item .sm-icon { color: white; }
+  .sm-item[data-id="terminal"] .sm-icon { background: #087653; }
+  .sm-item[data-id="browser"] .sm-icon { background: #2856ba; }
+  .sm-item[data-id="browserlite"] .sm-icon { background: #087fa8; }
+  .sm-item[data-id="x11launcher"] .sm-icon { background: #8746b3; }
+  .sm-item[data-id="files"] .sm-icon { background: #ac7100; }
+  .sm-item[data-id="office"] .sm-icon { background: #c34c11; }
+  .sm-item[data-id="notes"] .sm-icon { background: #977c00; }
+  .sm-item[data-id="upload"] .sm-icon { background: #007d88; }
+  .sm-item[data-id="home"] .sm-icon { background: #50609a; }
+  .sm-item[data-id="monitor"] .sm-icon { background: #518012; }
+  .sm-item[data-id="speedtest"] .sm-icon { background: #005df5; }
+  .sm-item[data-id="board"] .sm-icon { background: #753ac9; }
+  .sm-item[data-id="planlimits"] .sm-icon { background: #b52f67; }
+  .sm-item[data-id="tokenstats"] .sm-icon { background: #99532e; }
+  .sm-item[data-id="notify"] .sm-icon { background: #cd4147; }
+  .sm-item[data-id="sysstats"] .sm-icon { background: #266574; }
+  .sm-item[data-id="update"] .sm-icon { background: #3c6c99; }
+  .sm-item[data-id="config"] .sm-icon { background: #536173; }
+  .sm-item[data-id="minesweeper"] .sm-icon { background: #9e3744; }
+  .sm-item[data-id="solitaire"] .sm-icon { background: #147248; }
+  .sm-item[data-id="game2048"] .sm-icon { background: #a06210; }
+  .sm-item[data-id="circuit"] .sm-icon { background: #77359c; }
+  .sm-item[data-id="tetris"] .sm-icon { background: #146c9c; }
+  .sm-item[data-id="rts"] .sm-icon { background: #756133; }
+  #sm-util-parent .sm-icon { background: #14625c; }
+  #sm-games-parent .sm-icon { background: #884626; }
   .sm-parent .sm-icon {
     display: flex; align-items: center; justify-content: center;
     width: 30px; height: 30px; border-radius: 8px; font-size: 26px; flex-shrink: 0;
@@ -1506,7 +1498,6 @@
 
   <div class="taskbar" id="taskbar">
     <div class="start-btn" id="start-btn" role="button" tabindex="0" aria-haspopup="menu" aria-expanded="false" aria-controls="startmenu"><span class="icon">⊞</span> Start</div>
-    <div class="start-btn" id="start-alt" role="button" tabindex="0" aria-haspopup="menu" aria-expanded="false" aria-controls="startmenu" title="Compare individual app colors">Start B</div>
     <!-- Two overlapping window outlines — the universal "windows" glyph (the back
          one is drawn as a partial path, so nothing needs an opaque fill that would
          fight the lit state). currentColor, so `.wm-btn.on` recolors it for free. -->
@@ -1624,8 +1615,6 @@
   var taskAppsEl = document.getElementById('task-apps');
   var menuEl    = document.getElementById('startmenu');
   var startBtn  = document.getElementById('start-btn');
-  var alternateStart = document.getElementById('start-alt');
-  var menuTrigger = startBtn;
   var scrimEl   = document.getElementById('menu-scrim');
   var hintEl    = document.getElementById('wp-hint');   // "Click Start" line inside the wallpaper
   buildStartMenu();   // populate the Start-menu items from APPS
@@ -3446,17 +3435,8 @@
     var bf = frameOf('browser');
     if (bf && bf.contentWindow) { try { bf.contentWindow.postMessage({ type: 'vibetop:menu-open', open: open }, '*'); } catch (e) {} }
   }
-  function selectStart(button) {
-    menuTrigger.classList.remove('open');
-    menuTrigger.setAttribute('aria-expanded', 'false');
-    menuTrigger = button;
-    document.body.classList.toggle('app-colors', button === alternateStart);
-    button.classList.add('open');
-    button.setAttribute('aria-expanded', 'true');
-  }
-  function openMenu(button) {
-    selectStart(button || startBtn);
-    menuEl.classList.add('open'); scrimEl.style.display = 'block'; notifyBrowserMenu(true); pushDesktop();   // heartbeat refreshes the running dots + terminal badge
+  function openMenu()  {
+    menuEl.classList.add('open'); startBtn.classList.add('open'); startBtn.setAttribute('aria-expanded', 'true'); scrimEl.style.display = 'block'; notifyBrowserMenu(true); pushDesktop();   // heartbeat refreshes the running dots + terminal badge
     applyWinModeMenu();   // the row's state depends on the viewport — refresh it as the menu opens
     // Cross-device close tip — only when something is running that ISN'T open here
     // (that's the case where the ⏻ is the only way to reach/close it).
@@ -3467,16 +3447,12 @@
     } catch (e) {}
   }
   function closeMenu() {
-    menuEl.classList.remove('open'); menuTrigger.classList.remove('open'); menuTrigger.setAttribute('aria-expanded', 'false'); scrimEl.style.display = 'none'; closeAllFlyouts(); notifyBrowserMenu(false);
+    menuEl.classList.remove('open'); startBtn.classList.remove('open'); startBtn.setAttribute('aria-expanded', 'false'); scrimEl.style.display = 'none'; closeAllFlyouts(); notifyBrowserMenu(false);
     // The keyboard goes back to the app the menu was opened over.
     var af = active && frameOf(active);
     if (af && af.src) notifyActiveFrame(af, active);
   }
-  function toggleMenu(button) {
-    if (!menuEl.classList.contains('open')) openMenu(button);
-    else if (button === menuTrigger) closeMenu();
-    else selectStart(button);
-  }
+  function toggleMenu() { menuEl.classList.contains('open') ? closeMenu() : openMenu(); }
 
   // --- Submenu flyouts (Utilities, Games): side flyout on desktop, in-menu
   // drill-down on narrow. One factory, N instances — opening one closes the
@@ -3589,7 +3565,7 @@
   });
 
   // --- events ---
-
+  startBtn.addEventListener('click', function(e) { e.stopPropagation(); toggleMenu(); });
   (function () {
     var sd = document.getElementById('sd-btn');
     if (sd) sd.addEventListener('click', function (e) { e.stopPropagation(); showDesktop(); });
@@ -3734,24 +3710,17 @@
       e.preventDefault(); e.stopPropagation();
       var open = FLYOUTS.filter(function (f) { return f.isOpen(); })[0];
       if (open && open.sub.contains(t)) { open.close(); open.parent.focus(); return; }
-      closeMenu(); menuTrigger.focus();
+      closeMenu(); startBtn.focus();
     }
   }
   menuEl.addEventListener('keydown', menuKeys);
   FLYOUTS.forEach(function (f) { f.sub.addEventListener('keydown', menuKeys); });
-  [startBtn, alternateStart].forEach(function(button) {
-    button.addEventListener('click', function(e) {
-      e.stopPropagation();
-      toggleMenu(button);
-    });
-    button.addEventListener('keydown', function(e) {
-      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'ArrowUp') return;
-      e.preventDefault();
-      if (e.key !== 'ArrowUp' || button !== menuTrigger || !menuEl.classList.contains('open')) {
-        toggleMenu(button);
-      }
-      if (menuEl.classList.contains('open')) focusFirst(menuEl);
-    });
+  startBtn.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    if (e.key === 'ArrowUp' && menuEl.classList.contains('open')) { focusFirst(menuEl); return; }
+    toggleMenu();
+    if (menuEl.classList.contains('open')) focusFirst(menuEl);
   });
 
   // Taskbar button = Windows-style window control: clicking a NON-active window
@@ -4176,7 +4145,7 @@
   // switch) used to read as "outside" and close the whole menu.
   document.addEventListener('click', function(e) {
     if (menuEl.classList.contains('open') &&
-        !e.target.closest('#startmenu, .sm-sub, .start-btn')) {
+        !e.target.closest('#startmenu, .sm-sub, #start-btn')) {
       closeMenu();
     }
   });
