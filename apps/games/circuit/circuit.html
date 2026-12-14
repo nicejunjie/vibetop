@@ -194,6 +194,7 @@
     padding: 20px 24px; text-align: center; min-width: 210px; max-width: min(360px, 92vw);
     box-shadow: 0 12px 40px rgba(0,0,0,.5);
   }
+  .card .big canvas { width: 48px; height: 48px; image-rendering: pixelated; }
   .card .big { font-size: 30px; margin-bottom: 6px; }
   .card h2 { font-size: 17px; margin-bottom: 4px; color: #e6edf3; }
   .card p { font-size: 13px; color: #aab4c5; margin-bottom: 12px; line-height: 1.5; }
@@ -295,7 +296,7 @@
 <body>
   <div id="app">
   <div class="bar">
-    <span class="title"><span class="ic">🦊</span><span class="txt">Circuit Runner</span></span>
+    <span class="title"><span class="ic">🤖</span><span class="txt">Circuit Runner</span></span>
     <span class="spacer"></span>
     <div class="stat" id="stScore"><span class="lbl">Score</span><span class="val" id="score">0</span></div>
     <div class="stat" id="stCoins"><span class="lbl">Coins</span><span class="val" id="coins">0</span></div>
@@ -330,7 +331,7 @@
 
     <div class="overlay" id="overlay">
       <div class="card">
-        <div class="big" id="ovIcon">🦊</div>
+        <div class="big" id="ovIcon">🤖</div>
         <h2 id="ovTitle">Circuit Runner</h2>
         <p id="ovMsg"></p>
         <div id="ovScores"></div>
@@ -361,7 +362,7 @@
       <div class="card">
         <button class="x" id="helpX" title="Close">✕</button>
         <h2>How to play</h2>
-        <p class="goal">Guide Pixel across Neon City. Press jump again in midair for one extra boost. Reach the uplink mast before
+        <p class="goal">Guide Relay across Neon City. Press jump again in midair for one extra boost. Reach the uplink mast before
           the clock runs out. A power cell armours you up, a plasma core lets you
           shoot, an overclock makes you untouchable. Seven sectors: one flooded
           with coolant, the Mainframe waiting in sector 05, and beyond it the
@@ -506,164 +507,101 @@
   var ART = {};      // name -> rows
   var SPR = {};      // name -> baked {c,f,w,h}
 
-  // Pixel's orange ears, cream muzzle and cyan optics stay legible at 1x.
-  var HERO_PAL = {};
-  for (var hp in PAL) HERO_PAL[hp] = PAL[hp];
-  HERO_PAL.W = '#6957d9'; HERO_PAL.B = '#9b8cff';
-  HERO_PAL.R = '#ffb33f'; HERO_PAL.r = '#b96020';
-  HERO_PAL.S = '#34415f'; HERO_PAL.s = '#202943';
-  HERO_PAL.K = '#12182f'; HERO_PAL.N = '#62efff'; HERO_PAL.n = '#26bdd8';
-
-  HERO_PAL.F = '#ff7635'; HERO_PAL.M = '#fff1ce'; HERO_PAL.E = '#ffad54';
-
-  // ---- the unit, small (16x16) ----------------------------------------- //
-  var foxHead = [
-    '..FK.......KF...',
-    '..FEK.....KEF...',
-    '..FMFKEEEKFMF...',
-    '..KFFFFEFFFFK...',
-    '..KFKKKKKKKFK...',
-    '..KFKNNKKNNEK...',
-    '...FMMMKMMMF....',
-    '....KMMMMMK.....'
+  // Relay wears a ceramic helmet, amber courier pack and magnetic boots.
+  var HERO_PAL = Object.assign({}, PAL, {
+    W: '#f6faff', B: '#9ab8d7', R: '#ffad25', r: '#dd591c',
+    S: '#536786', s: '#273451', K: '#091329', N: '#66ffff', n: '#13bbdc'
+  });
+  var helmet = [
+    '.....KKKKKKK....',
+    '....KWWWWWWWK...',
+    '...KWWWWWWWWWK..',
+    '...KWRRKKKKKKKK.',
+    '..KBBRKsssssssK.',
+    '..KSSBKsNNssNNK.',
+    '..KBSBKsNNssNNK.',
+    '...KBBKKKKKKKK..',
+    '....KWWWWWWWBK..',
+    '.....KBBBBBBK...'
   ];
-  var flyingHead = foxHead.slice();
-  flyingHead[0] = '.FFK.......KFF..';
-  var stunnedHead = foxHead.slice();
-  stunnedHead[5] = '..KFKMMKKMMEK...';
-  var climbingHead = foxHead.slice();
-  climbingHead[4] = '..KFFFFFFFFFK...';
-  climbingHead[5] = '..KEFFFFFFFEK...';
-  climbingHead[6] = '...KFFFFFFFK....';
+  var rearHelmet = helmet.slice();
+  rearHelmet.splice(3, 5,
+    '...KWWWWWWWWBK..',
+    '..KBBWWRRWWBBBK.',
+    '..KSSBBrrBBBSSK.',
+    '..KBSBBBBBBBSBK.',
+    '...KBBBBBBBBBK..');
+  var stunnedHelmet = helmet.slice();
+  stunnedHelmet[5] = '..KSSBKsssssssK.';
+  var jacket = [
+    '..KRRKSSSSSK....',
+    '..KrRKWBRRNWK...',
+    '..KrrKBBrrSBK...'
+  ];
+  ART.pS_idle = helmet.concat(jacket, [
+    '....KSSSKSSK....',
+    '....KWWBKWWBK...',
+    '....KnnnKnnnK...'
+  ]);
+  ART.pS_walk1 = helmet.concat(jacket, [
+    '...KSSSK.KSSK...',
+    '..KWWBK...KWWBK.',
+    '..KnnnK...KnnnK.'
+  ]);
+  ART.pS_walk2 = helmet.concat(jacket, [
+    '.....KSSSSK.....',
+    '.....KBWWWBK....',
+    '.....KnnnnnK....'
+  ]);
+  ART.pS_walk3 = helmet.concat(jacket, [
+    '...KSSSK.KSSK...',
+    '...KBBK..KWWBK..',
+    '...KnnK..KnnnK..'
+  ]);
+  ART.pS_jump = helmet.concat(jacket, [
+    '...KBBK..KSSK...',
+    '...KnnK..KWWBK..',
+    '.........KnnnK..'
+  ]);
+  ART.pS_skid = helmet.concat(jacket, [
+    '.....KSSSKSSSK..',
+    '......KWBKWWWBK.',
+    '......KnnKnnnnK.'
+  ]);
+  ART.pS_dead = stunnedHelmet.concat([
+    '.KWBKSSSSSSKWBK.',
+    '..KKKWRRRRWKKK..',
+    '....KBRrrRBK....',
+    '....KSSSSSSK....',
+    '...KWBK..KWBK...',
+    '...KKKK..KKKK...'
+  ]);
+  ART.pS_swim1 = helmet.concat([
+    '.KWWKSSSSSSKWWK.',
+    '..KBKWRRRRWKBK..',
+    '....KBrrrBBK....'
+  ], ART.pS_walk2.slice(13));
+  ART.pS_swim2 = ART.pS_walk1;
+  ART.pS_climb1 = rearHelmet.concat(ART.pS_jump.slice(10));
+  ART.pS_climb2 = rearHelmet.concat(ART.pS_walk2.slice(10));
 
-  ART.pS_idle = foxHead.concat([
-    '..KWKWWWWWWKWK..',
-    '..KWKWRRRRWKWK..',
-    '..KWKWRRRRWKWK..',
-    '..KWKWWWWWWKWK..',
-    '...KKWWWWWWKK...',
-    '....KWWKKWWK....',
-    '....KWWKKWWK....',
-    '...KKKKKKKKKK...'
+  // Armoured form overlaps the lower sprite by two rows.
+  ART.pB_up = helmet.concat([
+    '...KKKSSSSSKK...',
+    '..KRRKWWWWWWBK..',
+    '..KrRKWBRRNBWK..',
+    '..KrrKBBrrnBBK..',
+    '..KSSKWWWWWWBK..',
+    '...KKKBBBBBBK...'
   ]);
-  ART.pS_walk1 = foxHead.concat([
-    '.KKWKWWWWWWKWK..',
-    '.KWWKWRRRRWKWWK.',
-    '..KKKWRRRRWKWWK.',
-    '....KWWWWWWKKKK.',
-    '...KKWWWWWWKK...',
-    '..KWWKKKKKWWK...',
-    '..KWWK...KWWK...',
-    '.KKKKK...KKKKK..'
-  ]);
-  ART.pS_walk2 = foxHead.concat([
-    '..KWKWWWWWWKWK..',
-    '..KWKWRRRRWKWK..',
-    '..KWKWRRRRWKWK..',
-    '..KWKWWWWWWKWK..',
-    '...KKWWWWWWKK...',
-    '.....KWWWWK.....',
-    '.....KWWWWK.....',
-    '....KKKKKKKK....'
-  ]);
-  ART.pS_walk3 = foxHead.concat([
-    '..KWKWWWWWWKWKK.',
-    '.KWWKWRRRRWKWWK.',
-    '.KWWKWRRRRWKKK..',
-    '.KKKKWWWWWWK....',
-    '...KKWWWWWWKK...',
-    '...KWWKKKKKWWK..',
-    '...KWWK...KWWK..',
-    '..KKKKK...KKKKK.'
-  ]);
-  ART.pS_jump = flyingHead.concat([
-    'KWWKWWWWWWWWKWWK',
-    '.KKKWRRRRRRWKKK.',
-    '...KWRRRRRRWK...',
-    '...KWWWWWWWWK...',
-    '...KKWWWWWWKK...',
-    '..KWWKKKKKKWWK..',
-    '..KWK......KWK..',
-    '..KKK......KKK..'
-  ]);
-  ART.pS_skid = foxHead.concat([
-    'KKKKWKWWWWWWKWK.',
-    'KWWWWKWRRRRWKWK.',
-    'KKKKKKWRRRRWKWK.',
-    '.....KWWWWWWKK..',
-    '....KKWWWWWWK...',
-    '...KKWWKKKWWK...',
-    '..KWWK...KWWK...',
-    '.KKKKK...KKKKK..'
-  ]);
-  ART.pS_dead = stunnedHead.concat([
-    '.KKWKWWWWWWKWKK.',
-    'KWWKWWSSSSWWKWWK',
-    '.KKKWWSSSSWWKKK.',
-    '....KWWWWWWK....',
-    '...KKWWWWWWKK...',
-    '..KWWKKKKKKWWK..',
-    '..KWK......KWK..',
-    '..KKK......KKK..'
-  ]);
-  ART.pS_swim1 = flyingHead.concat([
-    'KWWKWWWWWWWWKKK.',
-    '.KKKWRRRRRRWKWWK',
-    '...KWRRRRRRWKKK.',
-    '...KWWWWWWWWK...',
-    '...KKWWWWWWKK...',
-    '....KnnnnnnK....',
-    '.....nnnnnn.....',
-    '......nnnn......'
-  ]);
-  ART.pS_swim2 = flyingHead.concat([
-    'KWWKKWWWWWWWWK..',
-    'KKKKKWRRRRRRWK..',
-    '...KWWRRRRRRWKK.',
-    '...KWWWWWWWWKWWK',
-    '...KKWWWWWWKKKK.',
-    '.....KnnnnK.....',
-    '......nnnn......',
-    '.......nn.......'
-  ]);
-  ART.pS_climb1 = climbingHead.concat([
-    '...KWWWWWWWWK...',
-    '...KWRRRRRRWK...',
-    '...KWRRRRRRWK...',
-    '...KWWWWWWWWK...',
-    '...KKWWWWWWKK...',
-    '..KWWKKKKKKWWK..',
-    '..KWWK....KWWK..',
-    '.KKKKK....KKKKK.'
-  ]);
-  ART.pS_climb2 = climbingHead.concat([
-    '...KWWWWWWWWK...',
-    '...KWRRRRRRWK...',
-    '...KWRRRRRRWK...',
-    '...KWWWWWWWWK...',
-    '...KKWWWWWWKK...',
-    '..KWWKKKKKKWWK..',
-    '..KWWK....KWWK..',
-    '.KKKKK....KKKKK.'
-  ]);
-
-  // ---- the unit, armoured: a shared upper body + swappable legs -------- //
-  ART.pB_up = foxHead.concat([
-    '.KKWKWWWWWWKWKK.',
-    '.KWWKWRRRRWKWWK.',
-    '.KWWKWRRNRWKWWK.',
-    '.KWWKWRRRRWKWWK.',
-    '.KWWKWRRRRWKWWK.',
-    '.KKWKWWWWWWKWKK.',
-    '..KKKWWWWWWKKK..',
-    '...KWWWWWWWWK...'
-  ]);
-  ART.pB_stand = [
-    '...KWWWWWWWWK...',
-    '...KWWWWWWWWK...',
-    '...KWWKKKKWWK...',
-    '...KWWK..KWWK...',
-    '...KWWK..KWWK...',
+  var armor = [
+    '..KWWKWWWWWBWK..',
+    '..KBBKRNNRRBBK..',
+    '..KSSKrrrrrKSK..',
+    '..KBBKSSSSSKBK..',
+    '...KKBBBBBBKK...'
+  ];
+  ART.pB_stand = armor.concat([
     '...KWWK..KWWK...',
     '...KWWK..KWWK...',
     '...KWWK..KWWK...',
@@ -671,17 +609,12 @@
     '...KSSK..KSSK...',
     '...KSSK..KSSK...',
     '...KSSK..KSSK...',
-    '..KKSSKK.KKSSKK.',
-    '..KSSSSK.KSSSSK.',
-    '..KKKKKK.KKKKKK.',
+    '..KBRRBK.KBRRBK.',
+    '..KWWWBK.KWWWBK.',
+    '..KnnnnK.KnnnnK.',
     '................'
-  ];
-  ART.pB_walk1 = [
-    '...KWWWWWWWWK...',
-    '...KWWWWWWWWK...',
-    '..KWWKKKKKWWK...',
-    '..KWWK...KWWK...',
-    '.KWWK.....KWWK..',
+  ]);
+  ART.pB_walk1 = armor.concat([
     '.KWWK.....KWWK..',
     '.KWWK.....KWWK..',
     'KWWK.......KWWK.',
@@ -689,35 +622,25 @@
     'KSSK.......KSSK.',
     'KSSK.......KSSK.',
     'KSSK.......KSSK.',
-    'KKSSKK...KKSSKK.',
-    'KSSSSK...KSSSSK.',
-    'KKKKKK...KKKKKK.',
+    'KBRRBK...KBRRBK.',
+    'KWWWBK...KWWWBK.',
+    'KnnnnK...KnnnnK.',
     '................'
-  ];
-  ART.pB_walk2 = [
-    '...KWWWWWWWWK...',
-    '...KWWWWWWWWK...',
-    '...KWWKKKKWWK...',
-    '...KWWK..KWWK...',
-    '...KWWK..KWWK...',
+  ]);
+  ART.pB_walk2 = armor.concat([
     '...KWWK..KWWK...',
     '...KWWK..KWWK...',
     '...KSSK..KSSK...',
     '...KSSK..KSSK...',
     '...KSSK..KSSK...',
-    '..KKSSKK.KKSSKK.',
-    '..KSSSSK.KSSSSK.',
-    '..KKKKKK.KKKKKK.',
+    '..KBRRBK.KBRRBK.',
+    '..KWWWBK.KWWWBK.',
+    '..KnnnnK.KnnnnK.',
     '................',
     '................',
     '................'
-  ];
-  ART.pB_walk3 = [
-    '...KWWWWWWWWK...',
-    '...KWWWWWWWWK...',
-    '...KWWKKKKKWWK..',
-    '...KWWK...KWWK..',
-    '..KWWK.....KWWK.',
+  ]);
+  ART.pB_walk3 = armor.concat([
     '..KWWK.....KWWK.',
     '..KWWK.....KWWK.',
     '.KWWK.......KWWK',
@@ -725,83 +648,58 @@
     '.KSSK.......KSSK',
     '.KSSK.......KSSK',
     '.KSSK.......KSSK',
-    'KKSSKK...KKSSKK.',
-    'KSSSSK...KSSSSK.',
-    'KKKKKK...KKKKKK.',
+    'KBRRBK...KBRRBK.',
+    'KWWWBK...KWWWBK.',
+    'KnnnnK...KnnnnK.',
     '................'
-  ];
-  ART.pB_jump = [
-    '...KWWWWWWWWK...',
-    '...KWWWWWWWWK...',
-    '..KWWKKKKKWWK...',
-    '.KWWK....KWWK...',
-    'KWWK......KWWK..',
+  ]);
+  ART.pB_jump = armor.concat([
     'KWWK.......KWWK.',
     'KWWK.......KWWK.',
     'KSSK.......KSSK.',
     'KSSK.......KSSK.',
-    'KKSSKK.....KSSK.',
-    '.KSSSSK...KKSSKK',
-    '.KKKKKK...KSSSSK',
-    '..........KKKKKK',
+    'KBRRBK.....KSSK.',
+    '.KWWWBK...KBRRBK',
+    '.KnnnnK...KWWWBK',
+    '..........KnnnnK',
     '................',
     '................',
     '................'
-  ];
-  ART.pB_swim = [
-    '...KWWWWWWWWK...',
-    '...KWWWWWWWWK...',
-    '...KWWKKKKWWK...',
-    '...KWWK..KWWK...',
-    '...KWWK..KWWK...',
+  ]);
+  ART.pB_swim = armor.concat([
     '....KWWKKWWK....',
     '....KWWWWWWK....',
     '....KSSSSSSK....',
     '....KSSSSSSK....',
-    '.....KKKKKK.....',
+    '.....KnnnnK.....',
     '.....KnnnnK.....',
     '....KnnnnnnK....',
     '....nnnnnnnn....',
     '.....nnnnnn.....',
     '......nnnn......',
     '.......nn.......'
-  ];
-  ART.pB_climb = [
-    '...KWWWWWWWWK...',
-    '...KWWWWWWWWK...',
-    '...KWWKKKKWWK...',
-    '...KWWK..KWWK...',
-    '...KWWK..KWWK...',
+  ]);
+  ART.pB_climb = armor.concat([
     '...KWWK..KWWK...',
     '...KSSK..KSSK...',
     '...KSSK..KSSK...',
-    '..KKSSKK.KSSK...',
-    '..KSSSSK.KSSK...',
-    '..KKKKKK.KSSK...',
+    '..KBRRBK.KSSK...',
+    '..KWWWBK.KSSK...',
+    '..KnnnnK.KSSK...',
     '.........KSSK...',
-    '........KKSSKK..',
-    '........KSSSSK..',
-    '........KKKKKK..',
+    '........KBRRBK..',
+    '........KWWWBK..',
+    '........KnnnnK..',
     '................'
-  ];
-  ART.pB_crouch = [
-    '..FK.......KF...',
-    '..FEK.....KEF...',
-    '..FMFKEEEKFMF...',
-    '..KFFFFEFFFFK...',
-    '..KFKKKKKKKFK...',
-    '..KFKNNKKNNEK...',
-    '...FMMMKMMMF....',
-    '....KMMMMMK.....',
-    '.KKWKWWWWWWKWKK.',
-    '.KWWKWRRRRWKWWK.',
-    '.KWWKWRRRRWKWWK.',
-    '.KKWKWWWWWWKWKK.',
-    '..KKKWWWWWWKKK..',
-    '...KWWWWWWWWK...',
-    '...KSSK..KSSK...',
-    '..KKKKK..KKKKK..'
-  ];
+  ]);
+  ART.pB_crouch = helmet.concat([
+    '..KRRKWWWWWWBK..',
+    '..KrrKWRRNNBBK..',
+    '...KKBBBBBBKK...',
+    '...KSSSKKSSSK...',
+    '..KWWWBKKWWWBK..',
+    '..KnnnnKKnnnnK..'
+  ]);
 
   // ---- hostiles -------------------------------------------------------- //
   ART.goomba1 = [                       // scrap mite: wedge shell + tread feet
@@ -2572,7 +2470,7 @@
     return {
       x: 0, y: 0, vx: 0, vy: 0, w: 11, h: 15,
       big: false, fire: false, star: 0, onGround: false, faceR: true, crouch: false,
-      invuln: 0, anim: 0, jumping: false, airJump: false, coyote: 0, stomps: 0, jumpMin: 0,
+      invuln: 0, anim: 0, jumping: false, airJump: false, jetFrames: 0, coyote: 0, stomps: 0, jumpMin: 0,
       mode: 'normal', modeT: 0, pipeDir: 0, warpTo: null, fireCool: 0,
       wet: false, swimCool: 0, boost: 0, climbCol: -1
     };
@@ -2951,6 +2849,7 @@
   function updatePlayer() {
     var p = P;
     p.anim++;
+    if (p.jetFrames > 0) p.jetFrames--;
     if (p.invuln > 0) p.invuln--;
     if (p.star > 0) {
       p.star--;
@@ -3083,6 +2982,7 @@
     } else if (jumpBuffer > 0 && p.airJump && !p.onGround && !p.jumping) {
       p.airJump = false;
       p.jumping = true;
+      p.jetFrames = 10;
       p.vy = JUMP_V * 0.9;
       p.jumpMin = JUMP_MIN;
       jumpBuffer = 0;
@@ -4202,20 +4102,18 @@
     var s = playerSprite();
     var sx = p.x - cam.x + (p.w - 16) / 2;
     var set = p.fire ? FIRE : SPR;
-    // The tail rises at rest and streams behind Pixel at speed.
-    if (p.mode !== 'dead' && p.mode !== 'climb') {
-      var dir = p.faceR ? -1 : 1;
-      var rootX = Math.round(sx) + (p.faceR ? 4 : 11);
-      var rootY = Math.round(p.y + p.h) - (big && !p.crouch ? 12 : 5);
-      var lift = Math.abs(p.vx) > 1 ? 1 : 4;
-      var wag = Math.round(Math.sin(frame / 9) * 1.5);
-      for (var i = 0; i < 6; i++) {
-        var x = rootX + dir * i * 2;
-        var y = rootY - Math.round((lift + wag) * i / 5);
-        var radius = i === 5 ? 1 : i === 2 || i === 3 ? 3 : 2;
-        rect(x - 1, y - radius, 3, radius * 2, i >= 4 ? HERO_PAL.M : HERO_PAL.F);
+    if (p.mode === 'normal' && !p.wet) {
+      var packX = Math.round(sx) + (p.faceR ? 0 : 13);
+      var feet = Math.round(p.y + p.h);
+      if (p.airJump) rect(packX, Math.round(p.y) + 10, 3, 2, '#67ffff');
+      if (p.jetFrames > 0 && !p.onGround) {
+        var length = Math.ceil(p.jetFrames / 2) + frame % 2;
+        for (var boot = 0; boot < 2; boot++) {
+          var nozzle = Math.round(sx) + (p.faceR ? 5 : 10) + (p.faceR ? 1 : -1) * boot * 6;
+          rect(nozzle - 1, feet - 1, 3, length, '#17caff');
+          rect(nozzle, feet, 1, length + 1, '#dcffff');
+        }
       }
-      if (p.airJump) rect(x - 1, y - 2, 3, 3, '#53ffff');
     }
     // `big` differs from p.big ONLY during the grow/shrink flicker. This used
     // to read `if (!big)`, which is true for every frame a SMALL player is
@@ -4228,6 +4126,9 @@
       return;
     }
     draw(ctx, s.up, sx, p.y, !p.faceR);
+    if (p.mode === 'normal' && p.onGround && !p.vx && p.anim % 180 < 7) {
+      rect(Math.round(sx) + (p.faceR ? 8 : 2), Math.round(p.y) + 5, 6, 1, HERO_PAL.s);
+    }
     if (s.legs) draw(ctx, s.legs, sx, p.y + 14, !p.faceR);
   }
 
@@ -4664,7 +4565,12 @@
     showPick(false);
     ovScores.hidden = true;                  // only the end-of-run cards show it
     ovLb.hidden = true;                      // ...and the button that opens the full one
-    ovIcon.textContent = icon; ovIcon.hidden = !icon;
+    ovIcon.textContent = icon;
+    ovIcon.hidden = !icon;
+    if (icon === '🤖') {
+      ovIcon.textContent = '';
+      ovIcon.appendChild(SPR.pS_idle.c);
+    }
     ovTitle.textContent = title;
     ovMsg.textContent = msg || '';
     ovGo.textContent = goLabel || 'Start';
@@ -5209,8 +5115,8 @@
              function () { beginLevel(levelIdx, true); },
              function () { closeHelp(); newGame(); });
   } else {
-    showCard('🦊', 'Circuit Runner',
-             best > 0 ? 'Best score so far: ' + best + '.' : 'Run the rooftops of Neon City as Pixel. Jump again in midair to boost.',
+    showCard('🤖', 'Circuit Runner',
+             best > 0 ? 'Best score so far: ' + best + '.' : 'Run the rooftops of Neon City as Relay, a courier robot. Jump again in midair to boost.',
              'Start', 'How to play', function () { newGame(); }, openHelp, true);
     ovLb.hidden = false;
     showPick(true);

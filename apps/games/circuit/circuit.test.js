@@ -974,7 +974,7 @@ test("a reload during the last life's death ends the run once, on the new page",
   assert.strictEqual(c.vibeScores.stats("circuit", "").n, 1, "counted once");
 });
 
-test("Pixel can boost once per jump and recharge by landing", () => {
+test("Relay can boost once per jump and recharge by landing", () => {
   const { ground, input, step, snap } = game();
   ground();
   for (let attempt = 0; attempt < 2; attempt++) {
