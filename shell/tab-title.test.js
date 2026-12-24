@@ -32,6 +32,7 @@ test('a heartbeat hostname updates and remembers the title, with or without syst
   assert.equal(ctx.document.title, 'z20:vibetop');
   assert.equal(titleFn('z20').document.title, 'z20:vibetop');
   assert.match(html, /noteHostname\(d\.hostname\);[^\n]*\n    if \(d\.system\) renderSysStats/);
-  const server = fs.readFileSync(path.join(__dirname, '..', 'server', 'terminal-manager.py'), 'utf8');
+  const server = ['desktop', 'routes'].map((f) =>
+    fs.readFileSync(path.join(__dirname, '..', 'server', 'manager', 'handlers', f + '.py'), 'utf8')).join('\n');
   assert.equal((server.match(/"hostname": socket\.gethostname\(\),   # the tab title/g) || []).length, 2);
 });

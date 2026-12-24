@@ -1,7 +1,7 @@
 name: tests
 
 # Run the hermetic regression suite on every push and PR. No services/root
-# needed: the Python tests load terminal-manager.py / the claude-usage proxy
+# needed: the Python tests load server/manager / the claude-usage proxy
 # in-process (external processes are stubbed) and the JS tests use node's
 # built-in runner with no deps. `./run-tests.sh` drives all tiers.
 on:

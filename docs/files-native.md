@@ -79,7 +79,7 @@ after an audit reproduced them live (details in design-decisions):
   `hash`, plus the streaming `upload` / `download` / `zip`. Idle-exits after
   `FILEAGENT_IDLE` (900 s) and is restarted on demand; `apps/everyday/files/install.sh` stops
   running agents on deploy so a release takes effect immediately.
-- Manager (`server/terminal-manager.py`): `/api/fs/*` proxies to the agent;
+- Manager (`server/manager/handlers/files.py`): `/api/fs/*` proxies to the agent;
   `/api/file/image` serves image bytes and, with `&thumb=N`, a PIL-downscaled
   thumbnail with a strong mtime ETag.
 - Viewers: images → `apps/everyday/imageview/imageview.html`, video → `apps/everyday/video/video.html`,

@@ -1,6 +1,6 @@
 """System-status collection for the terminal manager.
 
-Extracted from terminal-manager.py: the CPU/MEM/GPU/disk/network/process
+Extracted from the manager: the CPU/MEM/GPU/disk/network/process
 readers behind `GET /api/system/status`. Pure data collection — no HTTP, no
 manager state — so it can be exercised and reviewed on its own. The handler
 calls `get_system_status(running_terminals, cached)`, injecting the list of

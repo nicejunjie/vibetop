@@ -179,7 +179,7 @@ if [ "${VT_FULL:-0}" = "1" ]; then
         check full-office FAIL "vibetop-onlyoffice container is not running"
     fi
     # A real GUI app on the X11 display proves the launcher path end to end.
-    # Shape is {"windows": [...]} (terminal-manager.py `self._json(200, {"windows": wins})`),
+    # Shape is {"windows": [...]} (the manager's `self._json(200, {"windows": wins})`),
     # NOT a bare array — an empty list is a healthy answer on a fresh desktop.
     xw="$(curl -s --max-time 15 -H "Cookie: $CK1" http://127.0.0.1/api/x/windows || true)"
     if printf '%s' "$xw" | grep -q '"windows"'; then check full-x11-api PASS "/api/x/windows -> ${xw:0:40}"

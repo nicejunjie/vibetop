@@ -131,15 +131,16 @@ the same window probe and seeds Firefox on Ubuntu before installing vibetop.
 
 **Python** — unit/smoke tests for the manager's security-critical and pure logic
 live in `server/tests/` (pytest). They run without root or any of the systemd/
-nginx/Docker stack — `conftest.py` loads the hyphenated `terminal-manager.py` via
-`importlib` and puts `server/` on `sys.path` so its `import system_status`
-resolves:
+nginx/Docker stack — `conftest.py`'s `mgr` fixture presents the whole
+`server/manager/` package as one object. Reading `mgr.NAME` finds it in whichever
+module has it; `monkeypatch.setattr(mgr, "NAME", …)` replaces it in every module
+that imported it, so a stub reaches all of its callers:
 
 ```bash
-cd terminal && python -m pytest tests/ -q                              # all Python tests
-cd terminal && python -m pytest tests/test_auth.py -q                  # one file
-cd terminal && python -m pytest tests/test_auth.py::test_session_tamper_rejected -q   # one test
-cd terminal && python -m pytest tests/ -q -k tamper                    # by name substring
+cd server && python3 -m pytest tests/ -q                              # all Python tests
+cd server && python3 -m pytest tests/test_auth.py -q                  # one file
+cd server && python3 -m pytest tests/test_auth.py::test_session_tamper_rejected -q   # one test
+cd server && python3 -m pytest tests/ -q -k tamper                    # by name substring
 ```
 
 Coverage targets the things where a silent regression is dangerous: the

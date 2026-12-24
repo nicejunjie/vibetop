@@ -1,4 +1,4 @@
-# Security review — terminal-manager.py
+# Security review — the manager (`server/manager/`)
 
 A focused audit of the manager's authentication/authorization-critical paths.
 **No vulnerabilities were found**; this documents the trust model and the guards

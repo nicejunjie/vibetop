@@ -116,14 +116,14 @@ test('the Office extension list matches the manager exactly', () => {
   // whether to SERVE it. Drift means a file either offers an action that 404s
   // or hides one that would have worked. Nothing enforced this before.
   const py = fs.readFileSync(
-    path.join(__dirname, '..', '..', '..', 'server', 'terminal-manager.py'), 'utf8');
+    path.join(__dirname, '..', '..', '..', 'server', 'manager', 'services', 'office.py'), 'utf8');
   const m = py.match(/OFFICE_RE = re\.compile\(\s*((?:r"[^"]*"\s*)+),?\s*(?:re\.I)?\s*\)/);
-  assert.ok(m, 'could not find OFFICE_RE in server/terminal-manager.py');
+  assert.ok(m, 'could not find OFFICE_RE in server/manager/services/office.py');
   const serverPattern = m[1].replace(/r"|"|\s/g, '');
   const clientPattern = C.OFF_RE.source;
   const exts = (p) => new Set(p.replace(/^\\\.\(|\)\$$/g, '').split('|'));
   assert.deepEqual([...exts(clientPattern)].sort(), [...exts(serverPattern)].sort(),
-    'filesx-core.js OFF_RE and terminal-manager.py OFFICE_RE list different extensions');
+    'filesx-core.js OFF_RE and office.py OFFICE_RE list different extensions');
 });
 
 test('every KIND_MAP entry is a human phrase, not an extension echo', () => {

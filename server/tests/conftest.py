@@ -1,12 +1,17 @@
 """Shared fixtures for the manager unit tests (server/).
 
-`terminal-manager.py` has a hyphen, so it can't be `import`ed by name. Load it
-once from its file path and expose it as the `mgr` fixture. Importing it is
-side-effect-free: the HTTP server only starts under `if __name__ == "__main__"`,
-and module-level code just computes constants (no files written, no sockets).
+The manager is the server/manager/ package. Importing it is side-effect-free: the
+server only starts from manager.app.main(), and module-level code just computes
+constants (no files written, no sockets).
+
+Tests see it as ONE object, the `mgr` fixture: reading `mgr.NAME` finds the name
+in whichever module has it, and setting it (what monkeypatch.setattr does) sets it
+in EVERY module that imported it, so a stub reaches all of its callers.
 """
+import importlib
 import importlib.util
 import os
+import pkgutil
 import sys
 
 import pytest
@@ -14,27 +19,50 @@ import pytest
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _SERVER_DIR = os.path.dirname(_HERE)
 _REPO = os.path.dirname(_SERVER_DIR)
-_MANAGER = os.path.join(_SERVER_DIR, "terminal-manager.py")
 # The Terminal APP's runtime (vibetop-session) lives with the app, not the server.
 _TERM_APP_DIR = os.path.join(_REPO, "apps", "everyday", "terminal")
 
-# terminal-manager.py does `import system_status` (a sibling). At runtime the
-# script's own dir is sys.path[0]; mirror that here so both the manager load and
-# a direct `import system_status` resolve.
+# At runtime terminal-manager.py's own dir is sys.path[0]; mirror that here so
+# `import manager` and its siblings (`import system_status`) resolve.
 if _SERVER_DIR not in sys.path:
     sys.path.insert(0, _SERVER_DIR)
 
 
-def _load():
-    spec = importlib.util.spec_from_file_location("terminal_manager", _MANAGER)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+class _Manager:
+    """See the module docstring. `SOURCE` is the text of every module, for the
+    tests that pin how something is written rather than what it returns."""
+
+    def __init__(self):
+        # Always a new copy, as after a restart: nothing in memory carries over.
+        for name in [n for n in sys.modules if n.split(".")[0] == "manager"]:
+            del sys.modules[name]
+        manager = importlib.import_module("manager")
+        mods = [importlib.import_module(m.name)
+                for m in pkgutil.walk_packages(manager.__path__, "manager.")
+                if not m.ispkg]
+        src = []
+        for m in mods:
+            with open(m.__file__, encoding="utf-8") as f:
+                src.append(f.read())
+        self.__dict__.update(_mods=mods, SOURCE="\n".join(src))
+
+    def __getattr__(self, name):
+        for m in self._mods:
+            if name in vars(m):
+                return vars(m)[name]
+        raise AttributeError(f"no manager module has {name!r}")
+
+    def __setattr__(self, name, value):
+        users = [m for m in self._mods if name in vars(m)]
+        if not users:
+            raise AttributeError(f"no manager module has {name!r}")
+        for m in users:
+            setattr(m, name, value)
 
 
 @pytest.fixture(scope="session")
 def mgr():
-    return _load()
+    return _Manager()
 
 
 @pytest.fixture(scope="session")

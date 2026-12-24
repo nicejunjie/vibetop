@@ -2,7 +2,7 @@
 """Mint a valid `vt_session` cookie for a user — the e2e test harness's way past
 the PAM/Access login without a human.
 
-It reuses the manager's OWN `_sign_session` (imported from terminal-manager.py) so
+It reuses the manager's OWN `_sign_session` (imported from server/manager/services/sessions.py) so
 the token always matches the running server byte-for-byte, even if the signing
 scheme changes. It reads the same session secret the manager uses
 (`/etc/vibetop/session.secret`, overridable with VIBETOP_SESSION_SECRET_FILE), so
@@ -21,7 +21,6 @@ Examples:
     VIBETOP_SESSION_SECRET_FILE=/tmp/secret tools/mint-session-cookie.py alice --value-only
 """
 import argparse
-import importlib.util
 import os
 import sys
 
@@ -51,16 +50,12 @@ def _manager_env(key):
 
 
 def _load_manager():
-    # terminal-manager.py has a hyphen -> load by path. Its own dir must be on
-    # sys.path so its `import system_status` (and siblings) resolve. Import is
-    # side-effect-free (the server only starts under `if __name__ == '__main__'`).
+    # Only the sessions module: it owns the secret, the TTL and the signing.
+    # Importing it is side-effect-free.
     if _SERVER_DIR not in sys.path:
         sys.path.insert(0, _SERVER_DIR)
-    path = os.path.join(_SERVER_DIR, "terminal-manager.py")
-    spec = importlib.util.spec_from_file_location("terminal_manager", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    from manager.services import sessions
+    return sessions
 
 
 def main():

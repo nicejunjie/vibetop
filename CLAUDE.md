@@ -72,16 +72,16 @@ Six sub-projects deliver a unified "mini-OS" desktop experience on the host (ref
 The URL table above splits the *product* into six sub-projects; the *code* is far
 more centralized than that suggests. Four facts explain most of the layout:
 
-- **One backend for every app.** `server/terminal-manager.py` (~7k lines) is the
-  whole server side — not just terminals. It sat in `terminal/` until 2026-09-03,
-  which is why the file is still named `terminal-manager.py`; the DIRECTORY now
-  says what it is. A single stdlib `http.server` running as
-  **root** on `127.0.0.1:7680`, it serves every `/api/*` route (notes, files, upload,
-  office, browser/x11, desktop registry, share, update, SSE `/api/events`) plus the
-  auth handshake itself (`/api/login`, `/api/authcheck`). Sibling modules beside it
-  carry the heavy read-only collectors: `system_status.py`, `claude_stats.py`,
-  `service_discovery.py`. New endpoints go here; the `do_GET`/`do_POST` dispatch is a
-  flat `if self.path == …` ladder (~line 4040).
+- **One backend for every app: the `server/manager/` package.** One stdlib
+  `http.server` process running as **root** on `127.0.0.1:7680` serves every
+  `/api/*` route plus the auth handshake (`/api/login`, `/api/authcheck`). Layers
+  only import downwards (a test enforces it): `core/` (identity, settings, files,
+  units) <- `services/` (one module per feature, no HTTP) <- `handlers/` (one
+  mixin per API area) <- `app.py`. A new endpoint is a method in its area's
+  `handlers/` file plus a line in the URL ladder in `handlers/routes.py`.
+  `server/terminal-manager.py` is only the entry point; systemd, the installers
+  and tools know that name. Collectors (`system_status.py`, `claude_stats.py`,
+  `service_discovery.py`) sit beside the package. Module map: `server/CLAUDE.md`.
 - **Root proxies, per-user daemons act.** The manager never touches a user's files
   itself: it launches per-user `systemd-run` transient units and proxies bytes to
   them over AF_UNIX/ports — `apps/everyday/files/fileagent.py` (file ops), `vibetop-session` +
@@ -155,8 +155,8 @@ sudo ./uninstall.sh                          # tear down the runtime (keeps repo
 # Tests (docs/testing.md)
 ./run-tests.sh                               # all hermetic tiers
 ./run-tests.sh --live                        # + live-host smoke test
-cd terminal && python -m pytest tests/test_auth.py -q          # one Python file
-cd terminal && python -m pytest tests/ -q -k tamper            # by name substring
+cd server && python3 -m pytest tests/test_auth.py -q          # one Python file
+cd server && python3 -m pytest tests/ -q -k tamper            # by name substring
 node --test shell/coach.test.js            # one JS file (pass FILES, never a dir)
 tests/e2e/run-vm.sh                          # real-app click-through in a KVM VM (never run.sh)
 VIBETOP_MATRIX_FULL=1 tests/matrix/run.sh    # install matrix (always with FULL=1)

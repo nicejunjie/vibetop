@@ -70,7 +70,7 @@ Today's layout is **single-user-shaped and wrong for multi-user**: the shared,
 **root-run** code lives inside one user's home (`~/vibetop` checkout, served from
 `~/vibetop-www`, secret in `~/.config/vibetop`). That's fine while that user *is*
 the trusted operator, but the moment other people get real shells (B/C/D) it's a
-**privilege-escalation hole** — a tenant could edit `terminal-manager.py` (runs as
+**privilege-escalation hole** — a tenant could edit the manager (runs as
 **root**) or `desktop.html`/`apph.js` (served to *everyone*) and own the box or all
 tenants. So the governing rule is: **shared/root-owned things move out of every
 home into one system tree; only per-user state stays in homes.**
@@ -139,7 +139,7 @@ auth) follows from them.
 
 # Identity model as implemented
 
-Vibetop runs each of the host's **real Linux users** as themselves (Option B, implemented — `docs/multi-user.md`). Three distinct identities in `server/terminal-manager.py`, do not conflate them:
+Vibetop runs each of the host's **real Linux users** as themselves (Option B, implemented — `docs/multi-user.md`). Three distinct identities in `server/manager/core/identity.py`, do not conflate them:
 
 - **`APP_USER`** — the service/code owner that runs deploys and owns the checkout (`vibetop` on prod). Only appears as the request user on a cookieless loopback call (trusted local tooling).
 - **`OPERATOR` / `ADMIN_USERS`** — the *human* admin(s), named in **`VIBETOP_ADMINS`** (comma-separated, loaded from `/etc/vibetop/manager.env`; defaults to `[APP_USER]` so a home-owned single-user install behaves as before). `OPERATOR = ADMIN_USERS[0]`. `_is_admin()` gates the operator-only surfaces (**Claude-usage**, **Update**) — everything else is per-user.

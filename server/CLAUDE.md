@@ -1,15 +1,26 @@
 # server
 
-**The backend for every app** — not just terminals. `terminal-manager.py` (~7k
-lines) is a single stdlib `http.server` running as **root** on `127.0.0.1:7680`
-that serves every `/api/*` route (notes, files, upload, office, browser/x11,
-desktop registry, share, update, SSE `/api/events`) plus the auth handshake
-(`/api/login`, `/api/authcheck`). The file is still named `terminal-manager.py`
-because it lived in `terminal/` until 2026-09-03; the directory now says what it
-is, and renaming the file is a separate change with its own import churn.
+**The backend for every app**, not just terminals: one stdlib `http.server`
+process running as **root** on `127.0.0.1:7680` that serves every `/api/*` route
+plus the auth handshake (`/api/login`, `/api/authcheck`).
 
-- `terminal-manager.py` — the server. New endpoints go here; `do_GET`/`do_POST`
-  dispatch is a flat `if self.path == …` ladder.
+- `terminal-manager.py` — the entry point only. The name is what
+  `vibetop-manager.service`, the installers and the tools expect.
+- `manager/` — the code. Each layer imports only from the ones before it
+  (`tests/test_manager_layout.py` enforces this):
+
+  | Layer | Holds | Modules |
+  |---|---|---|
+  | `core/` | shared plumbing | `settings` `identity` `registry` `files` `units` `tokens` `background` `logs` |
+  | `services/` | one module per feature: state, processes, rules; no HTTP | `terminals` `schedules` `work_board` `notifications` `sessions` `accounts` `idle` `policies` `fileagent` `xpra` `desktop` `notes` `shares` `fileview` `office` `media` `uploads` `updates` `health` `metrics` `wall_power` `usage_history` `claude_usage` `codex_usage` `agy_usage` |
+  | `handlers/` | one mixin per API area: parse, call a service, reply | same names as the URLs; `base` is the shared plumbing, `routes` the URL ladder |
+  | `app.py` | assembles `Handler`, starts the server and its threads | |
+
+  **New endpoint:** a method in its area's `handlers/` file, plus a line in
+  `handlers/routes.py`; anything that is not HTTP goes in `services/`.
+  **A module global that gets reassigned** (`_hist`, `_wall_plug`,
+  `_update_quiet_until`) must be read as `module.NAME` from other modules:
+  `from x import NAME` copies the value it had at import.
 - `system_status.py` · `claude_stats.py` · `codex_stats.py` ·
   `service_discovery.py` — heavy read-only collectors, imported as siblings.
 - `install.sh` — generates the **global** nginx site config (a heredoc, not a

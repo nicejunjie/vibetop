@@ -90,12 +90,10 @@ def test_a_very_long_name_is_bounded(cd):
 
 # ---- every download path goes through it ----------------------------------
 
-def test_no_download_path_builds_the_header_by_hand():
+def test_no_download_path_builds_the_header_by_hand(mgr):
     """The bug was five hand-rolled interpolations, three of which stripped only
     double quotes. New download endpoints must reuse the constructor."""
-    import pathlib
-    src = pathlib.Path(__file__).parents[1].joinpath("terminal-manager.py").read_text()
-    body = "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("#"))
+    body = "\n".join(l for l in mgr.SOURCE.splitlines() if not l.lstrip().startswith("#"))
     for hit in re.finditer(r'send_header\(\s*"Content-Disposition",\s*(.*?)\)\n',
                            body, re.S):
         arg = hit.group(1).strip()

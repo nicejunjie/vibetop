@@ -16,7 +16,7 @@
   'use strict';
 
   // Office formats OnlyOffice will open. MUST stay in step with OFFICE_RE in
-  // server/terminal-manager.py — the client decides whether to offer "Edit in
+  // server/manager/services/office.py — the client decides whether to offer "Edit in
   // Office" and the server decides whether to serve it; disagree and a file
   // either offers an action that 404s or hides one that would have worked.
   // filesx-core.test.js asserts the two lists are identical.

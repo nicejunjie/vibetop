@@ -1,0 +1,359 @@
+"""/api/office: preview, editing and save-back."""
+import hashlib
+import hmac
+import json
+import os
+import pwd
+import shutil
+import stat
+import tempfile
+import time
+import urllib.parse
+
+from ..core.files import (
+    _chown_app, _content_disposition, _office_home, _resolve_under_home, _user_can_write,
+)
+from ..core.identity import _ctx_user
+from ..core.logs import log
+from ..core.settings import REPO_DIR
+from ..services.office import (
+    OFFICE_NEW, OFFICE_RE, ONLYOFFICE_HOST, ONLYOFFICE_PORT, _jwt_sign, _jwt_verify,
+    _office_convert_to_pdf, _office_new_dir, _office_sessions, _office_sessions_lock,
+    _onlyoffice_doctype, _onlyoffice_secret, _onlyoffice_sig,
+)
+from ..services.uploads import _unique_path
+
+
+class OfficeRoutes:
+    def _handle_office_preview(self):
+        # Loopback is NOT a trust boundary here: nginx's auth_request gates the
+        # public path, but every local tenant can reach 127.0.0.1 directly, where
+        # _ctx_user() answers APP_USER. Same rule /api/fs/* adopted in v1.19.106.
+        if not self._require_authed():
+            return
+        # GET /api/office/preview?path=<rel-to-home> — convert to PDF (cached)
+        # and serve it inline so the shell can show it in a read-only viewer.
+        q = urllib.parse.urlparse(self.path).query
+        rel = urllib.parse.parse_qs(q).get("path", [""])[0]
+        src = _resolve_under_home(rel)
+        if not src or not OFFICE_RE.search(src):
+            self._json(400, {"error": "not a viewable office file"})
+            return
+        pdf = _office_convert_to_pdf(src)
+        if not pdf:
+            self._json(500, {"error": "conversion failed (is LibreOffice installed?)"})
+            return
+        try:
+            with open(pdf, "rb") as f:
+                body = f.read()
+        except OSError:
+            self._json(500, {"error": "could not read converted pdf"})
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(len(body)))
+        # Inline so the iframe renders it; private/short cache (the converter
+        # already caches on disk by mtime).
+        self.send_header("Content-Disposition", "inline")
+        self.send_header("Cache-Control", "private, max-age=30")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+
+    # ---- OnlyOffice web editor: config / doc-fetch / save-callback ----------
+
+    def _handle_office_new(self):
+        # POST {type} — create a blank document from a bundled template (in
+        # ~/Documents) and return its path, so opening the Office app with no
+        # file can start a new doc instead of a dead-end.
+        body = self._read_body(65536)
+        try:
+            data = json.loads(body) if body else {}
+        except Exception:
+            data = {}
+        spec = OFFICE_NEW.get(data.get("type") or "word")
+        if not spec:
+            return self._json(400, {"error": "unknown document type"})
+        ext, label = spec
+        tmpl = os.path.join(REPO_DIR, "apps", "everyday", "office", "templates", f"new.{ext}")
+        if not os.path.isfile(tmpl):
+            return self._json(500, {"error": "blank template missing"})
+        try:
+            os.makedirs(_office_new_dir(), exist_ok=True)
+            _chown_app(_office_new_dir())
+            dst = _unique_path(os.path.join(
+                _office_new_dir(), f"{label} {time.strftime('%Y-%m-%d %H%M')}.{ext}"))
+            shutil.copyfile(tmpl, dst)
+            _chown_app(dst)
+        except OSError as e:
+            return self._json(500, {"error": f"could not create document: {e}"})
+        self._json(200, {"ok": True, "path": os.path.relpath(dst, _office_home())})
+
+    def _handle_office_config(self):
+        # Loopback is NOT a trust boundary here: nginx's auth_request gates the
+        # public path, but every local tenant can reach 127.0.0.1 directly, where
+        # _ctx_user() answers APP_USER. Same rule /api/fs/* adopted in v1.19.106.
+        if not self._require_authed():
+            return
+        # GET ?path= -> the signed DocEditor config the editor page mounts. The
+        # doc/callback URLs carry the owning user (u=) so the container's cookieless
+        # callbacks resolve under the right home; the HMAC binds (user, path).
+        owner = _ctx_user()
+        rel = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("path", [""])[0]
+        src = _resolve_under_home(rel, owner)
+        secret = _onlyoffice_secret()
+        if not src or not OFFICE_RE.search(src):
+            return self._json(400, {"error": "not an office file"})
+        if not secret:
+            return self._json(500, {"error": "OnlyOffice is not configured on this host"})
+        st = os.stat(src)
+        skey = (owner, rel)
+        with _office_sessions_lock:
+            key = _office_sessions.get(skey)
+            if not key:
+                key = hashlib.sha1(
+                    f"{src}:{int(st.st_mtime)}:{st.st_size}:{int(time.time())}".encode()
+                ).hexdigest()[:22]
+                _office_sessions[skey] = key
+                # Bound the map: a session is normally popped on the close
+                # callback, but a callback that never arrives (container/network
+                # death) would leak an entry forever. Drop the oldest beyond the
+                # cap (dicts preserve insertion order) so it can't grow without
+                # limit. The dropped session just re-mints a key on next open.
+                while len(_office_sessions) > 64:
+                    _office_sessions.pop(next(iter(_office_sessions)))
+        ext = os.path.splitext(src)[1].lstrip(".").lower()
+        # Ask ONCE, here, and let both the permission flag and the editor mode
+        # follow from it — otherwise the two can disagree and the user types into
+        # a document that will not save.
+        _can_edit = _user_can_write(src, owner)
+        qp = urllib.parse.urlencode({"path": rel, "u": owner,
+                                     "t": _onlyoffice_sig(secret, owner, rel)})
+        cfg = {
+            "document": {
+                "fileType": ext, "key": key, "title": os.path.basename(src),
+                "url": f"{ONLYOFFICE_HOST}/api/office/doc?{qp}",
+                # Derived, not asserted: this used to be an unconditional True,
+                # so the editor promised an edit that (now) the callback refuses.
+                "permissions": {"edit": _can_edit, "download": True, "print": True},
+            },
+            "documentType": _onlyoffice_doctype(ext),
+            "editorConfig": {
+                "callbackUrl": f"{ONLYOFFICE_HOST}/api/office/callback?{qp}",
+                "lang": "en", "mode": "edit" if _can_edit else "view",
+                "user": {"id": "vibetop", "name": "Vibetop"},
+                "customization": {"forcesave": True, "uiTheme": "theme-dark"},
+            },
+        }
+        cfg["token"] = _jwt_sign(cfg, secret)
+        self._json(200, cfg)
+
+    def _stream_file(self, path, extra_headers=()):
+        """Send `path` in bounded chunks. The two office handlers used to
+        `f.read()` the whole file into memory first — in the SHARED, PRIVILEGED
+        manager, for a file whose only requirement is an office extension, with
+        no size bound. Any user with a terminal can make a 20 GiB .docx, and a
+        few concurrent downloads then swap or OOM the process that serves every
+        user's API. stat + Content-Length + a 64 KiB loop costs the same to the
+        client and a constant to us."""
+        try:
+            size = os.path.getsize(path)
+            f = open(path, "rb")
+        except OSError:
+            self.send_error(404)
+            return
+        with f:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            for k, v in extra_headers:
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command == "HEAD":
+                return
+            try:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            except (OSError, BrokenPipeError, ConnectionError):
+                pass
+
+    def _handle_office_doc(self):
+        # GET ?path=&u=&t= -> raw file bytes for the OnlyOffice container to load.
+        # Cookieless (container->host): the owner comes from u=, authorized by the
+        # HMAC over (u, path).
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        rel, owner, tok = q.get("path", [""])[0], q.get("u", [""])[0], q.get("t", [""])[0]
+        src = _resolve_under_home(rel, owner)
+        secret = _onlyoffice_secret()
+        if (not src or not secret or not OFFICE_RE.search(src)
+                or not hmac.compare_digest(_onlyoffice_sig(secret, owner, rel), tok)):
+            return self.send_error(403)
+        return self._stream_file(src)
+
+    def _handle_office_download(self):
+        # Loopback is NOT a trust boundary here: nginx's auth_request gates the
+        # public path, but every local tenant can reach 127.0.0.1 directly, where
+        # _ctx_user() answers APP_USER. Same rule /api/fs/* adopted in v1.19.106.
+        if not self._require_authed():
+            return
+        # GET ?path= -> the ORIGINAL office file as an attachment (the viewer
+        # shows a PDF rendition, but Download should give the real .docx/.xlsx/…).
+        # User-facing (behind Access), so no HMAC; just gated under ~ + OFFICE_RE.
+        rel = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("path", [""])[0]
+        src = _resolve_under_home(rel)
+        if not src or not OFFICE_RE.search(src):
+            return self.send_error(404)
+        return self._stream_file(
+            src, (("Content-Disposition", _content_disposition(src)),))
+
+    def _handle_office_callback(self):
+        # POST ?path=&t= -> OnlyOffice save notifications. status 2/6 means the
+        # edited document is ready; download it from the doc server and write back.
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        rel, owner, tok = q.get("path", [""])[0], q.get("u", [""])[0], q.get("t", [""])[0]
+        src = _resolve_under_home(rel, owner)
+        secret = _onlyoffice_secret()
+        if (not src or not secret or not OFFICE_RE.search(src)
+                or not hmac.compare_digest(_onlyoffice_sig(secret, owner, rel), tok)):
+            return self._json(200, {"error": 1})
+        body = self._read_body(1048576)
+        try:
+            data = json.loads(body) if body else {}
+        except Exception:
+            data = {}
+        # The Document Server runs with JWT_ENABLED=true (office/install.sh), so
+        # every callback carries a signed token (body field or Authorization
+        # header). REQUIRE it — the body's url/status drive a file overwrite, so
+        # an unsigned callback (even one that knew the path's t= HMAC) must not be
+        # honored. Verify and use the decoded payload.
+        auth = self.headers.get("Authorization", "")
+        token = data.get("token") or (auth[7:] if auth.startswith("Bearer ") else "")
+        if not token:
+            log.warning("office: callback rejected (no JWT) for %s", rel)
+            return self._json(200, {"error": 1})
+        verified = _jwt_verify(token, secret)
+        if verified is None:
+            log.warning("office: callback JWT verify failed for %s", rel)
+            return self._json(200, {"error": 1})
+        data = verified.get("payload", verified)
+        if not isinstance(data, dict):
+            data = verified
+        status = data.get("status")
+        saved = None
+        if status in (2, 6) and data.get("url"):
+            # THE authorization point. `_resolve_under_home` above is a READ
+            # check — correct for a viewer, useless for an editor — and the `t=`
+            # HMAC was minted back in /api/office/config before anyone asked
+            # whether this user may WRITE. So a tenant could open any
+            # office-extension file they could merely read (another user's 0640
+            # document, a root-owned .csv under /usr/share), type into it, and
+            # have ROOT perform the save: root bypasses directory permissions, so
+            # both the mkstemp and the os.replace succeeded.
+            if not _user_can_write(src, owner):
+                log.warning("office: %s may read but not write %s — refusing the "
+                            "save-back", owner, src)
+                return self._json(200, {"error": 1})
+            saved = self._office_save_back(data["url"], src, owner)
+        # `{"error": 0}` is OnlyOffice's "saved — you may discard your copy", and
+        # it used to be returned even when the download-and-replace had thrown:
+        # the editor said "All changes saved", the user closed the tab, the file
+        # was unchanged, and the session key was dropped so the forcesave safety
+        # net went with it. Report the failure instead — OnlyOffice then keeps the
+        # document and retries rather than discarding the user's edits.
+        if saved is False:
+            log.warning("office: reporting save failure to the editor for %s", rel)
+            return self._json(200, {"error": 1})
+        # 2 = closed-with-changes (saved), 3 = save error, 4 = closed-no-changes.
+        # The editing session has ended → drop the session key so a reopen gets a
+        # fresh key (and loads the file from disk, not the server's stale cache).
+        # Only ever on a session that did NOT end with a failed write.
+        if status in (2, 3, 4):
+            with _office_sessions_lock:
+                _office_sessions.pop((owner, rel), None)
+        self._json(200, {"error": 0})
+
+    def _handle_office_forcesave(self):
+        # POST {path} — ask OnlyOffice to save the document NOW (autosave + on
+        # leaving the editor), which fires the callback (status 6) and writes back.
+        body = self._read_body(65536)
+        try:
+            data = json.loads(body) if body else {}
+        except Exception:
+            data = {}
+        rel = (data.get("path") or "").strip()
+        with _office_sessions_lock:
+            key = _office_sessions.get((_ctx_user(), rel))
+        if key:
+            self._onlyoffice_forcesave(key)
+        self._json(200, {"ok": bool(key)})
+
+    def _onlyoffice_forcesave(self, key):
+        secret = _onlyoffice_secret()
+        if not secret:
+            return
+        import urllib.request
+        cmd = {"c": "forcesave", "key": key}
+        cmd["token"] = _jwt_sign({"c": "forcesave", "key": key}, secret)
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{ONLYOFFICE_PORT}/coauthoring/CommandService.ashx",
+                data=json.dumps(cmd).encode(),
+                headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                r.read()
+        except Exception as e:
+            log.warning("office: forcesave failed: %s", e)
+
+    def _office_save_back(self, url, dst, user=None):
+        # The url OnlyOffice gives is its own public URL (…/onlyoffice/cache/…);
+        # rewrite it to the local container so we don't loop back through the
+        # tunnel/Access. Then download and atomically replace the file.
+        import urllib.request
+        u = urllib.parse.urlparse(url)
+        path = u.path
+        if path.startswith("/onlyoffice/"):
+            path = path[len("/onlyoffice"):]
+        local = f"http://127.0.0.1:{ONLYOFFICE_PORT}{path}"
+        if u.query:
+            local += "?" + u.query
+        try:
+            with urllib.request.urlopen(local, timeout=60) as r:
+                body = r.read()
+            # Unique temp in the dest dir: OnlyOffice can fire concurrent callbacks
+            # (autosave + close) for the same file; mkstemp guarantees a distinct
+            # name per write (thread idents are reused, so they could collide).
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".vibetmp-")
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(body)
+                # mkstemp creates 0600 and os.replace keeps the TEMP file's mode,
+                # so every save-back silently tightened the document — a 0644 file
+                # became 0600, and a collaborator lost access to a file they had
+                # been editing. fileagent.py already preserves mode on its own
+                # atomic writes; the manager just never copied it.
+                try:
+                    os.chmod(tmp, stat.S_IMODE(os.stat(dst).st_mode))
+                except OSError:
+                    pass
+                os.replace(tmp, dst)
+            except BaseException:
+                try: os.unlink(tmp)
+                except OSError: pass
+                raise
+            # Only claim a file that is ALREADY theirs. Chowning unconditionally
+            # took ownership of whatever was saved over — combined with the mode
+            # clobber above, the original owner lost access to their own document.
+            try:
+                if os.stat(dst).st_uid == pwd.getpwnam(user or _ctx_user()).pw_uid:
+                    _chown_app(dst, user)
+            except (OSError, KeyError):
+                pass
+        except Exception as e:
+            log.warning("office: save-back failed from %s: %s", local, e)
+            return False
+        return True

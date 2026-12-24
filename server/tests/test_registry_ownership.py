@@ -70,7 +70,7 @@ def test_every_root_trusted_registry_pins_its_owner(mgr):
     every transient unit, the idle-reap policy, the scheduled-message registry
     whose `user` key picks whose PTY to write to. None may be tenant-owned.
     """
-    src = inspect.getsource(mgr)
+    src = mgr.SOURCE
     for name in ("USERS_REGISTRY", "RESOURCE_POLICY_FILE", "IDLE_POLICY_FILE",
                  "HINTS_POLICY_FILE", "SCHEDULES_FILE"):
         for call in _call_mentioning(src, name):
@@ -84,7 +84,7 @@ def test_the_operators_claude_settings_stay_the_operators(mgr):
     """A `~` path meaning "the human operator's home" must resolve to OPERATOR,
     never to the request user — the documented trap. Chowning it to a second
     admin would break the operator's own `claude` CLI outside vibetop."""
-    call = _call_mentioning(inspect.getsource(mgr), "CLAUDE_SETTINGS_FILE")[0]
+    call = _call_mentioning(mgr.SOURCE, "CLAUDE_SETTINGS_FILE")[0]
     assert "owner=OPERATOR" in call, call[:160]
 
 
@@ -93,7 +93,7 @@ def test_per_user_state_still_defaults_to_the_request_user(mgr):
     tab order and desktop state live in the REQUESTING user's home under
     _ctx_home(), and must keep the default chown or they land root-owned in a
     user's home and their own tools cannot touch them."""
-    src = inspect.getsource(mgr)
+    src = mgr.SOURCE
     for needle in ("_notes_index_file()", "_tab_order_file(user)",
                    "_desktop_state_file()"):
         for call in _call_mentioning(src, needle):

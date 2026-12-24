@@ -71,7 +71,7 @@ silently overwrite another at deploy time. `test_static.py` resolves pages by
 basename through the same assumption.
 
 **The other half of the contract:** the manager's Update must redeploy when any
-of these directories changes. `WEB_SOURCE_DIRS` in `terminal-manager.py` is
+of these directories changes. `WEB_SOURCE_DIRS` in `server/manager/handlers/updates.py` is
 asserted against this installer's own walk by
 `test_web_redeploy_trigger_covers_every_dir_the_installer_walks` — when `landing/`
 was split, `touched("landing/")` silently matched nothing and an Update would

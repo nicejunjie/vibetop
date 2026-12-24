@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_583 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_584 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -606,6 +606,7 @@ _583 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Blockfall (was Tetris): the mobile layout is chosen by measuring, not by a breakpoint (2026-12-05)](#blockfall-was-tetris-the-mobile-layout-is-chosen-by-measuring-not-by-a-breakpoint-2026-12-05)
 - [Blockfall: a full well pushes the new piece up and gives it a second, instead of ending the run (2026-12-05)](#blockfall-a-full-well-pushes-the-new-piece-up-and-gives-it-a-second-instead-of-ending-the-run-2026-12-05)
 - [Tests: a missing pytest passed the commit hook, and CI had been off for two months (2026-12-24)](#tests-a-missing-pytest-passed-the-commit-hook-and-ci-had-been-off-for-two-months-2026-12-24)
+- [The manager is a layered package behind the old entry-point name (2026-12-24)](#the-manager-is-a-layered-package-behind-the-old-entry-point-name-2026-12-24)
 
 <!-- END TOC -->
 
@@ -23195,3 +23196,28 @@ the stricter hook stays usable. The workflow is enabled again.
 **Rejected.** Making `run-tests.sh` strict by default (a contributor without
 nginx or shellcheck should still get the suites they can run); requiring xdist
 (it only changes speed, so its absence must not block a commit).
+
+## The manager is a layered package behind the old entry-point name (2026-12-24)
+
+**Symptom.** `server/terminal-manager.py` had grown to 11,757 lines with one
+4,867-line `Handler` class. Everything shared one namespace, so nothing said what
+a change could reach.
+
+**Fix.** `server/manager/`: `core/` <- `services/` <- `handlers/` <- `app.py`,
+imports only downwards, enforced by `test_manager_layout.py`. The move was done by
+a script over the AST and changed no logic: 703 definitions were compared with the
+originals, and old and new processes gave matching answers to 118 requests.
+`Handler` is assembled from one mixin per API area.
+
+**Three things a plain move would have broken silently.** (1) Update restarted the
+manager only for a `.py` *directly* under `server/`, so an edit inside the package
+would have been pulled and never run; `_manager_source` now decides. (2) The
+pre-restart compile gate listed that same single directory. (3) A global that is
+reassigned goes stale through `from x import NAME`; the ones read across modules
+are read as `module.NAME`.
+
+**Rejected.** Renaming `terminal-manager.py` (the unit file, installers and tools
+use the name, and the Update that delivers the rename runs the OLD manager's
+logic); renaming the `_private` helpers that now cross modules (thousands of lines
+of churn that would hide the move in review); one class per service (the code is
+functions over module state, and wrapping it would be a rewrite, not a split).

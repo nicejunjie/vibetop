@@ -100,9 +100,9 @@ def test_worker_backend_not_published_and_update_paths_are_specific():
     installer=(ROOT/'shell/install.sh').read_text()
     assert "! -path '*/backend/*'" in installer
     assert "! -path '*/browser-lite/proxy/*'" in installer
-    for path in ('server/terminal-manager.py','server/update-watchdog.py'):
+    for path in ('server/manager/handlers/updates.py','server/update-watchdog.py'):
         src=(ROOT/path).read_text()
-        if path.endswith('terminal-manager.py'):
+        if path.endswith('handlers/updates.py'):
             assert 'touched("apps/everyday/browser-lite/")' in src
         else:
             assert 'activation.rollback(refresh_manager=False)' in src

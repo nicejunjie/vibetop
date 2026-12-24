@@ -1,6 +1,6 @@
 /* Notifications: hear about a terminal that needs you, wherever you are.
  *
- * The server watches every terminal (terminal-manager.py _work_watch_once) and
+ * The server watches every terminal (manager/services/notifications.py _work_watch_once) and
  * logs two kinds of notice: an agent CLI that has gone silent waiting for you,
  * and a long command that finished. They reach you two ways:
  *

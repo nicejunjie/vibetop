@@ -135,6 +135,12 @@ def wall(mgr, monkeypatch):
     memo cleared so no earlier test's entry leaks in."""
     with mgr._bg_lock:
         mgr._bg.pop("wall_power", None)
+    # The plug address is memoized for 5s and _wall_plug remembers the last one
+    # used. Left over from another test, either makes the first read look like the
+    # user switched plugs, which drops the sample `put` stored.
+    plug = mgr._read_power_plug()
+    monkeypatch.setitem(mgr._cache, "power_plug", (plug, mgr.time.monotonic() + 3600))
+    monkeypatch.setattr(mgr, "_wall_plug", plug or "")
     monkeypatch.setattr(mgr.system_status, "wall_power_endpoint",
                         lambda *a, **k: "http://plug.lan/rpc/Switch.GetStatus?id=0")
 
@@ -520,7 +526,7 @@ def test_both_heartbeat_paths_use_the_strip_freshness(mgr):
     asking for the Monitor's rate puts the plug back on a 1s cadence for every
     open desktop, which is the bug this whole change removes."""
     import re as _re
-    src = open(mgr.__file__).read()
+    src = mgr.SOURCE
     calls = _re.findall(r"self\._get_system_status\(([^)]*)\)", src)
     assert calls, "no call sites found — has the method been renamed?"
     bare = [c for c in calls if not c.strip()]

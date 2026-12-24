@@ -205,10 +205,8 @@ def test_history_clear(client, mgr, monkeypatch, op_cookie):
         assert json.load(f) == []
 
 
-def test_sw_build_date_lookup_survives_a_move():
-    src = open(os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "terminal-manager.py")).read()
+def test_sw_build_date_lookup_survives_a_move(mgr):
+    src = mgr.SOURCE
     assert '":(glob)**/sw.js"' in src, (
         "the sw.js build-date git lookup must use a glob pathspec — a literal path "
         "returns an empty date silently once sw.js moves")
@@ -218,7 +216,7 @@ def test_sw_build_date_lookup_survives_a_move():
 # landing/ was split into shell/ + shared/ + apps/, `touched("landing/")` matched
 # nothing any more: an Update would pull the code and never install it, serving a
 # stale page with nothing reporting the miss. Derive both sides and compare.
-def test_web_redeploy_trigger_covers_every_dir_the_installer_walks():
+def test_web_redeploy_trigger_covers_every_dir_the_installer_walks(mgr):
     repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     installer = open(os.path.join(repo, "shell", "install.sh")).read()
     # shell/install.sh walks: find "$DIR" "$REPO/shared" "$REPO/apps" ...
@@ -228,8 +226,7 @@ def test_web_redeploy_trigger_covers_every_dir_the_installer_walks():
     for tok in re.findall(r'"\$(?:DIR|REPO/)([A-Za-z_]*)"', m.group(1)):
         walked.add((tok or "shell") + "/")
 
-    manager = open(os.path.join(repo, "server", "terminal-manager.py")).read()
-    dirs = re.search(r'WEB_SOURCE_DIRS = \(([^)]*)\)', manager)
+    dirs = re.search(r'WEB_SOURCE_DIRS = \(([^)]*)\)', mgr.SOURCE)
     assert dirs, "WEB_SOURCE_DIRS missing from the manager"
     triggered = set(re.findall(r'"([^"]+)"', dirs.group(1)))
 
@@ -264,6 +261,28 @@ def test_update_refuses_to_restart_onto_code_that_does_not_compile(mgr, tmp_path
 
     import ast
     ast.parse((d / "broken.py").read_text())      # proves the weaker gate passes it
+
+    (d / "manager" / "core").mkdir(parents=True)
+    (d / "manager" / "core" / "bad.py").write_text("def f(:\n")
+    (d / "tests").mkdir()
+    (d / "tests" / "test_bad.py").write_text("def f(:\n")        # never loaded
+    assert mgr._uncompilable_sources() == ["broken.py", "manager/core/bad.py"]
+
+
+def test_an_update_restarts_the_manager_for_every_module_it_loads(mgr):
+    """The rule used to be "a .py directly under server/", which stopped matching
+    the manager when it became a package: an Update would have pulled new code and
+    kept running the old, with nothing reporting it."""
+    import inspect
+    for m in mgr._mods:
+        assert mgr._manager_source(os.path.relpath(m.__file__, mgr.REPO_DIR)), m
+    assert mgr._manager_source("server/terminal-manager.py")
+    assert mgr._manager_source("server/system_status.py")
+    assert not mgr._manager_source("server/tests/test_auth.py")
+    assert not mgr._manager_source("server/install.sh")
+    assert not mgr._manager_source("apps/everyday/files/fileagent.py")
+    assert "any(_manager_source(c) for c in changed)" in inspect.getsource(
+        mgr.Handler._handle_update_locked)
 
 
 def test_the_compile_gate_is_wired_into_the_restart_decision(mgr):

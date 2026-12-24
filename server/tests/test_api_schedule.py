@@ -13,7 +13,7 @@ import threading
 import time
 
 import pytest
-from conftest import _load
+from conftest import _Manager
 
 
 def _read_reg(mgr):
@@ -77,7 +77,7 @@ def test_pending_one_shots_and_repeats_survive_a_new_manager(client, mgr, op_coo
         status, _ = client.post("/api/terminals/schedules", body, cookie=op_cookie)
         assert status == 200
 
-    restarted = _load()
+    restarted = _Manager()
     monkeypatch.setattr(restarted, "SCHEDULES_FILE", mgr.SCHEDULES_FILE)
     sent = []
     monkeypatch.setattr(restarted, "_inject_terminal",
