@@ -232,6 +232,17 @@ test('tapping a notification focuses an open desktop on that tab, or opens one',
   assert.deepStrictEqual(s.openedWin, ['/?term=6', '/']);
 });
 
+test('a Claude reset notification opens the official account usage page', async () => {
+  const s = sw();
+  const push = ev({ data: { json: () => ({
+    kind: 'claude_reset', title: 'Claude free reset announced', body: 'Check your account'
+  }) } });
+  s.handlers.push(push); await push.p;
+  const click = ev({ notification: { close() {}, data: s.shown[0].o.data } });
+  s.handlers.notificationclick(click); await click.p;
+  assert.deepStrictEqual(s.openedWin, ['https://claude.ai/settings/usage']);
+});
+
 test('the shell loads notify.js, precaches it, routes the switch and reports visibility', () => {
   assert.match(SHELL, /<script src="\/notify\.js"><\/script>/);
   assert.match(SW, /'\/notify\.js'/);

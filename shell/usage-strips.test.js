@@ -881,6 +881,20 @@ test('a refused master switch goes back and says why', async () => {
   assert.match(nodes['pl-body'].innerHTML, /Could not change \(500\)/);
 });
 
+test('reset alerts fetch and save their own server setting', async () => {
+  const status = { enabled: false, announcements: [] };
+  const { sandbox, posted } = load(src, { reply: { ok: true, json: () => Promise.resolve({ ...status }) } });
+  await sandbox.vtReadOrSetResetAlerts();
+  assert.deepEqual(posted[0].url, '/api/claude/reset-alerts');
+  assert.equal(sandbox.vtResetAlerts.enabled, false);
+  status.enabled = true;
+  await sandbox.vtReadOrSetResetAlerts(true);
+  assert.equal(posted[1].opt.method, 'POST');
+  assert.deepStrictEqual(JSON.parse(posted[1].opt.body), { enabled: true });
+  assert.equal(sandbox.vtResetAlerts.enabled, true);
+  assert.equal(sandbox.vtUsageShow, true);
+});
+
 test('the panel shows the master switch first, then a switch per plan with its state in words', () => {
   const { sandbox, nodes, plan } = load(src);
   nodes['pl-body'] = el('pl-body');

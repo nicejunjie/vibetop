@@ -61,6 +61,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import system_status  # sibling module: /api/system/status data collection
 import metrics_history  # sibling module: the 7-day system-metrics ring
 import usage_history    # sibling module: plan-usage readings over time + pace
+import claude_reset_alerts
 import work_events      # sibling module: which terminal changes are worth a notice
 import webpush          # sibling module: Web Push (VAPID + aes128gcm)
 import stats_worker   # transcript analytics run in separate spawned processes
@@ -3120,6 +3121,9 @@ def _desktop_watching(user, now):
 
 
 def _push_message(event):
+    if event["kind"] == "claude_reset":
+        return {"title": event["title"], "body": event["body"], "kind": event["kind"],
+                "tag": "vt-claude-reset-" + event["reset_id"]}
     return {"title": event["title"], "body": event.get("body") or "",
             "tag": "vt-term-%d" % event["n"], "n": event["n"], "kind": event["kind"]}
 
@@ -3153,6 +3157,121 @@ def _work_watch_loop():
             _work_watch_once()
         except Exception as e:
             log.warning("work watch: %s", e)
+
+
+# Public Claude reset announcements are independent of the usage bars and run
+# when all browsers are closed. One subscription to the feed serves the host.
+RESET_ALERTS_FILE = os.environ.get("VIBETOP_RESET_ALERTS_FILE") or "/var/lib/vibetop/claude-reset-alerts.json"
+_reset_alert_lock = threading.Lock()
+_reset_alert_wake = threading.Event()
+_reset_alert_snapshot = {"checked_at": None, "unreachable": False, "announcements": []}
+
+
+def _read_reset_alerts():
+    try:
+        with open(RESET_ALERTS_FILE) as f:
+            state = json.load(f)
+        return {u: rec for u, rec in state.items() if isinstance(rec, dict)} if isinstance(state, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def _write_reset_alerts(state):
+    _atomic_write(RESET_ALERTS_FILE, json.dumps(state), owner="root", durable=True)
+
+
+def _reset_alerts_status(user, enabled=None):
+    with _reset_alert_lock:
+        state = _read_reset_alerts()
+        pref = state.get(user, {})
+        if enabled is not None and (pref.get("enabled") is True) != enabled:
+            pref["enabled"] = enabled
+            state[user] = pref
+            _write_reset_alerts(state)
+            if enabled:
+                _reset_alert_wake.set()
+        snapshot = dict(_reset_alert_snapshot)
+        on = pref.get("enabled") is True
+    now = time.time()
+    return {"enabled": on, "checked_at": snapshot["checked_at"], "unreachable": snapshot["unreachable"],
+            "announcements": [a for a in snapshot["announcements"] if a["until"] > now],
+            "subscriptions": len(_push.subscriptions(user))}
+
+
+def _reset_alert_watch_once(now=None):
+    now = time.time() if now is None else now
+    with _reset_alert_lock:
+        if not any(p.get("enabled") is True for p in _read_reset_alerts().values()):
+            return False
+        checked = _reset_alert_snapshot["checked_at"]
+    if checked is None or not 0 <= now - checked < claude_reset_alerts.POLL_SEC:
+        try:
+            announcements = claude_reset_alerts.fetch(now)
+        except (OSError, ValueError) as e:
+            log.warning("Claude reset announcements: %s", e)
+            with _reset_alert_lock:
+                _reset_alert_snapshot.update(checked_at=now, unreachable=True)
+            return True
+        with _reset_alert_lock:
+            _reset_alert_snapshot.update(checked_at=now, unreachable=False, announcements=announcements)
+
+    pending = []
+    with _reset_alert_lock:
+        if _reset_alert_snapshot["unreachable"]:
+            return True
+        state = _read_reset_alerts()
+        changed = False
+        for user, pref in state.items():
+            if pref.get("enabled") is not True:
+                continue
+            delivered = pref.setdefault("notices", {})
+            has_push = bool(_push.subscriptions(user))
+            for offer in _reset_alert_snapshot["announcements"]:
+                if offer["until"] <= now:
+                    continue
+                key = offer["id"]
+                notice = claude_reset_alerts.event(offer, now)
+                if key not in delivered:
+                    _events.add(user, [notice])
+                    delivered[key] = False
+                    changed = True
+                if not delivered[key] and has_push:
+                    pending.append((user, key, notice, min(86400, max(1, int(offer["until"] - now)))))
+            if len(delivered) > 256:
+                pref["notices"] = dict(list(delivered.items())[-256:])
+                changed = True
+        if changed:
+            _write_reset_alerts(state)
+    # A visible desktop can be unattended. Send these infrequent offers to the
+    # subscribed devices too, and let push-enabled clients skip the toast.
+    for user, key, notice, ttl in pending:
+        try:
+            with _reset_alert_lock:
+                if _read_reset_alerts().get(user, {}).get("enabled") is not True:
+                    continue
+            sent = _push.send(user, _push_message(notice), ttl=ttl)
+            if any(200 <= code < 300 for _, code, _ in sent):
+                with _reset_alert_lock:
+                    state = _read_reset_alerts()
+                    state[user]["notices"][key] = True
+                    _write_reset_alerts(state)
+        except Exception as e:
+            log.warning("Claude reset push (%s): %s", user, e)
+    return True
+
+
+def _reset_alert_watch_loop():
+    while True:
+        _reset_alert_wake.clear()
+        delay = claude_reset_alerts.POLL_SEC
+        try:
+            if _reset_alert_watch_once():
+                with _reset_alert_lock:
+                    checked = _reset_alert_snapshot["checked_at"]
+                delay = max(1, min(delay, checked + delay - time.time()))
+        except Exception as e:
+            log.warning("Claude reset watcher: %s", e)
+        _reset_alert_wake.wait(delay)
 
 
 # Terminals this manager started, by (user, n) -> monotonic time: a terminal
@@ -7437,6 +7556,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._handle_desktop_close()
         if self.path == "/api/desktop/ui":
             return self._handle_desktop_ui()
+        if self.path == "/api/claude/reset-alerts":
+            return self._handle_reset_alerts(save=True)
         if self.path in ("/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test"):
             return self._handle_push(self.path.rsplit("/", 1)[1])
         if self.path == "/api/push/contact":
@@ -7992,6 +8113,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(200, {"ok": True, "sent": [
                 {"service": h, "status": st, "device": dev} for h, st, dev in sent]})
         return self._json(200, {"ok": True, "subscriptions": len(_push.subscriptions(user))})
+
+    def _handle_reset_alerts(self, save=False):
+        user = self._require_authed()
+        if not user:
+            return
+        enabled = None
+        if save:
+            body = self._read_body(1024)
+            try:
+                data = json.loads(body) if body else None
+            except ValueError:
+                data = None
+            if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
+                return self._json(400, {"error": "enabled must be a boolean"})
+            enabled = data["enabled"]
+        return self._json(200, _reset_alerts_status(user, enabled))
 
     def _handle_desktop_ui(self):
         # POST {sysStats: bool} — a SHARED, cross-instance UI preference (whether
@@ -11069,6 +11206,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if admin:      # the address itself is the admin's to see and change
                 out["contactValue"] = _push.contact or ""
             return self._json(200, out)
+        if self.path == "/api/claude/reset-alerts":
+            return self._handle_reset_alerts()
         if self.path == "/api/work":
             user = _ctx_user()
             running = list(self._get_running_terminals())
@@ -11610,6 +11749,7 @@ if __name__ == "__main__":
     threading.Thread(target=_reaper_loop, daemon=True).start()  # idle reaper (opt-in)
     threading.Thread(target=_restore_terminals_at_start, daemon=True).start()
     threading.Thread(target=_work_watch_loop, name="work-watch", daemon=True).start()
+    threading.Thread(target=_reset_alert_watch_loop, name="claude-reset-watch", daemon=True).start()
     threading.Thread(target=_video_cache_sweep_loop, daemon=True).start()  # bound the video cache
     threading.Thread(target=_schedule_loop, daemon=True).start()  # scheduled terminal messages
     threading.Thread(target=_hist_loop, daemon=True).start()  # 7-day metrics ring

@@ -16,7 +16,7 @@
  * caches. sw.js itself is served no-store (nginx `location /`), so the browser
  * re-checks it on navigation and picks up the new VERSION.
  */
-const VERSION = 'v901';
+const VERSION = 'v902';
 const CACHE = 'shell-' + VERSION;
 // A ring of the last navigations this worker answered (path, how it was
 // served, status, elapsed). It outlives VERSION so the shell can read it after
@@ -276,7 +276,7 @@ self.addEventListener('push', (e) => {
     renotify: true,
     icon: '/icons/icon-192.png',
     badge: '/icons/icon-192.png',
-    data: { n: Number(d.n) | 0 },
+    data: d.kind === 'claude_reset' ? { claudeReset: true } : { n: Number(d.n) | 0 },
   }).then(
     () => pushReceipt({ ok: true, tag, kind: String(d.kind || ''), data: !!e.data, parsed, replaced }),
     (err) => pushReceipt({ ok: false, tag, kind: String(d.kind || ''), data: !!e.data, parsed, replaced,
@@ -288,6 +288,10 @@ self.addEventListener('push', (e) => {
 // focused and told which tab; otherwise one is opened with ?term=N.
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
+  if (e.notification.data && e.notification.data.claudeReset === true) {
+    e.waitUntil(self.clients.openWindow('https://claude.ai/settings/usage'));
+    return;
+  }
   const n = Number(e.notification.data && e.notification.data.n) | 0;
   e.waitUntil((async () => {
     const all = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

@@ -203,6 +203,7 @@ var vtPlans = [];
 // per-plan switches, so turning it back on restores the same set. Shared across
 // devices like the per-plan switches (heartbeat `usage_show`).
 var vtUsageShow = true, vtUsageShowGuard = 0, vtUsageShowNote = '';
+var vtResetAlerts = null, vtResetAlertsBusy = false, vtResetAlertsError = '', vtResetAlertsTimer = null;
 
 function vtPlansOn() { return vtPlans.filter(function(p) { return p.isOn(); }); }
 // Called by every strip whenever its state or note changes.
@@ -240,7 +241,75 @@ function vtPlanPanelPaint() {
     vtPlans.map(function(p) { return vtPlanRowHtml(p.id, p.label, p.logo, p.isOn(), p.note); }).join('') +
     '</div>';
 }
+function vtResetAlertsPaint() {
+  var section = document.getElementById('pl-reset-alerts');
+  if (!section) return;
+  var status = vtResetAlerts, enabled = !!(status && status.enabled);
+  section.innerHTML = vtPlanRowHtml('claude-resets', 'Claude reset alerts', 'claude', enabled, '', 'pl-master');
+  section.querySelector('.pl-sw').disabled = vtResetAlertsBusy || !status;
+  var note = vtResetAlertsError || 'Get notified when a free reset is announced.';
+  if (!vtResetAlertsError && enabled) {
+    if (status.unreachable) note = 'Last check failed. Will retry automatically.';
+    else if (!status.checked_at) note = 'Waiting for the first check.';
+    else note = 'Last checked ' + new Date(status.checked_at * 1000).toLocaleTimeString([], {
+      hour: 'numeric', minute: '2-digit'
+    }) + '.';
+    if (!status.subscriptions) note += ' Turn on Notifications on your phone for background alerts.';
+  }
+  section.querySelector('.pl-note').textContent = note;
+  if (!status || !status.announcements || !status.announcements.length) return;
+  var list = document.createElement('div');
+  list.className = 'pl-reset-items';
+  status.announcements.forEach(function(offer) {
+    var row = document.createElement('div');
+    var source = document.createElement('a');
+    source.href = 'https://clauderesets.com/resets/' + encodeURIComponent(offer.id);
+    source.target = '_blank'; source.rel = 'noopener';
+    source.textContent = offer.title;
+    row.appendChild(source);
+    var expiry = offer.expires_at ? new Date(offer.expires_at * 1000).toLocaleString([], {
+      month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+    }) : offer.expires_on;
+    if (expiry) row.appendChild(document.createTextNode(' · Ends ' + expiry));
+    list.appendChild(row);
+  });
+  var usage = document.createElement('a');
+  usage.href = 'https://claude.ai/settings/usage';
+  usage.target = '_blank'; usage.rel = 'noopener';
+  usage.textContent = 'Check your account in Claude Usage';
+  list.appendChild(usage);
+  section.appendChild(list);
+}
+function vtReadOrSetResetAlerts(enabled) {
+  if (vtResetAlertsBusy) return;
+  clearTimeout(vtResetAlertsTimer);
+  vtResetAlertsBusy = true;
+  vtResetAlertsError = '';
+  vtResetAlertsPaint();
+  var opts = { cache: 'no-store' };
+  if (typeof enabled === 'boolean') {
+    opts.method = 'POST';
+    opts.headers = { 'Content-Type': 'application/json' };
+    opts.body = JSON.stringify({ enabled: enabled });
+  }
+  return fetch('/api/claude/reset-alerts', opts)
+    .then(function(r) { return r.ok ? r.json() : null; })
+    .then(function(status) {
+      if (status) vtResetAlerts = status;
+      else vtResetAlertsError = 'Could not load or change reset alerts.';
+    })
+    .catch(function() { vtResetAlertsError = 'Could not load or change reset alerts.'; })
+    .then(function() {
+      vtResetAlertsBusy = false;
+      vtResetAlertsPaint();
+      if (!vtResetAlertsError && vtResetAlerts && vtResetAlerts.enabled && !vtResetAlerts.checked_at &&
+          document.getElementById('pl-reset-alerts')) {
+        vtResetAlertsTimer = setTimeout(vtReadOrSetResetAlerts, 3000);
+      }
+    });
+}
 function vtPlanPanelClose() {
+  clearTimeout(vtResetAlertsTimer);
   var ov = document.getElementById('pl-ov');
   if (ov) ov.remove();
   document.removeEventListener('keydown', vtPlanPanelKey, true);
@@ -256,7 +325,8 @@ function vtPlanPanelOpen() {
     '<div class="pl-head"><span>Plan limits</span>' +
     '<button type="button" class="pl-x" aria-label="Close">✕</button></div>' +
     '<div id="pl-body"></div>' +
-    '<div class="pl-foot">Shown as bars above the desktop, on all your devices.</div></div>';
+    '<div class="pl-foot">Shown as bars above the desktop, on all your devices.</div>' +
+    '<div id="pl-reset-alerts"></div></div>';
   ov.addEventListener('click', function(e) {
     var t = e.target;
     if (t === ov || (t.closest && t.closest('.pl-x'))) { vtPlanPanelClose(); return; }
@@ -264,11 +334,13 @@ function vtPlanPanelOpen() {
     if (!sw) return;
     var id = sw.getAttribute('data-plan');
     if (id === '*') { window.toggleUsageShow(); return; }
+    if (id === 'claude-resets' && vtResetAlerts) { vtReadOrSetResetAlerts(!vtResetAlerts.enabled); return; }
     for (var i = 0; i < vtPlans.length; i++) if (vtPlans[i].id === id) { vtPlans[i].toggle(); return; }
   });
   document.body.appendChild(ov);
   document.addEventListener('keydown', vtPlanPanelKey, true);
   vtPlanPanelPaint();
+  vtReadOrSetResetAlerts();
   var first = ov.querySelector('.pl-sw');
   if (first && first.focus) first.focus();
 }

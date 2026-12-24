@@ -301,6 +301,7 @@
     return toastHost;
   }
   function toast(ev) {
+    var reset = ev.kind === 'claude_reset';
     var el = document.createElement('button');
     el.type = 'button';
     el.className = 'vt-toast ' + (ev.kind === 'waiting' ? 'waiting' : 'done');
@@ -309,7 +310,11 @@
     el.appendChild(t); el.appendChild(b);
     var gone = false;
     function close() { if (gone) return; gone = true; el.remove(); }
-    el.addEventListener('click', function() { close(); if (ev.n && window.vtOpenTerminal) window.vtOpenTerminal(ev.n); });
+    el.addEventListener('click', function() {
+      close();
+      if (reset) window.open('https://claude.ai/settings/usage', '_blank', 'noopener');
+      else if (ev.n && window.vtOpenTerminal) window.vtOpenTerminal(ev.n);
+    });
     host().appendChild(el);
     setTimeout(close, TOAST_MS);
   }
@@ -328,7 +333,9 @@
         ls(SEEN_KEY, String(d.seq || seq));
         var now = Date.now() / 1000;
         (d.events || []).filter(function(e) { return now - (e.t || 0) <= FRESH_SEC; })
-          .slice(-4).forEach(function(e) { if (!document.hidden && shows()) toast(e); });
+          .slice(-4).forEach(function(e) {
+            if (!document.hidden && shows() && (e.kind !== 'claude_reset' || last.state !== 'on')) toast(e);
+          });
       })
       .catch(function() {})
       .then(function() { fetching = false; });
