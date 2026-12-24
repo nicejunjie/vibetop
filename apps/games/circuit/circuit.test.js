@@ -997,3 +997,103 @@ test("Relay can boost once per jump and recharge by landing", () => {
     assert.ok(snap().onGround);
   }
 });
+
+test("a fresh Down press in midair dives straight down and stops at the floor", () => {
+  const { w, ground, input, step, snap } = game();
+  ground();
+  input({ right: true, jump: true });
+  step(10);
+  assert.ok(snap().vy < 0 && snap().vx > 0);
+  const x = snap().px;
+  w.document.fire("keydown", { code: "ArrowDown" });
+  w.document.fire("keyup", { code: "ArrowDown" });
+  step();
+  assert.ok(snap().vy > num("MAX_FALL"), "the drop is faster than an ordinary fall");
+  assert.strictEqual(snap().px, x, "the drop cancels horizontal momentum");
+  input({});
+  step(9);
+  assert.strictEqual(snap().py, GY * TS - 15, "feet stop exactly on the floor");
+  assert.strictEqual(snap().slamming, false);
+});
+
+test("holding Down before takeoff does not slam until the next press", () => {
+  const { ground, input, step, snap } = game();
+  ground();
+  input({ down: true });
+  step();
+  input({ down: true, jump: true });
+  step(7);
+  assert.ok(snap().vy < 0);
+  input({});
+  step();
+  input({ down: true });
+  step();
+  assert.ok(snap().vy > num("MAX_FALL"));
+});
+
+test("a slam breaks a plain brick and uses normal stomp scoring on the enemy below", () => {
+  const { w, T, snap, input, step } = game();
+  const { T: tiles } = w.__crBuild(0);
+  assert.strictEqual(T.tile(20, 9), tiles.BRICK);
+  T.place(20, 8);
+  step();
+  const enemy = T.spawn("goomba", 20, 12);
+  enemy.vx = 0;
+  input({ down: true });
+  for (let i = 0; i < 10 && !enemy.flat; i++) step();
+  assert.strictEqual(T.tile(20, 9), tiles.EMPTY);
+  assert.strictEqual(T.tile(21, 9), tiles.Q, "the adjacent power cache is intact");
+  assert.ok(enemy.flat && snap().vy < 0, "the stomp still bounces Relay off the enemy");
+  assert.strictEqual(snap().score, 150, "the brick and the stomp each score once");
+  assert.strictEqual(snap().slamming, false);
+});
+
+test("a slam onto a warp pipe requires a new Down press to enter it", () => {
+  const { T, snap, input, step, w } = game();
+  const [tx, ty] = Object.keys(w.__crBuild(0).warps)[0].split(",").map(Number);
+  T.place(tx, ty - 2);
+  step();
+  input({ down: true });
+  step(12);
+  assert.ok(snap().onGround && snap().mode === "normal", "holding Down after impact keeps Relay on top");
+  input({});
+  step();
+  input({ down: true });
+  step();
+  assert.strictEqual(snap().mode, "pipe");
+});
+
+test("ground pound lands on a moving platform and leaves Relay riding it", () => {
+  const { T, snap, input, step } = game();
+  T.place(7, 7);
+  step();
+  const platform = T.spawn("plat", 7, 10, { dy: -1.1, min: 9, max: 11 });
+  input({ down: true });
+  for (let i = 0; i < 10 && !snap().onGround; i++) step();
+  assert.ok(snap().onGround && !snap().slamming);
+  assert.ok(Math.abs(snap().py + 15 - platform.y) <= 2, "Relay stays above the moving deck");
+  step(5);
+  assert.ok(snap().onGround && Math.abs(snap().py + 15 - platform.y) <= 2);
+});
+
+test("Down on the gamepad slams in the air and respects swimming physics", () => {
+  const { w, T, snap, ground, input, step } = game();
+  const pad = { connected: true, buttons: [], axes: [0, 0] };
+  w.navigator.getGamepads = () => [pad];
+  ground();
+  input({ jump: true });
+  step(10);
+  pad.buttons[13] = { pressed: true };
+  step();
+  assert.ok(snap().slamming && snap().vy > num("MAX_FALL"));
+
+  T.level(2);
+  input({});
+  pad.buttons[13].pressed = false;
+  step(100);
+  T.place(6, 8);
+  step();
+  pad.axes[1] = 0.8;
+  step();
+  assert.ok(!snap().slamming && snap().vy <= num("SWIM_MAXFALL"));
+});

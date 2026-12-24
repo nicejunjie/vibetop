@@ -321,7 +321,7 @@
           <div class="btn" data-k="left">◀</div>
           <div class="btn" data-k="right">▶</div>
         </div>
-        <div class="btn sm" data-k="down">▼</div>
+        <div class="btn sm" data-k="down" aria-label="Down / Ground pound">▼</div>
       </div>
       <div class="grp ab">
         <div class="btn b" data-k="run">B</div>
@@ -373,7 +373,7 @@
           <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> — walk</li>
           <li><kbd>Space</kbd> / <kbd>↑</kbd> / <kbd>Z</kbd> — jump <span class="em">(hold for higher)</span></li>
           <li><kbd>Shift</kbd> / <kbd>X</kbd> — run, and throw fire</li>
-          <li><kbd>↓</kbd> — crouch, and enter a green pipe</li>
+          <li><kbd>↓</kbd> / <kbd>S</kbd> — ground pound in midair, crouch or enter a pipe on land</li>
           <li><kbd>↑</kbd> — climb a cable</li>
           <li><kbd>P</kbd> or <kbd>Esc</kbd> — pause</li>
         </ul>
@@ -381,12 +381,13 @@
         <ul class="tc">
           <li>◀ ▶ to walk, <span class="em">A</span> to jump, <span class="em">B</span> to run / throw fire</li>
           <li>Hold <span class="em">A</span> longer for a higher jump</li>
-          <li>▲ climbs a cable, ▼ crouches and enters a green pipe</li>
+          <li>▲ climbs a cable. Tap ▼ in midair to ground pound, or on land to crouch or enter a pipe.</li>
           <li>⛶ locks landscape / fullscreen, ⏸ pauses</li>
         </ul>
         <h3>Worth knowing</h3>
         <ul>
           <li>Jumping while running goes further — momentum carries</li>
+          <li>Ground pound to smash plain bricks and stomp enemies directly below you</li>
           <li>Crush a sentinel to expose its core; kick the core to bowl over a row</li>
           <li>A block struck from below flips anything standing on it</li>
           <li>In coolant, each press of jump is one thruster pulse — holding does nothing</li>
@@ -430,6 +431,7 @@
   var FRICTION   = 0.11,  SKID      = 0.24;
   var GRAV_HOLD  = 0.16,  GRAV_FALL = 0.62;   // low gravity while the jump is held
   var MAX_FALL   = 4.6;
+  var SLAM_V     = 10;                       // faster than falling, below one tile per step
   // A standing jump measured 3.90 tiles, and the pipes in 1-1 are 4 tiles
   // tall: every normal obstacle in the game was JUST out of reach. 4.6 now,
   // so four tiles clears with margin, and ~5.7 with a run-up.
@@ -1466,6 +1468,7 @@
   // ===================================================================== //
   var K = { left: 0, right: 0, up: 0, down: 0, jump: 0, run: 0 };
   var jumpBuffer = 0;         // frames since jump was pressed (for the buffer)
+  var downPressed = false;
   // Fire is its own press, not "the run flag went from 0 to 1". Shift and X are
   // BOTH run keys, so holding Shift to run and tapping X to throw produced no
   // rising edge at all — you got a fireball only when you released and pressed
@@ -1483,6 +1486,7 @@
 
   function setKey(name, down) {
     if (!name) return;
+    if (name === 'down' && down && !K.down) downPressed = true;
     K[name] = down ? 1 : 0;
     if ((name === 'jump' || name === 'up') && down) pressJump();
     if (name === 'run' && down) pressFire();
@@ -1642,12 +1646,14 @@
     try { all = navigator.getGamepads(); } catch (e) { return; }
     for (var i = 0; i < all.length; i++) if (all[i] && all[i].connected) { gp = all[i]; break; }
     if (!gp) { GP.on = false; return; }
-    GP.on = true;
     function btn(n) { return gp.buttons[n] && gp.buttons[n].pressed ? 1 : 0; }
     var ax = gp.axes[0] || 0, ay = gp.axes[1] || 0;
     GP.left = btn(14) || (ax < -0.4 ? 1 : 0);
     GP.right = btn(15) || (ax > 0.4 ? 1 : 0);
-    GP.down = btn(13) || (ay > 0.4 ? 1 : 0);
+    var down = btn(13) || (ay > 0.4 ? 1 : 0);
+    if (down && (!GP.on || !GP.down)) downPressed = true;
+    GP.down = down;
+    GP.on = true;
     GP.up = btn(12) || (ay < -0.4 ? 1 : 0);
     var a = btn(0) || btn(1) || btn(12) || (ay < -0.5 ? 1 : 0);
     var gpRun = btn(2) || btn(3) || btn(5) || btn(7);
@@ -2472,7 +2478,7 @@
       big: false, fire: false, star: 0, onGround: false, faceR: true, crouch: false,
       invuln: 0, anim: 0, jumping: false, airJump: false, jetFrames: 0, coyote: 0, stomps: 0, jumpMin: 0,
       mode: 'normal', modeT: 0, pipeDir: 0, warpTo: null, fireCool: 0,
-      wet: false, swimCool: 0, boost: 0, climbCol: -1
+      wet: false, swimCool: 0, boost: 0, climbCol: -1, slamming: false, downForSlam: false
     };
   }
 
@@ -2683,6 +2689,10 @@
       for (x = x0; x <= x1; x++) {
         var t = L.get(x, yb);
         var semi = SEMI[t] && (e.y + e.h) - e.vy <= yb * TS + 1;
+        if (isPlayer && e.slamming && t === T_BRICK && !L.contents[x + ',' + yb]) {
+          bumpBlock(x, yb, true);
+          continue;
+        }
         if (SOLID[t] || semi) {
           e.y = yb * TS - e.h; e.vy = 0; e.onGround = true; return;
         }
@@ -2722,14 +2732,14 @@
     }
   }
 
-  function bumpBlock(tx, ty) {
+  function bumpBlock(tx, ty, fromSlam) {
     var t = L.get(tx, ty);
     if (!BUMPABLE[t]) { if (SOLID[t]) SFX.bump(); return; }
     var key = tx + ',' + ty;
     var what = L.contents[key];
 
     if (t === T_BRICK && !what) {
-      if (P.big) {                      // big enough to break it
+      if (P.big || fromSlam) {
         L.set(tx, ty, T_EMPTY);
         for (var i = 0; i < 4; i++) {
           parts.push({ kind: 'brick', x: tx * TS + (i % 2) * 8, y: ty * TS + ((i / 2) | 0) * 8,
@@ -2833,16 +2843,28 @@
   // ===================================================================== //
   //  The player
   // ===================================================================== //
-  var IN = { left: 0, right: 0, up: 0, down: 0, jump: 0, run: 0 };
+  var IN = { left: 0, right: 0, up: 0, down: 0, downPressed: false, jump: 0, run: 0 };
 
   function readInput() {
     IN.left = K.left; IN.right = K.right; IN.down = K.down; IN.up = K.up;
     IN.jump = jumpHeld(); IN.run = K.run;
+    IN.downPressed = downPressed;
+    downPressed = false;
     var gp = GP;
     if (gp.on) {
       IN.left = IN.left || gp.left; IN.right = IN.right || gp.right;
       IN.down = IN.down || gp.down; IN.up = IN.up || gp.up;
       IN.jump = IN.jump || gp.jump; IN.run = IN.run || gp.run;
+    }
+  }
+
+  function slamImpact(p) {
+    p.slamming = false;
+    shakeT = Math.max(shakeT, 5);
+    for (var i = -3; i <= 3; i++) {
+      parts.push({ kind: 'dust', color: i % 2 ? '#ffae60' : '#ffefb0',
+                   x: p.x + p.w / 2 + i * 2, y: p.y + p.h - 2,
+                   vx: i * 1.4, vy: -0.45 - (3 - Math.abs(i)) * 0.35, t: 0 });
     }
   }
 
@@ -2870,7 +2892,7 @@
     if (p.mode === 'walkoff') { walkoffStep(); return; }
 
     // grab a vine by holding up against it (every other mode has returned)
-    if (IN.up) {
+    if (IN.up && !p.slamming) {
       var vc = Math.floor((p.x + p.w / 2) / TS), vr = Math.floor((p.y + p.h * 0.4) / TS);
       if (L.get(vc, vr) === T_VINE) {
         p.mode = 'climb'; p.vx = 0; p.vy = 0; p.climbCol = vc;
@@ -2886,6 +2908,18 @@
       if (!wet && p.vy < 0) p.vy = Math.max(p.vy, -3.4);   // a leap out, not a rocket
     }
 
+    if (wet) p.slamming = false;
+    if (!IN.down || IN.downPressed) p.downForSlam = false;
+    if (IN.downPressed && !p.onGround && !wet && p.mode === 'normal') {
+      p.slamming = true;
+      p.vx = 0; p.coyote = 0; p.airJump = false;
+      p.jumping = false; p.jumpMin = 0; p.jetFrames = 0; p.boost = 0;
+    }
+    if (p.slamming) {
+      jumpBuffer = 0;
+      if (IN.down) p.downForSlam = true;
+    }
+
     var run = IN.run;
     var acc = wet ? SWIM_ACC : (run ? ACC_RUN : ACC_WALK);
     var max = wet ? SWIM_MAX : (run ? MAX_RUN : MAX_WALK);
@@ -2895,7 +2929,7 @@
     if (p.crouch !== p.crouchWas) { p.crouchWas = p.crouch; setSize(p); }
 
     var dir = (IN.right ? 1 : 0) - (IN.left ? 1 : 0);
-    if (p.crouch) dir = 0;
+    if (p.crouch || p.slamming) dir = 0;
 
     if (wet) {
       // Water has drag in both directions, so you glide to a stop instead of
@@ -3001,8 +3035,7 @@
     if (p.vy >= 0) p.boost = 0;
     var g = (p.vy < 0 && (p.boost || p.jumpMin > 0 || (IN.jump && p.jumping)))
             ? GRAV_HOLD : GRAV_FALL;
-    p.vy += g;
-    if (p.vy > MAX_FALL) p.vy = MAX_FALL;
+    p.vy = p.slamming ? SLAM_V : Math.min(p.vy + g, MAX_FALL);
 
     var wasGround = p.onGround, landingSpeed = p.vy;
     p.hitWall = 0;
@@ -3010,7 +3043,8 @@
     p.y += p.vy; collideY(p, true);
     platformCollide(p);
     beltCarry(p);
-    if (!wasGround && p.onGround && landingSpeed > 2.4) {
+    if (p.slamming && p.onGround) slamImpact(p);
+    else if (!wasGround && p.onGround && landingSpeed > 2.4) {
       for (var ld = -1; ld <= 1; ld += 2) {
         parts.push({ kind: 'dust', x: p.x + p.w / 2 + ld * 3, y: p.y + p.h - 2,
                      vx: ld * (0.35 + Math.min(0.8, landingSpeed / 10)), vy: -0.25, t: 0 });
@@ -3029,7 +3063,7 @@
     if (p.x + p.w > L.w * TS) p.x = L.w * TS - p.w;
 
     // pipes: stand on an enterable one and press down
-    if (IN.down && p.onGround) tryPipeDown(p);
+    if (IN.down && p.onGround && !p.downForSlam) tryPipeDown(p);
     // No auto-entry from the side. Making ▼-on-top ALSO work was not enough:
     // walking up to a bonus-room pipe swallowed you the instant you touched
     // it, so you never got the chance to jump on it, and the game still played
@@ -3652,6 +3686,7 @@
       // a landing, not a touch: walking into the side of it does nothing
       if (p.vy > 0 && p.y + p.h - p.vy <= e.y + 6 && overlap(p, e)) {
         p.y = e.y - p.h;
+        if (p.slamming) slamImpact(p);
         p.vy = IN.jump ? -6.2 : -4.9;
         p.jumping = true; p.boost = 1; e.press = 14; SFX.spring();
       }
@@ -3709,6 +3744,7 @@
 
     if (stompable && falling) {
       if (p.y + p.h > e.y) p.y = e.y - p.h;    // sit on its head, not inside it
+      if (p.slamming) slamImpact(p);
       e.stompGrace = 10;
       p.vy = IN.jump ? BOUNCE_HELD : BOUNCE_V;
       p.jumping = true;
@@ -4105,6 +4141,12 @@
     if (p.mode === 'normal' && !p.wet) {
       var packX = Math.round(sx) + (p.faceR ? 0 : 13);
       var feet = Math.round(p.y + p.h);
+      if (p.slamming) {
+        var streakX = Math.round(sx), streakY = Math.round(p.y) - 6;
+        rect(streakX + 1, streakY - frame % 3, 2, 12, '#ffae60');
+        rect(streakX + 13, streakY + frame % 3, 2, 12, '#ffae60');
+        rect(streakX + 5, streakY - 5, 1, 8, '#ffefb0');
+      }
       if (p.airJump) rect(packX, Math.round(p.y) + 10, 3, 2, '#67ffff');
       if (p.jetFrames > 0 && !p.onGround) {
         var length = Math.ceil(p.jetFrames / 2) + frame % 2;
@@ -4549,7 +4591,7 @@
   function releaseControls() {
     releaseAllTouch();
     K.left = K.right = K.up = K.down = K.jump = K.run = 0;
-    jumpBuffer = 0; fireBuf = 0;
+    jumpBuffer = 0; fireBuf = 0; downPressed = false;
   }
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) releaseControls();
@@ -4706,6 +4748,7 @@
       }
       updatePlayer();
       updateEnts();
+      if (P.mode !== 'normal') P.slamming = false;
       if (P.onGround && P.mode === 'normal') P.stomps = 0;
       stepBridge();
     } else if (state === 'dead') {
@@ -5052,7 +5095,8 @@
     silence: function () { soundOn = false; stopMusic(); },
     input: function (o) {
       K.left = o.left ? 1 : 0; K.right = o.right ? 1 : 0;
-      K.up = o.up ? 1 : 0; K.down = o.down ? 1 : 0;
+      K.up = o.up ? 1 : 0;
+      if (!!o.down !== !!K.down) setKey('down', o.down);
       // Order matters: K.run was assigned BEFORE the rising-edge test below,
       // so `o.run && !K.run` was never true and no test could ever throw a
       // fireball through this hook.
@@ -5080,6 +5124,7 @@
       state: state, level: L && L.name, px: P && P.x, py: P && P.y,
       vx: P && P.vx, vy: P && P.vy, big: P && P.big, fire: P && P.fire,
       star: P && P.star, onGround: P && P.onGround, mode: P && P.mode,
+      slamming: P && P.slamming,
       pose: poseKey(),
       camx: cam.x, score: score, coins: coins, lives: lives, time: timeLeft,
       ents: ents.length, vw: VW, warnings: SPRITE_WARN.length
@@ -5116,7 +5161,7 @@
              function () { closeHelp(); newGame(); });
   } else {
     showCard('🤖', 'Circuit Runner',
-             best > 0 ? 'Best score so far: ' + best + '.' : 'Run the rooftops of Neon City as Relay, a courier robot. Jump again in midair to boost.',
+             best > 0 ? 'Best score so far: ' + best + '.' : 'Run the rooftops as Relay. In midair, jump again to boost or press ▼ to ground pound.',
              'Start', 'How to play', function () { newGame(); }, openHelp, true);
     ovLb.hidden = false;
     showPick(true);
