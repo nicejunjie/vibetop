@@ -30,7 +30,12 @@ if _SERVER_DIR not in sys.path:
 
 class _Manager:
     """See the module docstring. `SOURCE` is the text of every module, for the
-    tests that pin how something is written rather than what it returns."""
+    tests that pin how something is written rather than what it returns.
+
+    __slots__ leaves it without a __dict__: newer pytest (9.2) restores a patched
+    attribute from the target's __dict__ when it has one, and ours would be
+    missing every name, so each undo would try to delete it instead."""
+    __slots__ = ("_mods", "SOURCE")
 
     def __init__(self):
         # Always a new copy, as after a restart: nothing in memory carries over.
@@ -44,7 +49,8 @@ class _Manager:
         for m in mods:
             with open(m.__file__, encoding="utf-8") as f:
                 src.append(f.read())
-        self.__dict__.update(_mods=mods, SOURCE="\n".join(src))
+        object.__setattr__(self, "_mods", mods)
+        object.__setattr__(self, "SOURCE", "\n".join(src))
 
     def __getattr__(self, name):
         for m in self._mods:
