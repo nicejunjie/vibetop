@@ -650,8 +650,11 @@ def op_untrash(req):
     names = req.get("names") or []
     if not isinstance(names, list) or not names:
         return {"ok": False, "error": "no items", "code": "einval"}
+    if len(names) > BULK_MAX:           # refused whole, as in _bulk
+        return {"ok": False, "code": "etoomany", "requested": len(names), "limit": BULK_MAX,
+                "error": f"too many items in one operation ({len(names)}; limit {BULK_MAX})"}
     results, all_ok = [], True
-    for name in names[:BULK_MAX]:
+    for name in names:
         if "/" in name or name in (".", ".."):
             results.append({"path": name, "ok": False, "code": "einval"})
             all_ok = False

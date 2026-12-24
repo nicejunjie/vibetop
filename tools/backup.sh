@@ -33,6 +33,9 @@
 #   /var/lib/vibetop/idle.json       idle-reap policy
 #   /var/lib/vibetop/hints.json      feature-tip kill switch
 #   /var/lib/vibetop/schedules.json  scheduled terminal messages
+#   /var/lib/vibetop/{power,terminal,startmenu,claude-reset-alerts}.json  settings
+#   /var/lib/vibetop/push/           notification keys + subscribed devices
+#   /var/lib/vibetop/usage-history/  plan-usage history
 #   /opt/vibetop/etc/*.secret        session + OnlyOffice secrets (system layout)
 #
 # THE ARCHIVE IS SECRET-BEARING. A root run holds the session secret (forging it
@@ -76,7 +79,7 @@ while [ $# -gt 0 ]; do
         --list)            DO_LIST=1 ;;
         --user)            ONE_USER="${2:-}"; shift ;;
         --restore)         RESTORE_FILE="${2:-}"; shift ;;
-        -h|--help)         sed -n '2,57p' "$0"; exit 0 ;;
+        -h|--help)         sed -n '2,60p' "$0"; exit 0 ;;
         *) echo "unknown arg: $1" >&2; exit 2 ;;
     esac
     shift
@@ -98,6 +101,7 @@ PATHS=(
 
 VAR_DIR="${VIBETOP_STATE_DIR:-/var/lib/vibetop}"
 GLOBAL_FILES=(users.json resources.json idle.json hints.json schedules.json
+    power.json terminal.json startmenu.json claude-reset-alerts.json push usage-history
     browser-proxy/master browser-proxy/state.json browser-proxy-profiles)
 
 # ---- which users -----------------------------------------------------------

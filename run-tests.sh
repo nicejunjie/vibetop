@@ -69,8 +69,16 @@ if [ -n "$PYTHON_RUNNER" ]; then
     if ! command -v shellcheck >/dev/null 2>&1; then
         skip "shellcheck unavailable — shell source checks require it"
     fi
+    # Spread the manager tests over workers when pytest-xdist is there (80s -> ~15s).
+    # Optional: without it the same tests run one at a time.
+    PARALLEL=()
+    if "$PYTHON_RUNNER" -c 'import xdist' >/dev/null 2>&1; then
+        workers=$(( $(nproc 2>/dev/null || echo 2) / 2 ))
+        [ "$workers" -gt 12 ] && workers=12
+        [ "$workers" -gt 1 ] && PARALLEL=(-n "$workers")
+    fi
     hr "pytest — manager (server/tests)"
-    if ( cd server && "$PYTHON_RUNNER" -m pytest tests/ -q ); then ok "manager (server/)"; else no "manager (server/)"; fi
+    if ( cd server && "$PYTHON_RUNNER" -m pytest tests/ -q ${PARALLEL[@]+"${PARALLEL[@]}"} ); then ok "manager (server/)"; else no "manager (server/)"; fi
 
     hr "pytest — claude-usage proxy (apps/utilities/claude-usage/tests)"
     if ( cd apps/utilities/claude-usage && "$PYTHON_RUNNER" -m pytest tests/ -q ); then ok "claude-usage proxy"; else no "claude-usage proxy"; fi

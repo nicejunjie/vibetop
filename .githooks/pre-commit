@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 #
 # vibetop pre-commit — run the hermetic regression suite before a commit lands
-# (~5s). Delegates to ./run-tests.sh (the single source of truth for which
+# (~20s with pytest-xdist). Delegates to ./run-tests.sh (the single source of truth for which
 # suites run), so the hook and CI never drift.
 #
 # Versioned in-repo (not .git/hooks) so it's shared. Enable it once per clone:
 #   git config core.hooksPath .githooks
 #
 # Bypass for a single commit with `git commit --no-verify`, or set SKIP_TESTS=1.
-# run-tests.sh self-skips any runner whose tool (pytest/node/shellcheck) isn't
-# installed, so the hook never blocks a commit just because a tool is missing.
+# --strict: a missing runner (pytest/node/shellcheck) blocks the commit. The hook
+# used to skip it, and a host without pytest committed with no Python tests at all.
+#   sudo apt install python3-pytest python3-pytest-xdist python3-pil shellcheck nodejs
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)" || exit 0
@@ -20,7 +21,7 @@ if [ "${SKIP_TESTS:-0}" = "1" ]; then
     exit 0
 fi
 
-if ! ./run-tests.sh; then
+if ! ./run-tests.sh --strict; then
     echo "pre-commit: tests FAILED — commit aborted (override with --no-verify)." >&2
     exit 1
 fi

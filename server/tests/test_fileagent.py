@@ -508,6 +508,17 @@ def test_untrash_puts_it_back_where_it_came_from(mgr, agent, tmp_path):
     assert f.read_text() == "hi"
 
 
+def test_untrash_over_the_cap_is_refused_not_silently_truncated(mgr, agent, tmp_path):
+    f = tmp_path / "note.txt"
+    f.write_text("hi")
+    assert call(mgr, agent, {"op": "trash", "paths": [str(f)]})["ok"]
+    names = ["note.txt"] + [f"g{i}" for i in range(2000)]
+    r = call(mgr, agent, {"op": "untrash", "names": names})
+    assert r["ok"] is False and r["code"] == "etoomany"
+    assert r["requested"] == len(names)
+    assert not f.exists(), "a refused batch must not restore anything"
+
+
 def test_untrash_recreates_a_deleted_parent(mgr, agent, tmp_path):
     sub = tmp_path / "gone"
     sub.mkdir()

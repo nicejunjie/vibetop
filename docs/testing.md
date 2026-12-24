@@ -59,8 +59,8 @@ tool** — no installer runs it and it deploys nothing; CI (`.github/workflows/
 tests.yml`) and the pre-commit hook both call it, so the suites can't drift.
 
 ```bash
-./run-tests.sh                 # all available hermetic tiers (pre-commit)
-./run-tests.sh --strict        # require every hermetic tier (CI)
+./run-tests.sh                 # all available hermetic tiers
+./run-tests.sh --strict        # require every hermetic tier (CI + pre-commit)
 ./run-tests.sh --live          # + tools/smoke-test.sh against 127.0.0.1
 ./run-tests.sh --live --base http://z20.local
 ```

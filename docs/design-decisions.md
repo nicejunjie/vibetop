@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_582 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_583 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -605,6 +605,7 @@ _582 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Tetris: Sprint mode — why the game had to become winnable (2026-12-04)](#tetris-sprint-mode-why-the-game-had-to-become-winnable-2026-12-04)
 - [Blockfall (was Tetris): the mobile layout is chosen by measuring, not by a breakpoint (2026-12-05)](#blockfall-was-tetris-the-mobile-layout-is-chosen-by-measuring-not-by-a-breakpoint-2026-12-05)
 - [Blockfall: a full well pushes the new piece up and gives it a second, instead of ending the run (2026-12-05)](#blockfall-a-full-well-pushes-the-new-piece-up-and-gives-it-a-second-instead-of-ending-the-run-2026-12-05)
+- [Tests: a missing pytest passed the commit hook, and CI had been off for two months (2026-12-24)](#tests-a-missing-pytest-passed-the-commit-hook-and-ci-had-been-off-for-two-months-2026-12-24)
 
 <!-- END TOC -->
 
@@ -23173,3 +23174,24 @@ last second of a run); spawning in the buffer always, like the guideline's rows
 21-22 (every piece would arrive half-hidden); growing the canvas by a row of
 headroom (costs every player ~5% of cell size for a moment that comes once per
 run).
+
+## Tests: a missing pytest passed the commit hook, and CI had been off for two months (2026-12-24)
+
+**Symptom.** Commits printed a pass on z20 while none of the ~1,600 Python tests
+ran. GitHub Actions had last run on 2026-10-22, with 117 failures in a row
+before that.
+
+**Cause.** Two gates failed open independently. `run-tests.sh` skips a suite whose
+runner is absent and still exits 0, and the hook called it without `--strict`, so
+a host without pytest skipped every Python suite. The workflow had been disabled
+by hand while it was red from two test-environment bugs (nginx's map bucket size
+and an order-dependent metrics test); both were fixed later, but nobody
+re-enabled it.
+
+**Fix.** The hook runs `--strict`, so a missing tool blocks the commit and names
+itself. The manager suite uses pytest-xdist when present (80s to about 24s), so
+the stricter hook stays usable. The workflow is enabled again.
+
+**Rejected.** Making `run-tests.sh` strict by default (a contributor without
+nginx or shellcheck should still get the suites they can run); requiring xdist
+(it only changes speed, so its absence must not block a commit).
