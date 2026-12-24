@@ -998,20 +998,27 @@ test("Relay can boost once per jump and recharge by landing", () => {
   }
 });
 
-test("a fresh Down press in midair dives straight down and stops at the floor", () => {
+test("a quick Down tap brakes into the windup, then accelerates the dive", () => {
   const { w, ground, input, step, snap } = game();
   ground();
-  input({ right: true, jump: true });
+  input({ right: true, run: true });
+  step(20);
+  input({ right: true, jump: true, run: true });
   step(10);
   assert.ok(snap().vy < 0 && snap().vx > 0);
-  const x = snap().px;
+  const before = snap();
   w.document.fire("keydown", { code: "ArrowDown" });
   w.document.fire("keyup", { code: "ArrowDown" });
   step();
-  assert.ok(snap().vy > num("MAX_FALL"), "the drop is faster than an ordinary fall");
-  assert.strictEqual(snap().px, x, "the drop cancels horizontal momentum");
+  assert.ok(snap().vy > before.vy && snap().vy < 0, "Relay eases out of the rise");
+  assert.ok(snap().vx > 0 && snap().vx < before.vx, "the windup eases out of the run");
   input({});
-  step(9);
+  const speeds = [];
+  for (let i = 0; i < 30 && !snap().onGround; i++) {
+    step();
+    if (snap().vy > 0) speeds.push(snap().vy);
+  }
+  assert.ok(speeds[0] < num("MAX_FALL") && Math.max(...speeds) > num("MAX_FALL"));
   assert.strictEqual(snap().py, GY * TS - 15, "feet stop exactly on the floor");
   assert.strictEqual(snap().slamming, false);
 });
@@ -1028,7 +1035,7 @@ test("holding Down before takeoff does not slam until the next press", () => {
   step();
   input({ down: true });
   step();
-  assert.ok(snap().vy > num("MAX_FALL"));
+  assert.ok(snap().slamming);
 });
 
 test("a slam breaks a plain brick and uses normal stomp scoring on the enemy below", () => {
@@ -1040,12 +1047,67 @@ test("a slam breaks a plain brick and uses normal stomp scoring on the enemy bel
   const enemy = T.spawn("goomba", 20, 12);
   enemy.vx = 0;
   input({ down: true });
-  for (let i = 0; i < 10 && !enemy.flat; i++) step();
+  for (let i = 0; i < 30 && !enemy.flat; i++) step();
   assert.strictEqual(T.tile(20, 9), tiles.EMPTY);
   assert.strictEqual(T.tile(21, 9), tiles.Q, "the adjacent power cache is intact");
   assert.ok(enemy.flat && snap().vy < 0, "the stomp still bounces Relay off the enemy");
   assert.strictEqual(snap().score, 150, "the brick and the stomp each score once");
   assert.strictEqual(snap().slamming, false);
+});
+
+test("a single impact opens a power cache and breaks the brick sharing its edge", () => {
+  const { w, T, snap, input, step } = game();
+  const { T: tiles } = w.__crBuild(0);
+  T.place(21.5, 8);
+  step();
+  input({ down: true });
+  for (let i = 0; i < 25 && !snap().onGround; i++) step();
+  assert.strictEqual(T.tile(21, 9), tiles.USED);
+  assert.strictEqual(T.tile(22, 9), tiles.EMPTY);
+  assert.strictEqual(snap().score, 50, "the reward still has its emergence animation");
+  assert.ok(T.ents().some(e => e.type === "mushroom"));
+  step(24);
+  assert.ok(snap().big, "Relay can collect the power cell on top of the opened cache");
+  assert.strictEqual(snap().score, 1050);
+});
+
+test("a cache filled with several coins pays once per slam", () => {
+  const { w, T, snap, input, step } = game();
+  const { T: tiles } = w.__crBuild(0);
+  T.place(24, 4);
+  step();
+  input({ down: true });
+  step(45);
+  assert.strictEqual(T.tile(24, 5), tiles.BRICK, "the multi-coin brick still holds treasure");
+  assert.strictEqual(snap().coins, 1);
+  assert.strictEqual(snap().score, 200);
+});
+
+test("Relay can jump to the first low cache and brick and slam both from above", () => {
+  const { w, T, snap, input, step } = game();
+  const { T: tiles } = w.__crBuild(0);
+  const reach = (x) => {
+    for (let i = 0; i < 90 && snap().px < x; i++) step();
+    assert.ok(snap().px >= x, "ordinary movement reaches the takeoff or target");
+  };
+  input({ right: true, run: true });
+  reach(198);
+  input({ right: true, run: true, jump: true });
+  reach(274);
+  assert.ok(snap().py + 15 < 10 * TS, "Relay clears the top of the cache");
+  input({ down: true });
+  step(30);
+  assert.strictEqual(T.tile(17, 10), tiles.USED);
+  assert.strictEqual(snap().coins, 1);
+  assert.ok(snap().onGround && snap().py === 10 * TS - 15);
+
+  input({ right: true, jump: true });
+  reach(19 * TS);
+  input({ down: true });
+  step(30);
+  assert.strictEqual(T.tile(19, 10), tiles.EMPTY);
+  assert.strictEqual(snap().score, 250);
+  assert.ok(snap().onGround && snap().py === GY * TS - 15);
 });
 
 test("a slam onto a warp pipe requires a new Down press to enter it", () => {
@@ -1054,7 +1116,7 @@ test("a slam onto a warp pipe requires a new Down press to enter it", () => {
   T.place(tx, ty - 2);
   step();
   input({ down: true });
-  step(12);
+  step(25);
   assert.ok(snap().onGround && snap().mode === "normal", "holding Down after impact keeps Relay on top");
   input({});
   step();
@@ -1065,11 +1127,11 @@ test("a slam onto a warp pipe requires a new Down press to enter it", () => {
 
 test("ground pound lands on a moving platform and leaves Relay riding it", () => {
   const { T, snap, input, step } = game();
-  T.place(7, 7);
+  T.place(8, 7);
   step();
-  const platform = T.spawn("plat", 7, 10, { dy: -1.1, min: 9, max: 11 });
+  const platform = T.spawn("plat", 8, 10, { dy: -1.1, min: 7, max: 11 });
   input({ down: true });
-  for (let i = 0; i < 10 && !snap().onGround; i++) step();
+  for (let i = 0; i < 25 && !snap().onGround; i++) step();
   assert.ok(snap().onGround && !snap().slamming);
   assert.ok(Math.abs(snap().py + 15 - platform.y) <= 2, "Relay stays above the moving deck");
   step(5);
@@ -1085,7 +1147,7 @@ test("Down on the gamepad slams in the air and respects swimming physics", () =>
   step(10);
   pad.buttons[13] = { pressed: true };
   step();
-  assert.ok(snap().slamming && snap().vy > num("MAX_FALL"));
+  assert.ok(snap().slamming);
 
   T.level(2);
   input({});

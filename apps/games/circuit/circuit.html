@@ -373,7 +373,7 @@
           <li><kbd>←</kbd> <kbd>→</kbd> or <kbd>A</kbd> <kbd>D</kbd> — walk</li>
           <li><kbd>Space</kbd> / <kbd>↑</kbd> / <kbd>Z</kbd> — jump <span class="em">(hold for higher)</span></li>
           <li><kbd>Shift</kbd> / <kbd>X</kbd> — run, and throw fire</li>
-          <li><kbd>↓</kbd> / <kbd>S</kbd> — ground pound in midair, crouch or enter a pipe on land</li>
+          <li><kbd>↓</kbd> / <kbd>S</kbd> — charge a ground pound in midair, crouch or enter a pipe on land</li>
           <li><kbd>↑</kbd> — climb a cable</li>
           <li><kbd>P</kbd> or <kbd>Esc</kbd> — pause</li>
         </ul>
@@ -381,13 +381,13 @@
         <ul class="tc">
           <li>◀ ▶ to walk, <span class="em">A</span> to jump, <span class="em">B</span> to run / throw fire</li>
           <li>Hold <span class="em">A</span> longer for a higher jump</li>
-          <li>▲ climbs a cable. Tap ▼ in midair to ground pound, or on land to crouch or enter a pipe.</li>
+          <li>▲ climbs a cable. Tap ▼ in midair to ground pound, or hold ▼ on land to crouch or enter a pipe.</li>
           <li>⛶ locks landscape / fullscreen, ⏸ pauses</li>
         </ul>
         <h3>Worth knowing</h3>
         <ul>
           <li>Jumping while running goes further — momentum carries</li>
-          <li>Ground pound to smash plain bricks and stomp enemies directly below you</li>
+          <li>Line up over a block and press down. The dive breaks plain bricks and opens caches from above.</li>
           <li>Crush a sentinel to expose its core; kick the core to bowl over a row</li>
           <li>A block struck from below flips anything standing on it</li>
           <li>In coolant, each press of jump is one thruster pulse — holding does nothing</li>
@@ -431,7 +431,7 @@
   var FRICTION   = 0.11,  SKID      = 0.24;
   var GRAV_HOLD  = 0.16,  GRAV_FALL = 0.62;   // low gravity while the jump is held
   var MAX_FALL   = 4.6;
-  var SLAM_V     = 10;                       // faster than falling, below one tile per step
+  var SLAM_WINDUP = 6, SLAM_ACCEL = 1.35, SLAM_V = 9.6, SLAM_SETTLE = 8;
   // A standing jump measured 3.90 tiles, and the pipes in 1-1 are 4 tiles
   // tall: every normal obstacle in the game was JUST out of reach. 4.6 now,
   // so four tiles clears with margin, and ~5.7 with a run-up.
@@ -1798,6 +1798,7 @@
 
     // first contact: one lonely block, then the classic five
     L.q(16, 9, 'coin');
+    L.q(17, 10, 'coin'); L.brick(19, 10);    // low targets beside the first rooftop
     L.brick(20, 9); L.q(21, 9, 'power'); L.brick(22, 9); L.q(23, 9, 'coin'); L.brick(24, 9);
     L.q(22, 5, 'coin');
     // A brick that keeps paying. It looks EXACTLY like the four beside it —
@@ -2478,7 +2479,8 @@
       big: false, fire: false, star: 0, onGround: false, faceR: true, crouch: false,
       invuln: 0, anim: 0, jumping: false, airJump: false, jetFrames: 0, coyote: 0, stomps: 0, jumpMin: 0,
       mode: 'normal', modeT: 0, pipeDir: 0, warpTo: null, fireCool: 0,
-      wet: false, swimCool: 0, boost: 0, climbCol: -1, slamming: false, downForSlam: false
+      wet: false, swimCool: 0, boost: 0, climbCol: -1,
+      slamming: false, slamWindup: 0, slamSettle: 0, downForSlam: false
     };
   }
 
@@ -2613,10 +2615,10 @@
     return e;
   }
 
-  function spawnItem(kind, tx, ty) {
+  function spawnItem(kind, tx, ty, fromSlam) {
     var e = { type: kind, x: tx * TS + 2, y: ty * TS, vx: 0, vy: 0, w: 12, h: 14,
               dir: 1, rise: kind === 'flower' || kind === 'mushroom' ||
-                            kind === 'oneup' || kind === 'star' ? TS : 0, t: 0 };
+                            kind === 'oneup' || kind === 'star' ? TS : 0, t: 0, fromSlam: fromSlam };
     if (kind === 'mushroom' || kind === 'oneup') {
       // Rolling right is the classic default, but a block placed a couple of
       // tiles from a lava pool or a pit posts its prize straight into it: the
@@ -2686,13 +2688,17 @@
     e.onGround = false;
     if (e.vy >= 0) {
       var yb = Math.floor((e.y + e.h) / TS);
+      if (isPlayer && e.slamming && e.y + e.h - e.vy <= yb * TS) {
+        // Resolve the whole contact before choosing a foothold. A cache at
+        // one foot can open while the plain brick under the other breaks.
+        x1 = Math.ceil((e.x + e.w) / TS) - 1;
+        for (x = x0; x <= x1; x++) {
+          if (slamBlock(L.get(x, yb))) bumpBlock(x, yb, true);
+        }
+      }
       for (x = x0; x <= x1; x++) {
         var t = L.get(x, yb);
         var semi = SEMI[t] && (e.y + e.h) - e.vy <= yb * TS + 1;
-        if (isPlayer && e.slamming && t === T_BRICK && !L.contents[x + ',' + yb]) {
-          bumpBlock(x, yb, true);
-          continue;
-        }
         if (SOLID[t] || semi) {
           e.y = yb * TS - e.h; e.vy = 0; e.onGround = true; return;
         }
@@ -2732,6 +2738,8 @@
     }
   }
 
+  function slamBlock(t) { return t === T_BRICK || t === T_Q; }
+
   function bumpBlock(tx, ty, fromSlam) {
     var t = L.get(tx, ty);
     if (!BUMPABLE[t]) { if (SOLID[t]) SFX.bump(); return; }
@@ -2741,9 +2749,11 @@
     if (t === T_BRICK && !what) {
       if (P.big || fromSlam) {
         L.set(tx, ty, T_EMPTY);
+        if (fromSlam) parts.push({ kind: 'shock', x: tx * TS + TS / 2, y: ty * TS, t: 0 });
         for (var i = 0; i < 4; i++) {
           parts.push({ kind: 'brick', x: tx * TS + (i % 2) * 8, y: ty * TS + ((i / 2) | 0) * 8,
-                       vx: (i % 2 ? 1.6 : -1.6), vy: -3.6 - (i < 2 ? 1.2 : 0), t: 0 });
+                       vx: (i % 2 ? 1 : -1) * (fromSlam ? 2.5 : 1.6),
+                       vy: (fromSlam ? -1.4 : -3.6) - (i < 2 ? 1.2 : 0), t: 0 });
         }
         score += 50; SFX.brick(); updateHud();
       } else {
@@ -2753,7 +2763,7 @@
       return;
     }
 
-    bumps.push({ x: tx, y: ty, t: 0 });
+    bumps.push({ x: tx, y: ty, t: 0, down: fromSlam });
     flipEnemiesOn(tx, ty);
 
     if (what === 'coins') {             // a block that pays out several times
@@ -2773,9 +2783,9 @@
     // lifts it exactly one tile, so it ends up standing ON the block. Handing
     // it ty-1 lifted it a second tile — and the flower, which has no gravity
     // to bring it back, simply hung there in the air.
-    if (what === 'power') spawnItem(P.big ? 'flower' : 'mushroom', tx, ty);
-    else if (what === 'star') spawnItem('star', tx, ty);
-    else if (what === '1up') spawnItem('oneup', tx, ty);
+    if (what === 'power') spawnItem(P.big ? 'flower' : 'mushroom', tx, ty, fromSlam);
+    else if (what === 'star') spawnItem('star', tx, ty, fromSlam);
+    else if (what === '1up') spawnItem('oneup', tx, ty, fromSlam);
   }
 
   // Which way is there more ground? Counts walkable columns either side of a
@@ -2860,7 +2870,8 @@
 
   function slamImpact(p) {
     p.slamming = false;
-    shakeT = Math.max(shakeT, 5);
+    p.slamSettle = SLAM_SETTLE;
+    parts.push({ kind: 'shock', x: p.x + p.w / 2, y: p.y + p.h - 1, t: 0 });
     for (var i = -3; i <= 3; i++) {
       parts.push({ kind: 'dust', color: i % 2 ? '#ffae60' : '#ffefb0',
                    x: p.x + p.w / 2 + i * 2, y: p.y + p.h - 2,
@@ -2871,6 +2882,7 @@
   function updatePlayer() {
     var p = P;
     p.anim++;
+    if (p.slamSettle > 0) p.slamSettle--;
     if (p.jetFrames > 0) p.jetFrames--;
     if (p.invuln > 0) p.invuln--;
     if (p.star > 0) {
@@ -2910,9 +2922,10 @@
 
     if (wet) p.slamming = false;
     if (!IN.down || IN.downPressed) p.downForSlam = false;
-    if (IN.downPressed && !p.onGround && !wet && p.mode === 'normal') {
+    if (IN.downPressed && !p.slamming && !p.onGround && !wet && p.mode === 'normal') {
       p.slamming = true;
-      p.vx = 0; p.coyote = 0; p.airJump = false;
+      p.slamWindup = SLAM_WINDUP;
+      p.coyote = 0; p.airJump = false;
       p.jumping = false; p.jumpMin = 0; p.jetFrames = 0; p.boost = 0;
     }
     if (p.slamming) {
@@ -2929,9 +2942,15 @@
     if (p.crouch !== p.crouchWas) { p.crouchWas = p.crouch; setSize(p); }
 
     var dir = (IN.right ? 1 : 0) - (IN.left ? 1 : 0);
-    if (p.crouch || p.slamming) dir = 0;
+    if (p.crouch) dir = 0;
 
-    if (wet) {
+    if (p.slamming) {
+      // Let a player trim the aim during the dive, with a little more travel
+      // in the windup and progressively less carry into the landing.
+      var aim = dir * (p.slamWindup > 0 ? 1.3 : 0.9);
+      p.vx += (aim - p.vx) * 0.28;
+      if (dir) p.faceR = dir > 0;
+    } else if (wet) {
       // Water has drag in both directions, so you glide to a stop instead of
       // stopping dead, and you never get the ground's snappy turn.
       if (dir !== 0) {
@@ -3035,7 +3054,11 @@
     if (p.vy >= 0) p.boost = 0;
     var g = (p.vy < 0 && (p.boost || p.jumpMin > 0 || (IN.jump && p.jumping)))
             ? GRAV_HOLD : GRAV_FALL;
-    p.vy = p.slamming ? SLAM_V : Math.min(p.vy + g, MAX_FALL);
+    if (p.slamming && p.slamWindup > 0) {
+      p.slamWindup--;
+      p.vy *= 0.62;
+    } else if (p.slamming) p.vy = Math.min(SLAM_V, Math.max(0, p.vy) + SLAM_ACCEL);
+    else p.vy = Math.min(p.vy + g, MAX_FALL);
 
     var wasGround = p.onGround, landingSpeed = p.vy;
     p.hitWall = 0;
@@ -3401,6 +3424,11 @@
       if (e.x + 64 < cam.x - 96 && !e.plat && !e.cannon && e.type !== 'vine') {
         e.remove = true; continue;
       }
+      if (ITEM[e.type] && e.rise > 0) {
+        var lift = Math.min(e.rise, e.fromSlam ? 2 : 0.5);
+        e.rise -= lift; e.y -= lift;
+        continue;
+      }
 
       switch (e.type) {
         case 'goomba':
@@ -3537,12 +3565,10 @@
           if (e.y > ROWS * TS + 20 || e.x < cam.x - 40) e.remove = true;
           break;
         case 'mushroom': case 'oneup':
-          if (e.rise > 0) { e.rise -= 0.5; e.y -= 0.5; break; }
           enemyPhysics(e, false);
           if (e.y > ROWS * TS + 32) e.remove = true;
           break;
         case 'star':
-          if (e.rise > 0) { e.rise -= 0.5; e.y -= 0.5; break; }
           e.vy += 0.35; if (e.vy > 5) e.vy = 5;
           e.hitWall = 0;
           var sw = e.vx;
@@ -3550,9 +3576,6 @@
           e.y += e.vy; collideY(e);
           if (e.onGround) e.vy = -3.6;
           if (e.y > ROWS * TS + 32) e.remove = true;
-          break;
-        case 'flower':
-          if (e.rise > 0) { e.rise -= 0.5; e.y -= 0.5; }
           break;
       }
     }
@@ -3660,6 +3683,7 @@
     // a vine matched no case below, so standing beside a beanstalk and
     // hopping cost you a power-up to nothing at all.
     if (e.gone || e.corpse || e.remove || e.flat || e.type === 'vine') return;
+    if (e.fromSlam && e.rise > 0) return;
     // You landed on this thing a moment ago. Every other stomp outcome moves
     // the enemy's box out from under you — a goomba flattens to 6px, a koopa
     // drops into a 14px shell — but a winged koopa just loses the wings and
@@ -4142,10 +4166,17 @@
       var packX = Math.round(sx) + (p.faceR ? 0 : 13);
       var feet = Math.round(p.y + p.h);
       if (p.slamming) {
-        var streakX = Math.round(sx), streakY = Math.round(p.y) - 6;
-        rect(streakX + 1, streakY - frame % 3, 2, 12, '#ffae60');
-        rect(streakX + 13, streakY + frame % 3, 2, 12, '#ffae60');
-        rect(streakX + 5, streakY - 5, 1, 8, '#ffefb0');
+        var streakX = Math.round(sx), streakY = Math.round(p.y);
+        if (p.slamWindup > 0) {
+          var spread = p.slamWindup + 3;
+          rect(streakX + 8 - spread, feet - 1, 2, 2, '#ffae60');
+          rect(streakX + 8 + spread, feet - 1, 2, 2, '#ffefb0');
+        } else if (p.vy > 0) {
+          var trail = Math.round(p.vy * 1.4);
+          rect(streakX + 2, streakY + 2 - trail, 2, trail, '#ffae60');
+          rect(streakX + 12, streakY + 4 - trail, 2, trail, '#ffae60');
+          rect(streakX + 7, streakY - trail, 1, trail, '#ffefb0');
+        }
       }
       if (p.airJump) rect(packX, Math.round(p.y) + 10, 3, 2, '#67ffff');
       if (p.jetFrames > 0 && !p.onGround) {
@@ -4167,11 +4198,24 @@
       draw(ctx, set.pB_stand, sx, p.y + p.h - 16, !p.faceR);
       return;
     }
+    var squeeze = 0;
+    if (p.mode === 'normal' && !p.wet) {
+      if (p.slamming && p.slamWindup > 0) squeeze = 0.18 * (1 - p.slamWindup / SLAM_WINDUP);
+      else if (p.onGround) squeeze = 0.24 * p.slamSettle / SLAM_SETTLE;
+    }
+    if (squeeze) {
+      var sole = Math.round(p.y + p.h);
+      ctx.save();
+      ctx.translate(0, sole);
+      ctx.scale(1, 1 - squeeze);
+      ctx.translate(0, -sole);
+    }
     draw(ctx, s.up, sx, p.y, !p.faceR);
     if (p.mode === 'normal' && p.onGround && !p.vx && p.anim % 180 < 7) {
       rect(Math.round(sx) + (p.faceR ? 8 : 2), Math.round(p.y) + 5, 6, 1, HERO_PAL.s);
     }
     if (s.legs) draw(ctx, s.legs, sx, p.y + 14, !p.faceR);
+    if (squeeze) ctx.restore();
   }
 
   function drawEnt(e) {
@@ -4344,6 +4388,7 @@
       if (p.kind === 'coin') { p.vy += 0.34; p.y += p.vy; if (p.t > 34) p.remove = true; }
       else if (p.kind === 'brick') { p.vy += 0.32; p.x += p.vx; p.y += p.vy; if (p.t > 80) p.remove = true; }
       else if (p.kind === 'spark') { p.y += p.vy; if (p.t > 12) p.remove = true; }
+      else if (p.kind === 'shock') { if (p.t > 10) p.remove = true; }
       else if (p.kind === 'puff') { if (p.t > 14) p.remove = true; }
       else if (p.kind === 'drop') { p.vy += 0.22; p.x += p.vx; p.y += p.vy; if (p.t > 26) p.remove = true; }
       else if (p.kind === 'dust') { p.x += p.vx; p.y += p.vy; p.vx *= 0.88; if (p.t > 14) p.remove = true; }
@@ -4374,10 +4419,33 @@
     for (var i = 0; i < bumps.length; i++) {
       if (bumps[i].x === x && bumps[i].y === y) {
         var t = bumps[i].t;
-        return -(t < 6 ? t : 12 - t);
+        var offset = t < 6 ? t : 12 - t;
+        return bumps[i].down ? Math.round(offset / 2) : -offset;
       }
     }
     return 0;
+  }
+
+  function drawSlamTarget(p) {
+    if (!p.slamming) return;
+    var feet = p.y + p.h, limit = ROWS * TS;
+    for (var i = 0; i < ents.length; i++) {
+      var e = ents[i];
+      if (e.plat && !e.gone && e.y >= feet && p.x + p.w > e.x && p.x < e.x + e.w) limit = Math.min(limit, e.y);
+    }
+    var left = Math.floor(p.x / TS), right = Math.ceil((p.x + p.w) / TS) - 1;
+    for (var y = Math.ceil(feet / TS); y * TS < limit; y++) {
+      var surface = false;
+      for (var x = left; x <= right; x++) {
+        var t = L.get(x, y);
+        if (SOLID[t] || SEMI[t]) surface = true;
+        if (!slamBlock(t)) continue;
+        var sx = x * TS - (cam.x | 0), sy = y * TS - 2;
+        rect(sx + 1, sy, 5, 2, '#ffefb0');
+        rect(sx + TS - 6, sy, 5, 2, '#ffefb0');
+      }
+      if (surface) return;
+    }
   }
 
   function drawCity() {
@@ -4471,6 +4539,7 @@
       }
     }
     drawFlag();
+    if (P) drawSlamTarget(P);
 
     // solid earth below the level, for the extra height on a tall window
     if (VHR > VH) {
@@ -4510,6 +4579,12 @@
         rect(px, pa.y, 8, 8, T.brick); rect(px, pa.y, 8, 2, T.brickHi);
       } else if (pa.kind === 'spark') {
         rect(px + 6, pa.y + 4, 4, 4, '#fff2a8');
+      } else if (pa.kind === 'shock') {
+        var radius = 3 + pa.t * 1.4;
+        ctx.globalAlpha = 1 - pa.t / 11;
+        rect(px - radius, pa.y - 1, 6, 2, '#ffae60');
+        rect(px + radius - 6, pa.y - 1, 6, 2, '#ffae60');
+        ctx.globalAlpha = 1;
       } else if (pa.kind === 'puff') {
         draw(ctx, SPR.puff, px, pa.y);
       } else if (pa.kind === 'drop') {
@@ -5038,7 +5113,7 @@
       checkpoint: lv.checkpoint, warps: lv.warps, exits: lv.exitPipes,
       contents: lv.contents, theme: lv.theme,
       T: { SOLID: Object.keys(SOLID).map(Number), PLAT: T_PLAT, LAVA: T_LAVA,
-           COIN: T_COIN, TREE_TOP: T_TREE_TOP, EMPTY: T_EMPTY, Q: T_Q, HIDDEN: T_HIDDEN,
+           COIN: T_COIN, TREE_TOP: T_TREE_TOP, EMPTY: T_EMPTY, Q: T_Q, USED: T_USED, HIDDEN: T_HIDDEN,
            CLOUD: T_CLOUD, WATER: T_WATER, SURF: T_SURF, VINE: T_VINE, BRICK: T_BRICK,
            CONV_R: T_CONV_R, CONV_L: T_CONV_L }
     };
@@ -5124,7 +5199,7 @@
       state: state, level: L && L.name, px: P && P.x, py: P && P.y,
       vx: P && P.vx, vy: P && P.vy, big: P && P.big, fire: P && P.fire,
       star: P && P.star, onGround: P && P.onGround, mode: P && P.mode,
-      slamming: P && P.slamming,
+      slamming: P && P.slamming, slamWindup: P && P.slamming ? P.slamWindup : 0,
       pose: poseKey(),
       camx: cam.x, score: score, coins: coins, lives: lives, time: timeLeft,
       ents: ents.length, vw: VW, warnings: SPRITE_WARN.length
