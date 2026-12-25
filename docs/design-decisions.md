@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_589 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_590 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -612,6 +612,7 @@ _589 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The screen decides the layout: one short-screen rule, one owner of the shared display (v1.38.250, 2026-12-24)](#the-screen-decides-the-layout-one-short-screen-rule-one-owner-of-the-shared-display-v138250-2026-12-24)
 - [Answering an agent from the Work Board (v1.38.251, 2026-12-24)](#answering-an-agent-from-the-work-board-v138251-2026-12-24)
 - [Circuit Runner: eating the power cell could kill you (v1.38.253, 2026-12-24)](#circuit-runner-eating-the-power-cell-could-kill-you-v138253-2026-12-24)
+- [Circuit Runner: legs flickered on a sinking platform, vines dropped you at the top (v1.38.254, 2026-12-24)](#circuit-runner-legs-flickered-on-a-sinking-platform-vines-dropped-you-at-the-top-v138254-2026-12-24)
 
 <!-- END TOC -->
 
@@ -23335,3 +23336,11 @@ the order of the entity list.
 
 **Fix.** Come out of the wall before the ceiling check; `updateEnts` stands still during
 `grow` and `shrink`; items are taken before enemies hit; 40 frames of grace after growing.
+
+## Circuit Runner: legs flickered on a sinking platform, vines dropped you at the top (v1.38.254, 2026-12-24)
+
+**Platform.** Entities move after the player, so a deck going down was already below the
+feet and the rider spent about every other frame "in the air", drawn in the jump pose. The
+platform now takes its rider along when it moves (`p.ride`). **Vine.** Its top reused the
+warp-pipe animation with the pipe's direction, down, so you sank 14px before arriving
+above. It now has its own direction (`pipeDir` -1), and the tip of a vine holds you.

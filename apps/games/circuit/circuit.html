@@ -2726,6 +2726,7 @@
   // Riding a moving platform: the player is only "on" it if they are falling
   // onto its top edge, exactly like a semisolid tile.
   function platformCollide(p) {
+    p.ride = null;
     for (var i = 0; i < ents.length; i++) {
       var e = ents[i];
       if (!e.plat || e.gone) continue;
@@ -2739,7 +2740,7 @@
       // so you landed for exactly one frame and fell through. BOTH vertical
       // platforms in sector 04 are dy 1.1, and both sat over a bottomless pit.
       if (p.vy >= 0 && bottom >= e.y && bottom - p.vy + e.vy <= e.y + 2) {
-        p.y = e.y - p.h; p.vy = 0; p.onGround = true;
+        p.y = e.y - p.h; p.vy = 0; p.onGround = true; p.ride = e;
         p.x += e.vx;
       }
     }
@@ -3198,7 +3199,9 @@
   function pipeStep() {
     var p = P;
     p.modeT--;
-    if (p.pipeDir === 1) p.y += 0.6; else p.x += 0.7;
+    if (p.pipeDir === 1) p.y += 0.6;
+    else if (p.pipeDir === -1) { p.y -= CLIMB_V; p.anim++; }     // off the top of a vine
+    else p.x += 0.7;
     if (p.modeT <= 0) {
       if (p.warpTo.level !== undefined) {   // a Warp Zone pipe: skip sectors
         var lv = p.warpTo.level;
@@ -3219,10 +3222,11 @@
   // hit; it does not buy you a swim in lava, and neither does a star. The flag
   // was accepted and then ignored, so big players walked out of the castle's
   // lava one size smaller.
+  var CLIMB_V = 1.15;
   function climbStep() {
     var p = P;
     p.anim++;
-    p.vy = IN.up ? -1.15 : (IN.down ? 1.15 : 0);
+    p.vy = IN.up ? -CLIMB_V : (IN.down ? CLIMB_V : 0);
     p.y += p.vy;
     // step off sideways, or jump off
     if (IN.left || IN.right || jumpBuffer > 0) {
@@ -3237,12 +3241,14 @@
     // reached the top of the beanstalk
     var w = L.vineWarps && L.vineWarps[p.climbCol];
     if (w && p.y <= 2.6 * TS) {
-      p.mode = 'pipe'; p.modeT = 24; p.pipeDir = 1; p.warpTo = w;
+      p.mode = 'pipe'; p.modeT = 24; p.pipeDir = -1; p.warpTo = w;   // on up, not back down
       SFX.pipe(); stopMusic();
       return;
     }
     if (p.y <= TS) { p.y = TS; }
-    if (L.get(p.climbCol, r) !== T_VINE) {          // climbed off the bottom
+    if (L.get(p.climbCol, r) !== T_VINE && p.vy < 0) {
+      p.y -= p.vy; p.vy = 0;                         // the tip: hold on, do not drop
+    } else if (L.get(p.climbCol, r) !== T_VINE) {   // climbed off the bottom
       p.mode = 'normal'; p.vy = 0;
     }
   }
@@ -3530,6 +3536,10 @@
             if (e.y > e.max * TS) { e.y = e.max * TS; e.dy = -e.dy; }
           }
           e.vx = e.x - px0; e.vy = e.y - py0;
+          // Take the rider along NOW. Left to find the deck again next frame, they were
+          // in the air every other frame on the way down, and the legs flickered between
+          // standing and jumping.
+          if (P.ride === e && P.onGround && P.mode === 'normal') P.y = e.y - P.h;
           break;
         }
         case 'cheep':
@@ -4129,7 +4139,7 @@
     if (p.star > 0) set = STARS[((frame / 4) | 0) % 3];
     else if (p.fire) set = FIRE;
     if (p.mode === 'dead') { p.poseKey = 'dead'; return { up: set.pS_dead || SPR.pS_dead, legs: null }; }
-    if (p.mode === 'climb') {
+    if (p.mode === 'climb' || (p.mode === 'pipe' && p.pipeDir === -1)) {
       var cf = ((p.y / 7) | 0) % 2;
       p.poseKey = 'climb' + (cf ? 2 : 1);
       if (!p.big) return { up: cf ? set.pS_climb2 : set.pS_climb1, legs: null };

@@ -1230,3 +1230,71 @@ test("growing pressed against a wall does not push you through the floor", () =>
   assert.ok(Math.abs(snap().py + 30 - GY * TS) < 0.01, `feet ${snap().py + 30}, floor ${GY * TS}`);
   assert.ok(snap().px + 12 <= (x + 1) * TS, `right edge ${snap().px + 12} wall ${(x + 1) * TS}`);
 });
+
+// --- riding and climbing ----------------------------------------------------
+function rider(motion) {
+  const g = game(), G = geom(g.w);
+  const own = G.b.spawns.filter((e) => e.type === "plat").map((e) => e.x);
+  let c = 8;
+  while (own.some((x) => Math.abs(x - c) < 16) || ![...Array(6).keys()].every((i) => [1, 2, 3, 4, 5, 6, 7, 8, 9].every((y) => !G.at(c + i, y)))) c++;
+  g.T.place(c + 1, 5);
+  g.plat = g.T.spawn("plat", c, 5, Object.assign({ w: 3, min: 3, max: 9 }, motion));
+  g.step(5);
+  return g;
+}
+
+test("riding a platform down, the feet never leave it", () => {
+  for (const dy of [0.5, 0.9, 1.1, -0.9, -1.1]) {
+    const { snap, step, plat } = rider({ dy });
+    for (let i = 0; i < 200; i++) {                       // both directions, several turns
+      step(1);
+      assert.ok(snap().onGround, `in the air on frame ${i} at ${dy}`);
+      assert.ok(Math.abs(snap().py + 15 - plat.y) < 0.01, `feet ${snap().py + 15}, deck ${plat.y}`);
+    }
+  }
+});
+
+test("you can still jump off a platform that is moving", () => {
+  for (const dy of [1.1, -1.1]) {
+    const { snap, step, input, plat } = rider({ dy });
+    input({ jump: true });
+    step(10);
+    assert.ok(!snap().onGround && snap().py + 15 < plat.y - 10, "off the deck at " + dy);
+  }
+});
+
+test("the top of a vine carries you on up, never back down first", () => {
+  const w = boot(SRC), T = w.__crTest;
+  T.silence();
+  let vines = 0;
+  for (let l = 0; l < w.__crLevelCount; l++) {
+    const b = w.__crBuild(l);
+    for (const key of Object.keys(b.contents).filter((k) => b.contents[k] === "vine")) {
+      const [x, y] = key.split(",").map(Number);
+      T.level(l);
+      T.step(100);
+      T.clear();
+      T.place(x, y + 3);
+      T.step(3);
+      T.clear();
+      T.input({ jump: true });
+      T.step(30);
+      T.input({});
+      T.step(150);                                          // it is fully grown
+      if (T.tile(x, y - 1) !== b.T.VINE) continue;          // the jump missed a hidden block
+      vines++;
+      T.place(x, y);
+      T.input({ up: true });
+      let last = w.__cr().py;
+      for (let i = 0; i < 400; i++) {
+        T.step(1);
+        const s = w.__cr();
+        if (Math.abs(s.py - last) > 40 || s.px < x * TS - 40 || s.px > x * TS + 40) break;   // arrived above
+        assert.ok(s.py <= last + 0.01, `sector ${l + 1}: down from ${last} to ${s.py} in ${s.mode}`);
+        assert.ok(i < 399, "never reached the top");
+        last = s.py;
+      }
+    }
+  }
+  assert.ok(vines >= 2, "climbed " + vines);
+});
