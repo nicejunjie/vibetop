@@ -605,6 +605,10 @@
     box-shadow: 0 -10px 34px rgba(0,0,0,0.55);
   }
   .tb-logout-menu[hidden] { display: none; }
+  /* Over the apps while the menu is open: a click inside an app's iframe never reaches
+     this document, so the menu stayed open unless you hit the taskbar. */
+  #lo-scrim { position: fixed; inset: 0; z-index: 99; }
+  #lo-scrim[hidden] { display: none; }
   .tb-lo-item {
     display: flex; flex-direction: column; gap: 1px; width: 100%; text-align: left;
     padding: 8px 12px; border: 0; border-radius: 7px; background: none;
@@ -1583,6 +1587,7 @@
        an overflow scroll container on mobile that clipped an in-taskbar menu, so
        it showed nothing. As a body child it's free of that — same structure and
        absolute-in-body anchoring as #startmenu. Toggled by #tb-logout via id. -->
+  <div id="lo-scrim" hidden></div>
   <div class="tb-logout-menu" id="tb-logout-menu" role="menu" hidden>
     <div class="tb-lo-who" id="tb-lo-who" hidden>
       <span class="tb-lo-who-name" id="tb-lo-who-name"></span>
@@ -4881,15 +4886,25 @@
   var btn = document.getElementById('tb-logout');
   var menu = document.getElementById('tb-logout-menu');
   if (btn && menu) {
-    var closeMenu = function() { menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
+    var scrim = document.getElementById('lo-scrim');
+    var closeMenu = function() { menu.hidden = true; scrim.hidden = true; btn.setAttribute('aria-expanded', 'false'); };
     btn.addEventListener('click', function(e) {
       e.stopPropagation();
       var willOpen = menu.hidden;
       menu.hidden = !willOpen;
+      scrim.hidden = !willOpen;
       btn.setAttribute('aria-expanded', String(willOpen));
     });
-    menu.addEventListener('click', function(e) { e.stopPropagation(); });
-    document.addEventListener('click', function() { if (!menu.hidden) closeMenu(); });
+    // The scrim closes on the click, not the press: gone by then, the rest of the tap
+    // would land on the app under it.
+    ['click', 'contextmenu'].forEach(function(t) {
+      scrim.addEventListener(t, function(e) { e.preventDefault(); closeMenu(); });
+    });
+    // Everything else (the taskbar, Start) by the press, in the capture phase, because
+    // some of those handlers stop the click from bubbling this far.
+    document.addEventListener('pointerdown', function(e) {
+      if (!menu.hidden && e.target !== scrim && !menu.contains(e.target) && !btn.contains(e.target)) closeMenu();
+    }, true);
     document.addEventListener('keydown', function(e) { if (e.key === 'Escape') closeMenu(); });
 
     document.getElementById('tb-lo-this').addEventListener('click', function() {
