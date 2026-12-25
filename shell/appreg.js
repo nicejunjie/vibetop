@@ -87,7 +87,7 @@
     // Client-side toggle (not an app): show/hide the CPU/GPU/MEM/VRAM readout in
     // the taskbar, freeing that space for app tabs. Per-device (localStorage).
     // Per DEVICE, unlike its neighbours: a push subscription belongs to one browser (notify.js).
-    notify:   { label: 'Notifications', icon: '🔔', desc: 'Off', section: 'utilities', toggle: true },
+    notify:   { label: 'Notifications', icon: '🔔', desc: 'Off', section: 'utilities', toggle: true, hidden: true },   // see NOTIFICATIONS in services/notifications.py
     sysstats: { label: 'System Stats', icon: '🖥', desc: 'CPU/GPU in taskbar', section: 'utilities', toggle: true },
     // Client-side toggle (not an app): floating resizable windows vs the classic
     // full-screen desktop. Per-device (localStorage). Only takes visible effect

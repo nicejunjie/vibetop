@@ -27,7 +27,7 @@ from .core.settings import BASE_PORT
 from .services.idle import _reaper_loop
 from .services.media import _video_cache_sweep_loop
 from .services.metrics import _hist_loop
-from .services.notifications import _reset_alert_watch_loop, _work_watch_loop
+from .services.notifications import NOTIFICATIONS, _reset_alert_watch_loop, _work_watch_loop
 from .services.schedules import _schedule_loop
 from .services.terminals import _restore_terminals_at_start, _write_browser_token
 from .services.updates import _seed_update_history
@@ -155,8 +155,9 @@ def main():
     threading.Thread(target=_watchdog_loop, args=(port,), daemon=True).start()
     threading.Thread(target=_reaper_loop, daemon=True).start()  # idle reaper (opt-in)
     threading.Thread(target=_restore_terminals_at_start, daemon=True).start()
-    threading.Thread(target=_work_watch_loop, name="work-watch", daemon=True).start()
-    threading.Thread(target=_reset_alert_watch_loop, name="claude-reset-watch", daemon=True).start()
+    if NOTIFICATIONS:
+        threading.Thread(target=_work_watch_loop, name="work-watch", daemon=True).start()
+        threading.Thread(target=_reset_alert_watch_loop, name="claude-reset-watch", daemon=True).start()
     threading.Thread(target=_video_cache_sweep_loop, daemon=True).start()  # bound the video cache
     threading.Thread(target=_schedule_loop, daemon=True).start()  # scheduled terminal messages
     threading.Thread(target=_hist_loop, daemon=True).start()  # 7-day metrics ring

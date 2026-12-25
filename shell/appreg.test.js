@@ -53,7 +53,7 @@ test('hidden apps are registered but kept off the Start menu', () => {
   // are in APPS only so the taskbar and window title can render them.
   const hidden = ids.filter((id) => APPS[id].hidden);
   assert.ok(hidden.includes('video'), 'the video player must stay registered');
-  for (const id of hidden) assert.ok(APPS[id].src, `${id}: hidden apps still need a page`);
+  for (const id of hidden.filter((id) => !APPS[id].toggle)) assert.ok(APPS[id].src, `${id}: hidden apps still need a page`);
 });
 
 // The web root is FLAT and shell/install.sh deploys by WALKING the tree, so an

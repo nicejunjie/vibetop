@@ -21,7 +21,7 @@ plus the auth handshake (`/api/login`, `/api/authcheck`).
   **A module global that gets reassigned** (`_hist`, `_wall_plug`,
   `_update_quiet_until`) must be read as `module.NAME` from other modules:
   `from x import NAME` copies the value it had at import.
-- `system_status.py` · `claude_stats.py` · `codex_stats.py` ·
+- `termscreen.py` (a terminal's output -> its screen and menu) · `system_status.py` · `claude_stats.py` · `codex_stats.py` ·
   `service_discovery.py` — heavy read-only collectors, imported as siblings.
 - `install.sh` — generates the **global** nginx site config (a heredoc, not a
   checked-in file) and installs `vibetop-manager.service`. It also deploys the

@@ -243,15 +243,22 @@ test('a Claude reset notification opens the official account usage page', async 
   assert.deepStrictEqual(s.openedWin, ['https://claude.ai/settings/usage']);
 });
 
-test('the shell loads notify.js, precaches it, routes the switch and reports visibility', () => {
-  assert.match(SHELL, /<script src="\/notify\.js"><\/script>/);
+test('notifications are hidden: no row, no script, no reset alerts, no watcher', () => {
+  const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
+  assert.match(read('appreg.js'), /notify:\s+\{[^}]*hidden: true \}/);
+  assert.doesNotMatch(SHELL, /<script src="\/notify\.js">/);
+  assert.match(read('usage-strips.js'), /VT_RESET_ALERTS = false/);
+  assert.match(read('../server/manager/services/notifications.py'), /^NOTIFICATIONS = False$/m);
+});
+
+test('the shell still has the hooks notify.js needs when it comes back', () => {
   assert.match(SW, /'\/notify\.js'/);
   assert.match(SHELL, /else if \(id === 'notify'\) \{ closeMenu\(\); if \(window\.vtNotify\) window\.vtNotify\.open\(\); \}/);
   assert.match(SHELL, /window\.vtNotify\.onHeartbeat\(d\.event_seq\)/);
   assert.match(SHELL, /vis: !document\.hidden && !!\(window\.vtNotify && window\.vtNotify\.shows\(\)\) \}\)/);
   assert.match(SHELL, /window\.vtOpenTerminal = openTerminalTab;/);
   const reg = fs.readFileSync(path.join(__dirname, 'appreg.js'), 'utf8');
-  assert.match(reg, /notify:\s+\{ label: 'Notifications', [^}]*toggle: true \}/);
+  assert.match(reg, /notify:\s+\{ label: 'Notifications', [^}]*toggle: true/);
 });
 
 test('the test button says WHICH devices it reached, by name', () => {

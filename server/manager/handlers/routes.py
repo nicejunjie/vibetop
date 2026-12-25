@@ -23,6 +23,7 @@ from ..core.settings import MAX_INSTANCE
 from ..core.units import _resource_props, _selinux_props
 from ..core.user_files import _as_user, _read_user_text
 from ..services.agy_usage import _agy_usage_payload
+from ..services.answers import _attach_screens
 from ..services.claude_usage import (
     _claude_usage_enabled, _claude_usage_payload, _set_claude_usage,
 )
@@ -135,6 +136,8 @@ class Dispatch:
             return self._handle_tab_order_save()
         if self.path == "/api/terminals/schedules":
             return self._handle_schedule_create()
+        if self.path == "/api/work/answer":
+            return self._handle_work_answer()
         if self.path == "/api/terminals/schedules/cancel":
             return self._handle_schedule_cancel()
         if self.path == "/api/client-debug":
@@ -398,7 +401,7 @@ class Dispatch:
             user = _ctx_user()
             running = list(self._get_running_terminals())
             self._json(200, _cached("work:" + user, 3.0,
-                                    lambda: _work_snapshot(user, running)))
+                                    lambda: _attach_screens(user, _work_snapshot(user, running))))
             return
         if self.path == "/api/terminals/schedules":
             self._json(200, {"schedules": self._schedules_payload()})

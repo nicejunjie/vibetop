@@ -206,6 +206,7 @@ var vtPlans = [];
 // per-plan switches, so turning it back on restores the same set. Shared across
 // devices like the per-plan switches (heartbeat `usage_show`).
 var vtUsageShow = true, vtUsageShowGuard = 0, vtUsageShowNote = '';
+var VT_RESET_ALERTS = false;   // hidden together with notifications (services/notifications.py)
 var vtResetAlerts = null, vtResetAlertsBusy = false, vtResetAlertsError = '', vtResetAlertsTimer = null;
 
 function vtPlansOn() { return vtPlans.filter(function(p) { return p.isOn(); }); }
@@ -329,7 +330,7 @@ function vtPlanPanelOpen() {
     '<button type="button" class="pl-x" aria-label="Close">✕</button></div>' +
     '<div id="pl-body"></div>' +
     '<div class="pl-foot">Shown as bars above the desktop, on all your devices.</div>' +
-    '<div id="pl-reset-alerts"></div></div>';
+    (VT_RESET_ALERTS ? '<div id="pl-reset-alerts"></div>' : '') + '</div>';
   ov.addEventListener('click', function(e) {
     var t = e.target;
     if (t === ov || (t.closest && t.closest('.pl-x'))) { vtPlanPanelClose(); return; }
@@ -343,7 +344,7 @@ function vtPlanPanelOpen() {
   document.body.appendChild(ov);
   document.addEventListener('keydown', vtPlanPanelKey, true);
   vtPlanPanelPaint();
-  vtReadOrSetResetAlerts();
+  if (VT_RESET_ALERTS) vtReadOrSetResetAlerts();
   var first = ov.querySelector('.pl-sw');
   if (first && first.focus) first.focus();
 }

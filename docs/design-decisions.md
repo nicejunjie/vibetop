@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_587 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_588 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -610,6 +610,7 @@ _587 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Root reaches a user's files with that user's filesystem identity (2026-12-24)](#root-reaches-a-users-files-with-that-users-filesystem-identity-2026-12-24)
 - [Five actions that reported or did the wrong thing (2026-12-24)](#five-actions-that-reported-or-did-the-wrong-thing-2026-12-24)
 - [The screen decides the layout: one short-screen rule, one owner of the shared display (v1.38.250, 2026-12-24)](#the-screen-decides-the-layout-one-short-screen-rule-one-owner-of-the-shared-display-v138250-2026-12-24)
+- [Answering an agent from the Work Board (v1.38.251, 2026-12-24)](#answering-an-agent-from-the-work-board-v138251-2026-12-24)
 
 <!-- END TOC -->
 
@@ -23295,3 +23296,27 @@ height. A drag must start from `shownGeom`, or the window jumps on the first mov
 **Rejected.** Claiming the display whenever a page is visible: two screens that are both
 on take turns for ever. Scaling windows on every frame change: a usage row appearing
 would resize every terminal, so only a loss of more than 15% of an axis scales.
+
+## Answering an agent from the Work Board (v1.38.251, 2026-12-24)
+
+**Goal.** Reply to a waiting Claude or Codex from a phone without opening its terminal.
+
+**How.** The manager replays the daemon's output on a small text grid (`termscreen.py`,
+0.04 s for a full ring, kept until the terminal prints again). Same socket scheduled
+messages use, so no daemon change and it works in tabs that are weeks old.
+
+**Traps.** Menus are not always numbered: Claude's folder trust prompt is a bare
+`No, exit / Yes, I trust this folder` that starts on No, and Codex draws a menu ABOVE its
+input box. So a menu is found by the cursor mark plus the key hint under it, and a choice
+is made by moving the cursor, re-reading the screen, and only then Enter. Text is refused
+while a menu is up, because menus read letters as shortcuts. A key is never retried: the
+second one would answer the next question. A repaint that replaced a focused reply field
+would close the phone's keyboard, so the page holds repaints while you type.
+
+**Rejected.** Fixed 1/2/3 buttons (wrong for menus without numbers, and what a digit does
+differs per menu); hooks in the CLIs' own settings (edits the user's config, and gives an
+event, not the question); asking the daemon for its screen (daemons never restart, so only
+new tabs would have it).
+
+**Notifications were hidden in the same release** at the user's request: not useful
+enough. The code and its tests stay.

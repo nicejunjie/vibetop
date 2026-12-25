@@ -17,6 +17,12 @@ from ..core.registry import _read_users_registry
 from ..core.units import _sanitize_unit
 from .work_board import CGROUP_ROOT, _work_snapshot
 
+# Hidden since v1.38.251: the notices were not useful enough. The code stays for a
+# better version. To bring it back: this flag, `hidden` on the `notify` row in
+# shell/appreg.js, the notify.js script tag in desktop.html, and VT_RESET_ALERTS in
+# usage-strips.js. While it is off nothing is watched, logged or sent.
+NOTIFICATIONS = False
+
 # ---- Notifications: the Work Board, pushed ----------------------------------
 # A background look at every user's terminals every WORK_WATCH_STEP seconds.
 # Changes worth telling someone about (work_events.diff: an agent CLI gone

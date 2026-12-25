@@ -64,6 +64,31 @@
   .card.working, .card.running { border-left-color: #34a853; }
   .card.working .state, .card.running .state { color: #5cc47c; }
   .card.stopped, .card.unknown { opacity: .78; }
+  /* A waiting agent: what it said, and the way to answer without opening it. */
+  .ask { cursor: default; }
+  .ask:hover { background: #161b22; border-color: #2a3040; border-left-color: #e0a23c; }
+  .ask .head {
+    grid-column: 1 / -1; display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: baseline;
+    font: inherit; color: inherit; background: none; border: 0; text-align: left; cursor: pointer; min-width: 0; width: 100%;
+  }
+  .ask .head:focus-visible { outline: 2px solid #3a7adb; outline-offset: 3px; border-radius: 4px; }
+  .ask .said {
+    grid-column: 1 / -1; margin-top: 4px; padding: 8px 10px; max-height: 190px; overflow-y: auto;
+    background: #0e1117; border-radius: 7px; color: #c0cad6; font-size: 13px; line-height: 1.45;
+    white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit;
+  }
+  .ask .reply { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .ask .opt { flex: 1 1 100%; text-align: left; white-space: normal; min-height: 40px; }
+  .ask .opt b { display: inline-block; width: 1.2em; color: #e0a23c; }
+  .ask .key { flex: 1 1 0; min-height: 40px; }
+  .ask input {
+    flex: 1 1 0; min-width: 0; min-height: 40px; font: inherit; font-size: 16px; color: #e6edf5;
+    background: #0e1117; border: 1px solid #2f3a4a; border-radius: 8px; padding: 6px 10px;
+  }
+  .ask input:focus { outline: none; border-color: #3a7adb; }
+  .ask .note { grid-column: 1 / -1; font-size: 12.5px; color: #f0c070; }
+  .ask .note:empty { display: none; }
+  .btn:disabled { opacity: .5; cursor: default; }
   .empty { margin: 18vh auto 0; max-width: 340px; text-align: center; color: #8a9aaa; line-height: 1.5; }
   .empty .big { font-size: 34px; margin-bottom: 8px; }
   .empty .btn { margin-top: 14px; }
@@ -142,7 +167,33 @@
       '<span class="cwd">' + (it.cwd ? '<bdi>' + esc(it.cwd) + '</bdi>' : '') + '</span>' +
       '<span class="when">' + esc(w) + '</span></button>';
   }
-  function html(data) {
+  // `ui` is what only this page knows about a row: {draft, note, busy}.
+  function askCard(it, now, ui) {
+    var s = it.screen, off = ui.busy ? ' disabled' : '', opts = s.options || [];
+    var name = it.name ? esc(it.name) + '<span class="num">T' + it.n + '</span>' : 'Terminal ' + it.n;
+    var reply = s.kind === 'menu'
+      ? opts.map(function(o, i) {
+          // The mark is where the menu's own cursor is, i.e. what Enter would take.
+          return '<button type="button" class="btn opt" data-option="' + i + '"' + off + '><b>' + (i === s.at ? '❯' : '') + '</b>' + esc(o) + '</button>';
+        }).join('') +
+        '<button type="button" class="btn key" data-key="enter"' + off + '>Enter</button>' +
+        '<button type="button" class="btn key" data-key="esc"' + off + '>Esc</button>'
+      : s.kind !== 'input' ? '<button type="button" class="btn key" data-n="' + (it.n | 0) + '">Open to answer</button>'
+      : '<input type="text" maxlength="2000" autocomplete="off" enterkeyhint="send" placeholder="Reply…" aria-label="Reply to ' +
+        esc(it.name || 'terminal ' + it.n) + '" value="' + esc(ui.draft || '') + '"' + off + '>' +
+        '<button type="button" class="btn" data-send="1"' + off + '>Send</button>';
+    return '<div class="card ask waiting" data-ask="' + (it.n | 0) + '" data-screen="' + esc(s.id) + '">' +
+      '<button type="button" class="head" data-n="' + (it.n | 0) + '" title="Open this terminal">' +
+        '<span class="name">' + name + '</span><span class="state">' + esc(s.kind === 'menu' ? 'Asking you' : LABEL.waiting) + '</span>' +
+        '<span class="cwd">' + (it.cwd ? '<bdi>' + esc(it.cwd) + '</bdi>' : '') + '</span>' +
+        '<span class="when">' + esc(when(it, now)) + '</span></button>' +
+      ((s.lines || []).length ? '<div class="said" tabindex="0">' + esc(s.lines.join('\n')) + '</div>' : '') +
+      (s.draft ? '<div class="note">Unsent text in its box: “' + esc(s.draft) + '”. Your reply goes after it.</div>' : '') +
+      '<div class="reply">' + reply + '</div>' +
+      '<div class="note" role="status">' + esc(ui.busy ? 'Sending…' : ui.note || '') + '</div></div>';
+  }
+  function html(data, ui) {
+    ui = ui || {};
     var items = (data && Array.isArray(data.items)) ? data.items : [];
     var now = (data && data.now) || Math.floor(Date.now() / 1000);
     if (!items.length) {
@@ -154,10 +205,11 @@
     SECTIONS.forEach(function(sec) {
       var mine = items.filter(function(it) { return sec.states.indexOf(it.state) >= 0; });
       if (!mine.length) return;
-      // Longest-silent first where someone is waiting on you.
-      if (sec.key === 'needs') mine.sort(function(a, b) { return (b.quiet || 0) - (a.quiet || 0); });
+      // Questions first (that agent is blocked), then the longest silent.
+      var asks = function(it) { return it.screen && it.screen.kind === 'menu' ? 1 : 0; };
+      if (sec.key === 'needs') mine.sort(function(a, b) { return asks(b) - asks(a) || (b.quiet || 0) - (a.quiet || 0); });
       out += '<section class="sec ' + sec.key + '"><h2>' + sec.title + '<span class="n">' + mine.length +
-             '</span></h2><div class="cards">' + mine.map(function(it) { return card(it, now); }).join('') +
+             '</span></h2><div class="cards">' + mine.map(function(it) { return it.screen ? askCard(it, now, ui[it.n] || {}) : card(it, now); }).join('') +
              '</div></section>';
     });
     return out;
@@ -189,11 +241,53 @@
     } catch (e) {}
     location.href = '/terminals/';
   }
-  function paint(data) {
+  var ui = {};                               // n -> {draft, note, busy, screen}
+  function typing() { var a = document.activeElement; return a && a.tagName === 'INPUT' && listEl.contains(a); }
+  function paint(data, force) {
     last = data;
-    var h = html(data);
-    if (listEl.__html !== h) { listEl.innerHTML = h; listEl.__html = h; }
     sumEl.textContent = summary(data);
+    // Replacing a focused input closes a phone's keyboard mid-word. The answer names
+    // the screen it was written for, so a stale card cannot send to a new question.
+    if (typing() && !force) return;
+    ((data && data.items) || []).forEach(function(it) {
+      var u = ui[it.n];
+      if (u && u.note && (!it.screen || it.screen.id !== u.screen)) u.note = '';
+    });
+    var h = html(data, ui);
+    if (listEl.__html === h) return;
+    var at = {};                             // where each excerpt was scrolled to
+    listEl.querySelectorAll('.ask').forEach(function(c) {
+      var s = c.querySelector('.said');
+      if (s) at[c.dataset.ask + c.dataset.screen] = s.scrollTop;
+    });
+    listEl.innerHTML = h; listEl.__html = h;
+    listEl.querySelectorAll('.ask').forEach(function(c) {
+      var s = c.querySelector('.said'), k = c.dataset.ask + c.dataset.screen;
+      if (s) s.scrollTop = k in at ? at[k] : s.scrollHeight;       // the end is what matters
+    });
+  }
+  function answer(cardEl, body) {
+    var n = +cardEl.dataset.ask, u = ui[n] = ui[n] || {};
+    if (u.busy) return;
+    body.n = n; body.screen = cardEl.dataset.screen;
+    u.busy = true; u.note = ''; u.screen = body.screen;
+    if (last) paint(last, true);
+    fetch('/api/work/answer', { method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function(r) { return r.json().catch(function() { return {}; }).then(function(d) {
+        if (!r.ok) throw new Error(d.error || 'Not sent (' + r.status + ')');
+      }); })
+      .then(function() {
+        u.busy = false; u.draft = '';
+        // It has its answer: off the "needs you" list now, the next poll says the rest.
+        (last.items || []).forEach(function(it) { if (it.n === n) { it.state = 'working'; it.screen = null; } });
+        paint(last, true);
+        setTimeout(load, 1500);
+      })
+      .catch(function(e) {
+        u.busy = false; u.note = e && e.message || 'Not sent';
+        paint(last, true); load();
+      });
   }
   function load() {
     fetch('/api/work', { cache: 'no-store', credentials: 'same-origin' })
@@ -211,8 +305,24 @@
   function start() { stop(); load(); timer = setInterval(load, 5000); }
   function stop() { if (timer) { clearInterval(timer); timer = null; } }
   document.addEventListener('visibilitychange', function() { if (document.hidden) stop(); else start(); });
+  function sendDraft(c) {
+    var i = c.querySelector('input'), v = i ? i.value.trim() : '';
+    if (v) answer(c, { text: v }); else if (i) i.focus();
+  }
+  listEl.addEventListener('input', function(ev) {
+    var c = ev.target.closest('.ask');
+    if (c) (ui[c.dataset.ask] = ui[c.dataset.ask] || {}).draft = ev.target.value;
+  });
+  listEl.addEventListener('keydown', function(ev) {
+    if (ev.key === 'Enter' && ev.target.tagName === 'INPUT' && !ev.isComposing) { ev.preventDefault(); sendDraft(ev.target.closest('.ask')); }
+  });
+  // After the click that took the focus away (Send) has been handled.
+  listEl.addEventListener('focusout', function() { setTimeout(function() { if (last) paint(last); }, 300); });
   listEl.addEventListener('click', function(ev) {
-    var t = ev.target.closest ? ev.target.closest('.card, [data-open]') : null;
+    var b = ev.target.closest ? ev.target.closest('[data-option], [data-key], [data-send]') : null;
+    if (b) { if (b.dataset.option) answer(b.closest('.ask'), { option: +b.dataset.option }); else if (b.dataset.key) answer(b.closest('.ask'), { key: b.dataset.key }); else sendDraft(b.closest('.ask')); return; }
+    if (ev.target.closest && ev.target.closest('.ask') && !ev.target.closest('[data-n]')) return;
+    var t = ev.target.closest ? ev.target.closest('[data-n], [data-open]') : null;
     if (!t) return;
     openTerminal(t.dataset.n ? +t.dataset.n : 0);
   });

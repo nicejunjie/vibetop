@@ -518,6 +518,81 @@ class _TerminalRestorePending(Exception):
     """The target is recovering and no scheduled keystrokes have been sent."""
 
 
+def _read_terminal_output(user, n, budget=1.5):
+    """The output a new client of (user, N) would be sent: the end of what the
+    terminal printed. b"" when it cannot be read within `budget` seconds."""
+    out, total = [], 0
+    deadline = time.monotonic() + budget
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(budget)
+            s.connect(_term_socket(user, n))
+            while time.monotonic() < deadline and total < (64 << 20):
+                try:
+                    chunk = s.recv(1 << 20)
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                out.append(chunk)
+                total += len(chunk)
+                s.settimeout(0.1)              # silence after the first bytes: that was all
+    except OSError:
+        return b""
+    return b"".join(out)
+
+
+def _send_terminal_bytes(sock_path, payload):
+    """One write on its own connection: connect → PRE-DRAIN the replay →
+    send → SHUT_WR → read to EOF (bounded by INJECT_DRAIN) → close.
+
+    The pre-drain is the delivery guarantee, not politeness. The daemon
+    queues the ENTIRE replay ring to every new client, and its backpressure
+    guard kills any client whose queue grows past MAX_OUTQ on the next
+    broadcast — on old daemons (they never restart) that threshold is BELOW
+    the ring cap, so a warm terminal kills fresh clients the moment any
+    live byte arrives, possibly BEFORE our payload is read; from our side
+    that's indistinguishable from success (EOF either way), so a retry
+    can't close the hole. Reading the replay down to ~100ms of silence
+    first empties our queue entirely — an empty queue is never
+    length-checked, so the kill cannot hit us — and only then do we send."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(5)
+        s.connect(sock_path)
+        quiet_deadline = time.monotonic() + 2.0     # cap: a flooding terminal never goes quiet
+        s.settimeout(0.1)
+        while time.monotonic() < quiet_deadline:
+            try:
+                if not s.recv(1 << 20):             # EOF mid-replay: daemon already dropped us
+                    break
+            except socket.timeout:
+                break                               # ~100ms of silence — replay fully drained
+            except OSError:
+                break
+        s.settimeout(5)
+        s.sendall(payload)
+        try:
+            s.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+        deadline = time.monotonic() + INJECT_DRAIN
+        s.settimeout(0.2)
+        while time.monotonic() < deadline:
+            try:
+                if not s.recv(65536):   # daemon removed us after the PTY write
+                    break
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
 def _inject_terminal(user, n, text):
     """Type `text` + Enter into (user, N)'s PTY. Returns (ok, error).
 
@@ -590,56 +665,6 @@ def _inject_terminal(user, n, text):
     if int(n) not in running or not os.path.exists(sock_path):
         return False, f"terminal {int(n)} is not running"
 
-    def _sendkeys(payload):
-        """One write on its own connection: connect → PRE-DRAIN the replay →
-        send → SHUT_WR → read to EOF (bounded by INJECT_DRAIN) → close.
-
-        The pre-drain is the delivery guarantee, not politeness. The daemon
-        queues the ENTIRE replay ring to every new client, and its backpressure
-        guard kills any client whose queue grows past MAX_OUTQ on the next
-        broadcast — on old daemons (they never restart) that threshold is BELOW
-        the ring cap, so a warm terminal kills fresh clients the moment any
-        live byte arrives, possibly BEFORE our payload is read; from our side
-        that's indistinguishable from success (EOF either way), so a retry
-        can't close the hole. Reading the replay down to ~100ms of silence
-        first empties our queue entirely — an empty queue is never
-        length-checked, so the kill cannot hit us — and only then do we send."""
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            s.settimeout(5)
-            s.connect(sock_path)
-            quiet_deadline = time.monotonic() + 2.0     # cap: a flooding terminal never goes quiet
-            s.settimeout(0.1)
-            while time.monotonic() < quiet_deadline:
-                try:
-                    if not s.recv(1 << 20):             # EOF mid-replay: daemon already dropped us
-                        break
-                except socket.timeout:
-                    break                               # ~100ms of silence — replay fully drained
-                except OSError:
-                    break
-            s.settimeout(5)
-            s.sendall(payload)
-            try:
-                s.shutdown(socket.SHUT_WR)
-            except OSError:
-                pass
-            deadline = time.monotonic() + INJECT_DRAIN
-            s.settimeout(0.2)
-            while time.monotonic() < deadline:
-                try:
-                    if not s.recv(65536):   # daemon removed us after the PTY write
-                        break
-                except socket.timeout:
-                    continue
-                except OSError:
-                    break
-        finally:
-            try:
-                s.close()
-            except OSError:
-                pass
-
     def _sendkeys_retry(payload, attempts=3):
         """Old daemons (they never restart) keep the buggy MAX_OUTQ < ring-cap
         threshold, which can still kill even a short-lived client in the small
@@ -651,7 +676,7 @@ def _inject_terminal(user, n, text):
         last = None
         for i in range(attempts):
             try:
-                _sendkeys(payload)
+                _send_terminal_bytes(sock_path, payload)
                 return
             except (OSError, socket.timeout) as e:
                 last = e

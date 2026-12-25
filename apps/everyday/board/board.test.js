@@ -106,3 +106,36 @@ test('the page is wired to the shell: Start-menu entry, tab hand-off, tab activa
     'only a tab that exists is activated');
   assert.match(term, /if \(e\.origin !== location\.origin\) return;/);
 });
+
+const screen = (o) => Object.assign({ id: 'abc', lines: ['All <done>.'], kind: 'input', options: [], at: null, draft: '' }, o);
+const waiting = (s) => ({ now: NOW, items: [item({ n: 3, name: 'x', state: 'waiting', cmd: 'claude', agent: true, quiet: 90, screen: s })] });
+
+test('a waiting agent shows what it said and a reply box', () => {
+  const out = load().html(waiting(screen({ draft: 'half "typed"' })), { 3: { draft: 'my "words"' } });
+  assert.match(out, /data-ask="3" data-screen="abc"/);
+  assert.match(out, /All &lt;done&gt;\./);
+  assert.match(out, /<input[^>]* value="my &quot;words&quot;"/);
+  assert.match(out, /Unsent text in its box: “half &quot;typed&quot;”/);
+  assert.doesNotMatch(out, /data-key|data-option/);
+});
+
+test('a menu becomes one button per choice, and no text box', () => {
+  const out = load().html(waiting(screen({ kind: 'menu', options: ['No', 'Yes, delete <it>'], at: 0 })));
+  assert.match(out, /Asking you/);
+  assert.match(out, /data-option="0"><b>❯<\/b>No</);
+  assert.match(out, /data-option="1"><b><\/b>Yes, delete &lt;it&gt;</);
+  assert.match(out, /data-key="esc"/);
+  assert.doesNotMatch(out, /<input/);
+});
+
+test('a screen nobody recognised offers only to open the terminal', () => {
+  const out = load().html(waiting(screen({ kind: 'other' })));
+  assert.match(out, /Open to answer/);
+  assert.doesNotMatch(out, /<input|data-key|data-option/);
+});
+
+test('while an answer is on its way nothing can be pressed again', () => {
+  const out = load().html(waiting(screen({ kind: 'menu', options: ['No', 'Yes'], at: 0 })), { 3: { busy: true } });
+  assert.strictEqual((out.match(/ disabled/g) || []).length, 4);
+  assert.match(out, /Sending…/);
+});

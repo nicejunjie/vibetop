@@ -71,12 +71,25 @@ The third row (Start ▸ Utilities ▸ **Plan Limits** ▸ Antigravity; `Antigra
 
 Start ▸ Utilities ▸ Work Board (`/board.html`, `apps/everyday/board/`): every terminal of
 the signed-in user as a card, grouped **Needs you** (an agent CLI silent for
-2 min) / **Busy** / **Idle** / **Other** (saved but not running). Polls `GET /api/work` every 5 s while visible.
+a minute, or showing a menu for 10 s) / **Busy** / **Idle** / **Other** (saved but not running). Polls `GET /api/work` every 5 s while visible.
 A card shows the tab name, the foreground command, the folder, and a duration
-when one is known. Tapping it opens that tab in Terminal. How the states are
+when one is known. Tapping it opens that tab in Terminal.
+
+**Answering from the card (v1.38.251).** A waiting agent's card shows the last lines it
+printed. At its input box there is a reply field; at a menu there is one button per
+choice, plus Enter and Esc. `server/termscreen.py` rebuilds the screen from the session
+daemon's output and `services/answers.py` types the answer (`POST /api/work/answer`
+`{n, screen, option|key|text}`). An answer names the screen it was given for: if the
+terminal shows anything else, nothing is typed (409). A choice moves the cursor, checks
+that it arrived, then presses Enter. A screen it does not recognise only offers to open
+the terminal. How the states are
 derived, and why no daemon change: `docs/design-decisions.md`.
 
 ## Notifications
+
+**Hidden since v1.38.251** (`NOTIFICATIONS` in `server/manager/services/notifications.py`
+lists what to switch back). Nothing is watched, logged or sent, and Claude reset alerts are
+hidden with it. What follows describes the feature when it is on.
 
 Start ▸ Utilities ▸ **Notifications** opens a panel whose per-device switch
 subscribes this browser to Web Push. The manager then notifies when an agent CLI in any of your

@@ -87,7 +87,7 @@ def _pts_path(tty_nr):
 def _term_proc_state(user, n):
     """What terminal `n` is doing right now, from the kernel:
     {"argv": [[...], ...] | None, "start": epoch | None, "quiet": sec | None,
-     "cwd": path | None}, or None when the unit has no shell to read."""
+     "cwd": path | None, "pts": path | None}, or None when the unit has no shell to read."""
     unit = _term_units(user, n)[0]
     try:
         with open(os.path.join(CGROUP_ROOT, "system.slice", unit, "cgroup.procs")) as f:
@@ -106,13 +106,14 @@ def _term_proc_state(user, n):
     if shell is None:
         return None
     _, shell_pgrp, tty_nr, tpgid, _ = stats[shell]
-    out = {"argv": None, "start": None, "quiet": None, "cwd": None}
+    out = {"argv": None, "start": None, "quiet": None, "cwd": None, "pts": None}
     try:
         out["cwd"] = os.readlink("/proc/%d/cwd" % shell)
     except OSError:
         pass
     pts = _pts_path(tty_nr)
     if pts:
+        out["pts"] = pts
         try:
             out["quiet"] = max(0, int(time.time() - os.stat(pts).st_mtime))
         except OSError:

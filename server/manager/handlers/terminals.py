@@ -8,6 +8,7 @@ from ..core.background import _cache, _cache_lock, _cached, _metric_inc
 from ..core.identity import _ctx_user
 from ..core.logs import log
 from ..core.settings import MAX_INSTANCE
+from ..services.answers import _answer_terminal
 from ..services.schedules import (
     SCHED_MAX_HORIZON, SCHED_MAX_PER_USER, SCHED_MAX_RUNS, SCHED_MIN_INTERVAL,
     SCHED_PAST_TOLERANCE, SCHED_TEXT_MAX, _prune_schedules, _read_schedules,
@@ -23,6 +24,26 @@ from ..services.terminals import (
 
 
 class TerminalsRoutes:
+    def _handle_work_answer(self):
+        # POST {n, screen} plus ONE of {option}, {key}, {text}: answer from the Work Board.
+        body = self._read_body(65536)
+        try:
+            data = json.loads(body) if body else None
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return self._json(400, {"error": "invalid json"})
+        n, screen = data.get("n"), data.get("screen")
+        given = {k: data[k] for k in ("option", "key", "text") if data.get(k) is not None}
+        if type(n) is not int or not 1 <= n <= MAX_INSTANCE or not isinstance(screen, str) \
+                or len(given) != 1 or any(type(v) is not (int if k == "option" else str) for k, v in given.items()):
+            return self._json(400, {"error": "bad answer"})
+        user = _ctx_user()
+        if n not in _list_running_terminals(user):
+            return self._json(409, {"error": "That terminal is not running."})
+        code, err = _answer_terminal(user, n, screen, **given)
+        self._json(code, {"error": err} if err else {"ok": True})
+
     def _handle_tab_names_save(self):
         # POST {n, name} — upsert (name null/empty clears). Server-side so the
         # rename propagates to every session, not just the browser that did it.
