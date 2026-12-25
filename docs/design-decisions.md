@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_590 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_591 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -613,6 +613,7 @@ _590 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Answering an agent from the Work Board (v1.38.251, 2026-12-24)](#answering-an-agent-from-the-work-board-v138251-2026-12-24)
 - [Circuit Runner: eating the power cell could kill you (v1.38.253, 2026-12-24)](#circuit-runner-eating-the-power-cell-could-kill-you-v138253-2026-12-24)
 - [Circuit Runner: legs flickered on a sinking platform, vines dropped you at the top (v1.38.254, 2026-12-24)](#circuit-runner-legs-flickered-on-a-sinking-platform-vines-dropped-you-at-the-top-v138254-2026-12-24)
+- [Holding Backspace on a phone keyboard stopped after one character (v1.38.255, 2026-12-24)](#holding-backspace-on-a-phone-keyboard-stopped-after-one-character-v138255-2026-12-24)
 
 <!-- END TOC -->
 
@@ -23344,3 +23345,13 @@ feet and the rider spent about every other frame "in the air", drawn in the jump
 platform now takes its rider along when it moves (`p.ride`). **Vine.** Its top reused the
 warp-pipe animation with the pipe's direction, down, so you sank 14px before arriving
 above. It now has its own direction (`pipeDir` -1), and the tip of a vine holds you.
+
+## Holding Backspace on a phone keyboard stopped after one character (v1.38.255, 2026-12-24)
+
+**Cause.** The transparent input overlay was empty after every reset, and a soft keyboard
+repeats Backspace as edits, not keydowns: with nothing to delete there is no edit. iOS also
+stops repeating when the first keydown is cancelled, which is what we did.
+
+**Fix.** The empty overlay holds one zero-width space. Deleting it means "Backspace on an
+empty line": one DEL goes to the PTY and the space is put back. It is stripped from
+everything sent, and the overlay is never rewritten while an IME is composing.

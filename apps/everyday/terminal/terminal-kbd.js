@@ -975,12 +975,24 @@
         })
       : { input: function () {}, compositionStart: function () {}, compositionEnd: function () {},
           enter: function () {}, tab: function () {}, backspaceEmpty: function () {}, reset: function () {} };
-    // resetBaseline: reset the value-diff mirror AND clear the overlay so the next
+    // Mobile keyboards can repeat Backspace through input events alone (iOS also
+    // stops repeating if the initial keydown is canceled). Keep a zero-width
+    // space in the empty overlay so the keyboard still has something to delete.
+    var emptyOverlay = '\u200b', hadOnlyPlaceholder = true, composing = false;
+    // Wherever it ended up: a caret in front of it puts typed text before it.
+    function overlayText() { return ov.value.split(emptyOverlay).join(''); }
+    function clearOverlay() { ov.value = emptyOverlay; hadOnlyPlaceholder = true; }
+    clearOverlay();
+    // In front of the placeholder Backspace would have nothing to delete.
+    ov.addEventListener('focus', function () {
+      if (ov.value === emptyOverlay) try { ov.setSelectionRange(1, 1); } catch (e) {}
+    });
+    // resetBaseline: reset the value-diff mirror AND empty the overlay so the next
     // keystroke is a clean delta from the shell's real cursor. Call whenever the line
     // changed out-of-band (cursor moved by trackpad/arrows, ^C/Esc/Tab, or the tab
     // returned from the background). Without it the next diff emits spurious
     // backspaces or dumps a bundle (the "slide breaks typing / wrong place" reports).
-    function resetBaseline() { fwd.reset(); ov.value = ''; hidePreedit(); }
+    function resetBaseline() { fwd.reset(); composing = false; clearOverlay(); hidePreedit(); }
     // IME draft ("preedit") preview. The overlay is transparent and nothing is
     // forwarded to the PTY until a candidate is chosen (see kbd-input.js), so
     // without this the pinyin being typed ("ke yi" on the way to 可以) is visible
@@ -1047,20 +1059,29 @@
     // events into fwd calls + drive the debug overlay. The cardinal rule lives in
     // fwd: during composition (pinyin/zhuyin/kana) NOTHING is forwarded until
     // compositionend, so the raw pinyin never echoes into the shell before selection.
-    ov.addEventListener('compositionstart', function () { dbg(' (cs)'); fwd.compositionStart(); });
+    ov.addEventListener('compositionstart', function () { dbg(' (cs)'); composing = true; fwd.compositionStart(); });
     ov.addEventListener('compositionupdate', function (e) { showPreedit(e && e.data); });
-    ov.addEventListener('compositionend', function () { dbg(' (ce)'); hidePreedit(); fwd.compositionEnd(ov.value); });
+    ov.addEventListener('compositionend', function () {
+      dbg(' (ce)'); composing = false; hidePreedit(); fwd.compositionEnd(overlayText());
+      if (ov.value === '') clearOverlay();
+      hadOnlyPlaceholder = ov.value === emptyOverlay;
+    });
     ov.addEventListener('blur', hidePreedit);
     ov.addEventListener('input', function (e) {
       lastInputTs = Date.now();
-      if (dbgEl) dbg(' i[' + JSON.stringify(ov.value) + ' c=' + (e && e.isComposing) + ']');
-      fwd.input(ov.value, !!(e && e.isComposing));
+      var text = overlayText(), inComposition = composing || e.isComposing;
+      var deletedPlaceholder = !inComposition && hadOnlyPlaceholder && ov.value === '' &&
+        /^delete(?:Content|Word|SoftLine|HardLine)Backward$/.test(e.inputType);
+      if (!inComposition && ov.value === '') clearOverlay();
+      hadOnlyPlaceholder = ov.value === emptyOverlay;
+      if (dbgEl) dbg(' i[' + JSON.stringify(text) + ' c=' + !!inComposition + ']');
+      fwd.input(text, !!inComposition);
+      if (deletedPlaceholder) fwd.backspaceEmpty();
     });
     ov.addEventListener('keydown', function (e) {
       lastInputTs = Date.now();
-      if (e.key === 'Enter') { e.preventDefault(); fwd.enter(ov.value); ov.value = ''; dbg(' <ENTER> '); }
+      if (e.key === 'Enter') { e.preventDefault(); fwd.enter(overlayText()); clearOverlay(); dbg(' <ENTER> '); }
       else if (e.key === 'Tab') { e.preventDefault(); fwd.tab(); dbg(' <TAB> '); }
-      else if (e.key === 'Backspace' && ov.value === '') { e.preventDefault(); fwd.backspaceEmpty(); }
     });
     // Returning from the background (the common "device switch" path on iOS) may have
     // reconnected the WS and redrawn the shell line — the mirror is stale, so reset it.

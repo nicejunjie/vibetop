@@ -1,10 +1,8 @@
 /* Tests for terminal-kbd.js — the mobile keyboard/dictation overlay injected
- * into every /tN/ page. The whole file is a touch/xterm/DOM IIFE, so rather than
- * execute it we regex-extract the one pure, safety-critical literal — the
- * KBD_KEY_BYTES map that the system key bar (esc/tab/^C/arrows) forwards to the
- * PTY — and pin its bytes (sw.test.js's extract-the-literal approach).
+ * into every /tN/ page. Pin the system key bar's control bytes and exercise
+ * the keyboard and scrolling handlers with a stubbed DOM and xterm.
  *
- *   node --test terminal/
+ *   node --test apps/everyday/terminal/terminal-kbd.test.js
  *
  * These bytes are load-bearing: Enter MUST be CR (a TUI like Claude Code needs
  * \r, not \n), the horizontal trackpad slide sends Ctrl+F/Ctrl+B (cursor move,
@@ -15,6 +13,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const KbdInput = require("./lib/kbd-input.js");
 
 const SRC = fs.readFileSync(path.join(__dirname, "terminal-kbd.js"), "utf8");
 
@@ -93,6 +92,7 @@ test("the terminal's own resize paths follow the live bottom", () => {
 function interactionHarness(touch = false) {
   let now = 5000;
   const listeners = {}, sent = [], input = [];
+  const intervals = new Map(), timeouts = new Map();
   const term = { rows: 69, cols: 257, element: { clientWidth: 1800 },
     buffer: { active: { type: 'normal', baseY: 0, viewportY: 0 } }, input(s) { input.push(s); }, onScroll() {}, scrollToBottom() { this.buffer.active.viewportY = this.buffer.active.baseY; } };
   class Socket {
@@ -103,15 +103,82 @@ function interactionHarness(touch = false) {
   }
   Object.assign(Socket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
   const document = { hidden: false, addEventListener() {}, getElementById: () => null, querySelector: () => null, hasFocus: () => true };
+  if (touch) {
+    document.body = { appendChild() {} };
+    document.createElement = () => Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {} });
+  }
   const window = { term, WebSocket: Socket, matchMedia: () => ({ matches: touch }),
+    TerminalKbdInput: { create: send => KbdInput.create(send, {
+      setTimeout(fn, ms) { const id = Symbol(); timeouts.set(id, { fn, ms }); return id; },
+      clearTimeout(id) { timeouts.delete(id); },
+    }) },
     addEventListener: (name, fn) => (listeners[name] ||= []).push(fn) };
-  vm.runInNewContext(SRC, { window, document, navigator: {}, Date: { now: () => now },
-    TextEncoder, setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1,
-    clearInterval() {}, requestAnimationFrame() {} });
+  vm.runInNewContext(SRC, { window, document, navigator: {}, location: { pathname: '/t1/' }, Date: { now: () => now },
+    TextEncoder, setTimeout: () => 1, clearTimeout() {},
+    setInterval(fn) { const id = Symbol(); intervals.set(id, fn); return id; },
+    clearInterval(id) { intervals.delete(id); }, requestAnimationFrame() {} });
+  if (touch) Array.from(intervals.values()).at(-1)(); // initialize the overlay
   new window.WebSocket('ws://test/t1/ws');
-  return { document, sent, input, term, geometry: () => window.__vibetopTerminalGeometry(), advance(ms) { now += ms; },
+  return { document, sent, input, term, overlay: window.__termOverlay,
+    flush(ms) { for (const [id, timer] of timeouts) if (timer.ms === ms) { timeouts.delete(id); timer.fn(); } },
+    geometry: () => window.__vibetopTerminalGeometry(), advance(ms) { now += ms; },
     emit(type, extra = {}) { for (const fn of listeners[type] || []) fn({ type, ...extra }); } };
 }
+
+function editEvent(overlay, type, props = {}) {
+  return overlay.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), props));
+}
+
+function nativeBackspace(overlay, keydown = false) {
+  if (keydown && !editEvent(overlay, 'keydown', { key: 'Backspace' })) return;
+  if (!overlay.value) return;
+  overlay.value = Array.from(overlay.value).slice(0, -1).join('');
+  editEvent(overlay, 'input', { inputType: 'deleteContentBackward' });
+}
+
+test('soft Backspace repeats on an existing terminal line after the overlay resets', () => {
+  const { overlay, input } = interactionHarness(true);
+  editEvent(overlay, 'focus');
+  nativeBackspace(overlay, true);  // initial press may have a keydown
+  assert.deepEqual(input, ['\x7f']);
+  nativeBackspace(overlay);       // soft-keyboard repeats can arrive as edits alone
+  nativeBackspace(overlay);
+  assert.deepEqual(input, ['\x7f', '\x7f', '\x7f']);
+});
+
+test('Backspace continues past the typed text and Enter sends only terminal input', () => {
+  const { overlay, input } = interactionHarness(true);
+  overlay.value += 'a🎉';
+  editEvent(overlay, 'input', { inputType: 'insertText' });
+  for (let i = 0; i < 3; i++) nativeBackspace(overlay);
+  overlay.value += 'ls';
+  editEvent(overlay, 'input', { inputType: 'insertText' });
+  editEvent(overlay, 'keydown', { key: 'Enter' });
+  nativeBackspace(overlay);
+  assert.equal(input.join(''), 'a🎉\x7f\x7f\x7fls\r\x7f');
+});
+
+test('the placeholder never reaches the terminal, even typed in front of', () => {
+  const { overlay, input } = interactionHarness(true);
+  overlay.value = 'ls' + overlay.value;
+  editEvent(overlay, 'input', { inputType: 'insertText' });
+  editEvent(overlay, 'keydown', { key: 'Enter' });
+  assert.equal(input.join(''), 'ls\r');
+});
+
+test('deleting an IME draft preserves composition and does not send Backspace to the PTY', () => {
+  const { overlay, input, flush } = interactionHarness(true);
+  const emptyValue = overlay.value;
+  editEvent(overlay, 'compositionstart');
+  overlay.value = '';
+  editEvent(overlay, 'input', { inputType: 'deleteContentBackward' });
+  assert.equal(overlay.value, '', 'do not rewrite the textarea while the IME owns it');
+  assert.deepEqual(input, []);
+  overlay.value = emptyValue + '手机';
+  editEvent(overlay, 'compositionend');
+  flush(40);
+  assert.equal(input.join(''), '手机');
+});
 
 test('click and typing reclaim desktop geometry without inserting terminal input', () => {
   const h = interactionHarness(); h.emit('pointerdown', { clientX: 0 });
@@ -453,7 +520,7 @@ test("the fit runs from every signal, not only ttyd's resize listener", () => {
 // the pinyin being typed must be drawn somewhere or it is visible nowhere.
 test("the IME draft is shown while composing and is display-only", () => {
   assert.match(SRC, /addEventListener\('compositionupdate', function \(e\) \{ showPreedit\(e && e\.data\); \}\)/);
-  assert.match(SRC, /addEventListener\('compositionend', function \(\) \{[^}]*hidePreedit\(\);[^}]*fwd\.compositionEnd\(ov\.value\)/);
+  assert.match(SRC, /addEventListener\('compositionend', function \(\) \{[^}]*hidePreedit\(\);[^}]*fwd\.compositionEnd\(overlayText\(\)\)/);
   assert.match(SRC, /function resetBaseline\(\) \{[^}]*hidePreedit\(\); \}/);
   const m = SRC.match(/function showPreedit\(text\) \{[\s\S]*?\n    \}\n/);
   assert.ok(m, "showPreedit not found");
