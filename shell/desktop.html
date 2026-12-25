@@ -269,7 +269,7 @@
      two rows happen to say — fixed column widths could only approximate it, and
      had to be re-tuned every time a text got shorter or longer. The bars take
      whatever width the text leaves. */
-  @media (max-width: 680px) {
+  @media (max-width: 680px) and (min-height: 501px), (max-width: 680px) and (orientation: portrait), (max-width: 680px) and (pointer: fine) {
     .cu-strips {
       display: grid; align-items: stretch; column-gap: 6px;
       grid-template-columns:
@@ -1348,6 +1348,48 @@
     .sm-user-name { font-size: 15px; }
   }
 
+  /* === A phone on its side ===
+     Wide enough to get the desktop layout, and about 340px tall. Three usage pills
+     stacked up (83px) and a 54px taskbar left the app 200px, and Files showed ONE
+     row. Height is the scarce thing here, so every bar gives some up. Portrait is
+     excluded by name: an Android keyboard also makes a portrait phone short, and
+     the layout must not switch while someone is typing.
+     usage-strips.js VT_SHORT_MQ is the same query. */
+  @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+    :root { --tb: calc(38px + env(safe-area-inset-bottom) / 2); }
+    .taskbar { padding-bottom: calc(env(safe-area-inset-bottom) / 2); }
+    /* The camera cut-out is on one side now. */
+    .taskbar, .cu-strips {
+      padding-left: max(8px, env(safe-area-inset-left));
+      padding-right: max(8px, env(safe-area-inset-right));
+    }
+    body:not(.immersive) .frames {
+      margin-left: env(safe-area-inset-left); margin-right: env(safe-area-inset-right);
+    }
+    .start-btn { height: 32px; padding: 4px 12px; font-size: 14px; }
+    .task-app { height: 32px; padding: 3px 8px 3px 10px; }
+    .task-app .icon { font-size: 19px; }
+    .task-app .close { width: 28px; height: 28px; }
+    .tb-stats, .tb-sep { height: 30px; }
+    .tb-logout { width: 34px; height: 30px; }
+    .tb-clock .d { display: none; }
+    .wp-widgets { display: none; }
+    /* One line for every plan: the logo names it. Scrolls sideways if it must. */
+    .cu-strips {
+      flex-wrap: nowrap; gap: 6px; padding-top: 2px; padding-bottom: 2px;
+      overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    }
+    .cu-strips::-webkit-scrollbar { display: none; }
+    .cu-strip { min-height: 20px; gap: 6px; padding: 0 8px; font-size: 11.5px; }
+    .cu-strip .cu-x, .cu-strip .cu-long, .cu-strip .cu-short { display: none; }
+    .cu-strip .cu-brand { min-width: 0; }
+    .cu-strip .cu-seg { gap: 4px; }
+    .cu-strip .cu-seg ~ .cu-seg { margin-left: 2px; }
+    .cu-strip .cu-bar { width: 26px; }
+    .cu-strip .cu-pct { min-width: 0; }
+    .cu-strips.tight .cu-bar { display: none; }
+  }
+
   /* === Implicit keyboard ⌨ button (touch only) ===
      Browser (xpra canvas) and Terminal (xterm) take keyboard input but have no
      DOM field of their own, and live-typing into the terminal's own textarea
@@ -1692,9 +1734,24 @@
     if (!wins[id]) {
       var g = window.VibeWin ? VibeWin.defaultGeom(frameBox(), openApps.indexOf(id), VibeWin.MARGIN)
                              : { left: 40, top: 30, width: 900, height: 640 };
-      g.z = ++zTop; wins[id] = g;
+      g.z = ++zTop; wins[id] = g; setGeom(g, g);
     }
     return wins[id];
+  }
+  // Record a place the user (or a layout) chose, and the frame it was chosen in.
+  function setGeom(g, at) {
+    var box = frameBox();
+    g.left = at.left; g.top = at.top; g.width = at.width; g.height = at.height;
+    g.bw = box.w; g.bh = box.h;
+  }
+  // Where that window is drawn in the frame as it is now (see VibeWin.fitGeom).
+  function shownGeom(id) {
+    var g = winGeom(id), box = frameBox();
+    if (!window.VibeWin || box.w < 50 || box.h < 50) return g;
+    if (!g.bw) { g.bw = box.w; g.bh = box.h; }            // saved by an older version
+    var c = VibeWin.fitGeom(g, box);
+    c.max = g.max; c.z = g.z;
+    return c;
   }
   function applyWinGeom(w, g) {
     if (g.max) {
@@ -1755,8 +1812,8 @@
   }, true);
   function toggleMax(id) {
     var g = winGeom(id);
-    if (g.max) { g.max = false; if (g.prev) { g.left = g.prev.left; g.top = g.prev.top; g.width = g.prev.width; g.height = g.prev.height; } }
-    else { g.prev = { left: g.left, top: g.top, width: g.width, height: g.height }; g.max = true; g.z = ++zTop; }
+    if (g.max) { g.max = false; if (g.prev) { setGeom(g, g.prev); g.bw = g.prev.bw || g.bw; g.bh = g.prev.bh || g.bh; } }
+    else { g.prev = { left: g.left, top: g.top, width: g.width, height: g.height, bw: g.bw, bh: g.bh }; g.max = true; g.z = ++zTop; }
     renderWindows(); nudgeResize(id); saveWins();
   }
   // --- snap-layout palette (right-click / long-press the taskbar 🗔) ----------
@@ -1797,7 +1854,7 @@
     assign.forEach(function (id, i) {
       var g = winGeom(id), z = zones[i];
       g.max = false; g.prev = null; g.min = false;
-      g.left = z.left; g.top = z.top; g.width = z.width; g.height = z.height;
+      setGeom(g, z);
       markUserArranged(id);          // a chosen layout is an arrangement; don't auto-retile over it
     });
     hideLayouts();
@@ -1842,7 +1899,7 @@
     // Every window's CURRENT geometry, for deriving "who is where now".
     var visGeoms = {};
     vis.forEach(function (id) {
-      var g = winGeom(id);
+      var g = shownGeom(id);
       visGeoms[id] = { left: g.left, top: g.top, width: g.width, height: g.height };
     });
     // --- staging state: the palette is a COMPOSITION SURFACE -----------------
@@ -2194,9 +2251,8 @@
     vis.forEach(function(id, i){
       var g = winGeom(id), t = geoms[i];
       g.max = false; g.prev = null;
-      g.left = t.left; g.top = t.top;
-      g.width = Math.max(VibeWin.MINW, t.width);
-      g.height = Math.max(VibeWin.MINH, t.height);
+      setGeom(g, { left: t.left, top: t.top, width: Math.max(VibeWin.MINW, t.width),
+                   height: Math.max(VibeWin.MINH, t.height) });
     });
     renderWindows();
     vis.forEach(nudgeResize);
@@ -2268,19 +2324,12 @@
         w.classList.toggle('active', vis);          // minimized → hidden (taskbar restores)
         w.classList.toggle('focused', vis && id === active);
         if (vis) {
-          // Keep the window inside the CURRENT frame (it may have been sized when
-          // the frame was taller — e.g. before the Claude-usage strip appeared —
-          // which pushed its bottom over the taskbar).
-          if (!g.max && window.VibeWin) {
-            // Margin-free on purpose: this only pulls a window back INSIDE a frame
-            // that shrank. Adding the gap here would nudge palette-tiled / Tidy'd
-            // windows off their flush zones on every reflow (breaking the layout
-            // and the palette's zoneOccupancy match). The gap is enforced on the
-            // interactive paths — drag, resize, new-window placement, half-snap.
-            var c = VibeWin.clampGeom(g, frameBox());
-            g.left = c.left; g.top = c.top; g.width = c.width; g.height = c.height;
-          }
-          applyWinGeom(w, g);
+          // Drawn inside the CURRENT frame (it may have been placed when the frame
+          // was taller or the other way up). Margin-free on purpose: adding the gap
+          // here would nudge tiled windows off their flush zones on every reflow and
+          // break the palette's zoneOccupancy match. The gap is enforced on the
+          // interactive paths: drag, resize, new-window placement, half-snap.
+          applyWinGeom(w, shownGeom(id));
           // A VISIBLE window must have a loaded iframe. loadIfNeeded otherwise
           // only fires from setActive, so on a reload (manual refresh, the SSE
           // deploy push, a discarded background tab) every restored window
@@ -2299,29 +2348,28 @@
       }
     });
   }
-  // Keep windows inside the box when the viewport changes (clamp), then repaint.
+  // The viewport changed: draw every window where it fits now (shownGeom).
   // Also refresh the Start-menu row: whether the screen is big enough for windows
   // is a function of the viewport, so on a resize/rotation past the gate the row
   // otherwise kept claiming "On — drag title bar to move" while the desktop had
   // silently gone back to full-screen (applyWinModeMenu ran only on toggle+init).
   function reflowWindows() {
     applyWinModeMenu();
-    if (windowModeOn() && window.VibeWin) {
-      var box = frameBox();
-      Object.keys(wins).forEach(function(id) {
-        var g = wins[id];
-        if (winOf(id) && g && !g.max) {
-          // Margin-free (see renderWindows): keep-in-bounds only, so a reflow
-          // never shifts palette-tiled / Tidy'd windows off their flush zones.
-          var c = VibeWin.clampGeom(g, box);
-          g.left = c.left; g.top = c.top; g.width = c.width; g.height = c.height;
-        }
-      });
-    }
     renderWindows();
   }
   loadWins();
   window.addEventListener('resize', reflowWindows);
+  // When someone last touched this tab. The Browser reads it (xpra-patches.js,
+  // patch 10) so a reconnect nobody asked for does not take the shared display.
+  // sessionStorage, because a deploy reloads this page and the answer must survive.
+  var inputSaved = 0;
+  function noteInput() {
+    var now = Date.now();
+    if (now - inputSaved < 5000) return;
+    inputSaved = now;
+    try { sessionStorage.setItem('vt-input-at', String(now)); } catch (e) {}
+  }
+  ['pointerdown', 'keydown'].forEach(function (t) { window.addEventListener(t, noteInput, true); });
   // Re-clamp windows whenever the FRAME itself resizes — not just the viewport.
   // The Claude-usage strip, the warnings banner, and the on-screen keyboard all
   // change #frames' height with no window 'resize' event, which used to leave a
@@ -3323,7 +3371,7 @@
     if (id === 'files') {
       vibeCoach({ key: 'vibetop:tip:files-addr:v1', text: 'Tip: in Files, type any path in the address bar and press Enter to jump straight there' }, { bottom: 60 });
     } else if (id === 'browser') {
-      vibeCoach({ key: 'vibetop:tip:browser-fit:v1', text: 'Tip: double-click (or double-tap) the Browser to fit it to your screen · tap the ⌨ button to type' }, { bottom: 60 });
+      vibeCoach({ key: 'vibetop:tip:browser-fit:v1', text: 'Tip: the Browser fits the screen you are using, and follows you to the next one · tap the ⌨ button to type' }, { bottom: 60 });
     }
     coachAutoHideInWindowMode();
   }
@@ -3988,7 +4036,7 @@
       if (drag.mode === 'tap') return;
       if (drag.mode === 'move') ng = VibeWin.clampGeom({ left: drag.g0.left + dx, top: drag.g0.top + dy, width: drag.g0.width, height: drag.g0.height }, frameBox(), VibeWin.MINW, VibeWin.MINH, VibeWin.MARGIN);
       else ng = VibeWin.resizeGeom(drag.g0, drag.dir, dx, dy, frameBox(), VibeWin.MINW, VibeWin.MINH, VibeWin.MARGIN);
-      g.left = ng.left; g.top = ng.top; g.width = ng.width; g.height = ng.height;
+      setGeom(g, ng);
       var w = winOf(drag.id); if (w) applyWinGeom(w, g);
       // Live snap preview: highlight where a drop near an edge would place it.
       if (drag.mode === 'move' && snapEl) {
@@ -4033,9 +4081,7 @@
         // Undo any sub-threshold drift first, so a later restore puts the window
         // back exactly where it was rather than a few px off.
         if (drag.mode === 'move' && drag.g0) {
-          var gd = winGeom(did);
-          gd.left = drag.g0.left; gd.top = drag.g0.top;
-          gd.width = drag.g0.width; gd.height = drag.g0.height;
+          setGeom(winGeom(did), drag.g0);
         }
         drag = null;
         // Same intent as pressing ▢, so it must set the same flag — otherwise a
@@ -4047,7 +4093,7 @@
       // Drop near a left/right edge → snap to that half (precise split view).
       if (drag.snap) {
         var g = winGeom(drag.id);
-        g.max = false; g.left = drag.snap.left; g.top = drag.snap.top; g.width = drag.snap.width; g.height = drag.snap.height;
+        g.max = false; setGeom(g, drag.snap);
         var w = winOf(drag.id); if (w) applyWinGeom(w, g);
       }
       // A real drag ends the double-tap pairing, so the NEXT press can't be read
@@ -4085,7 +4131,7 @@
           lastTbTap = { t: now, x: e.clientX, y: e.clientY, id: id };
         }
       }
-      var g = winGeom(id);
+      var g = shownGeom(id);               // a drag starts from what is on screen
       var g0 = { left: g.left, top: g.top, width: g.width, height: g.height };
       if (g.max) {
         // A maximized window isn't dragged or resized — but a double-tap must

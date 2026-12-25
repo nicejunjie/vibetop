@@ -153,6 +153,8 @@ function vtUsageAgeTitle(d) {
 //            A tap swaps the countdown for the clock time for a few seconds.
 // A reset text that does not fit is EMPTIED, never removed: on a phone it is a
 // grid cell, and taking a cell out slides every later column one place left.
+// A phone on its side: one line for every plan. Same query as desktop.html.
+var VT_SHORT_MQ = '(orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
 var vtUsageAt = false, vtUsageAtTimer = null;
 function vtFitUsage() {
   var wrap = document.getElementById('cu-strips');
@@ -172,7 +174,8 @@ function vtFitUsage() {
     }
     return tops.length;
   }
-  if (!narrow) {
+  var short = window.matchMedia(VT_SHORT_MQ).matches;
+  if (!narrow && !short) {
     show('full', false);
     var full = lines();
     if (full < 2) return;

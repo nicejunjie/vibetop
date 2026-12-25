@@ -70,7 +70,7 @@ function load() {
   // notch is a press+release pair).
   const notches = () => sent.filter((p) => p[3] === true).map((p) => p[2]);
 
-  return { wheel, rest, notches, sent, client, sandbox };
+  return { wheel, rest, notches, sent, client, sandbox, timers };
 }
 
 const PX_PER_CLICK = 45;   // must track the constant in the bundle
@@ -251,4 +251,63 @@ test("a merely VISIBLE browser window does not grab the keyboard", () => {
   send({ type: "vibetop:active", active: "browser" });
   rest();
   assert.ok(el.focused > 0, "absent flag still means focused");
+});
+
+// --- patches 10/11: the display follows the device in use -------------------
+function follow(opts) {
+  opts = opts || {};
+  const h = load();
+  const sb = h.sandbox, store = opts.store || {};
+  sb.sessionStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = v; } };
+  const claims = [];
+  sb.client = {
+    connected: true, container: { clientWidth: 390, clientHeight: 600 },
+    desktop_width: 390, desktop_height: 600,
+    id_to_window: { 1: { w: 1920, h: 1000 } },
+    _screen_resized() { claims.push(sb.__now); },
+  };
+  const input = (type, extra) => (sb.listeners[type] || []).forEach((f) => f(Object.assign({ type, target: null }, extra)));
+  const active = (id, focused) => (sb.listeners.message || []).forEach((f) => f({ data: { type: "vibetop:active", active: id, focused } }));
+  const flush = () => { h.timers.splice(0).forEach((t) => t[1]()); };
+  return { sb, store, claims, input, active, flush };
+}
+
+test("the first press on a device whose size the display is not claims it, once", () => {
+  const f = follow();
+  f.input("pointerdown"); f.input("keydown");
+  assert.equal(f.claims.length, 1, "a second key inside the round trip asks again");
+  f.sb.client.id_to_window[1] = { w: 390, h: 600 };       // it took our size
+  f.sb.__now += 60000; f.input("pointerdown");
+  assert.equal(f.claims.length, 1, "nothing to claim any more");
+});
+
+test("a display that cannot take our size is not asked on every press", () => {
+  const f = follow();
+  for (let i = 0; i < 5; i++) { f.input("pointerdown"); f.sb.__now += 4000; }
+  assert.equal(f.claims.length, 1);
+});
+
+test("a hidden page has no size and claims nothing", () => {
+  const f = follow();
+  f.sb.client.container = { clientWidth: 0, clientHeight: 0 };
+  f.input("pointerdown");
+  assert.equal(f.claims.length, 0);
+});
+
+test("switching to the app claims; being merely visible in window mode does not", () => {
+  const f = follow();
+  f.active("files", true); f.active("browser", false); f.flush();
+  assert.equal(f.claims.length, 0);
+  f.active("files", true); f.active("browser", true); f.flush();
+  assert.equal(f.claims.length, 1);
+});
+
+test("a reconnect counts as a person only with recent input or a fresh tab", () => {
+  const f = follow({ store: {} });
+  const here = f.sb.__vtFollow.userIsHere;
+  assert.equal(here(), true, "just opened");
+  f.input("keydown"); assert.equal(here(), true);
+  f.sb.__now += 3600e3; assert.equal(here(), false, "an idle desktop must not take the display");
+  f.input("keydown"); f.sb.document.hidden = true;
+  assert.equal(here(), false);
 });

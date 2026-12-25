@@ -21,6 +21,8 @@
   // layer (patch 4) for the double-tap, and by patch 10 itself for desktop
   // double-click. Null until patch 10 runs, but a gesture can only fire later.
   var claimDisplaySize = null;
+  // Is anyone at this device? Replaced by patch 10, asked by patch 11.
+  var userIsHere = function() { return true; };
 
   // 0. Suppress "leave site?" confirmation on refresh/close.
   //    Neutralise the property-based handler, then add a capture-phase
@@ -638,8 +640,8 @@
     console.warn('[xpra-patches] menu-dismiss patch failed:', e.message);
   }
 
-  // 10. Desktop "re-claim my size" — double-click to resize the shared display
-  //     back to THIS client's viewport. The Browser is a SINGLE shared xpra
+  // 10. The display follows the device in use. (Until v1.38.250 you had to ask for
+  //     it with a double-click / double-tap, which still works.) The Browser is a SINGLE shared xpra
   //     display (start-desktop :99), so its resolution belongs to whichever
   //     client connected/resized last: when the phone connects it advertises
   //     its small viewport and the display shrinks for EVERYONE, incl. the
@@ -649,8 +651,8 @@
   //     of the Terminal's double-click "claim the shape" (a shared PTY/display
   //     can only be one size; the other device sees it until IT re-claims).
   //
-  //     A double-click (desktop) / double-tap (touch, wired into patch 4)
-  //     re-claims: bust _screen_resized's no-op guard (desktop_width=-1) then
+  //     So the first press, key or return on a device whose size it is not claims
+  //     it. The claim: bust _screen_resized's no-op guard (desktop_width=-1) then
   //     call it, which sends configure_display with our real container size →
   //     the server RANDR-resizes the display to match. We re-claim ONLY when
   //     the display size DIFFERS from our viewport (either direction — the
@@ -680,13 +682,74 @@
     };
     var claimSize = function() {
       var c = window.client;
-      if (!c || !c.connected || !c.container) return;
+      if (!c || !c.connected || !c.container || !c.container.clientWidth) return;   // hidden: we have no size
       if (window.__vtClaimShape) window.__vtClaimShape();   // re-assert THIS device's shape too
       if (!displayMismatch(c)) return;               // already our size → no-op
       c.desktop_width = -1; c.desktop_height = -1;   // bust _screen_resized's guard
       try { c._screen_resized(); } catch (e) {}      // re-send our size → server RANDR
     };
     claimDisplaySize = claimSize;                    // let the touch layer re-claim too
+    // WHO MAY CLAIM, AND WHEN. Only something the user did on THIS device: two
+    // screens that are merely both on must never take turns. A deploy or a dropped
+    // socket reconnects every open tab, and an idle desktop at home used to win the
+    // display (and restart Chromium in its shape) under the phone in the user's hand.
+    // (xpra announces its own size on connect, which we leave alone: the next touch
+    // on the device in use takes it back. The restart is what must not happen.)
+    // The shell and this page both stamp the last touch in the tab's sessionStorage;
+    // no stamp at all is a tab that was just opened, which is also a person.
+    var RECENT_INPUT = 120000;
+    var stampAt = 0;
+    var noteInput = function() {
+      if (Date.now() - stampAt < 5000) return;
+      stampAt = Date.now();
+      try { sessionStorage.setItem('vt-input-at', String(stampAt)); } catch (e) {}
+    };
+    userIsHere = function() {
+      if (document.hidden) return false;
+      try {
+        var at = +(sessionStorage.getItem('vt-input-at') || 0);
+        return !at || Date.now() - at < RECENT_INPUT;
+      } catch (e) { return true; }
+    };
+    // At most one claim every 3s: the resize is a round trip, and until it lands the
+    // display still looks wrong. A key held down must not send thirty. If the display
+    // cannot take our size at all, ask again only every 30s.
+    var claimedAt = 0, claimedFor = '';
+    var sizeKey = function(c) {
+      var m = c.container.clientWidth + 'x' + c.container.clientHeight;
+      for (var id in c.id_to_window) { var w = c.id_to_window[id]; if (w) m += ',' + w.w + 'x' + w.h; }
+      return m;
+    };
+    var followMe = function() {
+      var c = window.client;
+      if (!c || !c.connected || !c.container || !c.container.clientWidth) return;
+      if (Date.now() - claimedAt < 3000 || !displayMismatch(c)) return;
+      var key = sizeKey(c);
+      if (key === claimedFor && Date.now() - claimedAt < 30000) return;
+      claimedAt = Date.now(); claimedFor = key;
+      claimSize();
+    };
+    ['pointerdown', 'keydown', 'wheel'].forEach(function(t) {
+      window.addEventListener(t, function(ev) {
+        if (ev.isTrusted === false) return;          // our own synthetic keys (patch 3)
+        noteInput(); followMe();
+      }, { capture: true, passive: true });
+    });
+    // Coming back to it: the app switched to, or the phone unlocked on it. After a
+    // beat, because the frame has no size until it is laid out.
+    var onScreen = true;
+    window.addEventListener('message', function(e) {
+      if (!e.data || e.data.type !== 'vibetop:active') return;
+      var mine = e.data.focused !== false &&
+                 (e.data.active === 'browser' || e.data.active === 'x11launcher');
+      var arrived = mine && !onScreen;
+      onScreen = mine;
+      if (arrived) setTimeout(followMe, 250);
+    });
+    document.addEventListener('visibilitychange', function() {
+      if (!document.hidden && onScreen) setTimeout(followMe, 250);
+    });
+    window.__vtFollow = { followMe: followMe, userIsHere: userIsHere };   // test hook
     // Detect the double-click from pointer timing (capture phase, never
     // preventDefault) so it's independent of how xpra/jQuery handle the mouse.
     var lastTs = 0, lastX = 0, lastY = 0;
@@ -705,8 +768,8 @@
   }
 
   // 11. Device shape-claim. Browser page ONLY (this file is also injected into
-  //     /x11-display/, which must not reshape). On every (re)connect, tell the
-  //     manager the SHAPE this device wants — mobile for touch, desktop otherwise
+  //     /x11-display/, which must not reshape). On a (re)connect with someone
+  //     at this device (patch 10), tell the manager the SHAPE this device wants — mobile for touch, desktop otherwise
   //     — via POST /api/browser/shape. The manager respawns the host Chromium with
   //     a mobile UA + touch for a phone (sites serve their real phone layout, sized
   //     to the screen — no more desktop-page-crammed-on-a-phone) or desktop flags
@@ -723,9 +786,10 @@
           }).catch(function() {});
         } catch (e) {}
       };
-      document.addEventListener('connection-established', claimShape);
+      var claimOnConnect = function() { if (userIsHere()) claimShape(); };
+      document.addEventListener('connection-established', claimOnConnect);
       window.__vtClaimShape = claimShape;   // patch 10's re-claim gesture asserts shape too
-      claimShape();                         // and once now (idempotent) in case we're already connected
+      claimOnConnect();                     // and once now (idempotent) in case we're already connected
     }
   } catch(e) {
     console.warn('[xpra-patches] shape patch failed:', e.message);

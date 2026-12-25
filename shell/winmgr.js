@@ -30,6 +30,20 @@
     return { left: left, top: top, width: w, height: h };
   }
 
+  // Where to SHOW a window whose saved place `g` was chosen in a frame of g.bw x g.bh,
+  // now that the frame is `box`. Never written back: turning a tablet and turning it
+  // back must end where it started. A frame that lost a lot of an axis (rotation,
+  // Split View) scales that axis, so windows that sat side by side still do; for a
+  // small change (a usage row, a banner) the window only moves as far as it must,
+  // because every resize also resizes the terminal or remote display inside it.
+  var RESCALE = 0.85;
+  function fitGeom(g, box) {
+    var sx = (g.bw && box.w < g.bw * RESCALE) ? box.w / g.bw : 1;
+    var sy = (g.bh && box.h < g.bh * RESCALE) ? box.h / g.bh : 1;
+    return clampGeom({ left: g.left * sx, top: g.top * sy,
+                       width: g.width * sx, height: g.height * sy }, box);
+  }
+
   // Resize `g` by dragging edge/corner `dir` (n/s/e/w/ne/nw/se/sw) by (dx,dy) px.
   // The dragged edge moves; the opposite edge stays put; min size pins the moving edge.
   function resizeGeom(g, dir, dx, dy, box, minw, minh, m) {
@@ -260,7 +274,7 @@
     return Math.max(1, Math.floor(box.w / MINW) || 1) * Math.max(1, Math.floor(box.h / MINH) || 1);
   }
 
-  var api = { clampGeom: clampGeom, resizeGeom: resizeGeom, defaultGeom: defaultGeom,
+  var api = { clampGeom: clampGeom, fitGeom: fitGeom, resizeGeom: resizeGeom, defaultGeom: defaultGeom,
               snapTarget: snapTarget, tileGrid: tileGrid, tileCapacity: tileCapacity,
               gapZones: gapZones,
               LAYOUTS: LAYOUTS, layoutGeoms: layoutGeoms, layoutsFor: layoutsFor,

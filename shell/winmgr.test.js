@@ -330,3 +330,22 @@ test("zoneOccupancy: null when the arrangement is NOT this layout", () => {
                 width: zones[2].width - 16, height: zones[2].height - 16 };
   assert.equal(W.zoneOccupancy(zones, { a: { ...zones[0] }, b: { ...zones[1] }, c: off }), null);
 });
+
+test("fitGeom: turning a tablet and turning it back ends where it started", () => {
+  const land = { w: 1180, h: 700 }, port = { w: 820, h: 1060 };
+  const left = { left: 0, top: 0, width: 586, height: 700, bw: 1180, bh: 700 };
+  const right = { left: 594, top: 0, width: 586, height: 700, bw: 1180, bh: 700 };
+  const before = JSON.stringify([left, right]);
+  const a = W.fitGeom(left, port), b = W.fitGeom(right, port);
+  assert.ok(a.left + a.width <= b.left, "still side by side, not piled up");
+  assert.ok(b.left + b.width <= port.w);
+  assert.equal(JSON.stringify([left, right]), before, "the saved place is not touched");
+  const back = W.fitGeom(right, land);
+  assert.deepEqual([back.left, back.top, back.width, back.height], [594, 0, 586, 700]);
+});
+
+test("fitGeom: a usage row appearing moves a window, it does not resize it", () => {
+  const g = { left: 100, top: 100, width: 500, height: 400, bw: 1200, bh: 800 };
+  const c = W.fitGeom(g, { w: 1200, h: 760 });
+  assert.deepEqual([c.left, c.top, c.width, c.height], [100, 100, 500, 400]);
+});

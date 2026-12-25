@@ -39,7 +39,7 @@ test('the reauth landing does not reload for ever (2026-09-12)', () => {
 
 test('the two strips sit in one wrapper that shares columns on a phone', () => {
   assert.match(shell, /<div class="cu-strips" id="cu-strips" hidden>\s*<div class="cu-strip" id="cu-strip" hidden><\/div>\s*<div class="cu-strip" id="cx-strip" hidden><\/div>\s*<div class="cu-strip" id="ag-strip" hidden><\/div>\s*<\/div>/);
-  const narrow = shell.match(/@media \(max-width: 680px\) \{\s*\.cu-strips \{[\s\S]*?\n  \}/);
+  const narrow = shell.match(/@media \(max-width: 680px\)[^{]*\{\s*\.cu-strips \{[\s\S]*?\n  \}/);
   assert.ok(narrow, 'the phone rule for the strips must be present');
   assert.match(narrow[0], /grid-template-columns: subgrid; grid-column: 1 \/ -1;/);
   assert.match(narrow[0], /\.cu-strip \.cu-seg \{ display: contents; \}/);
@@ -421,7 +421,7 @@ test('the ✕ gutter is reserved on the side the ✕ is actually on', () => {
   assert.ok(+pad[2] <= 12, `right side no longer reserves a gutter, got ${pad[2]}px`);
 
   // ...and the phone rule must not claw that gutter back.
-  const narrow = shell.match(/@media \(max-width: 680px\) \{\s*\.cu-strips \{[\s\S]*?\n  \}/);
+  const narrow = shell.match(/@media \(max-width: 680px\)[^{]*\{\s*\.cu-strips \{[\s\S]*?\n  \}/);
   assert.ok(narrow, 'the phone media query must be present');
   const npad = narrow[0].match(/\.cu-strip \{[^}]*padding:\s*\d+px\s+\d+px\s+\d+px\s+(\d+)px/);
   assert.ok(npad && +npad[1] >= 26, 'a phone still seats the ✕ in a left gutter');
@@ -915,4 +915,14 @@ test('the panel shows the master switch first, then a switch per plan with its s
   assert.match(nodes['pl-body'].innerHTML, /class="pl-plans pl-dim"/);
   assert.match(nodes['pl-body'].innerHTML, /Hidden — your choices below are kept/);
   assert.match(nodes['pl-body'].innerHTML, /aria-checked="true" aria-label="Codex"/);
+});
+
+test('a phone on its side: the script and the stylesheet agree on when that is', () => {
+  const mq = src.match(/VT_SHORT_MQ = '([^']+)'/)[1];
+  assert.ok(shell.includes('@media ' + mq + ' {'), 'desktop.html must use the same query');
+  for (const f of ['../apps/everyday/files/filesx.html', '../apps/everyday/terminal/terminals.html']) {
+    assert.ok(fs.readFileSync(path.join(__dirname, f), 'utf8').includes('@media ' + mq + ' {'), f);
+  }
+  // Portrait is named: an Android keyboard makes a portrait phone this short too.
+  assert.match(mq, /orientation: landscape/);
 });

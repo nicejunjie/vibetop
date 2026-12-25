@@ -166,7 +166,7 @@
      tapping empty space is the documented way to clear a selection on touch,
      and in a folder taller than the screen there was none. Kept in step with
      the pill's real height by syncPillGap(). */
-  .actbar.on ~ .main { padding-bottom: var(--pill-gap, 92px); }
+  .actbar.on ~ .main { padding-bottom: var(--pill-gap, 92px); scroll-padding-bottom: calc(var(--pill-gap, 92px) - 32px); }
   .actbar .cnt { flex: 0 0 auto; font-size: 12px; color: #aab4c5; padding: 0 4px 0 6px; white-space: nowrap; }
   .actbar .sp { flex: 0 0 2px; }
   .actbar button:disabled { opacity: .4; cursor: default; }
@@ -181,7 +181,7 @@
      the thumb-reachable bottom bar is the only always-visible way to act). */
   @media (hover: hover) and (pointer: fine) {
     .actbar.on { display: none; }
-    .actbar.on ~ .main { padding-bottom: 0; }   /* no pill with a mouse */
+    .actbar.on ~ .main { padding-bottom: 0; scroll-padding-bottom: 0; }   /* no pill with a mouse */
   }
 
   /* in-place audio player (a docked strip, so the listing stays usable) */
@@ -847,6 +847,28 @@
     .tools { gap: 4px 1px; }
     .tools .bl { letter-spacing: -0.4px; }
   }
+
+  /* ---- a phone on its side: ~270px of height, and three toolbar lines, a table
+     head and a status line used 175 of them. The path and the buttons share one
+     line. The typed address waits for portrait: every folder on the path is
+     already a button. Same query as the desktop shell's. ---- */
+  @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+    .toolbar { flex-wrap: nowrap; padding: 3px 8px; gap: 6px; }
+    .toolbar .crumbs { order: 1; flex: 1 1 0; min-width: 0; }
+    .toolbar .tools { order: 2; flex: 0 0 auto; display: flex; gap: 2px; }
+    .toolbar .addr { display: none; }
+    .tools button, .tools select { min-height: 34px; width: auto; min-width: 38px; padding: 4px 7px; }
+    .tools .bl { display: none; }
+    #pastebtn .bi, #pasteclear .bi { display: inline-flex; }
+    .tools svg { width: 19px; height: 19px; }
+    .hdr, .statusbar { display: none; }
+    /* One line of verbs, scrolled sideways: two rows would cover half the list. */
+    .actbar { flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; bottom: 6px; padding: 4px 8px; scrollbar-width: none; }
+    .actbar::-webkit-scrollbar { display: none; }
+    .actbar button { flex: 0 0 auto; }
+    .sbar { flex-wrap: nowrap; }
+    .sbar input { flex: 1 1 auto; }
+  }
 </style>
 </head>
 <body>
@@ -1403,6 +1425,7 @@
     selected = nameMap(); selCount = 0;
     if (i >= 0 && rows[i]) { selected[rows[i].name] = true; selCount = 1; anchor = i; revealRow(i); }
     syncSelDom();
+    if (selCount) setTimeout(function() { if (anchor === i && selCount) revealRow(i); }, 0);
   }
   function toggleSel(i) {
     if (!rows[i]) return;
@@ -1410,6 +1433,9 @@
     if (selected[n]) { delete selected[n]; selCount--; }
     else { selected[n] = true; selCount++; anchor = i; }
     syncSelDom();
+    // The pill may already float over this row; look once it has laid out (after
+    // the syncPillGap that syncSelDom queued).
+    if (selected[n]) setTimeout(function() { if (anchor === i && selCount) revealRow(i); }, 0);
   }
   function rangeSel(a, b) {
     selected = nameMap(); selCount = 0;

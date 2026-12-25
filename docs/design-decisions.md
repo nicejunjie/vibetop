@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_586 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_587 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -609,6 +609,7 @@ _586 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The manager is a layered package behind the old entry-point name (2026-12-24)](#the-manager-is-a-layered-package-behind-the-old-entry-point-name-2026-12-24)
 - [Root reaches a user's files with that user's filesystem identity (2026-12-24)](#root-reaches-a-users-files-with-that-users-filesystem-identity-2026-12-24)
 - [Five actions that reported or did the wrong thing (2026-12-24)](#five-actions-that-reported-or-did-the-wrong-thing-2026-12-24)
+- [The screen decides the layout: one short-screen rule, one owner of the shared display (v1.38.250, 2026-12-24)](#the-screen-decides-the-layout-one-short-screen-rule-one-owner-of-the-shared-display-v138250-2026-12-24)
 
 <!-- END TOC -->
 
@@ -23270,3 +23271,27 @@ start for the heartbeat's reads).
   one now ends them, and the panel says they were not sent.
 - **"Link revoked" appeared before the answer.** The dialog now waits, and on failure
   says that the link still works.
+
+## The screen decides the layout: one short-screen rule, one owner of the shared display (v1.38.250, 2026-12-24)
+
+**Symptom.** On a phone on its side Files showed one row. The Browser had to be
+double-tapped to fit after changing device, and sometimes changed shape while in use.
+Turning a tablet and turning it back left its windows small and piled up.
+
+**Cause.** Layouts switched on WIDTH only, and a phone on its side is wide. Any
+reconnect claimed the Browser's shape, so an idle desktop at home restarted Chromium
+under the phone. `renderWindows` wrote the clamped geometry over the user's own.
+
+**Fix.** One query, `(orientation: landscape) and (max-height: 500px) and
+(pointer: coarse)`, in the shell, Files, Terminal and `VT_SHORT_MQ` (a test keeps them
+equal). Only input on a device claims the display; a reconnect claims the shape only
+with input in the last 2 minutes. `wins[id]` holds the chosen place and the frame it was
+chosen in; `shownGeom` derives what is drawn and is never saved.
+
+**Traps.** `max-height` alone also matches a PORTRAIT phone with an Android keyboard up,
+so the layout would jump while typing. Inside an iframe the query sees the iframe's own
+height. A drag must start from `shownGeom`, or the window jumps on the first move.
+
+**Rejected.** Claiming the display whenever a page is visible: two screens that are both
+on take turns for ever. Scaling windows on every frame change: a usage row appearing
+would resize every terminal, so only a loss of more than 15% of an axis scales.
