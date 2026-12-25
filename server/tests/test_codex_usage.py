@@ -108,7 +108,7 @@ def test_large_rollout_is_streamed_with_bounded_reads(mgr, tmp_path, monkeypatch
     last = json.dumps(_event("2026-09-02T11:00:00Z", 45, 50)).encode() + b"\n"
     rollout.write_bytes(first + b'{"type":"response_item","body":"' +
                         b"x" * (2 * mgr._CODEX_RATE_LINE_MAX) + b'"}\n' + last)
-    real_open = open
+    real_open = mgr._open_user
     reads = []
 
     class BoundedFile:
@@ -118,6 +118,8 @@ def test_large_rollout_is_streamed_with_bounded_reads(mgr, tmp_path, monkeypatch
             return self
         def __exit__(self, *args):
             return self.inner.__exit__(*args)
+        def fileno(self):
+            return self.inner.fileno()
         def seek(self, *args):
             return self.inner.seek(*args)
         def tell(self):
@@ -133,7 +135,7 @@ def test_large_rollout_is_streamed_with_bounded_reads(mgr, tmp_path, monkeypatch
         inner = real_open(path, *args, **kwargs)
         return BoundedFile(inner) if str(path) == str(rollout) else inner
 
-    monkeypatch.setattr("builtins.open", spy_open)
+    monkeypatch.setattr(mgr, "_open_user", spy_open)
     state = mgr._last_codex_rate_limit(str(rollout))
     assert state["primary"][2] == 45
     assert state["secondary"][2] == 50
@@ -440,7 +442,7 @@ def test_the_payload_prefers_the_account_over_the_logs(mgr, tmp_path, monkeypatc
     ev["payload"]["rate_limits"]["primary"]["resets_at"] = 1788603527   # long past
     ev["payload"]["rate_limits"]["secondary"]["resets_at"] = 1788891174
     (sessions / "r.jsonl").write_text(json.dumps(ev) + "\n")
-    monkeypatch.setattr(mgr, "_codex_usage_fetch", lambda home: _API)
+    monkeypatch.setattr(mgr, "_codex_usage_fetch", lambda *a: _API)
     mgr._codex_usage_refresh(str(tmp_path))
     got = mgr._codex_usage_payload(str(tmp_path), True)
     assert got["source"] == "api"
@@ -460,7 +462,7 @@ def test_before_the_first_answer_the_logs_serve_and_a_fetch_is_kicked(mgr, tmp_p
     got = mgr._codex_usage_payload(str(tmp_path), True)
     assert got["source"] == "logs" and got["session"]["pct"] == .45
     assert "note" not in got, "nothing has failed yet"
-    assert len(started) == 1 and started[0]["args"] == (str(tmp_path),)
+    assert len(started) == 1 and started[0]["args"] == (str(tmp_path), mgr._ctx_user())
     # a second heartbeat inside the TTL does not start another
     mgr._codex_usage_payload(str(tmp_path), True)
     assert len(started) == 1
@@ -468,10 +470,10 @@ def test_before_the_first_answer_the_logs_serve_and_a_fetch_is_kicked(mgr, tmp_p
 
 def test_a_failed_fetch_keeps_the_last_good_answer_and_names_the_reason(mgr, tmp_path, monkeypatch):
     _fresh_cache(mgr)
-    monkeypatch.setattr(mgr, "_codex_usage_fetch", lambda home: _API)
+    monkeypatch.setattr(mgr, "_codex_usage_fetch", lambda *a: _API)
     mgr._codex_usage_refresh(str(tmp_path))
 
-    def boom(home):
+    def boom(*a):
         raise OSError("HTTP Error 401: Unauthorized")
     monkeypatch.setattr(mgr, "_codex_usage_fetch", boom)
     mgr._codex_usage_refresh(str(tmp_path))

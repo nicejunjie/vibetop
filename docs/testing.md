@@ -63,6 +63,8 @@ tests.yml`) and the pre-commit hook both call it, so the suites can't drift.
 ./run-tests.sh --strict        # require every hermetic tier (CI + pre-commit)
 ./run-tests.sh --live          # + tools/smoke-test.sh against 127.0.0.1
 ./run-tests.sh --live --base http://z20.local
+# The per-user file fence, which does nothing unless the tests are root (CI does this too)
+sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider server/tests/test_user_files.py
 ```
 
 The tiers (each independently runnable, ~5s total):

@@ -7,6 +7,7 @@ import urllib.parse
 
 from ..core.files import _atomic_write
 from ..core.identity import APP_USER, _ctx_home
+from ..core.user_files import _read_user_text
 
 # Files app tab set — shared across a user's devices (one set, loaded when the
 # Files app opens, saved on change). Each entry is an ABSOLUTE folder path
@@ -110,8 +111,7 @@ def _shell_version():
 def _read_desktop_state():
     """Load the desktop registry, tolerating a missing/old-format/corrupt file."""
     try:
-        with open(_desktop_state_file()) as f:
-            data = json.load(f)
+        data = json.loads(_read_user_text(_desktop_state_file()))
         if not isinstance(data, dict):
             raise ValueError
     except (FileNotFoundError, json.JSONDecodeError, ValueError):

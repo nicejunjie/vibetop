@@ -44,6 +44,10 @@ itself — it launches per-user `systemd-run` transient units and proxies bytes 
 them (`apps/everyday/files/fileagent.py`, `vibetop-session` + ttyd, xpra). Unix
 permissions are the entire authorization fence, so anything that reads or writes
 user data belongs in the per-user daemon, never here.
+The small state files the manager does keep in a home (notes, desktop state, tab
+names, caches) go through `core/user_files.py`: `_as_user`, `_open_user`,
+`_read_user_text`, `_make_user_dir`, and `_user_creds` for a subprocess. Never a
+plain `open()` on a path under a user's home: they decide what it points at.
 
 Full architecture: [`../docs/terminal.md`](../docs/terminal.md),
 [`../docs/multi-user.md`](../docs/multi-user.md). Index:

@@ -7,6 +7,7 @@ import shutil
 from ..core.files import _safe_user_dir
 from ..core.identity import _ctx_user
 from ..core.logs import log
+from ..core.user_files import _as_user
 from ..services.uploads import (
     _LimitedReader, _MultipartError, _iter_multipart_files, _open_unique,
     _safe_upload_name, _upload_dir,
@@ -22,14 +23,15 @@ class UploadsRoutes:
             self._json(200, {"ok": True, "removed": 0})
             return
         removed = 0
-        for name in os.listdir(_upload_dir()):
-            p = os.path.join(_upload_dir(), name)
-            try:
-                if os.path.isfile(p) and not os.path.islink(p):
-                    os.remove(p)
-                    removed += 1
-            except OSError:
-                pass
+        with _as_user():
+            for name in os.listdir(_upload_dir()):
+                p = os.path.join(_upload_dir(), name)
+                try:
+                    if os.path.isfile(p) and not os.path.islink(p):
+                        os.remove(p)
+                        removed += 1
+                except OSError:
+                    pass
         self._json(200, {"ok": True, "removed": removed})
 
     def _handle_upload(self):
@@ -86,7 +88,8 @@ class UploadsRoutes:
             # keep-alive connection (which corrupts the following request).
             if partial:
                 try:
-                    os.remove(partial)
+                    with _as_user():
+                        os.remove(partial)
                 except OSError:
                     pass
             try:
@@ -104,7 +107,8 @@ class UploadsRoutes:
             # safely reused) after sending a 500.
             if partial:
                 try:
-                    os.remove(partial)
+                    with _as_user():
+                        os.remove(partial)
                 except OSError:
                     pass
             log.warning("upload failed mid-copy: %s", e)

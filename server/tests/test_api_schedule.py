@@ -867,3 +867,98 @@ def test_an_injector_that_raises_does_not_fail_the_queue(client, mgr, home, op_c
                                {"term": 1, "text": "continue", "at": time.time()},
                                cookie=op_cookie)
     assert status == 200 and body.get("ok")
+
+
+# ---- once, and only into the terminal it was written for ---------------------
+
+def _queue(mgr, *entries):
+    now = time.time()
+    with mgr._schedules_lock:
+        mgr._write_schedules({mgr.APP_USER: [
+            {"id": "e%d" % i, "term": 3, "text": "go", "at": now - 1, "created": now,
+             "status": "pending", "fired": None, "error": None,
+             "every": None, "until": None, "runs": 0, **e}
+            for i, e in enumerate(entries)]})
+
+
+def test_two_overlapping_passes_send_a_message_once(mgr, home, monkeypatch):
+    """"Send now" runs a pass beside the 15s sweeper's. Injection takes about a
+    second, and both used to see the entry as pending for all of it."""
+    import threading
+    _queue(mgr, {})
+    sent, inside, go = [], threading.Event(), threading.Event()
+
+    def slow(user, n, text):
+        sent.append(text)
+        inside.set()
+        go.wait(5)
+        return True, None
+    monkeypatch.setattr(mgr, "_inject_terminal", slow)
+    t = threading.Thread(target=mgr._run_due_schedules)
+    t.start()
+    assert inside.wait(5)
+    assert mgr._run_due_schedules() == []
+    go.set()
+    t.join(5)
+    assert sent == ["go"]
+    assert mgr._user_schedules(mgr.APP_USER)[0]["status"] == "sent"
+    assert not mgr._sched_claimed, "a claim outlived its pass"
+
+
+def test_a_message_waiting_for_a_restore_is_claimable_again(mgr, home, monkeypatch):
+    _queue(mgr, {})
+
+    def pending(*a):
+        raise mgr._TerminalRestorePending("restoring")
+    monkeypatch.setattr(mgr, "_inject_terminal", pending)
+    assert mgr._run_due_schedules() == []
+    monkeypatch.setattr(mgr, "_inject_terminal", lambda *a: (True, None))
+    assert len(mgr._run_due_schedules()) == 1
+
+
+def test_a_sent_message_is_not_repeated_while_the_registry_cannot_be_written(
+        mgr, home, monkeypatch):
+    _queue(mgr, {})
+    sent = []
+    monkeypatch.setattr(mgr, "_inject_terminal", lambda *a: (sent.append(a), (True, None))[1])
+
+    def full(reg):
+        raise OSError("No space left on device")
+    monkeypatch.setattr(mgr, "_write_schedules", full)
+    try:
+        for _ in range(3):
+            mgr._run_due_schedules()
+        assert len(sent) == 1
+    finally:
+        mgr._sched_claimed.clear()
+        mgr._sched_unsaved.clear()
+
+
+def test_closing_a_terminal_ends_its_messages_only(client, mgr, home, monkeypatch):
+    """Numbers are reused: the message for the old terminal 3 was typed into
+    whatever the new terminal 3 was running."""
+    later = time.time() + 3600
+    _queue(mgr, {"at": later}, {"at": later, "every": 60, "until": later + 600, "runs": 2},
+           {"at": later, "term": 4})
+    status, _ = client.post("/api/terminals/3/stop", {})
+    assert status == 200
+    got = {e["id"]: (e["status"], e["error"]) for e in mgr._user_schedules(mgr.APP_USER)}
+    assert got == {"e0": ("failed", "not sent: its terminal was closed"),
+                   "e1": ("stopped", None), "e2": ("pending", None)}
+
+
+def test_a_stop_that_failed_keeps_the_messages(client, mgr, home, monkeypatch):
+    _queue(mgr, {"at": time.time() + 3600})
+    monkeypatch.setattr(mgr, "_stop_user_terminal", lambda u, n: (False, "busy"))
+    status, _ = client.post("/api/terminals/3/stop", {})
+    assert status == 500
+    assert mgr._user_schedules(mgr.APP_USER)[0]["status"] == "pending"
+
+
+def test_a_time_that_is_not_a_number_is_refused(client, mgr, home):
+    """NaN is valid JSON to Python and passes every < and > range check."""
+    for body in ({"at": float("nan")}, {"at": float("inf")},
+                 {"at": time.time() + 60, "every": 60, "until": float("nan")},
+                 {"at": time.time() + 60, "every": float("inf"), "until": time.time() + 600}):
+        status, _ = client.post("/api/terminals/schedules", {"term": 1, "text": "x", **body})
+        assert status == 400, body

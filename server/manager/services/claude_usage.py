@@ -10,6 +10,7 @@ from ..core.files import _atomic_write
 from ..core.identity import OPERATOR
 from ..core.logs import log
 from ..core.units import _unit_definitely_dead
+from ..core.user_files import _read_user_text
 
 # ---- Claude plan-usage strip (opt-in) --------------------------------------
 # There is no API to *query* Max-plan usage; the numbers exist only as
@@ -43,6 +44,30 @@ CLAUDE_USAGE_API_BACKOFF = 15 * 60  # after a 429: the endpoint throttles hard
 _claude_api_cache = {}             # {"tried", "wait", "epoch", "payload", "err", "inflight"}
 _claude_api_lock = threading.Lock()
 _claude_lock = threading.Lock()
+
+
+def _claude_settings_for_edit():
+    """The settings as a dict we may write back. Only a MISSING file counts as
+    empty. Raises ValueError on anything we cannot read faithfully: treating a
+    stray comma as {} made the toggle replace the whole file (hooks, permissions,
+    model) with our one key."""
+    try:
+        text = _read_user_text(CLAUDE_SETTINGS_FILE, OPERATOR)
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as e:
+        raise ValueError("cannot read %s: %s" % (CLAUDE_SETTINGS_FILE, e)) from None
+    if not text.strip():
+        return {}
+    try:
+        d = json.loads(text)
+    except ValueError as e:
+        raise ValueError("%s is not valid JSON (%s). Fix it first; nothing was changed."
+                         % (CLAUDE_SETTINGS_FILE, e)) from None
+    if not isinstance(d, dict) or not isinstance(d.get("env", {}), dict):
+        raise ValueError("%s has an unexpected layout; nothing was changed."
+                         % CLAUDE_SETTINGS_FILE)
+    return d
 
 
 def _claude_settings_read():
@@ -200,10 +225,8 @@ def _set_claude_usage_env(on):
     """Add/remove env.ANTHROPIC_BASE_URL in ~/.claude/settings.json, preserving
     everything else. On disable it only removes the key when it's *ours*, so a
     user's own ANTHROPIC_BASE_URL is never clobbered."""
-    d = _claude_settings_read()
-    env = d.get("env")
-    if not isinstance(env, dict):
-        env = {}
+    d = _claude_settings_for_edit()
+    env = d.get("env") or {}
     if on:
         env["ANTHROPIC_BASE_URL"] = CLAUDE_PROXY_URL
     elif env.get("ANTHROPIC_BASE_URL") == CLAUDE_PROXY_URL:
@@ -212,7 +235,6 @@ def _set_claude_usage_env(on):
         d["env"] = env
     else:
         d.pop("env", None)
-    os.makedirs(os.path.dirname(CLAUDE_SETTINGS_FILE), exist_ok=True)
     # OPERATOR, not the request user: this is the human operator's OWN
     # ~/.claude/settings.json, which their `claude` CLI reads outside vibetop
     # entirely. _atomic_write's default would chown it to whoever called the
@@ -234,6 +256,7 @@ def _set_claude_usage(on):
     the next reboot — by when no session is still pinned. Serialized so
     concurrent toggles can't interleave the steps."""
     with _claude_lock:
+        _claude_settings_for_edit()       # refuse before touching the service
         if on:
             # CHECK THE RESULT before routing Claude at it. The returncode was
             # discarded and the env written regardless, and `_claude_usage_enabled()`

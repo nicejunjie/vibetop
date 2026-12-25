@@ -479,6 +479,7 @@ function vtUsageSync() {
       var back = {}; for (var k2 in (lastData || {})) back[k2] = lastData[k2];
       back.enabled = !want;                 // the server's state, not the one we hoped for
       plan.note = status === 403 ? 'Admin only — not changed'
+                : status === 409 ? 'Claude settings.json has an error — fix it first'
                 : status ? 'Could not change (' + status + ')'
                          : 'Could not reach the server — not changed';
       render(back);                         // ...which repaints the panel row, note included

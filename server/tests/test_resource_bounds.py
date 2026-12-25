@@ -111,16 +111,17 @@ def test_office_downloads_are_streamed_not_slurped(mgr):
         assert "_stream_file" in src
 
 
-def test_stream_file_reads_in_bounded_chunks(mgr, tmp_path):
+def test_stream_file_reads_in_bounded_chunks(mgr, tmp_path, monkeypatch):
     """Assert the observable, not the constant: whatever the file's size, no
     single read may return the whole of a large file."""
     big = tmp_path / "big.bin"
     big.write_bytes(b"x" * (3 * 1024 * 1024))
     reads = []
-    real_open = open
+    real_open = mgr._open_user
 
     class Spy:
         def __init__(self, f): self.f = f
+        def fileno(self): return self.f.fileno()
         def read(self, n=-1):
             reads.append(n)
             return self.f.read(n)
@@ -138,12 +139,8 @@ def test_stream_file_reads_in_bounded_chunks(mgr, tmp_path):
         def end_headers(self): pass
         def send_error(self, c): pytest.fail("unexpected error %s" % c)
 
-    import builtins
-    builtins.open = lambda *a, **k: Spy(real_open(*a, **k))
-    try:
-        H()._stream_file(str(big))
-    finally:
-        builtins.open = real_open
+    monkeypatch.setattr(mgr, "_open_user", lambda *a: Spy(real_open(*a)))
+    H()._stream_file(str(big))
     assert reads, "nothing was read"
     assert max(reads) <= 65536, f"a single read asked for {max(reads)} bytes"
 

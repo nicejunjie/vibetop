@@ -223,15 +223,18 @@ def test_write_permission_needs_the_directory_too(mgr, tmp_path):
         os.chmod(d, 0o700)
 
 
-def test_a_save_back_does_not_tighten_or_steal_the_document(mgr):
+def test_a_save_back_keeps_the_documents_mode(mgr, tmp_path):
     """mkstemp creates 0600 and os.replace keeps the TEMP file's mode, so every
-    save-back silently tightened the document — a 0644 file became 0600 — and the
-    unconditional chown then took ownership of whatever was saved over. Together
-    that stripped the original owner's access to their own file."""
-    import inspect
-    src = inspect.getsource(mgr.Handler._office_save_back)
-    assert "os.chmod(tmp" in src, "the replacement must inherit the target's mode"
-    assert "st_uid ==" in src, "only chown a file that is already that user's"
+    save-back silently tightened the document. Its OWNER needs root to check:
+    see test_user_files.py."""
+    import pwd
+    f = tmp_path / "shared.docx"
+    f.write_bytes(b"old")
+    os.chmod(f, 0o664)
+    mgr.Handler._replace_document(str(f), b"new", pwd.getpwuid(os.getuid()).pw_name)
+    assert f.read_bytes() == b"new"
+    assert os.stat(f).st_mode & 0o777 == 0o664
+    assert os.listdir(tmp_path) == ["shared.docx"], "a temp file was left behind"
 
 
 def test_a_share_serves_only_what_its_owner_can_read(mgr):

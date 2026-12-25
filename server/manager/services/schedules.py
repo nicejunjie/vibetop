@@ -31,6 +31,11 @@ SCHED_KEEP_DONE = 24 * 3600         # keep fired/failed entries this long (UI hi
 SCHED_MIN_INTERVAL = 60             # a loop repeats at most once a minute
 SCHED_MAX_RUNS = 500                # cap on the firings ONE loop may schedule
 _schedules_lock = threading.Lock()
+# Entry ids a pass has taken and not yet recorded, guarded by _schedules_lock.
+# "Send now" runs a pass of its own next to the 15s sweeper; without a claim both
+# saw the same pending entry and typed it twice.
+_sched_claimed = set()
+_sched_unsaved = set()      # sent, but the registry could not be written
 
 
 def _var_lib_dir():
@@ -209,7 +214,10 @@ def _run_due_schedules(now=None):
     statuses are applied in one locked read-modify-write keyed by entry id."""
     now = time.time() if now is None else now
     with _schedules_lock:
-        due = _due_schedules(_read_schedules(), now)
+        due = [(u, e) for u, e in _due_schedules(_read_schedules(), now)
+               if e.get("id") not in _sched_claimed]
+        claimed = {e.get("id") for _u, e in due}
+        _sched_claimed.update(claimed)
     if not due:
         # Nothing to fire is the COMMON case, and it is exactly when history would
         # otherwise never expire — so age it out here rather than only on a firing
@@ -217,6 +225,15 @@ def _run_due_schedules(now=None):
         _prune_expired_schedules(now)
         return []
     results = {}
+    try:
+        return _fire_schedules(due, results, now)
+    finally:
+        with _schedules_lock:
+            _sched_claimed.difference_update(claimed - _sched_unsaved)
+
+
+def _fire_schedules(due, results, now):
+    """Inject each due entry, then record the outcomes. See _run_due_schedules."""
     for user, ent in due:
         eid, n, text = ent.get("id"), ent.get("term"), ent.get("text") or ""
         at, every = ent.get("at") or 0, _sched_every(ent)
@@ -288,8 +305,37 @@ def _run_due_schedules(now=None):
         try:
             _write_schedules(reg)
         except OSError as e:
+            # The file still says "pending" for messages already typed. Keep them
+            # claimed, or a full disk would type them again every 15 seconds.
+            _sched_unsaved.update(results)
             log.warning("schedule write failed: %s", e)
     return fired
+
+
+def _stop_terminal_schedules(user, n=None):
+    """End the pending messages of terminal N (or all of them) when it is closed.
+    Numbers are reused, so a message left behind would be typed into whatever the
+    next terminal N is running. Kept in the panel as history, not deleted: the
+    user should see that it was not sent."""
+    with _schedules_lock:
+        reg = _read_schedules()
+        hit = [e for e in reg.get(user, []) if e.get("status") == "pending"
+               and (n is None or e.get("term") == n)]
+        if not hit:
+            return 0
+        for e in hit:
+            ran = (e.get("runs") or 0) > 0
+            e["status"] = "stopped" if ran else "failed"
+            e["error"] = None if ran else "not sent: its terminal was closed"
+            e["fired"] = time.time()
+        try:
+            _write_schedules(reg)
+        except OSError as e:
+            log.warning("schedule write failed: %s", e)
+            return 0
+    log.info("%d scheduled message(s) of %s ended with terminal %s", len(hit), user,
+             "(all)" if n is None else n)
+    return len(hit)
 
 
 def _schedule_loop():

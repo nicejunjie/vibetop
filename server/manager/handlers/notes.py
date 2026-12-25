@@ -2,8 +2,9 @@
 import json
 import os
 
-from ..core.files import _atomic_write, _chown_app
+from ..core.files import _atomic_write
 from ..core.logs import log
+from ..core.user_files import _as_user, _make_user_dir
 from ..services.notes import (
     _note_file, _note_revision, _notes_dir, _notes_lock, _read_note, _read_notes_index,
     _safe_note_id, _write_notes_index,
@@ -41,8 +42,7 @@ class NotesRoutes:
                 if "rev" not in data or (data["rev"] != current["rev"] and rev != current["rev"]):
                     return self._json(409, {"ok": False, "conflict": True, **current})
                 if rev != current["rev"]:
-                    os.makedirs(_notes_dir(), exist_ok=True)
-                    _chown_app(_notes_dir())
+                    _make_user_dir(_notes_dir())
                     _atomic_write(_note_file(nid), content)
         except (OSError, UnicodeError):
             log.exception("could not save note")
@@ -86,13 +86,13 @@ class NotesRoutes:
             if type(data.get("rev")) is not int or data["rev"] != rev:
                 return self._json(409, {"ok": False, "conflict": True, **current})
             removed = {t["id"] for t in current["tabs"]} - seen
-            os.makedirs(_notes_dir(), exist_ok=True)
-            _chown_app(_notes_dir())
+            _make_user_dir(_notes_dir())
             _write_notes_index({"tabs": tabs, "active": active, "rev": rev + 1})
             # Delete only explicitly removed tabs, never an unindexed/in-flight body.
             for nid in removed:
                 try:
-                    os.remove(_note_file(nid))
+                    with _as_user():
+                        os.remove(_note_file(nid))
                 except OSError as error:
                     log.warning("closed note cleanup failed: %s", error)
         self._json(200, {"ok": True, "tabs": tabs, "active": active, "rev": rev + 1})

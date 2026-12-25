@@ -3,6 +3,7 @@ import os
 import re
 
 from ..core.identity import _ctx_home
+from ..core.user_files import _as_user
 
 # Upload drop zone. Per-user (~user/Uploads) unless _upload_dir() env pins a single
 # shared dir for the whole host.
@@ -44,7 +45,9 @@ def _open_unique(path):
     for i in range(0, 10000):
         cand = path if i == 0 else f"{base}-{i}{ext}"
         try:
-            return os.fdopen(os.open(cand, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "wb"), cand
+            with _as_user():
+                fd = os.open(cand, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            return os.fdopen(fd, "wb"), cand
         except FileExistsError:
             continue
     raise _MultipartError("destination exists, too many collisions")

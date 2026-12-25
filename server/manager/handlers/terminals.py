@@ -1,5 +1,6 @@
 """/api/terminals and scheduled messages."""
 import json
+import math
 import secrets
 import time
 
@@ -10,8 +11,8 @@ from ..core.settings import MAX_INSTANCE
 from ..services.schedules import (
     SCHED_MAX_HORIZON, SCHED_MAX_PER_USER, SCHED_MAX_RUNS, SCHED_MIN_INTERVAL,
     SCHED_PAST_TOLERANCE, SCHED_TEXT_MAX, _prune_schedules, _read_schedules,
-    _run_due_schedules, _sched_next_slot, _schedules_lock, _user_schedules,
-    _valid_schedule_text, _write_schedules,
+    _run_due_schedules, _sched_next_slot, _schedules_lock, _stop_terminal_schedules,
+    _user_schedules, _valid_schedule_text, _write_schedules,
 )
 from ..services.terminals import (
     _TerminalRestorePending, _forget_terminal_state, _inject_terminal,
@@ -150,6 +151,8 @@ class TerminalsRoutes:
             ok, res = _stop_user_terminal(user, n)
             if ok:
                 _forget_terminal_state(user, n)   # a closed tab is not restored
+                _stop_terminal_schedules(user, n)
+                self._drop_schedules_cache(user)
         _cache.pop("running_terminals:" + user, None)
         _cache.pop("restorable_terminals:" + user, None)
         if not ok:
@@ -206,6 +209,8 @@ class TerminalsRoutes:
                          f"(max {SCHED_TEXT_MAX} chars, no line breaks)"})
         try:
             at = float(data.get("at"))
+            if not math.isfinite(at):     # NaN passes every range check below
+                raise ValueError
         except (TypeError, ValueError):
             return self._json(400, {"error": "at must be a unix timestamp"})
         now = time.time()
@@ -225,13 +230,15 @@ class TerminalsRoutes:
         if data.get("every") not in (None, ""):
             try:
                 every = int(float(data.get("every")))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return self._json(400, {"error": "every must be a number of seconds"})
             if every < SCHED_MIN_INTERVAL:
                 return self._json(400, {
                     "error": f"repeat at most once every {SCHED_MIN_INTERVAL}s"})
             try:
                 until = float(data.get("until"))
+                if not math.isfinite(until):
+                    raise ValueError
             except (TypeError, ValueError):
                 return self._json(400, {"error": "a repeating message needs an end time"})
             if until < at:

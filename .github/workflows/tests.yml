@@ -1,7 +1,7 @@
 name: tests
 
-# Run the hermetic regression suite on every push and PR. No services/root
-# needed: the Python tests load server/manager / the claude-usage proxy
+# Run the hermetic regression suite on every push and PR. No services needed,
+# and root only for the last step: the Python tests load server/manager / the claude-usage proxy
 # in-process (external processes are stubbed) and the JS tests use node's
 # built-in runner with no deps. `./run-tests.sh` drives all tiers.
 on:
@@ -37,3 +37,10 @@ jobs:
 
       - name: Run the regression suite
         run: ./run-tests.sh --strict
+
+      # The manager runs as root and must reach users' files only as those users.
+      # That fence does nothing, and proves nothing, when the tests are not root.
+      - name: Per-user file access, as root
+        run: >
+          sudo env PYTHONDONTWRITEBYTECODE=1 "$(which python)" -m pytest -q
+          -p no:cacheprovider server/tests/test_user_files.py

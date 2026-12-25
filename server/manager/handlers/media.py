@@ -6,8 +6,9 @@ import shutil
 import urllib.parse
 
 from ..core.files import _content_disposition, _resolve_media_path, _resolve_user_file
+from ..core.user_files import _as_user, _open_user
 from ..services.media import (
-    VIDEO_RE, _IMAGE_MIME, _IMAGE_RE, _VIDEO_DIRECT_EXT, _VIDEO_OK_VCODECS,
+    SVG_CSP, VIDEO_RE, _IMAGE_MIME, _IMAGE_RE, _VIDEO_DIRECT_EXT, _VIDEO_OK_VCODECS,
     _ffmpeg_extract_subs, _video_prepared_path, _video_probe_tracks,
 )
 
@@ -103,7 +104,7 @@ class MediaRoutes:
                     return
                 import io
                 from PIL import Image
-                with Image.open(src) as im:
+                with _open_user(src) as raw, Image.open(raw) as im:
                     im.thumbnail((thumb, thumb))
                     buf = io.BytesIO()
                     if im.mode in ("RGBA", "LA", "PA") or (
@@ -128,9 +129,16 @@ class MediaRoutes:
             except Exception:
                 pass          # fall through: serve the original bytes below
         try:
-            size = os.path.getsize(src)
+            f = _open_user(src)
+        except OSError:
+            return self._json(404, {"error": "file not found"})
+        try:
+            size = os.fstat(f.fileno()).st_size
             self.send_response(200)
             self.send_header("Content-Type", _IMAGE_MIME.get(ext, "application/octet-stream"))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if ext == ".svg":
+                self.send_header("Content-Security-Policy", SVG_CSP)
             self.send_header("Content-Length", str(size))
             self.send_header("Cache-Control", "private, no-cache")
             if params.get("dl"):
@@ -138,10 +146,11 @@ class MediaRoutes:
                                  _content_disposition(src))
             self.end_headers()
             if self.command != "HEAD":
-                with open(src, "rb") as f:
-                    shutil.copyfileobj(f, self.wfile)
+                shutil.copyfileobj(f, self.wfile)
         except (OSError, BrokenPipeError, ConnectionResetError):
             pass
+        finally:
+            f.close()
 
     def _handle_video_media(self):
         # Loopback is NOT a trust boundary here: nginx's auth_request gates the
@@ -176,7 +185,8 @@ class MediaRoutes:
         if not prepared:
             return self.send_error(500, "video prepare failed")
         try:
-            os.utime(prepared, None)   # LRU: mark as recently used so it's not evicted mid-watch
+            with _as_user():
+                os.utime(prepared, None)   # LRU: mark as recently used so it's not evicted mid-watch
         except OSError:
             pass
         # Bytes are MP4 regardless of the source extension — pin the type.
@@ -203,7 +213,7 @@ class MediaRoutes:
         if not vtt:
             return self.send_error(404)
         try:
-            with open(vtt, "rb") as f:
+            with _open_user(vtt) as f:
                 body = f.read()
         except OSError:
             return self.send_error(404)
@@ -225,9 +235,14 @@ class MediaRoutes:
         so <video> can seek. `ctype` overrides the guessed content-type (the
         prepared cache is .mp4 bytes under a .mkv source name)."""
         try:
-            size = os.path.getsize(path)
+            f = _open_user(path)
         except OSError:
             return self.send_error(404)
+        with f:
+            self._send_range(f, name, range_hdr, ctype)
+
+    def _send_range(self, f, name, range_hdr, ctype):
+        size = os.fstat(f.fileno()).st_size
         ctype = ctype or mimetypes.guess_type(name)[0] or "application/octet-stream"
         start, end, partial = 0, size - 1, False
         if range_hdr:
@@ -258,14 +273,13 @@ class MediaRoutes:
         if self.command == "HEAD":
             return
         try:
-            with open(path, "rb") as f:
-                f.seek(start)
-                remaining = length
-                while remaining > 0:
-                    chunk = f.read(min(65536, remaining))
-                    if not chunk:
-                        break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
         except (OSError, BrokenPipeError, ConnectionError):
             pass

@@ -5,8 +5,9 @@ import os
 import re
 import threading
 
-from ..core.files import _atomic_write, _chown_app
+from ..core.files import _atomic_write
 from ..core.identity import _ctx_home
+from ..core.user_files import _make_user_dir, _read_user_text
 
 # Notes: multi-document. Each note is <notes_dir>/<id>.md; the index holds the tab
 # list/order/names/active ({tabs:[{id,name}], active}). The legacy single-note file
@@ -45,8 +46,7 @@ def _note_revision(content):
 
 def _read_note(nid):
     try:
-        with open(_note_file(nid), encoding="utf-8", newline="") as f:
-            content = f.read()
+        content = _read_user_text(_note_file(nid))
     except FileNotFoundError:
         return {"content": "", "rev": None}
     return {"content": content, "rev": _note_revision(content)}
@@ -57,20 +57,17 @@ def _read_notes_index():
     legacy single-note file into tab '1' on first use. Serialized by _notes_lock."""
     with _notes_lock:
         try:
-            with open(_notes_index_file()) as f:
-                data = json.load(f)
+            data = json.loads(_read_user_text(_notes_index_file()))
             if isinstance(data, dict) and isinstance(data.get("tabs"), list) and data["tabs"]:
                 data.setdefault("rev", 0)
                 return data
         except (FileNotFoundError, json.JSONDecodeError, ValueError, OSError):
             pass
-        os.makedirs(_notes_dir(), exist_ok=True)
-        _chown_app(_notes_dir())
+        _make_user_dir(_notes_dir())
         if not os.path.exists(_note_file("1")):
             try:
-                with open(_notes_legacy_file()) as f:
-                    legacy = f.read()
-            except (FileNotFoundError, OSError):
+                legacy = _read_user_text(_notes_legacy_file())
+            except (OSError, UnicodeError):
                 legacy = ""
             _atomic_write(_note_file("1"), legacy)   # migrate; legacy file left intact
         data = {"tabs": [{"id": "1", "name": "Notes"}], "active": "1", "rev": 0}

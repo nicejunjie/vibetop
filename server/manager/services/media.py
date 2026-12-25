@@ -9,10 +9,11 @@ import subprocess
 import threading
 import time
 
-from ..core.files import _chown_app, _office_home, _rm_quiet
+from ..core.files import _office_home, _rm_quiet
 from ..core.identity import _ctx_user
 from ..core.logs import log
 from ..core.settings import _port_env
+from ..core.user_files import _as_user, _make_user_dir, _user_creds
 
 # ---- Video player (in-Files) -----------------------------------------------
 # Browsers can't demux .mkv/.avi and can't switch embedded audio/subtitle tracks
@@ -27,6 +28,9 @@ from ..core.settings import _port_env
 # same scheme as the office PDF cache.
 VIDEO_RE = re.compile(
     r"\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|ogv|mpg|mpeg|ts|m2ts|3gp)$", re.I)
+# An SVG opened as a page of its own is a document on our origin, scripts and all.
+# As an <img> it never runs any, and this header changes nothing.
+SVG_CSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
 # Images the native viewer serves (/api/file/image). SVG stays safe here: it is
 # only ever rendered via <img>, where scripts don't execute.
 _IMAGE_RE = re.compile(r"\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$", re.I)
@@ -166,8 +170,9 @@ def _video_cache_sweep_once():
                 continue
             seen.add(pw.pw_dir)
             cd = os.path.join(pw.pw_dir, ".cache", "vibetop-video")
-            if os.path.isdir(cd):
-                _video_cache_prune(cd)
+            with _as_user(pw.pw_name):
+                if os.path.isdir(cd):
+                    _video_cache_prune(cd)
     except Exception as e:
         log.warning("video cache sweep failed: %s", e)
 
@@ -181,10 +186,10 @@ def _video_cache_sweep_loop():
             time.sleep(VIDEO_CACHE_SWEEP_INTERVAL)
 
 
-def _ffprobe(src):
+def _ffprobe(src, user=None):
     """Probe `src` with ffprobe -> parsed JSON dict, or None. A dedicated wrapper
-    so tests can monkeypatch it. Run as root (the manager) — _resolve_under_home
-    has already fenced the path to the request user's home."""
+    so tests can monkeypatch it. Runs as the user, like ffmpeg below: a media
+    parser fed an untrusted file has no business being root."""
     ffprobe = shutil.which("ffprobe")
     if not ffprobe:
         return None
@@ -192,7 +197,7 @@ def _ffprobe(src):
         p = subprocess.run(
             [ffprobe, "-v", "quiet", "-print_format", "json",
              "-show_format", "-show_streams", src],
-            capture_output=True, text=True, timeout=30)
+            capture_output=True, text=True, timeout=30, **_user_creds(user or _ctx_user()))
     except Exception:
         return None
     if p.returncode != 0:
@@ -273,28 +278,31 @@ def _video_prepared_path(src, aidx, user=None):
     with _video_key_lock(key + ".mp4"):
         if os.path.isfile(cached):
             return cached
-        os.makedirs(cache_dir, exist_ok=True)
-        _chown_app(cache_dir, user)
-        _chown_app(os.path.dirname(cache_dir), user)
+        try:
+            _make_user_dir(cache_dir, user)
+        except OSError as e:
+            log.warning("video cache %s: %s", cache_dir, e)
+            return None
         tmp = cached + ".tmp.mp4"
         cmd = ([ffmpeg, "-y", "-i", src, "-map", "0:v:0", "-map", "0:a:%d" % aidx]
                + vc + ac + ["-movflags", "+faststart", tmp])
         try:
             p = subprocess.run(cmd, capture_output=True, text=True,
-                               timeout=_VIDEO_PREP_TIMEOUT)
+                               timeout=_VIDEO_PREP_TIMEOUT, **_user_creds(user))
         except Exception:
-            _rm_quiet(tmp)
+            _rm_quiet(tmp, user)
             return None
         if p.returncode != 0 or not os.path.isfile(tmp):
-            _rm_quiet(tmp)
+            _rm_quiet(tmp, user)
             return None
         try:
-            os.replace(tmp, cached)
+            with _as_user(user):
+                os.replace(tmp, cached)
         except OSError:
-            _rm_quiet(tmp)
+            _rm_quiet(tmp, user)
             return None
-        _chown_app(cached, user)
-        _video_cache_prune(cache_dir, keep=cached)   # bound the cache (LRU eviction)
+        with _as_user(user):
+            _video_cache_prune(cache_dir, keep=cached)   # bound the cache (LRU eviction)
         return cached
 
 
@@ -318,23 +326,26 @@ def _ffmpeg_extract_subs(src, sidx, user=None):
     with _video_key_lock(key + ".vtt"):
         if os.path.isfile(cached):
             return cached
-        os.makedirs(cache_dir, exist_ok=True)
-        _chown_app(cache_dir, user)
-        _chown_app(os.path.dirname(cache_dir), user)
+        try:
+            _make_user_dir(cache_dir, user)
+        except OSError as e:
+            log.warning("video cache %s: %s", cache_dir, e)
+            return None
         tmp = cached + ".tmp.vtt"
         cmd = [ffmpeg, "-y", "-i", src, "-map", "0:s:%d" % sidx, "-f", "webvtt", tmp]
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=120,
+                               **_user_creds(user))
         except Exception:
-            _rm_quiet(tmp)
+            _rm_quiet(tmp, user)
             return None
         if p.returncode != 0 or not os.path.isfile(tmp):
-            _rm_quiet(tmp)
+            _rm_quiet(tmp, user)
             return None
         try:
-            os.replace(tmp, cached)
+            with _as_user(user):
+                os.replace(tmp, cached)
         except OSError:
-            _rm_quiet(tmp)
+            _rm_quiet(tmp, user)
             return None
-        _chown_app(cached, user)
         return cached

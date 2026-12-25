@@ -12,6 +12,7 @@ No systemd/nginx/root needed — subprocess.run is stubbed for the ordering test
 the env/read helpers are pure file I/O pointed at a tmp dir.
 """
 import json
+import os
 
 import pytest
 
@@ -269,3 +270,26 @@ def test_an_expired_or_missing_login_sends_no_token(cu, monkeypatch, tmp_path):
     assert mgr._claude_token() is None and mgr._claude_usage_fetch() is None
     _write(cred, {"claudeAiOauth": {"accessToken": "t", "expiresAt": (time.time() + 3600) * 1000}})
     assert mgr._claude_token() == "t"
+
+
+@pytest.mark.parametrize("text", ['{"hooks": {"Stop": []},}', '[1]', '{"env": "x"}'])
+def test_a_settings_file_we_cannot_parse_is_left_alone(cu, monkeypatch, text):
+    """One stray comma read as {} and the toggle wrote back only our key: hooks,
+    permissions and model gone."""
+    mgr, settings, _ = cu
+    settings.write_text(text)
+    ran = []
+    monkeypatch.setattr(mgr.subprocess, "run", lambda *a, **k: ran.append(a))
+    for on in (True, False):
+        with pytest.raises(ValueError):
+            mgr._set_claude_usage(on)
+    assert settings.read_text() == text
+    assert ran == [], "the service was touched for a refused toggle"
+
+
+def test_a_refused_toggle_says_why(client, mgr, home):
+    os.makedirs(os.path.dirname(mgr.CLAUDE_SETTINGS_FILE), exist_ok=True)
+    with open(mgr.CLAUDE_SETTINGS_FILE, "w") as f:
+        f.write("{,}")
+    status, body = client.post("/api/claude/usage", {"enabled": True})
+    assert status == 409 and "not valid JSON" in body["error"]

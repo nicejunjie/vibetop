@@ -538,7 +538,10 @@
     var wasActive = detachTab(n);
     publishTabOrder();
     saveTabName(n, null);   // closing kills the terminal → forget its custom name
-    api('POST', '/' + n + '/stop');
+    // A stop that failed leaves the terminal running, so stop hiding it: the next
+    // reconcile brings the tab back.
+    api('POST', '/' + n + '/stop').then(function (d) { if (!d || !d.ok) delete closing[n]; })
+      .catch(function () { delete closing[n]; });
     reactivateAfter(wasActive);
   }
 

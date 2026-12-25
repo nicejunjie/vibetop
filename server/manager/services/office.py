@@ -10,8 +10,10 @@ import shutil
 import subprocess
 import threading
 
-from ..core.files import _chown_app, _office_home
+from ..core.files import _office_home
 from ..core.identity import APP_USER, _ctx_user
+from ..core.logs import log
+from ..core.user_files import _as_user, _make_user_dir, _user_creds
 
 # ---- Office (Word/Excel/PPT) view & edit -----------------------------------
 # View: convert to PDF with headless LibreOffice (cached) and serve it inline.
@@ -148,9 +150,11 @@ def _office_convert_to_pdf(src, user=None):
     with _office_convert_lock:
         if os.path.isfile(cached):       # another thread just made it
             return cached
-        os.makedirs(cache_dir, exist_ok=True)
-        _chown_app(cache_dir, user)
-        _chown_app(os.path.dirname(cache_dir), user)
+        try:
+            _make_user_dir(cache_dir, user)
+        except OSError as e:
+            log.warning("office cache %s: %s", cache_dir, e)
+            return None
         env = _office_user_env(user)
         if env is None:
             return None
@@ -159,7 +163,8 @@ def _office_convert_to_pdf(src, user=None):
                 [soffice, "--headless", "--nologo", "--norestore",
                  "-env:UserInstallation=file://" + _office_convert_profile(user),
                  "--convert-to", "pdf", "--outdir", cache_dir, src],
-                env=env, user=user, capture_output=True, text=True, timeout=120)
+                env=env, capture_output=True, text=True, timeout=120,
+                **(_user_creds(user) or {"user": user}))
         except Exception:
             return None
         # LibreOffice writes <stem>.pdf into outdir; rename to the cache key.
@@ -168,8 +173,8 @@ def _office_convert_to_pdf(src, user=None):
         if not os.path.isfile(produced):
             return None
         try:
-            os.replace(produced, cached)
+            with _as_user(user):
+                os.replace(produced, cached)
         except OSError:
             return None
-        _chown_app(cached, user)
         return cached

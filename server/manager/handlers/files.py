@@ -5,7 +5,7 @@ import urllib.parse
 
 from ..core.files import _content_disposition
 from ..services.fileagent import _ensure_fileagent, _fs_call, _fs_connect, _fs_read_header
-from ..services.media import _IMAGE_MIME
+from ..services.media import SVG_CSP, _IMAGE_MIME
 
 
 class FilesRoutes:
@@ -124,6 +124,8 @@ class FilesRoutes:
                         or _IMAGE_MIME.get(ext) or "application/octet-stream")
             self.send_response(200)
             self.send_header("Content-Type", fixed_mime or mime)
+            if mime == "image/svg+xml" and not fixed_mime:
+                self.send_header("Content-Security-Policy", SVG_CSP)
             for k, v in headers:
                 self.send_header(k, v)
             if head.get("size") is not None and header_req["op"] == "download":

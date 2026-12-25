@@ -4,6 +4,7 @@ import os
 import pwd
 import re
 import socket
+import stat
 import time
 import urllib.parse
 
@@ -20,6 +21,7 @@ from ..core.logs import log
 from ..core.registry import _user_token_epoch
 from ..core.settings import MAX_INSTANCE
 from ..core.units import _resource_props, _selinux_props
+from ..core.user_files import _as_user, _read_user_text
 from ..services.agy_usage import _agy_usage_payload
 from ..services.claude_usage import (
     _claude_usage_enabled, _claude_usage_payload, _set_claude_usage,
@@ -252,6 +254,9 @@ class Dispatch:
             want = bool(data.get("enabled"))
             try:
                 applied = _set_claude_usage(want)
+            except ValueError as e:         # settings.json is not safe to rewrite
+                log.warning("claude usage toggle refused: %s", e)
+                return self._json(409, {"error": str(e)})
             except Exception as e:
                 log.warning("claude usage toggle failed: %s", e)
                 return self._json(500, {"error": str(e)})
@@ -498,8 +503,7 @@ class Dispatch:
                 self._json(200, {"ok": False, "stale_client": True})
                 return
             try:
-                with open(_files_tabs_file()) as f:
-                    data = json.load(f)
+                data = json.loads(_read_user_text(_files_tabs_file()))
             except Exception:
                 data = {}
             paths = _files_tab_paths(data.get("paths") if isinstance(data, dict) else None)
@@ -590,13 +594,15 @@ class Dispatch:
         if self.path == "/api/upload/list":
             files = []
             if _safe_user_dir(_upload_dir(), _ctx_user()) is not None:
-                for name in sorted(os.listdir(_upload_dir())):
-                    p = os.path.join(_upload_dir(), name)
+                with _as_user():
+                    names = sorted(os.listdir(_upload_dir()))
+                for name in names:
                     try:
-                        st = os.stat(p)
+                        with _as_user():
+                            st = os.lstat(os.path.join(_upload_dir(), name))
                     except OSError:
                         continue
-                    if not os.path.isfile(p) or os.path.islink(p):
+                    if not stat.S_ISREG(st.st_mode):
                         continue
                     files.append({"name": name, "size": st.st_size,
                                   "mtime": int(st.st_mtime)})

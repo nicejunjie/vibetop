@@ -11,6 +11,7 @@ from browser_proxy_deploy import sync_directory
 
 from .identity import _ctx_user, _user_home
 from .logs import log
+from .user_files import _as_user, _claim_root_dirs, _make_user_dir
 
 # Office paths are per-user (multi-user): a logged-in user views/edits files under
 # THEIR home. `user=None` resolves the current request's user (_ctx_user); the
@@ -35,8 +36,11 @@ def _safe_user_dir(path, user):
         st = os.lstat(path)
     except FileNotFoundError:
         try:
-            os.makedirs(path, mode=0o755, exist_ok=True)
-            _chown_app(path, user)
+            if path.startswith(_user_home(user).rstrip("/") + "/"):
+                _make_user_dir(path, user)
+            else:                      # UPLOAD_DIR may name a shared root-made place
+                os.makedirs(path, mode=0o755, exist_ok=True)
+                _chown_app(path, user)
             st = os.lstat(path)
         except OSError as e:
             log.warning("cannot create %s for %s: %s", path, user, e)
@@ -129,7 +133,23 @@ def _atomic_write(path, text, owner=None, *, durable=False):
     cookieless /s/ handler whose home to serve from.
     Pass owner="root" for a registry the manager ACTS ON as root — see
     _write_schedules: a file the manager reads to decide whose PTY to write to
-    must not be writable by a tenant."""
+    must not be writable by a tenant.
+
+    Anything not owned by root is written AS its owner (see user_files), so a
+    link planted anywhere on the path cannot send root's write elsewhere."""
+    if owner == "root":
+        return _replace_file(path, text, owner, durable)
+    user = owner or _ctx_user()
+    try:
+        with _as_user(user):
+            _replace_file(path, text, owner, durable)
+    except PermissionError:
+        _claim_root_dirs(os.path.dirname(path), user)
+        with _as_user(user):
+            _replace_file(path, text, owner, durable)
+
+
+def _replace_file(path, text, owner, durable):
     d = os.path.dirname(path)
     os.makedirs(d, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".swp")
@@ -282,8 +302,9 @@ def _resolve_media_path(rel, user=None):
     return _resolve_user_file(rel, user)
 
 
-def _rm_quiet(path):
+def _rm_quiet(path, user=None):
     try:
-        os.unlink(path)
+        with _as_user(user):
+            os.unlink(path)
     except OSError:
         pass

@@ -7,6 +7,7 @@ from ..core.background import _cache, _cache_lock
 from ..core.identity import _user_home
 from ..core.logs import log
 from ..core.registry import _read_users_registry
+from ..core.user_files import _read_user_text
 from .desktop import DESKTOP_TTL
 from .policies import _read_idle_policy
 from .schedules import _user_has_pending_schedule
@@ -24,8 +25,7 @@ def _user_presence(user):
     One reader for both so the parse guards can't drift apart."""
     path = os.path.join(_user_home(user), ".local/share/desktop-state.json")
     try:
-        with open(path) as f:
-            state = json.load(f)
+        state = json.loads(_read_user_text(path, user))
     except (OSError, ValueError):
         return None, 0
     inst = state.get("instances") if isinstance(state, dict) else None

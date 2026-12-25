@@ -6,9 +6,10 @@ import shutil
 import subprocess
 import threading
 
-from ..core.files import _atomic_write, _chown_app
+from ..core.files import _atomic_write
 from ..core.identity import _ctx_user
 from ..core.logs import log
+from ..core.user_files import _read_user_text
 from ..services.desktop import _signal_browser_focus
 from ..services.fileagent import _ensure_fileagent, _fs_call
 from ..services.fileview import _fileview_local_path, _fileview_ticket
@@ -192,21 +193,14 @@ class BrowserRoutes:
         _chrome, profile = _chromium_for_user(user)
         sf = os.path.join(profile, "vibetop-shape")
         try:
-            with open(sf) as f:
-                cur = f.read().strip()
-        except OSError:
+            cur = _read_user_text(sf, user).strip()
+        except (OSError, UnicodeError):
             cur = "desktop"
         if cur == shape:
             self._json(200, {"ok": True, "shape": shape, "changed": False})
             return
         try:
-            os.makedirs(profile, exist_ok=True)
-            _atomic_write(sf, shape)
-            _chown_app(sf, user)            # browser-loop.sh reads it AS the user
-            try:
-                os.chmod(sf, 0o644)
-            except OSError:
-                pass
+            _atomic_write(sf, shape, owner=user)   # browser-loop.sh reads it AS the user
             # SIGTERM only THIS user's chromium of THIS profile (its cmdline carries
             # --user-data-dir=<profile>; browser-loop.sh's does not), so the loop
             # respawns it with the new shape.

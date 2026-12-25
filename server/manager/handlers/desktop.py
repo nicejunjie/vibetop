@@ -15,6 +15,7 @@ from ..core.background import (
 from ..core.files import _atomic_write, _office_home
 from ..core.identity import _ctx_user, _is_admin
 from ..core.logs import log
+from ..core.user_files import _as_user, _read_user_text
 from ..services.agy_usage import _agy_usage_payload
 from ..services.claude_usage import _claude_usage_enabled, _claude_usage_payload
 from ..services.codex_usage import _codex_usage_payload
@@ -28,6 +29,7 @@ from ..services.health import _system_warnings
 from ..services.notifications import _events
 from ..services.office import _office_sessions, _office_sessions_lock
 from ..services.policies import _read_hints_enabled, _read_startmenu_layout
+from ..services.schedules import _stop_terminal_schedules
 from ..services.terminals import (
     _forget_terminal_state, _list_running_terminals, _tab_names_lock, _term_units,
     _write_tab_names,
@@ -78,8 +80,7 @@ class DesktopRoutes:
         # rather than let it stomp — it self-heals on its next reload.
         with _files_tabs_lock:
             try:
-                with open(_files_tabs_file()) as f:
-                    cur = json.load(f)
+                cur = json.loads(_read_user_text(_files_tabs_file()))
             except Exception:
                 cur = {}
             cur_rev = cur.get("rev") if isinstance(cur, dict) else 0
@@ -321,6 +322,8 @@ class DesktopRoutes:
                 result["ok"] = False
         # Logout is the clean slate: nothing comes back on the next login.
         _forget_terminal_state(user)
+        _stop_terminal_schedules(user)
+        self._drop_schedules_cache(user)
         with _cache_lock:                      # so status reflects it at once
             _cache.pop("running_terminals:" + user, None)
             _cache.pop("restorable_terminals:" + user, None)
@@ -369,10 +372,12 @@ class DesktopRoutes:
             profile = os.path.join(_prof or "", "Default")
             for name in ("Last Session", "Last Tabs", "Current Session", "Current Tabs"):
                 try:
-                    os.remove(os.path.join(profile, name))
+                    with _as_user(user):
+                        os.remove(os.path.join(profile, name))
                 except OSError:
                     pass
-            shutil.rmtree(os.path.join(profile, "Sessions"), ignore_errors=True)
+            with _as_user(user):
+                shutil.rmtree(os.path.join(profile, "Sessions"), ignore_errors=True)
             result["browser_reset"] = True
         except Exception:
             pass

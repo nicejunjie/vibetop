@@ -3,19 +3,18 @@ import hashlib
 import hmac
 import json
 import os
-import pwd
-import shutil
 import stat
 import tempfile
 import time
 import urllib.parse
 
 from ..core.files import (
-    _chown_app, _content_disposition, _office_home, _resolve_under_home, _user_can_write,
+    _content_disposition, _office_home, _resolve_under_home, _rm_quiet, _user_can_write,
 )
 from ..core.identity import _ctx_user
 from ..core.logs import log
 from ..core.settings import REPO_DIR
+from ..core.user_files import _as_user, _make_user_dir, _open_user
 from ..services.office import (
     OFFICE_NEW, OFFICE_RE, ONLYOFFICE_HOST, ONLYOFFICE_PORT, _jwt_sign, _jwt_verify,
     _office_convert_to_pdf, _office_new_dir, _office_sessions, _office_sessions_lock,
@@ -44,7 +43,7 @@ class OfficeRoutes:
             self._json(500, {"error": "conversion failed (is LibreOffice installed?)"})
             return
         try:
-            with open(pdf, "rb") as f:
+            with _open_user(pdf) as f:
                 body = f.read()
         except OSError:
             self._json(500, {"error": "could not read converted pdf"})
@@ -81,12 +80,14 @@ class OfficeRoutes:
         if not os.path.isfile(tmpl):
             return self._json(500, {"error": "blank template missing"})
         try:
-            os.makedirs(_office_new_dir(), exist_ok=True)
-            _chown_app(_office_new_dir())
-            dst = _unique_path(os.path.join(
-                _office_new_dir(), f"{label} {time.strftime('%Y-%m-%d %H%M')}.{ext}"))
-            shutil.copyfile(tmpl, dst)
-            _chown_app(dst)
+            _make_user_dir(_office_new_dir())
+            with open(tmpl, "rb") as f:
+                blank = f.read()
+            with _as_user():
+                dst = _unique_path(os.path.join(
+                    _office_new_dir(), f"{label} {time.strftime('%Y-%m-%d %H%M')}.{ext}"))
+                with open(dst, "xb") as f:
+                    f.write(blank)
         except OSError as e:
             return self._json(500, {"error": f"could not create document: {e}"})
         self._json(200, {"ok": True, "path": os.path.relpath(dst, _office_home())})
@@ -150,7 +151,7 @@ class OfficeRoutes:
         cfg["token"] = _jwt_sign(cfg, secret)
         self._json(200, cfg)
 
-    def _stream_file(self, path, extra_headers=()):
+    def _stream_file(self, path, extra_headers=(), user=None):
         """Send `path` in bounded chunks. The two office handlers used to
         `f.read()` the whole file into memory first — in the SHARED, PRIVILEGED
         manager, for a file whose only requirement is an office extension, with
@@ -159,8 +160,8 @@ class OfficeRoutes:
         user's API. stat + Content-Length + a 64 KiB loop costs the same to the
         client and a constant to us."""
         try:
-            size = os.path.getsize(path)
-            f = open(path, "rb")
+            f = _open_user(path, user)
+            size = os.fstat(f.fileno()).st_size
         except OSError:
             self.send_error(404)
             return
@@ -193,7 +194,7 @@ class OfficeRoutes:
         if (not src or not secret or not OFFICE_RE.search(src)
                 or not hmac.compare_digest(_onlyoffice_sig(secret, owner, rel), tok)):
             return self.send_error(403)
-        return self._stream_file(src)
+        return self._stream_file(src, user=owner)     # cookieless: no request user
 
     def _handle_office_download(self):
         # Loopback is NOT a trust boundary here: nginx's auth_request gates the
@@ -324,36 +325,39 @@ class OfficeRoutes:
         try:
             with urllib.request.urlopen(local, timeout=60) as r:
                 body = r.read()
-            # Unique temp in the dest dir: OnlyOffice can fire concurrent callbacks
-            # (autosave + close) for the same file; mkstemp guarantees a distinct
-            # name per write (thread idents are reused, so they could collide).
-            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".vibetmp-")
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(body)
-                # mkstemp creates 0600 and os.replace keeps the TEMP file's mode,
-                # so every save-back silently tightened the document — a 0644 file
-                # became 0600, and a collaborator lost access to a file they had
-                # been editing. fileagent.py already preserves mode on its own
-                # atomic writes; the manager just never copied it.
-                try:
-                    os.chmod(tmp, stat.S_IMODE(os.stat(dst).st_mode))
-                except OSError:
-                    pass
-                os.replace(tmp, dst)
-            except BaseException:
-                try: os.unlink(tmp)
-                except OSError: pass
-                raise
-            # Only claim a file that is ALREADY theirs. Chowning unconditionally
-            # took ownership of whatever was saved over — combined with the mode
-            # clobber above, the original owner lost access to their own document.
-            try:
-                if os.stat(dst).st_uid == pwd.getpwnam(user or _ctx_user()).pw_uid:
-                    _chown_app(dst, user)
-            except (OSError, KeyError):
-                pass
+            self._replace_document(dst, body, user or _ctx_user())
         except Exception as e:
             log.warning("office: save-back failed from %s: %s", local, e)
             return False
         return True
+
+    @staticmethod
+    def _replace_document(dst, body, user):
+        """Swap in the saved bytes, keeping the document's owner, group and mode.
+
+        Every step on a path runs as `user`. The new file starts out as theirs, so
+        saving over a colleague's shared document must hand it back: that needs
+        root, and is done on the open descriptor, which cannot be swapped for
+        something else in between. Saving used to compare the owner AFTER the
+        replace, which was always root, so every saved document became root's and
+        the user could no longer change it outside the editor."""
+        with _as_user(user):
+            old = os.stat(dst)
+            # A distinct name per write: OnlyOffice can fire concurrent callbacks
+            # (autosave + close) for the same file.
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst), prefix=".vibetmp-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(body)
+                f.flush()
+                new = os.fstat(f.fileno())
+                if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid) and os.geteuid() == 0:
+                    os.fchown(f.fileno(), old.st_uid, old.st_gid)
+                # mkstemp creates 0600; without this a 0644 file lost its readers.
+                os.fchmod(f.fileno(), stat.S_IMODE(old.st_mode) & 0o777)
+                os.fsync(f.fileno())
+            with _as_user(user):
+                os.replace(tmp, dst)
+        except BaseException:
+            _rm_quiet(tmp, user)
+            raise

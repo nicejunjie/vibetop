@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_584 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_586 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -607,6 +607,8 @@ _584 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Blockfall: a full well pushes the new piece up and gives it a second, instead of ending the run (2026-12-05)](#blockfall-a-full-well-pushes-the-new-piece-up-and-gives-it-a-second-instead-of-ending-the-run-2026-12-05)
 - [Tests: a missing pytest passed the commit hook, and CI had been off for two months (2026-12-24)](#tests-a-missing-pytest-passed-the-commit-hook-and-ci-had-been-off-for-two-months-2026-12-24)
 - [The manager is a layered package behind the old entry-point name (2026-12-24)](#the-manager-is-a-layered-package-behind-the-old-entry-point-name-2026-12-24)
+- [Root reaches a user's files with that user's filesystem identity (2026-12-24)](#root-reaches-a-users-files-with-that-users-filesystem-identity-2026-12-24)
+- [Five actions that reported or did the wrong thing (2026-12-24)](#five-actions-that-reported-or-did-the-wrong-thing-2026-12-24)
 
 <!-- END TOC -->
 
@@ -23221,3 +23223,50 @@ use the name, and the Update that delivers the rename runs the OLD manager's
 logic); renaming the `_private` helpers that now cross modules (thousands of lines
 of churn that would hide the move in review); one class per service (the code is
 functions over module state, and wrapping it would be a rewrite, not a split).
+
+## Root reaches a user's files with that user's filesystem identity (2026-12-24)
+
+**Symptom.** `~/.local/share/desktop-notes/x.md` linked to a root-only file showed
+that file in Notes. The same held for every small state file, the Codex login, the
+video cache (root ran ffmpeg onto a predictable name in it) and the X11 bus config,
+which root wrote and chmodded inside the user's own runtime directory.
+
+**Cause.** The manager is root and opened these paths itself. Each earlier report
+was answered with one more check at one call site (`lstat`, `O_NOFOLLOW`), and each
+of those covers one path component at one moment. A link at `~/.local/share` passed
+all of them.
+
+**Fix.** `core/user_files.py`: `_as_user` sets the calling THREAD's filesystem
+uid/gid and groups, so the kernel gives root exactly the user's answer for the whole
+path, with no gap between check and use. Links users make for their own files keep
+working. `_open_user` also refuses anything but a regular file (a FIFO hung the
+request). ffmpeg, ffprobe and LibreOffice run as the user, group included.
+
+**Traps.** glibc's `setgroups` changes every thread, so the raw system call is used.
+`setfsuid` never reports failure, so it is read back. A thread STARTED inside the
+block keeps the user's identity for good. Older versions left `~/.local/share` owned
+by root in new homes, which would now lock the user out: `_claim_root_dirs` hands
+those over on the first refused write. None of this runs when tests are not root, so
+CI repeats `test_user_files.py` under sudo.
+
+**Rejected.** `openat2(RESOLVE_NO_SYMLINKS)` (breaks a home or a notes folder that is
+legitimately a link); `seteuid` (process-wide, so other requests would lose root);
+moving every small state file into the file agent (a socket round trip and an agent
+start for the heartbeat's reads).
+
+## Five actions that reported or did the wrong thing (2026-12-24)
+
+- **Office made each saved file root's.** Ownership was compared after the replace,
+  when it was always root's. The original owner, group and mode are now read first and
+  put on the open temp file. A colleague's shared file stays the colleague's.
+- **The Claude usage toggle could erase `~/.claude/settings.json`.** An unreadable or
+  invalid file counted as `{}` and was written back with our key alone. Only a missing
+  file is empty now; anything else refuses the toggle (409) and says why.
+- **"Send now" could type a message twice.** It runs a pass beside the 15s sweeper, and
+  injection happens outside the lock. A pass now claims its entries first. An entry
+  sent while the registry cannot be written stays claimed, or a full disk would repeat
+  it every 15 seconds.
+- **A closed terminal's messages went to the next terminal with its number.** Closing
+  one now ends them, and the panel says they were not sent.
+- **"Link revoked" appeared before the answer.** The dialog now waits, and on failure
+  says that the link still works.

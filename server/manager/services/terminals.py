@@ -10,7 +10,7 @@ import threading
 import time
 
 from ..core.background import _cache, _cached
-from ..core.files import _atomic_write, _chown_app
+from ..core.files import _atomic_write
 from ..core.identity import _ctx_home, _user_home
 from ..core.logs import log
 from ..core.registry import _read_users_registry
@@ -19,6 +19,7 @@ from ..core.units import (
     _provision_user, _resource_props, _sanitize_unit, _selinux_props, _term_helper,
     _unit_alive, _user_term_port, _wait_path, _wait_tcp, _workdir_props,
 )
+from ..core.user_files import _as_user, _open_user, _read_user_text
 from .policies import _read_term_history_mb, _read_term_restore_mode
 from .sessions import _sign_session
 from .xpra import _ensure_user_x11_dbus, _user_xpra_display
@@ -72,8 +73,7 @@ def _read_tab_order(user=None):
     of junk inside it — a bad entry is dropped, never raised, or one hand-edited
     file would wedge the tab strip on every device at once."""
     try:
-        with open(_tab_order_file(user)) as f:
-            d = json.load(f)
+        d = json.loads(_read_user_text(_tab_order_file(user), user))
         if not isinstance(d, list):
             return []
     except (FileNotFoundError, json.JSONDecodeError, ValueError, OSError):
@@ -133,7 +133,8 @@ def _restorable_terminals(user):
     a crash, the idle reaper). Not closed ones: closing deletes the state."""
     root = _term_state_root(user)
     try:
-        names = os.listdir(root)
+        with _as_user(user):
+            names = os.listdir(root)
     except OSError:
         return []
     out = []
@@ -144,7 +145,8 @@ def _restorable_terminals(user):
         if not re.fullmatch(r"[1-9][0-9]{0,3}", name) or int(name) > MAX_INSTANCE:
             continue
         try:
-            st = os.lstat(os.path.join(root, name, "meta.json"))
+            with _as_user(user):
+                st = os.lstat(os.path.join(root, name, "meta.json"))
         except OSError:
             continue
         if stat.S_ISREG(st.st_mode):
@@ -153,23 +155,15 @@ def _restorable_terminals(user):
 
 
 def _read_term_meta(user, n):
-    """A terminal's saved meta.json as a dict, or None. Root reads the user's
-    file, so: no symlink at the last step, regular files only (a FIFO would
-    hang this thread), and a size cap."""
+    """A terminal's saved meta.json as a dict, or None. Read as the user, with
+    a size cap."""
     path = os.path.join(_term_state_dir(user, n), "meta.json")
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return None
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        meta = json.loads(os.read(fd, 1 << 20))
+        with _open_user(path, user) as f:
+            meta = json.loads(f.read(1 << 20))
         return meta if isinstance(meta, dict) else None
     except (OSError, ValueError):
         return None
-    finally:
-        os.close(fd)
 
 
 # Terminals this manager started, by (user, n) -> monotonic time: a terminal
@@ -297,16 +291,10 @@ def _write_browser_token(user):
     longer depends on a terminal having inherited the env. Best-effort."""
     try:
         home = _user_home(user)
-        cfg = os.path.join(home, ".config")
-        d = os.path.join(cfg, "vibetop")
-        os.makedirs(d, exist_ok=True)
+        d = os.path.join(home, ".config", "vibetop")
         path = os.path.join(d, "browser.token")
-        token = _sign_session(user, ttl=BROWSER_TOKEN_TTL)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            f.write(token)
-        for p in (cfg, d, path):        # keep everything owned by the user
-            _chown_app(p, user)
+        # 0600 comes from the temp file it is written through.
+        _atomic_write(path, _sign_session(user, ttl=BROWSER_TOKEN_TTL), owner=user)
         return path
     except Exception as e:
         log.warning("browser token write failed for %s: %s", user, e)
@@ -498,8 +486,7 @@ def _stop_user_terminal(user, n):
 def _read_tab_names(user=None):
     """Terminal tab names as {str(n): name}; tolerant of a missing/corrupt file."""
     try:
-        with open(_tab_names_file(user)) as f:
-            d = json.load(f)
+        d = json.loads(_read_user_text(_tab_names_file(user), user))
         return d if isinstance(d, dict) else {}
     except (FileNotFoundError, json.JSONDecodeError, ValueError, OSError):
         return {}

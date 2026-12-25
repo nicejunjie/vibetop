@@ -3468,6 +3468,14 @@
     var d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), mn = Math.floor((s % 3600) / 60);
     return 'Expires in ' + (d ? d + 'd ' + h + 'h' : (h ? h + 'h ' + mn + 'm' : mn + 'm'));
   }
+  // Resolves only once the server says the link is gone; rejects with a message.
+  function revokeShare(token) {
+    return shareApi('/api/share/revoke', { token: token }).then(function(r) {
+      if (!r || !r.ok) throw new Error((r && r.error) || '');
+    }).catch(function(e) {
+      throw new Error('Could not revoke. The link still works' + (navigator.onLine === false ? ' (you are offline).' : '.'), { cause: e });
+    });
+  }
   var TTL_OPTS = [['0.0416667', '1 hour'], ['1', '1 day'], ['7', '7 days'], ['30', '30 days']];
 
   function shareStart() {
@@ -3533,9 +3541,14 @@
     manage.addEventListener('click', function() { m.close(); manageShares(); });
     var revoke = el('button', 'mok danger', 'Revoke');
     revoke.addEventListener('click', function() {
-      shareApi('/api/share/revoke', { token: token }).catch(function() {});
-      toast('Link revoked');
-      m.close();
+      revoke.disabled = true;
+      revokeShare(token).then(function() {
+        toast('Link revoked');
+        m.close();
+      }).catch(function(e) {
+        revoke.disabled = false;
+        expLbl.textContent = e.message;
+      });
     });
     var done = el('button', 'mok', 'Done');
     done.addEventListener('click', m.close);
@@ -3591,10 +3604,11 @@
         cp.addEventListener('click', function() { copyText(s.url, cp); });
         var rv = el('button', 'shr-sm danger', 'Revoke');
         rv.addEventListener('click', function() {
-          shareApi('/api/share/revoke', { token: s.token }).then(function() {
+          rv.disabled = true;
+          revokeShare(s.token).then(function() {
             row.remove();
             if (!list.querySelector('.shr-item')) list.appendChild(el('div', 'empty', 'No active links.'));
-          }).catch(function() {});
+          }).catch(function(e) { rv.disabled = false; meta.textContent = e.message; });
         });
         row.appendChild(nm); row.appendChild(life); row.appendChild(cp); row.appendChild(rv);
         list.appendChild(row);

@@ -7,6 +7,8 @@ import time
 from datetime import datetime
 
 from ..core.files import _office_home
+from ..core.identity import _ctx_user
+from ..core.user_files import _as_user, _open_user, _read_user_text
 
 # ---- Codex plan-usage strip (opt-in display) -------------------------------
 # Codex already records account rate-limit snapshots in token_count events in
@@ -39,13 +41,12 @@ _codex_api_cache = {}          # home -> {"at", "tried", "epoch", "payload", "er
 _codex_api_lock = threading.Lock()
 
 
-def _codex_auth(home):
+def _codex_auth(home, user=None):
     """(access_token, account_id) from ~/.codex/auth.json, or None when Codex is
     logged in with an API key (no ChatGPT token) or not at all. Read only; the
     token is never refreshed or written back -- Codex owns that file."""
     try:
-        with open(os.path.join(home, ".codex", "auth.json")) as f:
-            auth = json.load(f)
+        auth = json.loads(_read_user_text(os.path.join(home, ".codex", "auth.json"), user))
         tokens = auth.get("tokens") or {}
         tok, acct = tokens.get("access_token"), tokens.get("account_id")
         if tok and acct:
@@ -55,10 +56,10 @@ def _codex_auth(home):
     return None
 
 
-def _codex_usage_fetch(home):
+def _codex_usage_fetch(home, user=None):
     """One GET to Codex's usage endpoint as this user. Returns the decoded JSON,
     None when there is no ChatGPT token to send, or raises on any failure."""
-    auth = _codex_auth(home)
+    auth = _codex_auth(home, user)
     if not auth:
         return None
     import urllib.request
@@ -106,12 +107,12 @@ def _codex_usage_from_api(raw):
     return out
 
 
-def _codex_usage_refresh(home):
+def _codex_usage_refresh(home, user=None):
     """Synchronous fetch + cache update for one user. Keeps the last good answer
     across failures (the payload reports its age; past CODEX_USAGE_STALE_SEC the
     caller drops to the logs) and remembers the error for the note."""
     try:
-        raw = _codex_usage_fetch(home)
+        raw = _codex_usage_fetch(home, user)
         if raw is None:
             shaped, err = None, "no ChatGPT login"
         else:
@@ -140,7 +141,7 @@ def _codex_usage_api(home):
         if due and not ent.get("inflight"):
             ent["inflight"] = True
             ent["tried"] = now
-            threading.Thread(target=_codex_usage_refresh, args=(home,),
+            threading.Thread(target=_codex_usage_refresh, args=(home, _ctx_user()),
                              name="codex-usage", daemon=True).start()
         payload, epoch, err = ent.get("payload"), ent.get("epoch"), ent.get("err")
         if payload is not None and now - ent["at"] > CODEX_USAGE_STALE_SEC:
@@ -238,14 +239,14 @@ def _last_codex_rate_limit(path):
     """
     with _codex_rate_cache_lock:
         try:
-            size = os.path.getsize(path)
-            cached = _codex_rate_cache.get(path)
-            if cached and cached[0] == size:
-                return cached[1]
-            start = cached[0] if cached and cached[0] < size else 0
-            state = dict(cached[1]) if cached and start else {
-                "newest": None, "primary": None, "secondary": None}
-            with open(path, "rb") as f:
+            with _open_user(path) as f:
+                size = os.fstat(f.fileno()).st_size
+                cached = _codex_rate_cache.get(path)
+                if cached and cached[0] == size:
+                    return cached[1]
+                start = cached[0] if cached and cached[0] < size else 0
+                state = dict(cached[1]) if cached and start else {
+                    "newest": None, "primary": None, "secondary": None}
                 f.seek(start)
                 complete = start
                 while f.tell() < size:
@@ -325,10 +326,11 @@ def _codex_usage_payload(home=None, enabled=True):
     if err:
         out["note"] = ("Codex login expired — run codex to refresh"
                        if "401" in err or "403" in err else "account unreachable")
-    paths = glob.glob(os.path.join(home, ".codex", "sessions", "**", "*.jsonl"),
-                      recursive=True)
-    paths.sort(key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
-               reverse=True)
+    with _as_user():
+        paths = glob.glob(os.path.join(home, ".codex", "sessions", "**", "*.jsonl"),
+                          recursive=True)
+        paths.sort(key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
+                   reverse=True)
     newest = None                      # (updated, limits) -- for plan_type + age
     best = {"primary": None, "secondary": None}
     for path in paths[:32]:

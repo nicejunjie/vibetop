@@ -225,12 +225,12 @@ def test_share_serves_from_a_validated_descriptor_not_a_re_resolved_path(mgr):
 def test_the_video_range_server_was_not_collaterally_changed(mgr):
     """`_serve_file_range` is a near-copy of the share streaming loop, and a
     naive search-and-replace patched IT instead — the video tests caught it as a
-    truncated body. It must keep its own plain path-based open."""
+    truncated body. It must keep its own open, as the user."""
     import inspect
     src = inspect.getsource(mgr.Handler._serve_file_range)
     assert "os.fdopen(fd" not in src and "os.close(fd)" not in src, \
         "the video streamer has no fd of its own; it was patched by mistake once"
-    assert 'with open(path, "rb") as f:' in src
+    assert "_open_user(path)" in src
 
 
 # --- a shared folder is a browsable site ---------------------------------------

@@ -335,18 +335,20 @@ def _ensure_user_x11_dbus(user, uid, gid):
     if "<busconfig>" not in tpl:
         log.warning("x11 private dbus: %s missing <busconfig>", X11_DBUS_CONF)
         return None
-    per_user_conf = f"/run/user/{uid}/vibetop-x11-dbus.conf"
+    # In OUR directory, not /run/user/<uid>: the user owns that one, so a link
+    # they planted there had root overwrite and chmod whatever it pointed at.
+    per_user_conf = f"{X11DBUS_DIR}/{uid}.conf"
     rendered = tpl.replace("<busconfig>",
                            f"<busconfig>\n  <listen>unix:path={sock}</listen>", 1)
     try:
         with open(per_user_conf, "w", encoding="utf-8") as f:
             f.write(rendered)
-        os.chmod(per_user_conf, 0o644)   # root-written into the user's 0700 dir; user must read it
+        os.chmod(per_user_conf, 0o644)   # dbus-daemon runs as the user and reads it
     except OSError as e:
         log.warning("x11 private dbus: cannot write %s: %s", per_user_conf, e)
         return None
-    # SELinux: /run/user/<uid> is labelled user_tmp_t, and dbus-daemon runs as
-    # system_dbusd_t, which may not open a file with that label:
+    # SELinux: dbus-daemon runs as system_dbusd_t, which could not open this file
+    # with the label it had in /run/user/<uid> (user_tmp_t):
     #   avc: denied { open } comm="dbus-daemon" path=".../vibetop-x11-dbus.conf"
     #        scontext=system_dbusd_t tcontext=user_tmp_t
     # The unit then dies and the private activation-free bus is silently absent —
