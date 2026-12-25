@@ -75,8 +75,8 @@ a minute, or showing a menu for 10 s) / **Busy** / **Idle** / **Other** (saved b
 A card shows the tab name, the foreground command, the folder, and a duration
 when one is known. Tapping it opens that tab in Terminal.
 
-**Answering from the card (v1.38.251).** A waiting agent's card shows the last lines it
-printed. At its input box there is a reply field; at a menu there is one button per
+**Answering from the card (v1.38.251).** Every running terminal's card shows its last
+lines (`tail`); a waiting agent's can also be answered (`screen`). At its input box there is a reply field; at a menu there is one button per
 choice, plus Enter and Esc. `server/termscreen.py` rebuilds the screen from the session
 daemon's output and `services/answers.py` types the answer (`POST /api/work/answer`
 `{n, screen, option|key|text}`). An answer names the screen it was given for: if the

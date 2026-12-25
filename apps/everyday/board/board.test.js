@@ -139,3 +139,15 @@ test('while an answer is on its way nothing can be pressed again', () => {
   assert.strictEqual((out.match(/ disabled/g) || []).length, 4);
   assert.match(out, /Sending…/);
 });
+
+test('a terminal that needs nothing still shows its last lines, and no way to type', () => {
+  const lines = ['1', '2', '3', '4', '5', '6 <b>', '7'];
+  const out = load().html({ now: NOW, items: [
+    item({ n: 1, state: 'working', cmd: 'claude', agent: true, tail: lines }),
+    item({ n: 2, state: 'idle', tail: ['$ ls'] }), item({ n: 3, state: 'idle' })] });
+  assert.match(out, /<span class="tail"><span>2<\/span>/);          // the newest six
+  assert.match(out, /6 &lt;b&gt;/);
+  assert.match(out, /<span class="tail mono"><span>\$ ls<\/span>/);
+  assert.strictEqual((out.match(/class="tail/g) || []).length, 2);
+  assert.doesNotMatch(out, /<input|data-key/);
+});

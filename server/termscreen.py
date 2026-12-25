@@ -217,6 +217,7 @@ _HINT = re.compile(r"^\W*(?:(?:↑|↓|tab|space|←|→)[^.]*)?(?:press\s+)?(?:
                    r"(?:confirm|select|choose|submit|continue)\b[^.]*$", re.I)
 # A border, possibly with a title in it ("────── name ─").
 _RULE = re.compile(r"^[\s─━═╭╮╰╯┌┐└┘├┤┬┴┼│┃╌┄▔▁▀▄]*$|^\s*[─━═]{10,}")
+_NOISE = re.compile(r"^\s*✔ Update installed\b")   # Claude pins this above its box until restarted
 HINT_LINES = 15                # a menu's key hint sits this close to the bottom
 
 
@@ -283,6 +284,8 @@ def summarise(lines, raw):
     kind, end, options, at, draft = _shown(lines, raw)
     out = []
     for ln in lines[:end]:
+        if _NOISE.match(ln):
+            continue
         if _RULE.match(ln):                    # borders and blanks: one gap at most
             if out and out[-1]:
                 out.append("")
@@ -293,13 +296,30 @@ def summarise(lines, raw):
     return {"lines": out[-KEEP_LINES:], "kind": kind, "options": options, "at": at, "draft": draft}
 
 
-def read(data, rows, cols):
+def tail(data, rows, cols):
+    """The last lines of a terminal that is not running an agent CLI: a shell, a build,
+    a log. As printed, so columns still line up; blank runs become one gap."""
+    out = []
+    for ln in _replay(data, rows, cols).lines():
+        if ln or (out and out[-1]):
+            out.append(ln[:400])
+    while out and not out[-1]:
+        out.pop()
+    return out[-KEEP_LINES:]
+
+
+def _replay(data, rows, cols):
     cut = len(data) > TAIL
     text = data[-TAIL:].decode("utf-8", "replace")
     if cut:                                    # do not start inside a sequence
         text = text[max(0, text.find("\x1b")):]
     screen = Screen(rows, cols)
     screen.feed(text)
+    return screen
+
+
+def read(data, rows, cols):
+    screen = _replay(data, rows, cols)
     lines = screen.lines()
     out = summarise(lines, screen.g)
     out["id"] = hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]

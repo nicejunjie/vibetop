@@ -83,6 +83,7 @@ BOX = "\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u250
 
 
 def test_a_list_or_a_sentence_in_an_answer_is_not_a_menu():
+    assert read("Done.\n   \u2714 Update installed \u00b7 /restart to apply" + BOX % "")["lines"] == ["Done."]
     r = read("\u276f 1. do this\n  2. and that\n\n\u25cf Done:\n  1. this\n  2. that\n"
              "In the dialog, press enter to confirm." + BOX % "")
     assert (r["kind"], r["options"], r["draft"]) == ("input", [], "")
@@ -203,16 +204,23 @@ def test_a_menu_that_does_not_move_is_never_confirmed(mgr, agent, monkeypatch):
     agent.screen("cancelled")
 
 
-def test_only_waiting_agents_get_a_screen(mgr, monkeypatch):
-    menu = dict(ts.read(CLAUDE_TRUST.encode(), 24, 60))
-    box = dict(ts.read(("hi" + BOX % "").encode(), 24, 60))
-    monkeypatch.setattr(mgr, "_terminal_screen", lambda u, n: {1: menu, 2: box, 3: box}[n])
-    row = lambda n, agent, quiet, state: {"n": n, "agent": agent, "quiet": quiet, "state": state}
-    out = mgr._attach_screens("bob", {"items": [
-        row(1, True, 12, "working"), row(2, True, 12, "working"), row(3, True, 90, "waiting"),
-        row(4, True, 2, "working"), row(5, False, 900, "running")]})["items"]
-    assert [i["state"] for i in out] == ["waiting", "working", "waiting", "working", "running"]
-    assert ["screen" in i for i in out] == [True, False, True, False, False]
+def test_every_running_terminal_shows_its_last_lines(mgr, monkeypatch):
+    menu = ts.read(CLAUDE_TRUST.replace("\n", "\r\n").encode(), 24, 60)
+    box = ts.read(("hi" + BOX % "").replace("\n", "\r\n").encode(), 24, 60)
+    views = {1: (True, 12, menu), 2: (True, 12, box), 3: (True, 90, box), 4: (True, 2, menu),
+             5: (False, 900, {"lines": ["$ make", "ok"]}), 6: None}
+    monkeypatch.setattr(mgr, "_terminal_view", lambda u, n, wait: views[n])
+    out = mgr._attach_screens("bob", {"items": [{"n": n, "state": "stopped" if n == 7 else "running"}
+                                                for n in range(1, 8)]})["items"]
+    assert [i["state"] == "waiting" for i in out] == [True, False, True, False, False, False, False]
+    assert ["screen" in i for i in out] == [True, False, True, False, False, False, False]
+    assert ["tail" in i for i in out] == [False, True, False, True, True, False, False]
+    assert out[4]["tail"] == ["$ make", "ok"]
+
+
+def test_a_shells_tail_keeps_its_columns():
+    data = b"$ ls -l\r\n\r\n\r\n  a    1\r\n  bcd  2\r\n$ "
+    assert ts.tail(data, 24, 60) == ["$ ls -l", "", "  a    1", "  bcd  2", "$"]
 
 
 def test_the_endpoint_checks_what_it_is_given(client, mgr, monkeypatch):

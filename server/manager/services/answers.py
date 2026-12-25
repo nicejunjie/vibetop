@@ -18,6 +18,7 @@ import struct
 import termios
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import termscreen
 
@@ -55,49 +56,69 @@ def _pty_size(pts):
         os.close(fd)
 
 
-def _terminal_screen(user, n):
-    """What a quiet agent CLI in (user, N) is showing (termscreen.read), or None when
-    there is no agent there or it is printing. Kept until the terminal prints again."""
+def _terminal_view(user, n, wait=1.5):
+    """(agent, quiet, screen) for a running terminal, or None when it cannot be read.
+    `screen` is termscreen.read for an agent CLI, {"lines": [...]} for anything else.
+    Kept until the terminal prints again."""
     live = _term_proc_state(user, n)
-    if not live or not live["pts"] or not _work_cmd(live["argv"])[1]:
+    if not live or not live["pts"] or live["quiet"] is None:
         return None
-    if live["quiet"] is None or live["quiet"] < ANSWER_LOOK_SEC:
-        return None
+    agent = _work_cmd(live["argv"])[1]
     try:
         mtime = os.stat(live["pts"]).st_mtime_ns
     except OSError:
         return None
-    key = (user, int(n))
+    key, stamp = (user, int(n)), (mtime, agent)
     with _screens_lock:
         had = _screens.get(key)
-    if had and had[0] == mtime:
-        return had[1]
+    if had and had[0] == stamp:
+        return agent, live["quiet"], had[1]
     size = _pty_size(live["pts"])
-    data = _read_terminal_output(user, n) if size else b""
+    data = _read_terminal_output(user, n, wait) if size else b""
     if not data:
         return None
-    screen = termscreen.read(data, *size)
-    with _screens_lock:
-        if len(_screens) > 500:
-            _screens.clear()
-        _screens[key] = (mtime, screen)
-    return screen
+    screen = termscreen.read(data, *size) if agent else {"lines": termscreen.tail(data, *size)}
+    # The pty's clock moves in 8-second steps: while it prints, "same time" is not "same screen".
+    if live["quiet"] >= ANSWER_LOOK_SEC:
+        with _screens_lock:
+            if len(_screens) > 500:
+                _screens.clear()
+            _screens[key] = (stamp, screen)
+    return agent, live["quiet"], screen
+
+
+def _terminal_screen(user, n):
+    """What a quiet agent CLI in (user, N) is showing, or None when there is no agent
+    there or it is printing."""
+    view = _terminal_view(user, n)
+    return view[2] if view and view[0] and view[1] >= ANSWER_LOOK_SEC else None
 
 
 def _attach_screens(user, snapshot):
-    """Add `screen` to every row that waits for its user. A question on screen counts
-    as waiting at once, not after WORK_QUIET_SEC."""
-    for item in snapshot["items"]:
-        if not item["agent"] or item["quiet"] is None or item["quiet"] < ANSWER_LOOK_SEC:
-            continue
+    """Add what each running terminal shows: `screen`, which can be answered, to an agent
+    that waits for its user, and `tail`, only to look at, to every other one. A menu on
+    screen counts as waiting at once, not after WORK_QUIET_SEC."""
+    def look(item):
         try:
-            screen = _terminal_screen(user, item["n"])
+            return _terminal_view(user, item["n"], 0.5)
         except Exception as e:
             log.warning("reading terminal %s of %s: %s", item["n"], user, e)
+            return None
+    items = [i for i in snapshot["items"] if i["state"] not in ("stopped", "unknown")]
+    if not items:
+        return snapshot
+    # Together: each read waits 0.1s for the end of the output.
+    with ThreadPoolExecutor(max_workers=min(8, len(items))) as pool:
+        views = list(pool.map(look, items))
+    for item, view in zip(items, views):
+        if not view:
             continue
-        if screen and (screen["kind"] == "menu" or item["quiet"] >= WORK_QUIET_SEC):
+        agent, quiet, screen = view
+        if agent and (quiet >= WORK_QUIET_SEC or (quiet >= ANSWER_LOOK_SEC and screen["kind"] == "menu")):
             item["state"] = "waiting"
             item["screen"] = screen
+        else:
+            item["tail"] = screen["lines"]
     return snapshot
 
 

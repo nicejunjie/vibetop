@@ -58,12 +58,23 @@
   .card .cmd.none { font-family: inherit; color: #6a7a8a; white-space: normal; }
   .card .cwd { font-size: 12px; color: #6a7a8a; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
   .card .when { font-size: 12px; color: #8a9aaa; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .card .state, .card .when { justify-self: end; }
   /* State is said in words on every card; the edge colour only repeats it. */
   .card.waiting { border-left-color: #e0a23c; }
   .card.waiting .state { color: #e0a23c; }
   .card.working, .card.running { border-left-color: #34a853; }
   .card.working .state, .card.running .state { color: #5cc47c; }
   .card.stopped, .card.unknown { opacity: .78; }
+  /* The last lines of a terminal that needs nothing: to look at, pinned to the newest. */
+  .card .tail {
+    grid-column: 1 / -1; margin-top: 4px; padding: 7px 10px; max-height: 122px; overflow: hidden;
+    display: flex; flex-direction: column; justify-content: flex-end;
+    background: #0e1117; border-radius: 7px; color: #98a5b3; font-size: 12.5px; line-height: 1.4;
+  }
+  .card .tail span { display: block; flex-shrink: 0; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; }
+  /* A shell's output is laid out in columns; an agent's is prose. */
+  .card .tail.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
+  .card .tail.mono span { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
   /* A waiting agent: what it said, and the way to answer without opening it. */
   .ask { cursor: default; }
   .ask:hover { background: #161b22; border-color: #2a3040; border-left-color: #e0a23c; }
@@ -156,6 +167,13 @@
     if (it.state === 'unknown') return { text: 'Running, but its state could not be read', none: true };
     return { text: '', none: true };
   }
+  var TAIL_LINES = 6;
+  function tail(it) {
+    var t = (it.tail || []).slice(-TAIL_LINES);
+    if (!t.length) return '';
+    return '<span class="tail' + (it.agent ? '' : ' mono') + '">' +
+      t.map(function(l) { return '<span>' + esc(l) + '</span>'; }).join('') + '</span>';
+  }
   function card(it, now) {
     var d = detail(it), w = when(it, now);
     var name = it.name ? esc(it.name) + '<span class="num">T' + it.n + '</span>' : 'Terminal ' + it.n;
@@ -165,7 +183,7 @@
       '<span class="state">' + esc(LABEL[it.state] || it.state) + '</span>' +
       '<span class="cmd' + (d.none ? ' none' : '') + '">' + esc(d.text) + '</span>' +
       '<span class="cwd">' + (it.cwd ? '<bdi>' + esc(it.cwd) + '</bdi>' : '') + '</span>' +
-      '<span class="when">' + esc(w) + '</span></button>';
+      '<span class="when">' + esc(w) + '</span>' + tail(it) + '</button>';
   }
   // `ui` is what only this page knows about a row: {draft, note, busy}.
   function askCard(it, now, ui) {
