@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_588 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_589 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -611,6 +611,7 @@ _588 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Five actions that reported or did the wrong thing (2026-12-24)](#five-actions-that-reported-or-did-the-wrong-thing-2026-12-24)
 - [The screen decides the layout: one short-screen rule, one owner of the shared display (v1.38.250, 2026-12-24)](#the-screen-decides-the-layout-one-short-screen-rule-one-owner-of-the-shared-display-v138250-2026-12-24)
 - [Answering an agent from the Work Board (v1.38.251, 2026-12-24)](#answering-an-agent-from-the-work-board-v138251-2026-12-24)
+- [Circuit Runner: eating the power cell could kill you (v1.38.253, 2026-12-24)](#circuit-runner-eating-the-power-cell-could-kill-you-v138253-2026-12-24)
 
 <!-- END TOC -->
 
@@ -23320,3 +23321,17 @@ new tabs would have it).
 
 **Notifications were hidden in the same release** at the user's request: not useful
 enough. The code and its tests stay.
+
+## Circuit Runner: eating the power cell could kill you (v1.38.253, 2026-12-24)
+
+**Symptom.** Growing sometimes cost a life, with nothing dangerous on screen.
+
+**Cause.** Three, all in the half second of growing. (1) A grown body is a pixel wider to
+the right. Flush against a wall or pipe that pixel was inside it, `headBlocked` took the
+wall for a low ceiling, and `setSize` pushed the player 32px down, through the floor: 89 of
+269 wall spots over all sectors. (2) Only the player froze; platforms moved on and dropped
+them, enemies walked in. (3) Touching an enemy in the same frame as the item was decided by
+the order of the entity list.
+
+**Fix.** Come out of the wall before the ceiling check; `updateEnts` stands still during
+`grow` and `shrink`; items are taken before enemies hit; 40 frames of grace after growing.

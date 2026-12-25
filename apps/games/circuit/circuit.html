@@ -2540,6 +2540,13 @@
     p.h = p.big ? (p.crouch ? 16 : 30) : 15;
     p.w = p.big ? 12 : 11;
     p.y = oldBottom - p.h;
+    // Growing is also a pixel wider, to the right. Flush against a wall that pixel is
+    // inside it, and must come out FIRST: the check below took the wall for a low ceiling
+    // and pushed the player two tiles down, through the floor and out of the level.
+    var xr = Math.floor((p.x + p.w - 1) / TS);
+    for (var y = Math.floor(p.y / TS); L && y <= Math.floor((p.y + p.h - 1) / TS); y++) {
+      if (SOLID[L.get(xr, y)] && !SOLID[L.get(Math.floor(p.x / TS), y)]) { p.x = xr * TS - p.w; break; }
+    }
     // Growing under a low ceiling would leave the head inside a solid tile,
     // and collideX scans the head row — the player would be wedged in place.
     for (var i = 0; i < TS * 2 && headBlocked(p); i++) p.y += 1;
@@ -2893,7 +2900,11 @@
 
     if (p.mode === 'grow' || p.mode === 'shrink') {
       p.modeT--;
-      if (p.modeT <= 0) { p.mode = 'normal'; setSize(p); }
+      if (p.modeT <= 0) {
+        // A moment to step away from whatever was right beside you.
+        if (p.mode === 'grow') p.invuln = Math.max(p.invuln, 40);
+        p.mode = 'normal'; setSize(p);
+      }
       return;                                   // the world holds its breath
     }
     if (p.mode === 'done') return;         // walked into the castle; stay there
@@ -3408,6 +3419,9 @@
   }
 
   function updateEnts() {
+    // The world holds its breath while the player grows or shrinks. It used to move on
+    // without you: the platform you stood on left, and you dropped into the pit under it.
+    if (P.mode === 'grow' || P.mode === 'shrink') return;
     for (var i = 0; i < ents.length; i++) {
       var e = ents[i];
       e.t++;
@@ -3581,7 +3595,11 @@
     }
     // player vs everything
     if (P.mode === 'normal') {
-      for (var j = 0; j < ents.length; j++) hitPlayer(ents[j]);
+      // Power-ups first: touching one and an enemy in the same instant is a saved life,
+      // not a death that depends on which of them the level listed first.
+      var j;
+      for (j = 0; j < ents.length; j++) if (ITEM[ents[j].type]) hitPlayer(ents[j]);
+      for (j = 0; j < ents.length; j++) if (!ITEM[ents[j].type]) hitPlayer(ents[j]);
     }
     ents = ents.filter(function (e) { return !e.remove; });
   }

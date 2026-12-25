@@ -1159,3 +1159,74 @@ test("Down on the gamepad slams in the air and respects swimming physics", () =>
   step();
   assert.ok(!snap().slamming && snap().vy <= num("SWIM_MAXFALL"));
 });
+
+// --- eating the thing that makes you grow must never cost a life -----------
+// The player stands still for half a second while growing. Everything else kept
+// moving: the platform left without you, and an enemy walked into you.
+
+test("growing on a moving platform does not drop you off it", () => {
+  for (const motion of [{ dx: 1 }, { dx: -1 }, { dy: 1.1 }, { dy: -1.1 }]) {
+    const { T, w, snap, step } = game();
+    // open air: nothing in the rows the platform and the rider pass through
+    const G = geom(w);
+    let c = 8;
+    const own = G.b.spawns.filter((e) => e.type === "plat").map((e) => e.x);
+    while (own.some((x) => Math.abs(x - c) < 16) || ![...Array(11).keys()].every((i) => [1, 2, 3, 4, 5, 6, 7, 8].every((y) => !G.at(c + i, y)))) c++;
+    c += 3;
+    // on the trailing edge, where a platform that moves on leaves you soonest
+    T.place(motion.dx > 0 ? c + 0.1 : motion.dx < 0 ? c + 2.2 : c + 1, 5);
+    const plat = T.spawn("plat", c, 5, Object.assign({ w: 3, min: motion.dx ? c - 3 : 2, max: motion.dx ? c + 8 : 8 }, motion));
+    step(10);
+    assert.ok(snap().onGround, "riding: " + JSON.stringify(motion));
+    const p = snap();
+    const m = T.spawn("mushroom", p.px / TS, p.py / TS);
+    m.x = p.px; m.y = snap().py;
+    step(38);
+    assert.ok(snap().big, "it was eaten");
+    assert.ok(snap().onGround && Math.abs(snap().py + 30 - plat.y) <= 2,
+      `still on the platform: ${JSON.stringify(motion)} feet ${snap().py + 30} platform ${plat.y}`);
+  }
+});
+
+test("the world really holds its breath while you grow or shrink", () => {
+  const { T, snap, step, ground } = game();
+  ground();
+  const p = snap();
+  T.spawn("goomba", p.px / TS + 5, GY - 1);
+  T.spawn("mushroom", p.px / TS, p.py / TS);
+  step(2);
+  assert.strictEqual(snap().mode, "grow");
+  const x = () => T.entsFull().find((e) => e.type === "goomba").x;
+  const was = x();
+  step(20);
+  assert.strictEqual(snap().mode, "grow");
+  assert.strictEqual(x(), was, "an enemy walked while you could not");
+});
+
+test("an enemy touched in the same instant does not beat the power-up", () => {
+  const { T, snap, step, ground } = game();
+  ground();
+  const p = snap(), lives = p.lives;
+  T.spawn("goomba", p.px / TS + 0.3, GY - 1);              // listed BEFORE the item
+  T.spawn("mushroom", p.px / TS, p.py / TS);
+  step(1);
+  assert.strictEqual(snap().mode, "grow");
+  step(120);
+  assert.strictEqual(snap().lives, lives);
+  assert.notStrictEqual(snap().state, "dead");
+});
+
+test("growing pressed against a wall does not push you through the floor", () => {
+  const { T, w, snap, step, ground } = game();
+  const G = geom(w);
+  // a wall two tiles tall with clear floor to its left
+  let x = 6;
+  while (!(G.walkable(x, 4) && G.walkable(x - 1, 4) && G.solid.has(G.at(x + 1, GY - 1)) && G.solid.has(G.at(x + 1, GY - 2)))) x++;
+  ground(x);
+  T.nudge((x + 1) * TS - 11 - snap().px);                  // flush: small is 11 wide
+  T.spawn("mushroom", snap().px / TS - 0.5, snap().py / TS);
+  step(40);
+  assert.ok(snap().big);
+  assert.ok(Math.abs(snap().py + 30 - GY * TS) < 0.01, `feet ${snap().py + 30}, floor ${GY * TS}`);
+  assert.ok(snap().px + 12 <= (x + 1) * TS, `right edge ${snap().px + 12} wall ${(x + 1) * TS}`);
+});
