@@ -141,13 +141,43 @@ test('while an answer is on its way nothing can be pressed again', () => {
 });
 
 test('a terminal that needs nothing still shows its last lines, and no way to type', () => {
-  const lines = ['1', '2', '3', '4', '5', '6 <b>', '7'];
+  const lines = ['0', '1', '2', '3', '4', '5', '6 <b>', '7', '8', '9', '10', '11', '12', '13', '14'];
   const out = load().html({ now: NOW, items: [
     item({ n: 1, state: 'working', cmd: 'claude', agent: true, tail: lines }),
     item({ n: 2, state: 'idle', tail: ['$ ls'] }), item({ n: 3, state: 'idle' })] });
-  assert.match(out, /<span class="tail"><span>2<\/span>/);          // the newest six
+  assert.match(out, /<span class="tail"><span>1<\/span>/);          // the newest 14; the page shows what fits
   assert.match(out, /6 &lt;b&gt;/);
   assert.match(out, /<span class="tail mono"><span>\$ ls<\/span>/);
   assert.strictEqual((out.match(/class="tail/g) || []).length, 2);
   assert.doesNotMatch(out, /<input|data-key/);
+});
+
+// -- plan(): columns and preview lines for a window ------------------------
+// A model of the page: every section is rows of cards, 90px plus 17.5 a line.
+const model = (height, ...counts) => (cols, lines) =>
+  counts.reduce((h, n) => h + 40 + Math.ceil(n / cols) * (98 + lines * 17.5), 0) <= height;
+
+test('one terminal gets the full preview and no more, however big the window', () => {
+  const p = load().plan(2500, 1, model(1300, 1));
+  assert.deepStrictEqual([p.cols, p.lines, p.fit], [1, 14, true]);
+});
+
+test('a bigger window means bigger previews, never smaller ones', () => {
+  const b = load();
+  let last = 0;
+  for (const [w, h] of [[1000, 600], [1200, 700], [1440, 800], [1900, 1000], [2560, 1300]]) {
+    const p = b.plan(w, 3, model(h, 3, 3)), area = p.lines * Math.min(640, (w - 8 * (p.cols - 1)) / p.cols);
+    assert.ok(area >= last, `${w}x${h}: ${area} after ${last}`);
+    assert.ok(p.cols === 1 || (w - 8 * (p.cols - 1)) / p.cols >= 330, 'columns stay readable');
+    last = area;
+  }
+});
+
+test('a phone with many terminals scrolls one column of moderate previews', () => {
+  const p = load().plan(369, 3, model(600, 3, 3));
+  assert.deepStrictEqual([p.cols, p.lines, p.fit], [1, 6, false]);
+});
+
+test('equal previews fill the row rather than leave a hole', () => {
+  assert.strictEqual(load().plan(2500, 3, model(1300, 3, 3)).cols, 3);
 });

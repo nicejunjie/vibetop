@@ -31,17 +31,21 @@
     border-bottom: 1px solid #5a4420; font-size: 13px;
   }
   #err.show { display: block; }
-  #list { flex: 1; overflow-y: auto; padding: 10px 12px 24px; -webkit-overflow-scrolling: touch; }
-  .sec { margin-top: 14px; }
+  #list { flex: 1; overflow-y: auto; padding: 10px 12px 14px; -webkit-overflow-scrolling: touch; }
+  /* --cols and --lines come from fit() in the script: as many terminals on one screen as
+     stay readable. A preview never grows past 640px or 14 lines; what is left over on a
+     very wide window goes to the margins. */
+  #list { --cols: 1; --lines: 6; }
+  .sec { margin: 14px auto 0; max-width: calc(var(--cols) * 648px - 8px); }
   .sec:first-child { margin-top: 2px; }
   .sec h2 {
     font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
     color: #8a9aaa; padding: 0 2px 6px;
   }
   .sec h2 .n { color: #5d6b7a; font-weight: 500; margin-left: 6px; }
-  .cards { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  .cards { display: grid; gap: 8px; grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); }
   .card {
-    display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: baseline;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; align-items: baseline; align-content: start;
     text-align: left; width: 100%; font: inherit; color: inherit; cursor: pointer;
     background: #161b22; border: 1px solid #2a3040; border-left: 3px solid #3a4658;
     border-radius: 10px; padding: 10px 12px; min-height: 64px;
@@ -67,11 +71,19 @@
   .card.stopped, .card.unknown { opacity: .78; }
   /* The last lines of a terminal that needs nothing: to look at, pinned to the newest. */
   .card .tail {
-    grid-column: 1 / -1; margin-top: 4px; padding: 7px 10px; max-height: 122px; overflow: hidden;
+    /* The frame is a border, not padding: overflow is clipped inside a border, so no
+       sliver of a half-hidden line shows above the first whole one. */
+    --n: var(--lines); --lh: 17.5px;
+    grid-column: 1 / -1; margin-top: 4px; border: solid #0e1117; border-width: 7px 10px;
+    max-height: calc(var(--n) * var(--lh) + 14px); overflow: hidden;
     display: flex; flex-direction: column; justify-content: flex-end;
-    background: #0e1117; border-radius: 7px; color: #98a5b3; font-size: 12.5px; line-height: 1.4;
+    background: #0e1117; border-radius: 7px; color: #98a5b3; font-size: 12.5px; line-height: var(--lh);
   }
-  .card .tail span { display: block; flex-shrink: 0; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.4em; }
+  /* Nothing is happening in these: enough to recognise them by, the room goes to the rest. */
+  .sec.idle .tail, .sec.other .tail { --n: min(var(--lines), 6); }
+  /* Everything on one screen: equal boxes, so a line more or less moves nothing. */
+  #list.fit .tail { height: calc(var(--n) * var(--lh) + 14px); }
+  .card .tail span { display: block; flex-shrink: 0; white-space: pre-wrap; overflow-wrap: anywhere; min-height: var(--lh); }
   /* A shell's output is laid out in columns; an agent's is prose. */
   .card .tail.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; }
   .card .tail.mono span { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
@@ -84,7 +96,7 @@
   }
   .ask .head:focus-visible { outline: 2px solid #3a7adb; outline-offset: 3px; border-radius: 4px; }
   .ask .said {
-    grid-column: 1 / -1; margin-top: 4px; padding: 8px 10px; max-height: 190px; overflow-y: auto;
+    grid-column: 1 / -1; margin-top: 4px; padding: 8px 10px; max-height: max(150px, calc(var(--lines) * 19px + 16px)); overflow-y: auto;
     background: #0e1117; border-radius: 7px; color: #c0cad6; font-size: 13px; line-height: 1.45;
     white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit;
   }
@@ -103,7 +115,7 @@
   .empty { margin: 18vh auto 0; max-width: 340px; text-align: center; color: #8a9aaa; line-height: 1.5; }
   .empty .big { font-size: 34px; margin-bottom: 8px; }
   .empty .btn { margin-top: 14px; }
-  @media (max-width: 520px) { .cards { grid-template-columns: 1fr; } .bar .sum { display: none; } }
+  @media (max-width: 520px) { .bar .sum { display: none; } }
 </style>
 <script>try{if(window.parent!==window)document.documentElement.classList.add('embedded');}catch(e){}</script>
 </head>
@@ -167,9 +179,23 @@
     if (it.state === 'unknown') return { text: 'Running, but its state could not be read', none: true };
     return { text: '', none: true };
   }
-  var TAIL_LINES = 6;
+  var MAX_LINES = 14, MIN_LINES = 4, SCROLL_LINES = 6, MIN_W = 330, MAX_W = 640, GAP = 8;
+  // The columns and preview lines that show the most of every terminal without scrolling.
+  // `most` is the size of the largest section, `fits(cols, lines)` whether that is on one
+  // screen. When nothing readable is, the page scrolls with a moderate preview.
+  function plan(width, most, fits) {
+    var maxCols = Math.max(1, Math.min(most, Math.floor((width + GAP) / (MIN_W + GAP)))), best = null;
+    for (var c = 1; c <= maxCols; c++) {
+      var lo = MIN_LINES - 1, hi = MAX_LINES;
+      while (lo < hi) { var mid = (lo + hi + 1) >> 1; if (fits(c, mid)) lo = mid; else hi = mid - 1; }
+      if (lo < MIN_LINES) continue;
+      var area = lo * Math.min(MAX_W, (width - GAP * (c - 1)) / c);
+      if (!best || area >= best.area) best = { cols: c, lines: lo, fit: true, area: area };
+    }
+    return best || { cols: maxCols, lines: SCROLL_LINES, fit: false };
+  }
   function tail(it) {
-    var t = (it.tail || []).slice(-TAIL_LINES);
+    var t = (it.tail || []).slice(-MAX_LINES);
     if (!t.length) return '';
     return '<span class="tail' + (it.agent ? '' : ' mono') + '">' +
       t.map(function(l) { return '<span>' + esc(l) + '</span>'; }).join('') + '</span>';
@@ -246,7 +272,7 @@
     if (!parts.length) parts.push('nothing running');
     return parts.join(' · ');
   }
-  window.vtBoard = { dur: dur, when: when, html: html, summary: summary, esc: esc };
+  window.vtBoard = { plan: plan, dur: dur, when: when, html: html, summary: summary, esc: esc };
 
   var listEl = document.getElementById('list');
   if (!listEl) return;                       // loaded by the test harness
@@ -279,11 +305,30 @@
       if (s) at[c.dataset.ask + c.dataset.screen] = s.scrollTop;
     });
     listEl.innerHTML = h; listEl.__html = h;
+    fit();
     listEl.querySelectorAll('.ask').forEach(function(c) {
       var s = c.querySelector('.said'), k = c.dataset.ask + c.dataset.screen;
       if (s) s.scrollTop = k in at ? at[k] : s.scrollHeight;       // the end is what matters
     });
   }
+  function setPlan(p) {
+    listEl.style.setProperty('--cols', p.cols);
+    listEl.style.setProperty('--lines', p.lines);
+    listEl.classList.toggle('fit', p.fit);
+  }
+  function fit() {
+    var secs = Array.prototype.slice.call(listEl.querySelectorAll('.cards'));
+    if (!secs.length || !listEl.clientHeight) return;
+    var at = listEl.scrollTop, cs = getComputedStyle(listEl);
+    var width = listEl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    setPlan(plan(width, Math.max.apply(null, secs.map(function(s) { return s.children.length; })), function(c, n) {
+      setPlan({ cols: c, lines: n, fit: true });
+      return listEl.scrollHeight <= listEl.clientHeight;
+    }));
+    listEl.scrollTop = at;
+  }
+  // Not while a reply is being typed: the phone's keyboard is what changed the size.
+  new ResizeObserver(function() { if (!typing()) fit(); }).observe(listEl);
   function answer(cardEl, body) {
     var n = +cardEl.dataset.ask, u = ui[n] = ui[n] || {};
     if (u.busy) return;

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_591 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_592 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -614,6 +614,7 @@ _591 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Circuit Runner: eating the power cell could kill you (v1.38.253, 2026-12-24)](#circuit-runner-eating-the-power-cell-could-kill-you-v138253-2026-12-24)
 - [Circuit Runner: legs flickered on a sinking platform, vines dropped you at the top (v1.38.254, 2026-12-24)](#circuit-runner-legs-flickered-on-a-sinking-platform-vines-dropped-you-at-the-top-v138254-2026-12-24)
 - [Holding Backspace on a phone keyboard stopped after one character (v1.38.255, 2026-12-24)](#holding-backspace-on-a-phone-keyboard-stopped-after-one-character-v138255-2026-12-24)
+- [The Work Board sizes its previews by measuring, not by breakpoints (v1.38.259, 2026-12-26)](#the-work-board-sizes-its-previews-by-measuring-not-by-breakpoints-v138259-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23355,3 +23356,13 @@ stops repeating when the first keydown is cancelled, which is what we did.
 **Fix.** The empty overlay holds one zero-width space. Deleting it means "Backspace on an
 empty line": one DEL goes to the PTY and the space is put back. It is stripped from
 everything sent, and the overlay is never rewritten while an IME is composing.
+
+## The Work Board sizes its previews by measuring, not by breakpoints (v1.38.259, 2026-12-26)
+
+Every preview was six lines on any screen. `plan()` in `board.html` now tries each column
+count and searches for the most preview lines at which the real page does not scroll, then
+takes the largest preview; capped at 640px by 14 lines, idle terminals at 6. If even 4
+lines do not fit, the page scrolls with 6. **Rejected:** media queries, because the right
+size depends on how many terminals there are and how tall a pending question is; sizing to
+the text, because the layout then jumped on every poll (boxes have a fixed height once
+everything fits).
