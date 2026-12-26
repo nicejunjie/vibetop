@@ -1103,6 +1103,12 @@
     };
     window.addEventListener('message', function (e) {
       var d = e.data;
+      // The key bar's paste key. It reads the clipboard itself: only the page that was
+      // tapped may. Same origin only, unlike a key this is arbitrary text.
+      if (d && d.type === 'kbd-paste' && e.origin === location.origin) {
+        if (typeof d.text === 'string') pasteText(d.text); else openPasteBox();
+        return;
+      }
       if (d && d.type === 'kbd-key' && KBD_KEY_BYTES[d.key]) {
         returnToTypingLine();
         sendRaw(KBD_KEY_BYTES[d.key]); dbg(' <' + d.key + '> ');
@@ -1115,9 +1121,69 @@
       }
     });
 
+    // --- paste --------------------------------------------------------------
+    // The overlay turns off iOS's own long-press menu (it fought the word selection), so
+    // nothing on a phone could paste. xterm's paste() brackets the text when the program
+    // asked for that, so a multi-line paste is not run line by line.
+    function pasteText(s) {
+      if (!s) { flash('Nothing to paste'); return; }
+      returnToTypingLine();
+      var t = window.term;
+      if (t && t.paste) t.paste(s); else sendRaw(s.replace(/\r?\n/g, '\r'));
+      resetBaseline();
+    }
+    // iOS answers with its own small "Paste" button to confirm. A refusal that comes back
+    // at once is the browser's, not a person tapping elsewhere: offer the box instead.
+    function pasteFromClipboard() {
+      var clip = navigator.clipboard, t0 = Date.now();
+      if (!clip || !clip.readText) { openPasteBox(); return; }    // plain http
+      try { if (!document.hasFocus()) window.focus(); } catch (_) {}
+      clip.readText().then(pasteText, function () { if (Date.now() - t0 < 300) openPasteBox(); });
+    }
+    // For when the page may not read the clipboard: a box the system can paste into.
+    // inputmode none keeps the keyboard down.
+    var pasteBox = null, pasteRefocus = false;
+    function closePasteBox() {
+      if (!pasteBox) return;
+      pasteBox.remove(); pasteBox = null;
+      if (pasteRefocus) try { ov.focus(); } catch (_) {}
+    }
+    function openPasteBox() {
+      if (pasteBox) return;
+      pasteRefocus = document.activeElement === ov;
+      pasteBox = document.createElement('div');
+      pasteBox.style.cssText = 'position:fixed;left:12px;right:12px;top:12%;z-index:2147483600;padding:12px;' +
+        'background:#1f2733;border:1px solid #3a4a62;border-radius:12px;box-shadow:0 6px 28px rgba(0,0,0,.6)';
+      var ta = document.createElement('textarea');
+      ta.setAttribute('inputmode', 'none');
+      ta.setAttribute('aria-label', 'Paste here');
+      ta.placeholder = 'Press and hold here, then tap Paste';
+      ta.style.cssText = 'display:block;width:100%;height:84px;box-sizing:border-box;resize:none;padding:10px;' +
+        'font:16px system-ui,sans-serif;color:#e6edf5;background:#0e1117;border:1px solid #3a4a62;border-radius:8px';
+      ta.addEventListener('paste', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        var s = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+        closePasteBox(); pasteText(s);
+      });
+      var no = document.createElement('button');
+      no.textContent = 'Cancel';
+      no.style.cssText = 'display:block;margin:10px 0 0 auto;padding:9px 18px;font:600 14px system-ui,sans-serif;' +
+        'color:#d4d8de;background:#2a3442;border:0;border-radius:8px';
+      no.addEventListener('click', closePasteBox);
+      pasteBox.appendChild(ta); pasteBox.appendChild(no);
+      document.body.appendChild(pasteBox);
+      try { ta.focus(); } catch (_) {}
+    }
+    // A hardware keyboard's Cmd+V, or iOS's three-finger paste.
+    ov.addEventListener('paste', function (e) {
+      if (!e.clipboardData) return;
+      e.preventDefault();
+      pasteText(e.clipboardData.getData('text/plain'));
+    });
+
     // The overlay covers xterm and would eat every touch, so route by gesture:
     // quick tap → keyboard; vertical drag → scrollback; long-press → select the
-    // WORD under the finger (drag to extend), then a floating Copy button.
+    // WORD under the finger (drag to extend), then floating Copy and Paste buttons.
     function cellAt(x, y) {
       var t = window.term, el = t && t.element;
       if (!el) return null;
@@ -1187,18 +1253,42 @@
 
     // Floating Copy button shown after a touch selection (auto-copy via
     // execCommand doesn't work on touch, so give an explicit, tappable copy).
-    var copyBtn = document.createElement('button');
-    copyBtn.textContent = 'Copy';
-    copyBtn.style.cssText = 'position:fixed;z-index:2147483600;display:none;padding:7px 16px;' +
-      'font:600 14px system-ui,sans-serif;background:#2d6cc0;color:#fff;border:0;border-radius:8px;' +
+    // Paste sits next to it: this gesture is also the one that raises no keyboard.
+    var selBar = document.createElement('div');
+    selBar.style.cssText = 'position:fixed;z-index:2147483647;display:none;gap:1px;border-radius:9px;overflow:hidden;' +
       'box-shadow:0 2px 10px rgba(0,0,0,.45);-webkit-user-select:none;user-select:none';
-    document.body.appendChild(copyBtn);
-    function hideCopy() { copyBtn.style.display = 'none'; }
-    function showCopy(x, y) {
-      copyBtn.style.left = Math.max(8, Math.min(window.innerWidth - 88, x - 36)) + 'px';
-      copyBtn.style.top = Math.max(8, y - 50) + 'px';
-      copyBtn.style.display = 'block';
+    function selButton(label) {
+      var b = document.createElement('button');
+      b.textContent = label;
+      b.style.cssText = 'padding:0 18px;height:40px;font:600 15px system-ui,sans-serif;background:#2d6cc0;color:#fff;' +
+        'border:0;border-radius:0;margin:0;-webkit-user-select:none;user-select:none';
+      selBar.appendChild(b);
+      return b;
     }
+    // On touchend and not on click: a tap that runs its course takes the focus, and with
+    // it the keyboard, away from the terminal. The click is for a mouse.
+    function onPress(b, fn) {
+      function run(e) { e.preventDefault(); e.stopPropagation(); fn(); }
+      b.addEventListener('touchend', run, { passive: false });
+      b.addEventListener('click', run);
+    }
+    var copyBtn = selButton('Copy'), pasteBtn = selButton('Paste');
+    document.body.appendChild(selBar);
+    function hideCopy() { selBar.style.display = 'none'; }
+    function showCopy(x, y) {
+      var some = !!(window.term && window.term.hasSelection() && window.term.getSelection().trim());
+      copyBtn.style.display = some ? '' : 'none';
+      var w = some ? 160 : 84;
+      selBar.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2)) + 'px';
+      // Clear of the round handles, which reach 34px above and below the selected row.
+      selBar.style.top = (y >= 100 ? y - 92 : y + 56) + 'px';
+      selBar.style.display = 'flex';
+    }
+    onPress(pasteBtn, function () {
+      pasteFromClipboard();
+      hideCopy(); hideHandles();
+      try { window.term.clearSelection(); } catch (_) {}
+    });
     function doCopy(s) {
       if (!s) return;
       if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -1218,8 +1308,7 @@
         document.body.removeChild(ta);
       } catch (_) {}
     }
-    copyBtn.addEventListener('click', function (e) {
-      e.preventDefault(); e.stopPropagation();
+    onPress(copyBtn, function () {
       var t = window.term;
       doCopy(t && t.hasSelection() ? t.getSelection() : '');
       hideCopy(); hideHandles();
@@ -1293,7 +1382,7 @@
       grab.addEventListener('touchend', function (e) {
         if (!h._dragging) return; e.preventDefault(); e.stopPropagation(); h._dragging = false;
         var ct = e.changedTouches[0];
-        if (window.term && window.term.hasSelection()) showCopy(ct.clientX, ct.clientY - 44);
+        if (window.term && window.term.hasSelection()) showCopy(ct.clientX, ct.clientY);
         positionHandles();
       }, { passive: false });
       return h;
@@ -1314,6 +1403,10 @@
     // it belongs to iOS's native text selection / Paste bubble on the editable
     // overlay, and fighting it (the old keyboard-up double-tap) also popped that menu.
     var twoFinger = false, twoFingerStart = 0;
+    // A long-press leaves the keyboard as it was: up stays up, down stays down (iOS may
+    // focus the overlay under a held finger, which would raise it).
+    var hadKeyboard = false;
+    function keepKeyboard() { if (!hadKeyboard) try { ov.blur(); } catch (_) {} }
     ov.addEventListener('touchstart', function (e) {
       if (e.touches.length >= 2) {                 // two fingers → resize gesture (no keyboard)
         twoFinger = true; twoFingerStart = Date.now();
@@ -1329,13 +1422,14 @@
       // terminal, so re-measuring later (at the 450ms timer) would map the stale
       // finger-y onto the shifted rows and select ~2 rows too low.
       startCell = cellAt(startX, startY);
+      hadKeyboard = document.activeElement === ov;
       didScroll = false;
       hideCopy();
       if (lpTimer) clearTimeout(lpTimer);
       lpTimer = setTimeout(function () {            // held still ~0.45s → select the word
         if (moved) return;
         selecting = true;
-        try { ov.blur(); } catch (_) {}            // selecting, not typing — dismiss the keyboard (iOS focuses the overlay on touch)
+        keepKeyboard();
         hideHandles();                              // drop any prior selection's handles
         var cell = startCell;                       // captured at touchstart, before any keyboard-driven scroll
         if (cell) {
@@ -1388,9 +1482,11 @@
       if (selecting) {
         selecting = false;
         e.preventDefault();                         // don't raise the keyboard
-        try { ov.blur(); } catch (_) {}             // and dismiss it if iOS raised it during the long-press
+        keepKeyboard();
         var ts = window.term;
-        if (ts && ts.hasSelection()) { showCopy(ct.clientX, ct.clientY); showHandles(selStart, selEnd); }
+        showCopy(ct.clientX, ct.clientY);
+        if (ts && ts.hasSelection() && ts.getSelection().trim()) showHandles(selStart, selEnd);
+        else try { ts.clearSelection(); } catch (_) {}      // on empty space there is only Paste
         return;
       }
 
@@ -1431,7 +1527,7 @@
       window.vibeCoach([
         { key: 'vibetop:2fingerhint:v2', text: 'Tip: two-finger tap to resize the terminal to this screen' },
         { key: 'vibetop:tip:term-link:v1', text: 'Tip: tap a link in the terminal to open it in the Browser' },
-        { key: 'vibetop:tip:term-copy:v1', text: 'Tip: long-press to select text, then tap Copy' }
+        { key: 'vibetop:tip:term-copy:v2', text: 'Tip: long-press the terminal to copy or paste' }
       ], { surface: 'terminal', rotate: true });
     }
     setTimeout(coachTerminal, 1800);   // after the terminal has settled (it loads only when the app is opened = visible)

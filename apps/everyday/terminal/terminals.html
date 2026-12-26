@@ -1446,9 +1446,9 @@
     }
     // Relay the desktop's system key bar (arrows/Esc/Tab/^C) DOWN to the active
     // terminal's /tN/ iframe, where terminal-kbd.js turns it into PTY bytes.
-    if (e.data.type === 'kbd-key' && active) {
+    if ((e.data.type === 'kbd-key' || e.data.type === 'kbd-paste') && active) {
       var kf = document.getElementById('frame-' + active);
-      if (kf && kf.contentWindow) { try { kf.contentWindow.postMessage(e.data, '*'); } catch (_) {} }
+      if (kf && kf.contentWindow) { try { kf.contentWindow.postMessage(e.data, location.origin); } catch (_) {} }
     }
   });
 

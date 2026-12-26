@@ -105,7 +105,7 @@ function interactionHarness(touch = false) {
   const document = { hidden: false, addEventListener() {}, getElementById: () => null, querySelector: () => null, hasFocus: () => true };
   if (touch) {
     document.body = { appendChild() {} };
-    document.createElement = () => Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {} });
+    document.createElement = () => Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {}, appendChild() {} });
   }
   const window = { term, WebSocket: Socket, matchMedia: () => ({ matches: touch }),
     TerminalKbdInput: { create: send => KbdInput.create(send, {
@@ -113,7 +113,7 @@ function interactionHarness(touch = false) {
       clearTimeout(id) { timeouts.delete(id); },
     }) },
     addEventListener: (name, fn) => (listeners[name] ||= []).push(fn) };
-  vm.runInNewContext(SRC, { window, document, navigator: {}, location: { pathname: '/t1/' }, Date: { now: () => now },
+  vm.runInNewContext(SRC, { window, document, navigator: {}, location: { pathname: '/t1/', origin: 'https://desk' }, Date: { now: () => now },
     TextEncoder, setTimeout: () => 1, clearTimeout() {},
     setInterval(fn) { const id = Symbol(); intervals.set(id, fn); return id; },
     clearInterval(id) { intervals.delete(id); }, requestAnimationFrame() {} });
@@ -164,6 +164,19 @@ test('the placeholder never reaches the terminal, even typed in front of', () =>
   editEvent(overlay, 'input', { inputType: 'insertText' });
   editEvent(overlay, 'keydown', { key: 'Enter' });
   assert.equal(input.join(''), 'ls\r');
+});
+
+test('paste goes through the terminal as one paste, from this origin only', () => {
+  const h = interactionHarness(true), pasted = [];
+  h.term.paste = (s) => pasted.push(s);
+  h.emit('message', { origin: 'https://evil', data: { type: 'kbd-paste', text: 'rm -rf x\n' } });
+  assert.deepEqual(pasted, []);
+  h.emit('message', { origin: 'https://desk', data: { type: 'kbd-paste', text: 'a\nb' } });
+  editEvent(h.overlay, 'paste', { clipboardData: { getData: () => '你好' } });
+  assert.deepEqual(pasted, ['a\nb', '你好']);
+  assert.deepEqual(h.input, [], 'and not a second time as typing');
+  nativeBackspace(h.overlay);
+  assert.deepEqual(h.input, ['\x7f'], 'the keyboard still works after it');
 });
 
 test('deleting an IME draft preserves composition and does not send Backspace to the PTY', () => {

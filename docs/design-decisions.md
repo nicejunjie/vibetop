@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_592 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_593 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -615,6 +615,7 @@ _592 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Circuit Runner: legs flickered on a sinking platform, vines dropped you at the top (v1.38.254, 2026-12-24)](#circuit-runner-legs-flickered-on-a-sinking-platform-vines-dropped-you-at-the-top-v138254-2026-12-24)
 - [Holding Backspace on a phone keyboard stopped after one character (v1.38.255, 2026-12-24)](#holding-backspace-on-a-phone-keyboard-stopped-after-one-character-v138255-2026-12-24)
 - [The Work Board sizes its previews by measuring, not by breakpoints (v1.38.259, 2026-12-26)](#the-work-board-sizes-its-previews-by-measuring-not-by-breakpoints-v138259-2026-12-26)
+- [Nothing on a phone could paste into the terminal (v1.38.260, 2026-12-26)](#nothing-on-a-phone-could-paste-into-the-terminal-v138260-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23366,3 +23367,18 @@ lines do not fit, the page scrolls with 6. **Rejected:** media queries, because 
 size depends on how many terminals there are and how tall a pending question is; sizing to
 the text, because the layout then jumped on every poll (boxes have a fixed height once
 everything fits).
+
+## Nothing on a phone could paste into the terminal (v1.38.260, 2026-12-26)
+
+**Cause.** The input overlay sets `user-select:none` and `-webkit-touch-callout:none`, so
+iOS's long-press menu does not fight the word selection. That menu was also the only Paste.
+
+**Fix.** Long-press now offers Copy and Paste, and the key bar has a paste key. Each reads
+the clipboard in the document that was tapped (user activation does not cross frames) and
+hands the text to xterm's `paste()`, which brackets it. Where the page may not read the
+clipboard (plain http) a small box takes the system's own paste. `kbd-paste` messages are
+accepted from this origin only: unlike a key, they carry arbitrary text. A long-press also
+leaves the keyboard as it was, up or down; the menu acts on `touchend` with
+`preventDefault`, because a tap that completes moves the focus and drops the keyboard.
+**Rejected:** giving the overlay its native menu back, which brings back the loupe and
+iOS's own selection of the overlay's invisible text.

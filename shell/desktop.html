@@ -2633,6 +2633,7 @@
     if (!IS_TOUCH) return;
     var KEYS = [
       ['esc', 'Escape'], ['tab', 'Tab'], ['^C', 'CtrlC'],
+      ['paste', 'Paste'],
       ['←', 'ArrowLeft'], ['↑', 'ArrowUp'], ['↓', 'ArrowDown'], ['→', 'ArrowRight']
     ];
     var BAR_H = 50;      // button row (40) + padding (5*2)
@@ -2654,6 +2655,16 @@
       var f = active && frameOf(active);
       if (f && f.contentWindow) { try { f.contentWindow.postMessage({ type: 'kbd-key', key: keyName }, '*'); } catch (e) {} }
     }
+    // Read here, not in the terminal: only the page that was tapped may. Without text the
+    // terminal opens a box for the system's own paste (plain http, or a flat refusal).
+    function routePaste() {
+      var f = active && frameOf(active), clip = navigator.clipboard, t0 = Date.now();
+      function send(text) {
+        try { f.contentWindow.postMessage({ type: 'kbd-paste', text: text }, location.origin); } catch (e) {}
+      }
+      if (!clip || !clip.readText) { send(null); return; }
+      clip.readText().then(send, function () { if (Date.now() - t0 < 300) send(null); });
+    }
     var HSTEP = 14, VSTEP = 20;   // px of slide per one arrow (arrow-key trackpad)
     var padTimer = null, padActive = false, HOLD_MS = 200;   // long-press → trackpad morph
     KEYS.forEach(function (k) {
@@ -2662,9 +2673,10 @@
       b.style.cssText = 'flex:1 1 0;min-width:0;height:40px;margin:0;padding:0;font:600 16px system-ui,sans-serif;' +
         'color:#e8e8ea;background:#3a3a3c;border:0;border-radius:8px;touch-action:manipulation;' +
         '-webkit-user-select:none;user-select:none';
-      if (k[1].indexOf('Arrow') !== 0) {                 // esc / tab / ^C — plain tap
+      if (k[1] === 'Paste') b.style.fontSize = '13px';
+      if (k[1].indexOf('Arrow') !== 0) {                 // esc / tab / ^C / paste — plain tap
         b.addEventListener('touchstart', function (e) { e.preventDefault(); b.style.background = '#5a5a5c'; }, { passive: false });
-        b.addEventListener('touchend', function (e) { e.preventDefault(); b.style.background = '#3a3a3c'; routeKey(k[1]); }, { passive: false });
+        b.addEventListener('touchend', function (e) { e.preventDefault(); b.style.background = '#3a3a3c'; if (k[1] === 'Paste') routePaste(); else routeKey(k[1]); }, { passive: false });
       } else {
         // Arrow keys double as a TRACKPAD: a tap sends this arrow once; press and
         // SLIDE (any arrow works) moves the cursor, distance-proportional, via the

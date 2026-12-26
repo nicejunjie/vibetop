@@ -30,6 +30,8 @@ Project dir: `apps/everyday/terminal/` (the app) + `server/` (the manager) (repo
 - Browser tab titles show "Terminal 1" through "Terminal N", and each
   shell has `$TERM_ID` set (1–N) for prompt customization.
 - **Scroll**: trackpad / mouse wheel scrolls xterm.js's 50k-line buffer.
+- **Touch copy + paste**: long-press for Copy / Paste (the keyboard stays as it was); the
+  key bar has a paste key.
 - **Select + copy**: native browser drag-select, auto-copies to clipboard.
   On HTTP origins uses `document.execCommand('copy')` fallback.
 
