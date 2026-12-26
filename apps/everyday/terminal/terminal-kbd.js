@@ -903,6 +903,17 @@
       'border:0;outline:0;resize:none;margin:0;padding:0 6px;font-size:16px;overflow:hidden;' +
       '-webkit-user-select:none;user-select:none;-webkit-touch-callout:none';  // stop iOS's own long-press selection/loupe
     document.body.appendChild(ov);
+    // Fingers land on this plain layer, never on the textarea. iOS starts its own text
+    // gestures (menu with Paste, caret, raising the keyboard) exactly when the element
+    // under the finger is the focused or an editable one, and nothing done in the event
+    // handlers stops them. So the textarea only ever gets focus from our own tap.
+    var shield = document.createElement('div');
+    shield.style.cssText = 'position:absolute;left:0;right:0;top:0;height:100%;z-index:2147482001;' +
+      '-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent';
+    shield.addEventListener('mousedown', function (e) { e.preventDefault(); });   // would take the focus away
+    shield.addEventListener('click', function () { ov.focus({ preventScroll: true }); });   // a mouse, or VoiceOver
+    document.body.appendChild(shield);
+    try { window.__termShield = shield; } catch (_) {}
 
     // This overlay is THE terminal input on touch. xterm's hidden helper textarea
     // keeps grabbing focus (on WS-connect, renders, etc.); the focusin guard in
@@ -1122,8 +1133,7 @@
     });
 
     // --- paste --------------------------------------------------------------
-    // The overlay turns off iOS's own long-press menu (it fought the word selection), so
-    // nothing on a phone could paste. xterm's paste() brackets the text when the program
+    // iOS's own long-press menu cannot appear over the shield, so Paste has to be ours. xterm's paste() brackets the text when the program
     // asked for that, so a multi-line paste is not run line by line.
     function pasteText(s) {
       if (!s) { flash('Nothing to paste'); return; }
@@ -1150,7 +1160,7 @@
     }
     function openPasteBox() {
       if (pasteBox) return;
-      pasteRefocus = keyboardUp();
+      pasteRefocus = document.activeElement === ov;
       pasteBox = document.createElement('div');
       pasteBox.style.cssText = 'position:fixed;left:12px;right:12px;top:12%;z-index:2147483600;padding:12px;' +
         'background:#1f2733;border:1px solid #3a4a62;border-radius:12px;box-shadow:0 6px 28px rgba(0,0,0,.6)';
@@ -1277,12 +1287,8 @@
     function hideCopy() { selBar.style.display = 'none'; }
     function showCopy(x, y) {
       var some = !!(window.term && window.term.hasSelection() && window.term.getSelection().trim());
-      // With the keyboard up iOS shows its own menu on a long-press, Paste included, over
-      // any focused field and whatever the CSS says. Then ours is only Copy.
-      if (hadKeyboard && !some) { hideCopy(); return; }
       copyBtn.style.display = some ? '' : 'none';
-      pasteBtn.style.display = hadKeyboard ? 'none' : '';
-      var w = some && !hadKeyboard ? 160 : 84;
+      var w = some ? 160 : 84;
       selBar.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2)) + 'px';
       // Clear of the round handles, which reach 34px above and below the selected row.
       selBar.style.top = (y >= 100 ? y - 92 : y + 56) + 'px';
@@ -1407,21 +1413,7 @@
     // it belongs to iOS's native text selection / Paste bubble on the editable
     // overlay, and fighting it (the old keyboard-up double-tap) also popped that menu.
     var twoFinger = false, twoFingerStart = 0;
-    // A long-press leaves the keyboard as it was: up stays up, down stays down (iOS may
-    // focus the overlay under a held finger, which would raise it).
-    // Focus alone does not say it is up: the overlay often keeps the focus after the
-    // keyboard is put away, and a long-press then brings it back. The desktop measures it.
-    var hadKeyboard = false;
-    function keyboardUp() {
-      if (document.activeElement !== ov) return false;
-      try { if (typeof window.top.__keyboardUp === 'boolean') return window.top.__keyboardUp; } catch (_) {}
-      return true;
-    }
-    function keepKeyboard() {
-      if (hadKeyboard) return;
-      try { window.__termArmed = false; ov.blur(); } catch (_) {}   // disarmed: nothing hands the focus back
-    }
-    ov.addEventListener('touchstart', function (e) {
+    shield.addEventListener('touchstart', function (e) {
       if (e.touches.length >= 2) {                 // two fingers → resize gesture (no keyboard)
         twoFinger = true; twoFingerStart = Date.now();
         if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
@@ -1436,14 +1428,12 @@
       // terminal, so re-measuring later (at the 450ms timer) would map the stale
       // finger-y onto the shifted rows and select ~2 rows too low.
       startCell = cellAt(startX, startY);
-      hadKeyboard = keyboardUp();
       didScroll = false;
       hideCopy();
       if (lpTimer) clearTimeout(lpTimer);
       lpTimer = setTimeout(function () {            // held still ~0.45s → select the word
         if (moved) return;
         selecting = true;
-        keepKeyboard();
         hideHandles();                              // drop any prior selection's handles
         var cell = startCell;                       // captured at touchstart, before any keyboard-driven scroll
         if (cell) {
@@ -1454,7 +1444,7 @@
         }
       }, 450);
     }, { passive: true });
-    ov.addEventListener('touchmove', function (e) {
+    shield.addEventListener('touchmove', function (e) {
       if (twoFinger) { e.preventDefault(); return; }   // two-finger resize gesture: ignore scroll/select
       var c = e.touches[0], y = c.clientY;
       if (!moved && (Math.abs(c.clientX - startX) > 8 || Math.abs(y - startY) > 8)) {
@@ -1473,9 +1463,11 @@
       }
       if (moved) e.preventDefault();
     }, { passive: false });
-    ov.addEventListener('touchend', function (e) {
+    shield.addEventListener('touchend', function (e) {
       if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
       var ct = e.changedTouches[0], now = Date.now();
+      // No mouse events after the touch: they would move the focus, and the keyboard.
+      e.preventDefault();
 
       // TWO-FINGER TAP → re-claim the terminal shape. Two fingers never focus the
       // textarea, so the keyboard never rises — this is the reliable way to resize
@@ -1495,8 +1487,6 @@
       // Long-press selection just ended → finalize it; it is never a tap.
       if (selecting) {
         selecting = false;
-        e.preventDefault();                         // don't raise the keyboard
-        keepKeyboard();
         var ts = window.term;
         showCopy(ct.clientX, ct.clientY);
         if (ts && ts.hasSelection() && ts.getSelection().trim()) showHandles(selStart, selEnd);
@@ -1519,13 +1509,17 @@
         return;
       }
 
-      // SINGLE tap: dismiss any active (long-press) selection and let iOS raise the
-      // keyboard natively (no preventDefault) so tapping to type stays instant. A
-      // single-finger double-tap is intentionally left to iOS (native Paste bubble /
-      // word select) — it is NOT a resize; use the two-finger tap above for that.
+      // SINGLE tap: dismiss any active (long-press) selection and raise the keyboard. It
+      // must be focused right here: iOS raises it only from inside the touch handler. A
+      // double tap is just two taps, NOT a resize; the two-finger tap above is that.
       try { if (window.term && window.term.hasSelection()) window.term.clearSelection(); } catch (_) {}
       hideHandles();
+      if (!moved) ov.focus({ preventScroll: true });
     }, { passive: false });
+    shield.addEventListener('touchcancel', function () {      // the system took the touch over
+      if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; }
+      selecting = twoFinger = false;
+    });
 
     // Coach tips for the terminal's undiscoverable gestures, via the SHARED vibeCoach
     // helper (coach.js, injected before this script by server/install.sh's sub_filter).

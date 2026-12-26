@@ -1,0 +1,34 @@
+# iPhone tests in the iOS Simulator
+
+Real iOS Safari with real touches, the real soft keyboard, iOS's own menus and the app
+installed on the Home Screen. Playwright's WebKit has none of these; two releases (v1.38.260,
+.261) guessed at them and were wrong.
+
+    tests/ios-sim/ios.py start --model "iPhone 17 Pro Max"    # boots it, half a minute
+    tests/ios-sim/ios.py check                                # keyboard, long-press, paste
+    tests/ios-sim/ios.py sweep --out DIR                      # every app: screenshots, audit.json
+    tests/ios-sim/ios.py stop
+
+`start --root CHECKOUT` serves another checkout's pages, e.g. to see a bug on old code. A
+second model runs beside the first with another `--port`; more than two overload a small Mac.
+For anything else write a few lines against `ios.Phone`: `open`, `open_installed`, `tap`,
+`hold`, `swipe`, `pinch`, `type`, `shot`, `js`, `log`, `tree`, `rotate`.
+
+It needs a Mac with Xcode, reachable over ssh with a key. Its ssh name goes in
+`~/.config/vibetop/ios-sim-host` or `$VIBETOP_IOS_HOST`; it is not in the repo. On the Mac
+everything lives in `~/ios-sim`. Once there, and the first again after every Xcode update:
+
+    sudo xcodebuild -runFirstLaunch
+    xcodebuild -downloadPlatform iOS          # about 8 GB
+
+**How it works.** `ios.py` copies the flat web root to the Mac and tunnels one port. `srv.py`
+serves it on the Mac's localhost with made-up data (`data.py`) and a fake terminal socket
+(`fake.js`), so no live terminal is touched. `Tests/Agent.swift` runs in the simulator and
+does what it is told: fingers, screenshots, rotation. JavaScript runs in the page itself.
+
+**Traps.**
+- Coordinates are screen points; the page starts below the clock (62 on recent models).
+- While iOS shows its "Paste" question Safari is frozen: only touch and screenshot. `tree`
+  and `tapLabel` would hang for a minute.
+- The simulator window plugs the Mac's own keyboard in and the soft one never shows;
+  `mac.sh` turns that off. Quit the window once if it was open before.

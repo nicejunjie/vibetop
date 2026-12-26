@@ -283,6 +283,14 @@ each runner self-skips if its tool isn't installed.
 > game, which used to carry its own load-order gate, simulation-identity gate and
 > test matrix here, is now the separate `rts-war` project.)
 
+## A real iPhone Safari (`tests/ios-sim/`)
+
+Touches, the soft keyboard, iOS's own menus and the installed (Home Screen) app exist in no
+Playwright browser. `tests/ios-sim/ios.py` drives the iOS Simulator of a Mac over ssh, any
+iPhone model: `start`, then `check` (keyboard, long-press, paste; one minute) or `sweep`
+(every app, both ways of running, both orientations). Run `check` before releasing anything
+that touches focus, touch or the keyboard. See its `README.md`.
+
 ## Mobile key-bar / prompt-occlusion repro (`tests/kbd/keybar-occlusion.mjs`)
 
 Not part of `./run-tests.sh` — it needs a **live host** and a session cookie. It

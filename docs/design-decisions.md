@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_594 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_595 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -617,6 +617,7 @@ _594 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The Work Board sizes its previews by measuring, not by breakpoints (v1.38.259, 2026-12-26)](#the-work-board-sizes-its-previews-by-measuring-not-by-breakpoints-v138259-2026-12-26)
 - [Nothing on a phone could paste into the terminal (v1.38.260, 2026-12-26)](#nothing-on-a-phone-could-paste-into-the-terminal-v138260-2026-12-26)
 - [Long-press in the phone terminal: two Pastes, and the keyboard jumped up (v1.38.261, 2026-12-26)](#long-press-in-the-phone-terminal-two-pastes-and-the-keyboard-jumped-up-v138261-2026-12-26)
+- [Long-press in the phone terminal, third time: no finger may land on the input (v1.38.262, 2026-12-26)](#long-press-in-the-phone-terminal-third-time-no-finger-may-land-on-the-input-v138262-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23397,3 +23398,24 @@ the wrong test for "keyboard up": the overlay keeps it after the keyboard is put
 **Fix.** The desktop publishes the measured state (`window.__keyboardUp`, from `syncBar`).
 Up: focus stays, iOS's menu pastes, ours offers only Copy. Down: the overlay is blurred as
 before, and ours has Paste, since iOS shows none.
+
+## Long-press in the phone terminal, third time: no finger may land on the input (v1.38.262, 2026-12-26)
+
+**Symptom.** v1.38.261 changed nothing. Keyboard down: ours showed, the keyboard started up
+and went back. Keyboard up: both menus.
+
+**Cause.** Measured in the iOS Simulator: while the finger is held, iOS itself focuses the
+editable field under it, gets it blurred by us, and focuses it again on release. And on a
+focused field its own text gestures always run (`textInteractionGesture:shouldBeginAtPoint:`
+in WebKit's `WKContentViewInteraction.mm`). Both need the finger to be *on the field*.
+
+**Fix.** A plain layer, `shield`, covers the overlay and takes every touch. A tap focuses the
+overlay from inside `touchend`, which raises the keyboard; a long-press touches no focus at
+all. `window.__keyboardUp` is gone. After our Paste, iOS shows its own small "Paste" to
+confirm: a page cannot read the clipboard without it.
+
+**Also.** Typing while the keyboard is still rising made iOS scroll the page up to reveal the
+input and leave it there (tabs gone, taskbar under the keys). `syncBar` puts it back.
+
+**Rejected.** Two releases of reasoning about focus without a phone. `tests/ios-sim/` now
+drives a real Safari with real touches; its `check` fails ten ways on v1.38.261.

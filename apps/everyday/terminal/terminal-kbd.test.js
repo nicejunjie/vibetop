@@ -120,7 +120,7 @@ function interactionHarness(touch = false) {
     clearInterval(id) { intervals.delete(id); }, requestAnimationFrame() {} });
   if (touch) Array.from(intervals.values()).at(-1)(); // initialize the overlay
   new window.WebSocket('ws://test/t1/ws');
-  return { window, made, later, document, sent, input, term, overlay: window.__termOverlay,
+  return { window, made, later, document, sent, input, term, overlay: window.__termOverlay, shield: window.__termShield,
     flush(ms) { for (const [id, timer] of timeouts) if (timer.ms === ms) { timeouts.delete(id); timer.fn(); } },
     geometry: () => window.__vibetopTerminalGeometry(), advance(ms) { now += ms; },
     emit(type, extra = {}) { for (const fn of listeners[type] || []) fn({ type, ...extra }); } };
@@ -180,32 +180,48 @@ test('paste goes through the terminal as one paste, from this origin only', () =
   assert.deepEqual(h.input, ['\x7f'], 'the keyboard still works after it');
 });
 
-// iOS puts its own menu (with Paste) over a focused field on a long-press, and a long-press
-// on a field that kept the focus after the keyboard was put away brings the keyboard back.
-for (const [name, focused, up, paste, stays] of [
-  ['keyboard up: iOS pastes, ours is only Copy', true, true, false, true],
-  ['keyboard away but still focused: it stays away', true, false, true, false],
-  ['keyboard away: ours has Paste', false, false, true, false]]) {
-  test('long-press, ' + name, () => {
-    const h = interactionHarness(true), ov = h.overlay;
-    h.window.top = { __keyboardUp: up };
-    h.term.element.querySelector = () => null;
-    h.term.element.getBoundingClientRect = () => ({ left: 0, top: 0, width: 257, height: 690 });
-    h.term.buffer.active.getLine = () => ({ translateToString: () => 'word' });
-    Object.assign(h.term, { select() {}, clearSelection() {}, hasSelection: () => true, getSelection: () => 'word' });
-    h.window.innerWidth = 390;
-    if (focused) ov.focus();
-    h.later.length = 0;
-    const at = { clientX: 2, clientY: 5 };
-    editEvent(ov, 'touchstart', { touches: [at] });
-    h.later.find((t) => t.ms === 450).fn();
-    editEvent(ov, 'touchend', { touches: [], changedTouches: [at] });
-    const button = (label) => h.made.find((e) => e.textContent === label);
-    assert.equal(button('Copy').style.display, '');
-    assert.equal(button('Paste').style.display, paste ? '' : 'none');
-    assert.equal(h.document.activeElement === ov, stays, 'focus');
+// iOS starts its own text gestures when the finger is on the focused (or any editable)
+// element, whatever the handlers do. So no touch may ever land on the textarea.
+test('fingers land on a plain layer above the input, which has no touch handling', () => {
+  const h = interactionHarness(true);
+  const z = (e) => +/z-index:(\d+)/.exec(e.style.cssText)[1];
+  assert.ok(z(h.shield) > z(h.overlay));
+  assert.match(h.shield.style.cssText, /left:0;right:0;top:0;height:100%/);
+  assert.doesNotMatch(SRC, /ov\.addEventListener\('(touch|click|mouse|pointer)/);
+});
+
+function gesture(h, ms) {
+  h.term.element.querySelector = () => null;
+  h.term.element.getBoundingClientRect = () => ({ left: 0, top: 0, width: 257, height: 690 });
+  h.term.buffer.active.getLine = () => ({ translateToString: () => 'word' });
+  Object.assign(h.term, { select() {}, clearSelection() {}, hasSelection: () => ms > 450, getSelection: () => 'word' });
+  h.window.innerWidth = 390;
+  h.later.length = 0;
+  const at = { clientX: 2, clientY: 5 };
+  editEvent(h.shield, 'touchstart', { touches: [at] });
+  if (ms > 450) h.later.find((t) => t.ms === 450).fn();
+  return editEvent(h.shield, 'touchend', { touches: [], changedTouches: [at] });
+}
+
+for (const up of [true, false]) {
+  test('a long-press leaves the keyboard ' + (up ? 'up' : 'down') + ' and offers Copy and Paste', () => {
+    const h = interactionHarness(true);
+    if (up) h.overlay.focus();
+    let moves = 0;
+    h.overlay.focus = h.overlay.blur = () => { moves++; };
+    const native = gesture(h, 600);
+    assert.equal(native, false, 'no mouse events follow the touch');
+    assert.equal(moves, 0, 'focus is not touched at all');
+    for (const label of ['Copy', 'Paste'])
+      assert.equal(h.made.find((e) => e.textContent === label).style.display || '', '');
   });
 }
+
+test('a tap raises the keyboard from inside the touch handler', () => {
+  const h = interactionHarness(true);
+  gesture(h, 50);
+  assert.equal(h.document.activeElement, h.overlay);
+});
 
 test('deleting an IME draft preserves composition and does not send Backspace to the PTY', () => {
   const { overlay, input, flush } = interactionHarness(true);

@@ -2631,7 +2631,6 @@
   // drag-scroll cover it). Touch only.
   (function () {
     if (!IS_TOUCH) return;
-    window.__keyboardUp = false;
     var KEYS = [
       ['esc', 'Escape'], ['tab', 'Tab'], ['^C', 'CtrlC'],
       ['paste', 'Paste'],
@@ -2924,6 +2923,11 @@
       if (w !== baseW) { baseW = w; baseH = 0; priorsLoad(); }
       var h = curH();
       if (h > baseH) { baseH = h; priorsSaveBase(); }   // taller reading -> new baseline, remembered
+      // Typing while the keyboard is still rising makes iOS scroll the whole page up to
+      // "reveal" the terminal's invisible input, and leave it there: tabs gone, text under
+      // the clock, the taskbar showing below the keys. There is nothing to reveal (the lift
+      // below keeps the prompt in view), so put it back.
+      if (active === 'terminal' && h < baseH - 150 && window.pageYOffset) window.scrollTo(0, 0);
       var f = frameOf('terminal');
       var r = null;
       try { r = f && f.getBoundingClientRect(); } catch (e) {}
@@ -2986,7 +2990,6 @@
         disarmTick();
       }
       wasUp = st.kbUp && !suppress;
-      window.__keyboardUp = !!st.kbUp;         // read by terminal-kbd.js on a long-press
     }
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', syncBar);

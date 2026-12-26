@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version="1.7"><BuildAction><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="AA0000000000000000000008" BuildableName="App.app" BlueprintName="App" ReferencedContainer="container:UI.xcodeproj"/></BuildActionEntry></BuildActionEntries></BuildAction>
+<TestAction buildConfiguration="Debug"><Testables><TestableReference skipped="NO"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="AA0000000000000000000009" BuildableName="Tests.xctest" BlueprintName="Tests" ReferencedContainer="container:UI.xcodeproj"/></TestableReference></Testables></TestAction></Scheme>
