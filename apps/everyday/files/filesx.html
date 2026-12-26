@@ -1238,16 +1238,7 @@
       if (!showHidden && e.name.charAt(0) === '.') return false;
       return !q || e.name.toLowerCase().indexOf(q) !== -1;
     });
-    var dir = sortAsc ? 1 : -1;
-    v.sort(function(a, b) {
-      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;      // folders always first
-      var c = 0;
-      if (sortKey === 'size') c = a.size - b.size;
-      else if (sortKey === 'mtime') c = a.mtime - b.mtime;
-      if (c) return c * dir;
-      c = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-      return sortKey === 'name' ? c * dir : c;               // ties break by name, always A→Z
-    });
+    v.sort(function(a, b) { return FilesxCore.compareEntries(a, b, sortKey, sortAsc); });
     return v;
   }
 

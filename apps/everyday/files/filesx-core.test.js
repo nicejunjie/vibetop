@@ -362,3 +362,24 @@ test('the Files page arms the watch for what it can follow, and not for media', 
   assert.ok(media, 'the Quick Look media branch must be present');
   assert.doesNotMatch(media[0], /pvwArm/, 'video and audio must not be auto-reloaded');
 });
+
+// -- compareEntries: the order of the listing ------------------------------
+
+test('by date, folders and files mix; by name and size, folders lead', () => {
+  const list = [
+    { name: 'old-dir', isDir: true, size: 4096, mtime: 100 },
+    { name: 'b10.txt', isDir: false, size: 5, mtime: 900 },
+    { name: 'new-dir', isDir: true, size: 4096, mtime: 950 },
+    { name: 'b9.txt', isDir: false, size: 9000, mtime: 50 },
+  ];
+  const by = (key, asc) => list.slice().sort((a, b) => C.compareEntries(a, b, key, asc)).map((e) => e.name);
+  assert.deepEqual(by('mtime', false), ['new-dir', 'b10.txt', 'old-dir', 'b9.txt']);
+  assert.deepEqual(by('mtime', true), ['b9.txt', 'old-dir', 'b10.txt', 'new-dir']);
+  assert.deepEqual(by('name', true), ['new-dir', 'old-dir', 'b9.txt', 'b10.txt']);
+  assert.deepEqual(by('size', false), ['new-dir', 'old-dir', 'b9.txt', 'b10.txt']);
+});
+
+test('the same date falls back to the name, A to Z in both directions', () => {
+  const a = { name: 'a', isDir: false, size: 1, mtime: 5 }, b = { name: 'b', isDir: true, size: 1, mtime: 5 };
+  for (const asc of [true, false]) assert.ok(C.compareEntries(a, b, 'mtime', asc) < 0);
+});

@@ -98,6 +98,19 @@
                  : d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
   }
 
+  // Folders come first by name and by size (a folder has no size of its own). By DATE they
+  // mix with the files: "newest first" has to mean the top row is the newest thing here,
+  // and a hundred old folders above the file written a minute ago is not that.
+  function compareEntries(a, b, key, asc) {
+    var dir = asc ? 1 : -1, c = 0;
+    if (key !== 'mtime' && a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    if (key === 'size') c = a.size - b.size;
+    else if (key === 'mtime') c = a.mtime - b.mtime;
+    if (c) return c * dir;
+    c = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    return key === 'name' ? c * dir : c;                     // ties break by name, always A→Z
+  }
+
   function iconFor(name, isDir) {
     if (isDir) return '\uD83D\uDCC1';
     if (IMG_RE.test(name)) return '\uD83D\uDDBC\uFE0F';
@@ -230,7 +243,7 @@
 
   var api = { OFF_RE: OFF_RE, IMG_RE: IMG_RE, VID_RE: VID_RE, AUD_RE: AUD_RE, ARC_RE: ARC_RE,
               KIND_MAP: KIND_MAP, normPath: normPath, relParent: relParent, fmtSize: fmtSize,
-              fmtRel: fmtRel, iconFor: iconFor, kindOf: kindOf, fmtMode: fmtMode,
+              compareEntries: compareEntries, fmtRel: fmtRel, iconFor: iconFor, kindOf: kindOf, fmtMode: fmtMode,
               nextName: nextName, gridStep: gridStep, retickRows: retickRows,
               previewReload: previewReload, bustUrl: bustUrl,
               scrollAfterReload: scrollAfterReload };
