@@ -92,7 +92,7 @@ test("the terminal's own resize paths follow the live bottom", () => {
 function interactionHarness(touch = false) {
   let now = 5000;
   const listeners = {}, sent = [], input = [];
-  const intervals = new Map(), timeouts = new Map();
+  const intervals = new Map(), timeouts = new Map(), later = [], made = [];
   const term = { rows: 69, cols: 257, element: { clientWidth: 1800 },
     buffer: { active: { type: 'normal', baseY: 0, viewportY: 0 } }, input(s) { input.push(s); }, onScroll() {}, scrollToBottom() { this.buffer.active.viewportY = this.buffer.active.baseY; } };
   class Socket {
@@ -105,7 +105,8 @@ function interactionHarness(touch = false) {
   const document = { hidden: false, addEventListener() {}, getElementById: () => null, querySelector: () => null, hasFocus: () => true };
   if (touch) {
     document.body = { appendChild() {} };
-    document.createElement = () => Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {}, appendChild() {} });
+    document.createElement = () => made[made.push(Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {}, appendChild() {},
+      focus() { document.activeElement = this; }, blur() { if (document.activeElement === this) document.activeElement = null; } })) - 1];
   }
   const window = { term, WebSocket: Socket, matchMedia: () => ({ matches: touch }),
     TerminalKbdInput: { create: send => KbdInput.create(send, {
@@ -114,12 +115,12 @@ function interactionHarness(touch = false) {
     }) },
     addEventListener: (name, fn) => (listeners[name] ||= []).push(fn) };
   vm.runInNewContext(SRC, { window, document, navigator: {}, location: { pathname: '/t1/', origin: 'https://desk' }, Date: { now: () => now },
-    TextEncoder, setTimeout: () => 1, clearTimeout() {},
+    TextEncoder, setTimeout: (fn, ms) => later.push({ fn, ms }), clearTimeout() {},
     setInterval(fn) { const id = Symbol(); intervals.set(id, fn); return id; },
     clearInterval(id) { intervals.delete(id); }, requestAnimationFrame() {} });
   if (touch) Array.from(intervals.values()).at(-1)(); // initialize the overlay
   new window.WebSocket('ws://test/t1/ws');
-  return { document, sent, input, term, overlay: window.__termOverlay,
+  return { window, made, later, document, sent, input, term, overlay: window.__termOverlay,
     flush(ms) { for (const [id, timer] of timeouts) if (timer.ms === ms) { timeouts.delete(id); timer.fn(); } },
     geometry: () => window.__vibetopTerminalGeometry(), advance(ms) { now += ms; },
     emit(type, extra = {}) { for (const fn of listeners[type] || []) fn({ type, ...extra }); } };
@@ -178,6 +179,33 @@ test('paste goes through the terminal as one paste, from this origin only', () =
   nativeBackspace(h.overlay);
   assert.deepEqual(h.input, ['\x7f'], 'the keyboard still works after it');
 });
+
+// iOS puts its own menu (with Paste) over a focused field on a long-press, and a long-press
+// on a field that kept the focus after the keyboard was put away brings the keyboard back.
+for (const [name, focused, up, paste, stays] of [
+  ['keyboard up: iOS pastes, ours is only Copy', true, true, false, true],
+  ['keyboard away but still focused: it stays away', true, false, true, false],
+  ['keyboard away: ours has Paste', false, false, true, false]]) {
+  test('long-press, ' + name, () => {
+    const h = interactionHarness(true), ov = h.overlay;
+    h.window.top = { __keyboardUp: up };
+    h.term.element.querySelector = () => null;
+    h.term.element.getBoundingClientRect = () => ({ left: 0, top: 0, width: 257, height: 690 });
+    h.term.buffer.active.getLine = () => ({ translateToString: () => 'word' });
+    Object.assign(h.term, { select() {}, clearSelection() {}, hasSelection: () => true, getSelection: () => 'word' });
+    h.window.innerWidth = 390;
+    if (focused) ov.focus();
+    h.later.length = 0;
+    const at = { clientX: 2, clientY: 5 };
+    editEvent(ov, 'touchstart', { touches: [at] });
+    h.later.find((t) => t.ms === 450).fn();
+    editEvent(ov, 'touchend', { touches: [], changedTouches: [at] });
+    const button = (label) => h.made.find((e) => e.textContent === label);
+    assert.equal(button('Copy').style.display, '');
+    assert.equal(button('Paste').style.display, paste ? '' : 'none');
+    assert.equal(h.document.activeElement === ov, stays, 'focus');
+  });
+}
 
 test('deleting an IME draft preserves composition and does not send Backspace to the PTY', () => {
   const { overlay, input, flush } = interactionHarness(true);

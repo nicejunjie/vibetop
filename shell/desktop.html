@@ -2631,6 +2631,7 @@
   // drag-scroll cover it). Touch only.
   (function () {
     if (!IS_TOUCH) return;
+    window.__keyboardUp = false;
     var KEYS = [
       ['esc', 'Escape'], ['tab', 'Tab'], ['^C', 'CtrlC'],
       ['paste', 'Paste'],
@@ -2985,6 +2986,7 @@
         disarmTick();
       }
       wasUp = st.kbUp && !suppress;
+      window.__keyboardUp = !!st.kbUp;         // read by terminal-kbd.js on a long-press
     }
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', syncBar);

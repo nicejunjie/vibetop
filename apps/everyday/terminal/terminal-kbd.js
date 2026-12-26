@@ -1150,7 +1150,7 @@
     }
     function openPasteBox() {
       if (pasteBox) return;
-      pasteRefocus = document.activeElement === ov;
+      pasteRefocus = keyboardUp();
       pasteBox = document.createElement('div');
       pasteBox.style.cssText = 'position:fixed;left:12px;right:12px;top:12%;z-index:2147483600;padding:12px;' +
         'background:#1f2733;border:1px solid #3a4a62;border-radius:12px;box-shadow:0 6px 28px rgba(0,0,0,.6)';
@@ -1277,8 +1277,12 @@
     function hideCopy() { selBar.style.display = 'none'; }
     function showCopy(x, y) {
       var some = !!(window.term && window.term.hasSelection() && window.term.getSelection().trim());
+      // With the keyboard up iOS shows its own menu on a long-press, Paste included, over
+      // any focused field and whatever the CSS says. Then ours is only Copy.
+      if (hadKeyboard && !some) { hideCopy(); return; }
       copyBtn.style.display = some ? '' : 'none';
-      var w = some ? 160 : 84;
+      pasteBtn.style.display = hadKeyboard ? 'none' : '';
+      var w = some && !hadKeyboard ? 160 : 84;
       selBar.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2)) + 'px';
       // Clear of the round handles, which reach 34px above and below the selected row.
       selBar.style.top = (y >= 100 ? y - 92 : y + 56) + 'px';
@@ -1405,8 +1409,18 @@
     var twoFinger = false, twoFingerStart = 0;
     // A long-press leaves the keyboard as it was: up stays up, down stays down (iOS may
     // focus the overlay under a held finger, which would raise it).
+    // Focus alone does not say it is up: the overlay often keeps the focus after the
+    // keyboard is put away, and a long-press then brings it back. The desktop measures it.
     var hadKeyboard = false;
-    function keepKeyboard() { if (!hadKeyboard) try { ov.blur(); } catch (_) {} }
+    function keyboardUp() {
+      if (document.activeElement !== ov) return false;
+      try { if (typeof window.top.__keyboardUp === 'boolean') return window.top.__keyboardUp; } catch (_) {}
+      return true;
+    }
+    function keepKeyboard() {
+      if (hadKeyboard) return;
+      try { window.__termArmed = false; ov.blur(); } catch (_) {}   // disarmed: nothing hands the focus back
+    }
     ov.addEventListener('touchstart', function (e) {
       if (e.touches.length >= 2) {                 // two fingers → resize gesture (no keyboard)
         twoFinger = true; twoFingerStart = Date.now();
@@ -1422,7 +1436,7 @@
       // terminal, so re-measuring later (at the 450ms timer) would map the stale
       // finger-y onto the shifted rows and select ~2 rows too low.
       startCell = cellAt(startX, startY);
-      hadKeyboard = document.activeElement === ov;
+      hadKeyboard = keyboardUp();
       didScroll = false;
       hideCopy();
       if (lpTimer) clearTimeout(lpTimer);

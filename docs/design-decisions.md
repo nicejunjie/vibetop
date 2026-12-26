@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_593 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_594 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -616,6 +616,7 @@ _593 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Holding Backspace on a phone keyboard stopped after one character (v1.38.255, 2026-12-24)](#holding-backspace-on-a-phone-keyboard-stopped-after-one-character-v138255-2026-12-24)
 - [The Work Board sizes its previews by measuring, not by breakpoints (v1.38.259, 2026-12-26)](#the-work-board-sizes-its-previews-by-measuring-not-by-breakpoints-v138259-2026-12-26)
 - [Nothing on a phone could paste into the terminal (v1.38.260, 2026-12-26)](#nothing-on-a-phone-could-paste-into-the-terminal-v138260-2026-12-26)
+- [Long-press in the phone terminal: two Pastes, and the keyboard jumped up (v1.38.261, 2026-12-26)](#long-press-in-the-phone-terminal-two-pastes-and-the-keyboard-jumped-up-v138261-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23382,3 +23383,17 @@ leaves the keyboard as it was, up or down; the menu acts on `touchend` with
 `preventDefault`, because a tap that completes moves the focus and drops the keyboard.
 **Rejected:** giving the overlay its native menu back, which brings back the loupe and
 iOS's own selection of the overlay's invisible text.
+
+## Long-press in the phone terminal: two Pastes, and the keyboard jumped up (v1.38.261, 2026-12-26)
+
+**Symptom.** After v1.38.260, a long-press showed our Copy/Paste and then iOS's own menu,
+and sometimes raised a keyboard that was down.
+
+**Cause.** iOS runs its text gestures on any *focused* field, whatever `touch-callout`,
+`user-select` or `preventDefault` say. The old code blurred the overlay on every
+long-press, which hid that. Keeping the keyboard meant keeping the focus, and focus was also
+the wrong test for "keyboard up": the overlay keeps it after the keyboard is put away.
+
+**Fix.** The desktop publishes the measured state (`window.__keyboardUp`, from `syncBar`).
+Up: focus stays, iOS's menu pastes, ours offers only Copy. Down: the overlay is blurred as
+before, and ours has Paste, since iOS shows none.
