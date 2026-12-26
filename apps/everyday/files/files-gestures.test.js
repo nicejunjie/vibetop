@@ -33,7 +33,7 @@ function listing(){
     qlClose(){},clearSel(){},filterText:'',searchOpen:false,searchActive:false,searchSeq:0,selectMode:false,
     document:{activeElement:null,title:''},addrEl:{value:''},mainEl:{scrollTop:0,childNodes:[],innerHTML:'',appendChild(){}},
     setTimeout(fn,ms){timers.push({fn,ms});},clearTimeout(){},Promise,encodeURIComponent,HOME:'/a',baseOf:p=>p.split('/').pop(),
-    renderCrumbs(){},closeMore(){},setNotice(){},renderList(){},sigOf:()=>'',renderError(){},applyView(){},stateEl(){},el(){},
+    renderCrumbs(){},closeMore(){},setNotice(){},renderList(){},sigOf:()=>'',listUrl:p=>'/api/fs/list?path='+encodeURIComponent(p),renderError(){},applyView(){},stateEl(){},el(){},
     api(url){if(url.includes('/stat?'))return new Promise(resolve=>resolveStat=resolve);
       return Promise.resolve(url.includes('%2Fa%2Ffile')?{ok:false,code:'enotdir'}:{ok:true,entries:[]});},
     go(p){navigated.push(p);c.path=p;c.seq++;},openEntry(...a){opened.push(a);}});

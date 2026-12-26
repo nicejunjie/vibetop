@@ -263,6 +263,19 @@
   /* ---- listing ---- */
   .main { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .main:focus-visible { outline: 2px solid #8a4adb; outline-offset: -2px; }
+  /* A scrollbar you can see. macOS and iOS hide theirs until you scroll, iOS has nothing
+     to grab, and a browser reports no double click on its own bar: so the list has its
+     own, beside the rows rather than over them. */
+  .main { margin-right: 16px; scrollbar-width: none; }
+  .main::-webkit-scrollbar { display: none; }
+  #srail { position: fixed; right: 0; width: 16px; z-index: 2; display: none; background: #10151d;
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #srail.on { display: block; }
+  #sthumb { position: absolute; top: 0; left: 0; right: 0; }
+  #sthumb::after { content: ""; position: absolute; inset: 2px 4px; border-radius: 4px; background: #4a566c; }
+  #srail:hover #sthumb::after { background: #5a6780; }
+  #srail.drag #sthumb::after { inset: 2px; border-radius: 6px; background: #a06ae8; }
+  @media (pointer: coarse) { .main { margin-right: 20px; } #srail { width: 20px; } }
   .row {
     display: flex; align-items: center; gap: 10px; padding: 5px 14px;
     min-height: 36px; cursor: pointer; user-select: none; -webkit-user-select: none;
@@ -937,6 +950,7 @@
     <button id="aud-x" class="xclose" title="Close">✕ Close</button>
   </div>
   <div class="main" id="main" tabindex="0" role="listbox" aria-label="Files" aria-multiselectable="true"></div>
+  <div id="srail" aria-hidden="true"><div id="sthumb"></div></div>
   <div class="statusbar" id="statusbar" aria-live="polite"></div>
   <div class="dropz" id="dropz" aria-hidden="true">
     <div class="dropz-in">
@@ -1488,7 +1502,7 @@
         b.addEventListener('click', function() {
           if (sortKey === c[0]) sortAsc = !sortAsc;
           else { sortKey = c[0]; sortAsc = c[0] !== 'mtime'; }   // dates default newest-first
-          savePrefs(); syncControls(); renderList();
+          resort();
         });
         h.appendChild(b);
       });
@@ -1621,7 +1635,7 @@
     mainEl.innerHTML = '';
     setNotice('');
     (have ? Promise.resolve(have)
-          : api('/api/fs/list?path=' + encodeURIComponent(p))).then(function(d) {
+          : api(listUrl(p))).then(function(d) {
       if (seq !== my) return;                       // navigated away meanwhile
       // A FILE path can arrive via the hash (a shared tab whose stored entry
       // was a file rather than a folder): land in the parent folder and open the
@@ -1640,12 +1654,13 @@
       }
       if (!d || !d.ok) { renderError(d || {}); return; }
       entries = d.entries || [];
-      listSig = sigOf(entries);
+      listSig = sigOf(entries); listCut = !!d.truncated;
       lastGood = p;
       renderList();
       if (d.truncated) {
         setNotice('Large folder — showing the first ' + entries.length +
-                  (d.total ? ' of ' + d.total : '') + ' items, sorted by name.');
+                  (d.total ? ' of ' + d.total : '') + ' items, sorted by ' +
+                  (sortKey === 'mtime' ? 'date' : sortKey) + '.');
       }
       mainEl.scrollTop = st;
     }).catch(function() {
@@ -1654,6 +1669,71 @@
     });
   }
   function refresh() { if (path) load(path, true); }
+
+  // ---- the list's own scrollbar (see #srail in the CSS) ----
+  // Drag the handle; press beside it for a page; double press the upper half for the very
+  // top and the lower half for the very bottom.
+  var railEl = document.getElementById('srail'), thumbEl = document.getElementById('sthumb');
+  var railPress = null, railLast = null, railQueued = false;
+  function railGeom() {
+    return FilesxCore.railGeom(mainEl.clientHeight, mainEl.scrollHeight, mainEl.scrollTop);
+  }
+  function placeRail() {
+    railQueued = false;
+    var g = railGeom();
+    railEl.classList.toggle('on', !!g);
+    if (!g) return;
+    railEl.style.top = mainEl.getBoundingClientRect().top + 'px';
+    railEl.style.height = mainEl.clientHeight + 'px';
+    thumbEl.style.height = g.size + 'px';
+    thumbEl.style.transform = 'translateY(' + g.at + 'px)';
+  }
+  function queueRail() { if (!railQueued) { railQueued = true; requestAnimationFrame(placeRail); } }
+  mainEl.addEventListener('scroll', queueRail, { passive: true });
+  new MutationObserver(queueRail).observe(mainEl, { childList: true });
+  new ResizeObserver(queueRail).observe(mainEl);
+  // bars that open above the list move it without always resizing it
+  window.addEventListener('resize', queueRail);
+  railEl.addEventListener('pointerdown', function(ev) {
+    if (ev.button) return;
+    ev.preventDefault();
+    var g = railGeom(), y = ev.clientY - railEl.getBoundingClientRect().top;
+    if (!g) return;
+    railPress = { y0: ev.clientY, y: y, top: mainEl.scrollTop, moved: false, onThumb: y >= g.at && y <= g.at + g.size };
+    if (railPress.onThumb) railEl.classList.add('drag');
+    try { railEl.setPointerCapture(ev.pointerId); } catch (e) {}
+  });
+  railEl.addEventListener('pointermove', function(ev) {
+    if (!railPress) return;
+    if (Math.abs(ev.clientY - railPress.y0) > 5) railPress.moved = true;
+    var g = railGeom();
+    if (railPress.moved && railPress.onThumb && g) mainEl.scrollTop = railPress.top + (ev.clientY - railPress.y0) * g.perPx;
+  });
+  railEl.addEventListener('pointerup', function() {
+    var pr = railPress, g = railGeom();
+    railOff();
+    if (!pr || pr.moved || !g) { railLast = null; return; }
+    var now = { y: pr.y, t: Date.now() }, act = FilesxCore.railTap(railLast, now, g, mainEl.clientHeight);
+    railLast = act === 'top' || act === 'bottom' ? null : now;
+    if (act === 'top') mainEl.scrollTop = 0;
+    else if (act === 'bottom') mainEl.scrollTop = mainEl.scrollHeight;
+    else if (act) mainEl.scrollTop += (act === 'up' ? -0.9 : 0.9) * mainEl.clientHeight;
+  });
+  function railOff() { railPress = null; railEl.classList.remove('drag'); }
+  railEl.addEventListener('pointercancel', railOff);
+  railEl.addEventListener('lostpointercapture', railOff);
+  railEl.addEventListener('wheel', function(ev) { mainEl.scrollTop += ev.deltaY * (ev.deltaMode ? 36 : 1); }, { passive: true });
+
+  // The sort goes along because the server cuts a very large folder, and has to keep the
+  // end of it that is being looked at. A new sort then needs a new listing.
+  var listCut = false;
+  function listUrl(p) {
+    return '/api/fs/list?path=' + encodeURIComponent(p) + '&sort=' + sortKey + '&order=' + (sortAsc ? 'asc' : 'desc');
+  }
+  function resort() {
+    savePrefs(); syncControls();
+    if (listCut && !searchActive) load(path); else renderList();
+  }
 
   // ---- auto-refresh while in front (user, 2026-09-11) ----
   // The listing follows the disk while Files is the app on screen: every
@@ -1667,7 +1747,7 @@
     return list.map(function(e) { return e.name + '\u0001' + e.size + '\u0001' + e.mtime + '\u0001' + (e.isDir ? 1 : 0); }).join('\n');
   }
   function pollQuiet() {
-    return inFront && !document.hidden && (!window.frameElement || window.frameElement.classList.contains('active')) && !!path && !lpTimer && !searchActive && !uploading && !modalOpen && !drag && !dragCand &&
+    return !railPress && inFront && !document.hidden && (!window.frameElement || window.frameElement.classList.contains('active')) && !!path && !lpTimer && !searchActive && !uploading && !modalOpen && !drag && !dragCand &&
            !mainEl.querySelector('input.edit') && !edEl.classList.contains('open') && !qlIsOpen() &&
            !pvEl.classList.contains('open') && !pdfovEl.classList.contains('open');
   }
@@ -1685,7 +1765,7 @@
     var p = path, my = seq;
     // Send the digest of what we already have: an unchanged folder — the usual
     // case — comes back as a few bytes instead of a full listing every 4s.
-    api('/api/fs/list?path=' + encodeURIComponent(p) + '&sig=' + digestOf(listSig))
+    api(listUrl(p) + '&sig=' + digestOf(listSig))
       .then(function(d) {
         if (seq !== my || path !== p || !d || !d.ok || !pollQuiet()) return;
         if (d.unchanged) return;
@@ -4248,7 +4328,7 @@
         label: (cur ? '\u2713 ' : '\u2007 ') + o[2],
         run: function() {
           sortKey = o[0]; sortAsc = o[1];
-          savePrefs(); syncControls(); renderList();
+          resort();
         }
       };
     }));

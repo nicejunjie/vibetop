@@ -141,6 +141,18 @@ def op_list(req):
     entries.sort(key=lambda x: (not x["isDir"], x["name"].lower()))
     if len(entries) > MAX_ENTRIES:
         truncated = True
+        # Cut in the order the user is looking at: by name, a folder sorted "newest
+        # first" lost whichever of its newest files came late in the alphabet. Only when
+        # cutting, so the digest of an ordinary folder does not depend on the sort.
+        key, desc = req.get("sort"), req.get("order") == "desc"
+        if key == "mtime":
+            entries.sort(key=lambda x: x["mtime"], reverse=desc)
+        elif key == "size":
+            entries.sort(key=lambda x: x["size"], reverse=desc)
+        elif desc:
+            entries.reverse()
+        if key != "mtime":
+            entries.sort(key=lambda x: not x["isDir"])      # folders lead, as in the UI
         entries = entries[:MAX_ENTRIES]
     # Conditional listing. The Files app re-lists the open folder every 4s purely
     # to notice a change, and a folder usually has not changed — so it downloaded

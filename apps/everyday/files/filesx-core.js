@@ -241,7 +241,23 @@
     return Math.min(before.top, maxTop);
   }
 
-  var api = { OFF_RE: OFF_RE, IMG_RE: IMG_RE, VID_RE: VID_RE, AUD_RE: AUD_RE, ARC_RE: ARC_RE,
+  // The list's scrollbar: where the handle sits and how far one pixel of it scrolls.
+  // null = everything fits, no bar.
+  function railGeom(view, total, top) {
+    var room = total - view;
+    if (room < 2 || view < 80) return null;
+    var size = Math.max(44, Math.round(view * view / total)), run = view - size;
+    return { size: size, at: run * Math.max(0, Math.min(1, top / room)), perPx: room / run };
+  }
+  // What a press on the bar means. `last` is the press before it, if any.
+  function railTap(last, now, g, view) {
+    if (last && now.t - last.t < 400 && Math.abs(now.y - last.y) < 24) return now.y < view / 2 ? 'top' : 'bottom';
+    if (now.y < g.at) return 'up';
+    if (now.y > g.at + g.size) return 'down';
+    return null;
+  }
+
+  var api = { railGeom: railGeom, railTap: railTap, OFF_RE: OFF_RE, IMG_RE: IMG_RE, VID_RE: VID_RE, AUD_RE: AUD_RE, ARC_RE: ARC_RE,
               KIND_MAP: KIND_MAP, normPath: normPath, relParent: relParent, fmtSize: fmtSize,
               compareEntries: compareEntries, fmtRel: fmtRel, iconFor: iconFor, kindOf: kindOf, fmtMode: fmtMode,
               nextName: nextName, gridStep: gridStep, retickRows: retickRows,

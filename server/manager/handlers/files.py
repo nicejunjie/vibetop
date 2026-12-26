@@ -176,6 +176,9 @@ class FilesRoutes:
             req["mode"] = q["mode"][0]
         if "algo" in q:
             req["algo"] = q["algo"][0]
+        if q.get("sort", [""])[0] in ("name", "size", "mtime"):
+            req["sort"] = q["sort"][0]       # which end of a too-large folder to keep
+            req["order"] = "desc" if q.get("order", [""])[0] == "desc" else "asc"
         if "sig" in q:
             # Conditional listing: the digest the client already holds. The agent
             # answers {"unchanged": true} instead of resending an identical

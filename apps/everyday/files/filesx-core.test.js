@@ -383,3 +383,25 @@ test('the same date falls back to the name, A to Z in both directions', () => {
   const a = { name: 'a', isDir: false, size: 1, mtime: 5 }, b = { name: 'b', isDir: true, size: 1, mtime: 5 };
   for (const asc of [true, false]) assert.ok(C.compareEntries(a, b, 'mtime', asc) < 0);
 });
+
+// -- the list's own scrollbar ----------------------------------------------
+
+test('the scroll handle spans the list exactly and stays big enough to grab', () => {
+  assert.equal(C.railGeom(600, 600, 0), null, 'nothing to scroll');
+  const top = C.railGeom(600, 160000, 0), end = C.railGeom(600, 160000, 159400);
+  assert.equal(top.at, 0);
+  assert.equal(top.size, 44);
+  assert.equal(end.at + end.size, 600);
+  assert.equal(Math.round(top.perPx * end.at), 159400, 'dragging the whole way scrolls the whole way');
+});
+
+test('a double press jumps to the end that half stands for; a single one pages', () => {
+  const g = C.railGeom(600, 6000, 2700);                    // the handle is in the middle
+  assert.equal(C.railTap(null, { y: 50, t: 1000 }, g, 600), 'up');
+  assert.equal(C.railTap(null, { y: 550, t: 1000 }, g, 600), 'down');
+  assert.equal(C.railTap(null, { y: g.at + 5, t: 1000 }, g, 600), null, 'on the handle');
+  assert.equal(C.railTap({ y: 52, t: 800 }, { y: 50, t: 1000 }, g, 600), 'top');
+  assert.equal(C.railTap({ y: 548, t: 800 }, { y: 550, t: 1000 }, g, 600), 'bottom');
+  assert.equal(C.railTap({ y: 550, t: 100 }, { y: 550, t: 1000 }, g, 600), 'down', 'too slow for a double');
+  assert.equal(C.railTap({ y: 50, t: 800 }, { y: 550, t: 1000 }, g, 600), 'down', 'two different places');
+});

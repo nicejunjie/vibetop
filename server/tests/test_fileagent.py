@@ -151,6 +151,35 @@ def test_list_returns_sorted_entries_dirs_first(mgr, agent, tmp_path):
     assert isinstance(byname["a.txt"]["mtime"], int)
 
 
+def test_a_cut_listing_keeps_the_end_being_looked_at(monkeypatch, tmp_path):
+    """Over the cap, "newest first" must keep the newest, not the first names."""
+    import importlib.util
+    src = os.path.join(os.path.dirname(__file__), "..", "..", "apps", "everyday", "files", "fileagent.py")
+    spec = importlib.util.spec_from_file_location("fa_cut", src)
+    fa = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fa)
+    for i, name in enumerate(("a", "b", "c", "d")):          # d is the newest and biggest
+        (tmp_path / name).write_text("x" * (i + 1))
+        os.utime(tmp_path / name, (1000 + i, 1000 + i))
+    (tmp_path / "z").mkdir()
+    os.utime(tmp_path / "z", (1, 1))                         # an old folder
+
+    def names(**kw):
+        r = fa.op_list(dict({"path": str(tmp_path)}, **kw))
+        return [e["name"] for e in r.get("entries", [])], r
+    whole = names()[1]["entries"]
+    assert names(sort="mtime", order="desc")[1]["entries"] == whole, "uncut: order is the client's job"
+    monkeypatch.setattr(fa, "MAX_ENTRIES", 2)
+    assert names()[0] == ["z", "a"]
+    assert names(sort="mtime", order="desc")[0] == ["d", "c"]
+    assert names(sort="mtime", order="asc")[0] == ["z", "a"]
+    assert names(sort="size", order="desc")[0] == ["z", "d"]
+    got, r = names(sort="name", order="desc")
+    assert got == ["z", "d"] and r["truncated"] and r["total"] == 5
+    sig = fa._list_digest(r["entries"])
+    assert names(sort="name", order="desc", sig=sig)[1].get("unchanged") is True
+
+
 def test_list_missing_dir_is_a_clean_error(mgr, agent, tmp_path):
     r = call(mgr, agent, {"op": "list", "path": str(tmp_path / "nope")})
     assert r["ok"] is False and r["code"] == "enoent"

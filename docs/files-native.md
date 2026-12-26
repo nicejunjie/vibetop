@@ -89,6 +89,10 @@ after an audit reproduced them live (details in design-decisions):
 
 Listing with real image thumbnails; List / Grid / Gallery layouts (persisted);
 clickable sortable column headers plus a Sort menu; hidden-files toggle;
+by date, folders and files mix (by name and size folders lead); a folder over 5000
+items is cut in the chosen order, so the newest are always there by date;
+the list has its own always-visible scrollbar (`#srail`: drag, press to page, double
+press the upper or lower half for the top or bottom);
 symlink markers. Navigation: a home button, the full clickable breadcrumb, an
 editable path (accepting `~`, relative and `..`), Back/Forward, copy-path, and
 `Backspace` to go up. The listing auto-refreshes every few seconds while Files is
