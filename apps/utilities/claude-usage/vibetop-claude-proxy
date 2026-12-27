@@ -24,6 +24,8 @@ import http.client
 import http.server
 import json
 import os
+import re
+import zlib
 import sys
 import tempfile
 import threading
@@ -81,11 +83,106 @@ def _record(header_items):
         sys.stderr.write("[claude-proxy] usage write failed: %s\n" % e)
 
 
+LIVE_DIR = os.path.expanduser("~/.cache/vibetop-claude")
+
+
+class StreamMeter:
+    """Publish only timestamps and estimated counts, never message content."""
+    def __init__(self, session):
+        os.makedirs(LIVE_DIR, mode=0o700, exist_ok=True)
+        fd, self.path = tempfile.mkstemp(dir=LIVE_DIR, prefix=session + ".")
+        os.close(fd)
+        self.prefill_path = os.path.join(LIVE_DIR, session + ".prefill")
+        self.inputs = 0
+        self.start = time.monotonic()
+        self.first = self.last = self.count = 0
+        self.samples = []
+        self.pending = b""
+        self.inflater = None
+        self.publish(self.start)
+
+    def publish(self, now):
+        self.last = now
+        self.samples.append((now, self.count))
+        while len(self.samples) > 2 and self.samples[1][0] < now - 3:
+            self.samples.pop(0)
+        with open(self.path + ".tmp", "w") as f:
+            json.dump([self.start, self.first, self.samples], f)
+        os.replace(self.path + ".tmp", self.path)
+
+    def feed(self, chunk):
+        if self.inflater:
+            chunk = self.inflater.decompress(chunk)
+        lines = (self.pending + chunk).split(b"\n")
+        self.pending = lines.pop()
+        if len(self.pending) > 1048576:
+            raise ValueError("oversized SSE line")
+        for line in lines:
+            if not line.startswith(b"data:"):
+                continue
+            try:
+                event = json.loads(line[5:])
+            except ValueError:
+                continue
+            if event.get("type") == "message_start":
+                usage = event["message"].get("usage") or {}
+                # Cache hits bypass prefill. Cache writes still process input.
+                self.inputs = (usage.get("input_tokens") or 0) + (
+                    usage.get("cache_creation_input_tokens") or 0)
+                continue
+            if event.get("type") != "content_block_delta":
+                continue
+            delta = event["delta"]
+            text = delta.get("text") or delta.get("thinking") or delta.get("partial_json")
+            if not text:
+                continue
+            now = time.monotonic()
+            initial = not self.first
+            if initial:
+                self.first = now
+                self.samples.clear()
+                if self.inputs and now > self.start:
+                    with open(self.path + ".tmp", "w") as f:
+                        json.dump([self.start, self.inputs / (now - self.start)], f)
+                    os.replace(self.path + ".tmp", self.prefill_path)
+            # Approximate English/code output until the API reports actual usage.
+            self.count += len(text.encode()) / 4
+            if initial or now - self.last >= 0.2:
+                self.publish(now)
+
+    def close(self):
+        for path in (self.path, self.path + ".tmp"):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def start_meter(headers, body):
+    try:
+        session = headers.get("X-Claude-Code-Session-Id")
+        if not session:
+            user = json.loads(body)["metadata"]["user_id"]
+            session = json.loads(user)["session_id"] if user.startswith("{") else user.split("_session_")[-1]
+        if re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", session):
+            return StreamMeter(session)
+    except Exception:
+        pass
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "vibetop-claude-proxy"
 
     def _forward(self):
+        self.meter = None
+        try:
+            self._relay()
+        finally:
+            if self.meter:
+                self.meter.close()
+
+    def _relay(self):
         # Claude's requests are length-delimited JSON POSTs. (A chunked request
         # body would need streaming; Claude Code doesn't send one.)
         n = int(self.headers.get("Content-Length") or 0)
@@ -93,6 +190,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         req_headers = {k: v for k, v in self.headers.items()
                        if k.lower() not in HOP}
         req_headers["Host"] = UPSTREAM_HOST
+        if self.path.split("?")[0].endswith("/messages"):
+            self.meter = start_meter(self.headers, body)
         conn = None
         try:
             conn = http.client.HTTPSConnection(UPSTREAM_HOST, 443, timeout=900)
@@ -122,6 +221,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             lk = k.lower()
             if lk in HOP or lk == "content-length":
                 continue
+            if self.meter and lk == "content-encoding" and v.lower() == "gzip":
+                self.meter.inflater = zlib.decompressobj(31)
             self.send_header(k, v)
         self.send_header("Connection", "close")
         self.end_headers()
@@ -134,6 +235,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
                 self.wfile.flush()
+                if self.meter:
+                    try:
+                        self.meter.feed(chunk)
+                    except Exception:
+                        self.meter.close()
+                        self.meter = None
         except (BrokenPipeError, ConnectionResetError):
             pass   # client went away mid-stream — fine
         finally:
