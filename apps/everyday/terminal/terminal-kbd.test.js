@@ -89,7 +89,7 @@ test("the terminal's own resize paths follow the live bottom", () => {
     'a late resize event must not yank an already-scrolled viewport to the bottom');
 });
 
-function interactionHarness(touch = false, userAgent = 'Android') {
+function interactionHarness(touch = false) {
   let now = 5000;
   const listeners = {}, sent = [], input = [];
   const intervals = new Map(), timeouts = new Map(), later = [], made = [];
@@ -114,7 +114,7 @@ function interactionHarness(touch = false, userAgent = 'Android') {
       clearTimeout(id) { timeouts.delete(id); },
     }) },
     addEventListener: (name, fn) => (listeners[name] ||= []).push(fn) };
-  vm.runInNewContext(SRC, { window, document, navigator: { userAgent }, location: { pathname: '/t1/', origin: 'https://desk' }, Date: { now: () => now },
+  vm.runInNewContext(SRC, { window, document, navigator: {}, location: { pathname: '/t1/', origin: 'https://desk' }, Date: { now: () => now },
     TextEncoder, setTimeout: (fn, ms) => later.push({ fn, ms }), clearTimeout() {},
     setInterval(fn) { const id = Symbol(); intervals.set(id, fn); return id; },
     clearInterval(id) { intervals.delete(id); }, requestAnimationFrame() {} });
@@ -187,21 +187,16 @@ test('fingers land on a plain layer above the input, which has no touch handling
   assert.doesNotMatch(SRC, /ov\.addEventListener\('(touch|click|mouse|pointer)/);
 });
 
-function gesture(h, ms, col = 2) {
+function gesture(h, ms) {
   h.term.element.querySelector = () => null;
   h.term.element.getBoundingClientRect = () => ({ left: 0, top: 0, width: 257, height: 690 });
   h.term.buffer.active.getLine = () => ({ translateToString: () => 'word' });
-  h.term.buffer.active.cursorY = 60;
-  Object.assign(h.term, { select() {}, clearSelection() {}, hasSelection: () => ms > 450, getSelection: () => (col < 4 ? 'word' : '  ') });
+  Object.assign(h.term, { select() {}, clearSelection() {}, hasSelection: () => ms > 450, getSelection: () => 'word' });
   h.window.innerWidth = 390;
   h.later.length = 0;
-  const at = { clientX: col, clientY: 5 };
+  const at = { clientX: 2, clientY: 5 };
   editEvent(h.shield, 'touchstart', { touches: [at] });
-  for (const wait of [120, 330, 450]) {        // 120 + 330: iOS's own menu; 450: ours
-    const timer = h.later.find((t) => t.ms === wait);
-    if (timer && ms > wait) timer.fn();
-    if (wait === 120) h.through = h.shield.style.pointerEvents === 'none';
-  }
+  if (ms > 450) h.later.find((t) => t.ms === 450).fn();
   return editEvent(h.shield, 'touchend', { touches: [], changedTouches: [at] });
 }
 
@@ -218,36 +213,6 @@ for (const up of [true, false]) {
       assert.equal(h.made.find((e) => e.textContent === label).style.display || '', '');
   });
 }
-
-const label = (h, text) => h.made.find((e) => e.textContent === text);
-
-test('an iPhone: the second long-press on an empty spot belongs to iOS, text gives only Copy', () => {
-  const h = interactionHarness(true, 'iPhone');
-  assert.equal(h.overlay.inputMode, 'none');
-  gesture(h, 600, 100);
-  assert.equal(h.through, false, 'without an earlier focus iOS shows no menu, so ours comes');
-  assert.equal(label(h, 'Paste').style.display, '');
-  assert.equal(h.document.activeElement, h.overlay, 'and the field is ready for the next one');
-  assert.equal(h.overlay.inputMode, 'none', 'without a keyboard');
-  const before = h.made.length;
-  assert.equal(gesture(h, 600, 100), true, 'nothing is prevented');
-  assert.equal(h.through, true, 'the layer steps aside in time');
-  assert.equal(h.made.length, before);
-  gesture(h, 600, 2);
-  assert.equal(h.through, false);
-  assert.equal(label(h, 'Copy').style.display, '');
-  assert.equal(label(h, 'Paste').style.display, 'none');
-});
-
-test("an iPhone: a tap first puts iOS's menu away, the next one raises the keyboard", () => {
-  const h = interactionHarness(true, 'iPhone');
-  gesture(h, 600, 100); gesture(h, 600, 100);
-  gesture(h, 50, 100);
-  assert.equal(h.overlay.style.width, '1px');
-  assert.equal(h.overlay.inputMode, 'none');
-  gesture(h, 50, 100);
-  assert.equal(h.overlay.inputMode, 'text');
-});
 
 test('a tap raises the keyboard from inside the touch handler', () => {
   const h = interactionHarness(true);

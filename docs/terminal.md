@@ -30,10 +30,8 @@ Project dir: `apps/everyday/terminal/` (the app) + `server/` (the manager) (repo
 - Browser tab titles show "Terminal 1" through "Terminal N", and each
   shell has `$TERM_ID` set (1–N) for prompt customization.
 - **Scroll**: trackpad / mouse wheel scrolls xterm.js's 50k-line buffer.
-- **Touch copy + paste**: long-press text to select a word and get Copy; long-press an empty
-  spot or the input line to paste. On an iPhone that is iOS's own menu. The keyboard stays as
-  it is. The first press after the page loads or after the keyboard's ✓ gets our own Paste
-  button instead, which iOS asks to confirm. Android always has our Copy / Paste.
+- **Touch copy + paste**: long-press for Copy / Paste, the keyboard stays as it is (iOS then
+  asks to confirm the Paste).
 - **Select + copy**: native browser drag-select, auto-copies to clipboard.
   On HTTP origins uses `document.execCommand('copy')` fallback.
 

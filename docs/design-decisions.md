@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_596 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_597 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -619,6 +619,7 @@ _596 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Long-press in the phone terminal: two Pastes, and the keyboard jumped up (v1.38.261, 2026-12-26)](#long-press-in-the-phone-terminal-two-pastes-and-the-keyboard-jumped-up-v138261-2026-12-26)
 - [Long-press in the phone terminal, third time: no finger may land on the input (v1.38.262, 2026-12-26)](#long-press-in-the-phone-terminal-third-time-no-finger-may-land-on-the-input-v138262-2026-12-26)
 - [iPhone terminal: iOS's own Paste, one menu at a time (v1.38.263, 2026-12-26)](#iphone-terminal-ioss-own-paste-one-menu-at-a-time-v138263-2026-12-26)
+- [iOS's own Paste taken back: no candidates for Chinese on a real iPhone (v1.38.264, 2026-12-26)](#ioss-own-paste-taken-back-no-candidates-for-chinese-on-a-real-iphone-v138264-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23445,3 +23446,18 @@ blurs) gets our own button and iOS's question. Android keeps our two buttons.
 up too. Stepping aside at 300 ms: too late, WebKit has already looked. Focusing again in the
 `blur` or `visibilitychange` handler: the page has the focus, iOS does not count it, and the
 long-press then shows nothing at all. iOS's own Copy: terminal text is not DOM text.
+
+## iOS's own Paste taken back: no candidates for Chinese on a real iPhone (v1.38.264, 2026-12-26)
+
+**Symptom.** After v1.38.263, typing pinyin in the installed app on an iPhone 17 Pro Max showed
+the letters but an empty candidate bar.
+
+**Cause.** Not found. Over thirty runs in the simulator (same iOS, both modes, output running,
+random gestures, app switches) all had candidates. v1.38.263 was the change: it held the focus
+with `inputmode="none"` and switched it to `text` on a focused field.
+
+**Fix.** The overlay is as in v1.38.262 again: no `inputmode`, focus only from a tap, the shield
+never steps aside. Paste is our button plus iOS's question. The key bar's paste key stays gone.
+
+**Rejected.** Changing one part after another on the person's phone to find out which it was.
+Anyone trying the native menu again must first see the candidate bar on a real iPhone.

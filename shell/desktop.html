@@ -3368,11 +3368,6 @@
     if (f) {
       if (!f.src) loadIfNeeded(f);     // notifyActiveFrame fires on load
       else notifyActiveFrame(f, id);   // already loaded → notify now
-      // A phone's terminal wants the focus from inside this tap (terminal-kbd.js, prime).
-      var ev = window.event;
-      if (id === 'terminal' && ev && ev.isTrusted && ev.type === 'click') {
-        try { f.contentWindow.__activeTermFrame().contentWindow.__termPrime(); } catch (e) {}
-      }
     }
     setTimeout(function () { if (active === id) coachForApp(id); }, 800);   // in-app tip once it settles
   }
