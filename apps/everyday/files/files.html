@@ -419,6 +419,8 @@
     if (officePath) { vName.textContent = name; vName.title = officePath; }
     vFrame.src = url;
     viewerEl.classList.add('on');
+    // The desktop's tip about the address bar lies over the last rows of what was opened.
+    try { var tip = window.top.document.querySelector('.vibe-coach'); if (tip) tip.remove(); } catch (e) {}
   }
   function closeViewer() {
     if (!viewerEl.classList.contains('on')) return;

@@ -122,7 +122,10 @@ def table(p, out):
     p.install()
     for mode, start in (("safari", p.open), ("installed", p.open_installed)):
         shot = lambda s: p.shot(os.path.join(out, "table-%s-%s.png" % (mode, s)))
-        start("files")
+        start(None)
+        p.js("(localStorage.removeItem('vibetop:tip:files-addr:v1'), 1)")
+        p.app("files")
+        want(p.until("!!document.querySelector('.vibe-coach')"), mode + ": Files shows its tip")
         inset = 62 if p.js("screen.height") > 736 else 20      # a phone with a Home button: a low clock
         inset = p.js("window.__inset || 0") or inset
         row = "[].find.call(L.document.querySelectorAll('.row'), function (r) { return /results.csv/.test(r.textContent); })"
@@ -133,10 +136,12 @@ def table(p, out):
         time.sleep(.8)
         tap(row)
         name = mode + ": "
-        want(p.until(TABLE % "!!T && /^100,000 rows$/.test($('#info').textContent)"), name + "a second tap on the file opens it")
-        if bad:
-            break
+        opened = p.until(TABLE % "!!T && /^100,000 rows$/.test($('#info').textContent)")
+        want(opened, name + "a second tap on the file opens it")
+        if not opened:
+            continue
         want(t("cell(0)[0]") == "item 0", name + "it starts at the first row")
+        want(p.js("!document.querySelector('.vibe-coach')"), name + "the tip does not stay over the file")
         shot("open")
         x, y = t("at($('#sc'))")
         reach = min(180, t("$('#sc').clientHeight") * .35)
