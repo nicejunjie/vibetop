@@ -84,6 +84,7 @@
   <div class="viewer" id="viewer">
     <div class="vhead">
       <span class="vname" id="v-name"></span>
+      <button id="v-edit" title="Edit in OnlyOffice">✎ Edit</button>
       <button id="v-dl" title="Download the original file">⭳ Download</button>
       <button id="v-close" class="xclose" title="Close (Esc)">✕ Close</button>
     </div>
@@ -430,6 +431,12 @@
   // replace the whole PWA view with the attachment sheet — same fix as filesx).
   var IS_IOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
                (/Mac/.test(navigator.userAgent) && 'ontouchend' in document);
+  document.getElementById('v-edit').addEventListener('click', function() {
+    if (!vOfficePath) return;
+    var path = vOfficePath;
+    closeViewer();
+    window.top.postMessage({ type: 'office-edit', path: path }, location.origin);
+  });
   document.getElementById('v-dl').addEventListener('click', function() {
     if (!vOfficePath) return;
     var url = '/api/office/download?path=' + encodeURIComponent(vOfficePath);
@@ -478,7 +485,9 @@
     if (d.type === 'image-view' && d.path) openViewer('/imageview.html?path=' + encodeURIComponent(d.path));
     else if (d.type === 'video-view' && d.path) openViewer('/video.html?path=' + encodeURIComponent(d.path));
     else if (d.type === 'office-view' && d.path) {
-      openViewer('/api/office/preview?path=' + encodeURIComponent(d.path) + '#toolbar=0',
+      openViewer(/\.(csv|tsv)$/i.test(d.path)
+                   ? '/table.html?path=' + encodeURIComponent(d.path)
+                   : '/api/office/preview?path=' + encodeURIComponent(d.path) + '#toolbar=0',
                  d.path, d.path.split('/').pop());
     }
     else if (d.type === 'close-app') closeViewer();

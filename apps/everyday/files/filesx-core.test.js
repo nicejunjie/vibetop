@@ -350,8 +350,8 @@ test('the Files page arms the watch for what it can follow, and not for media', 
   assert.match(html, /setInterval\(pvwTick, PVW_MS\)/);
   // every surface that can follow a file arms it...
   // call sites only (the declaration is `function pvwArm(`)
-  assert.equal((html.match(/(?<!function )pvwArm\(/g) || []).length, 5,
-    'each followable preview surface must arm the watch: QL image/pdf/text, the text overlay, the PDF overlay');
+  assert.equal((html.match(/(?<!function )pvwArm\(/g) || []).length, 6,
+    'each followable preview surface must arm the watch: QL image/table/pdf/text, the text overlay, the PDF overlay');
   // ...and every close disarms it, so a background timer cannot outlive the panel
   assert.match(html, /function qlStop\(\) \{\s*\n\s*pvwDisarm\(\);/);
   assert.match(html, /function closePreview\(\) \{\s*\n\s*pvwDisarm\(\);/);

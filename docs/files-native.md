@@ -67,6 +67,9 @@ after an audit reproduced them live (details in design-decisions):
 
 ## Architecture
 
+- `apps/everyday/files/table.html` — the read-only view of a `.csv`/`.tsv` (double-click and
+  Quick Look): sort by a column, search, any separator, UTF-8/GBK/UTF-16. Edit goes to OnlyOffice.
+  Browser test: `tests/e2e/csv-table.py`.
 - `apps/everyday/files/filesx.html` — the whole app, one file, inline JS. Hosted inside the
   tab wrapper `apps/everyday/files/files.html`, which owns the tab bar and the
   in-app viewer overlay. Both are ordinary static pages in the flat web root

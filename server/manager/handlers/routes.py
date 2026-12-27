@@ -419,8 +419,10 @@ class Dispatch:
             return self._handle_image_media()
         if self.path.startswith("/api/fs/download"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            return self._fs_stream_out({"op": "download", "path": q.get("path", [""])[0]},
-                                       inline=bool(q.get("inline")))
+            ask = {"op": "download", "path": q.get("path", [""])[0]}
+            if re.fullmatch(r"[0-9]{1,15}", q.get("max", [""])[0]):
+                ask["max"] = int(q["max"][0])
+            return self._fs_stream_out(ask, inline=bool(q.get("inline")))
         if self.path.startswith("/api/fs/zip"):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             paths = [p for p in q.get("paths", [""])[0].split("\x00") if p] or q.get("path", [])

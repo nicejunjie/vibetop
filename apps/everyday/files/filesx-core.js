@@ -21,6 +21,8 @@
   // either offers an action that 404s or hides one that would have worked.
   // filesx-core.test.js asserts the two lists are identical.
   var OFF_RE = /\.(docx?|docm|dotx?|dotm|xlsx?|xlsm|xlsb|xltx?|xltm|pptx?|pptm|ppsx?|ppsm|potx?|potm|odt|ods|odp|ott|ots|otp|rtf|csv|tsv)$/i;
+  // Shown by our own table page (table.html); Edit still goes to OnlyOffice.
+  var TABLE_RE = /\.(csv|tsv)$/i;
   var IMG_RE = /\.(png|jpe?g|gif|webp|bmp|svg|avif|ico|heic|heif|tiff?)$/i;
   var VID_RE = /\.(mp4|m4v|mov|mkv|webm|avi|wmv|flv|ogv|mpg|mpeg|ts|m2ts|3gp)$/i;
   var AUD_RE = /\.(mp3|wav|flac|ogg|m4a|aac|opus|wma)$/i;
@@ -257,7 +259,7 @@
     return null;
   }
 
-  var api = { railGeom: railGeom, railTap: railTap, OFF_RE: OFF_RE, IMG_RE: IMG_RE, VID_RE: VID_RE, AUD_RE: AUD_RE, ARC_RE: ARC_RE,
+  var api = { railGeom: railGeom, railTap: railTap, OFF_RE: OFF_RE, TABLE_RE: TABLE_RE, IMG_RE: IMG_RE, VID_RE: VID_RE, AUD_RE: AUD_RE, ARC_RE: ARC_RE,
               KIND_MAP: KIND_MAP, normPath: normPath, relParent: relParent, fmtSize: fmtSize,
               compareEntries: compareEntries, fmtRel: fmtRel, iconFor: iconFor, kindOf: kindOf, fmtMode: fmtMode,
               nextName: nextName, gridStep: gridStep, retickRows: retickRows,

@@ -355,6 +355,18 @@ def test_download_streams_exact_bytes(mgr, agent, tmp_path):
     assert out[nl + 1:] == payload
 
 
+def test_download_can_ask_for_the_beginning_only(mgr, agent, tmp_path):
+    f = tmp_path / "big.csv"
+    payload = os.urandom(3_000_000)
+    f.write_bytes(payload)
+    for cap, want in ((2_000_000, 2_000_000), (9_000_000, 3_000_000), (0, 0)):
+        head, _, body = _stream(agent, {"op": "download", "path": str(f), "max": cap},
+                                read_bytes=True).partition(b"\n")
+        head = json.loads(head)
+        assert (head["size"], head["total"]) == (want, 3_000_000)
+        assert body == payload[:want]
+
+
 def test_zip_streams_a_valid_archive(mgr, agent, tmp_path):
     import io
     import zipfile as zf

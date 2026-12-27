@@ -130,6 +130,8 @@ class FilesRoutes:
                 self.send_header(k, v)
             if head.get("size") is not None and header_req["op"] == "download":
                 self.send_header("Content-Length", str(head["size"]))
+                if "max" in header_req and head.get("total") is not None:
+                    self.send_header("X-File-Size", str(head["total"]))
             self.send_header("Content-Disposition",
                              _content_disposition(name, inline))
             self.end_headers()

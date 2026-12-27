@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_610 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_611 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -633,6 +633,7 @@ _610 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Restoring a backup put everything in one home and said "Restored." (2026-12-27)](#restoring-a-backup-put-everything-in-one-home-and-said-restored-2026-12-27)
 - [wmctrl is gone: the file agent raises and closes X11 windows itself (v1.38.280, 2026-12-27)](#wmctrl-is-gone-the-file-agent-raises-and-closes-x11-windows-itself-v138280-2026-12-27)
 - [Two office suites, and LibreOffice left (v1.38.281, 2026-12-27)](#two-office-suites-and-libreoffice-left-v138281-2026-12-27)
+- [CSV files open in our own table, not in OnlyOffice (v1.38.282, 2026-12-27)](#csv-files-open-in-our-own-table-not-in-onlyoffice-v138282-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23707,3 +23708,19 @@ makes it fast. **Price:** a host without OnlyOffice has no preview of office fil
 The image is pinned (`9.4.0.1`) instead of `latest`: a reinstall must not bring a different editor.
 **Rejected:** a lighter suite. The container idles at 236 MB of memory; Collabora is LibreOffice
 again, and CryptPad does not work on the files where they are.
+
+## CSV files open in our own table, not in OnlyOffice (v1.38.282, 2026-12-27)
+
+A csv was turned into a PDF to be looked at: cut into pages, no sorting, hopeless above a few MB.
+`table.html` shows it as a table. **How it stays fast** (90 MB, 273,000 rows: open 0.4 s, sort 0.4 s):
+the file stays as bytes with an index of where rows begin, and only the rows and columns on screen
+are decoded. An array of strings per cell would be several times the file and kill the tab on a phone.
+
+- `/api/fs/download?max=` sends only the beginning; the page takes 128 MB, 32 MB on a phone, and says so.
+- A quote counts only at the start of a cell, and one that never closes (1 MB) is taken literally;
+  otherwise one stray `"` makes the rest of the file a single row.
+- Beyond 12 million pixels a scroll position stands for a share of the rows: browsers cannot draw taller.
+- An encoding is tried strictly: UTF-8, then GB18030 (Chinese Excel), then Windows-1252.
+
+**Rejected:** editing cells here. Saving someone's file is a different promise; Edit opens OnlyOffice,
+which is there anyway. **Rejected:** our own Word/Excel/PowerPoint: the layout is the hard part.

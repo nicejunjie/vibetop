@@ -1028,13 +1028,19 @@ def stream_download(conn, req):
         if root and not (statmod.S_ISREG(os.fstat(f.fileno()).st_mode)
                          and _share_fd_inside(f.fileno(), root, resolve=True)):
             return _send_json(conn, {"ok": False, "error": "not allowed", "code": "eperm"})
-        _send_json(conn, {"ok": True, "size": size, "name": os.path.basename(path)})
+        # `max`: only the beginning (the table viewer, of a file of gigabytes).
+        cap = req.get("max")
+        left = min(size, cap) if type(cap) is int and cap >= 0 else None
+        _send_json(conn, {"ok": True, "size": size if left is None else left, "total": size,
+                          "name": os.path.basename(path)})
         try:
-            while True:
-                chunk = f.read(1 << 20)
+            while left is None or left > 0:
+                chunk = f.read(1 << 20 if left is None else min(1 << 20, left))
                 if not chunk:
                     break
                 conn.sendall(chunk)
+                if left is not None:
+                    left -= len(chunk)
         except OSError:
             pass
 

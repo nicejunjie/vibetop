@@ -3179,6 +3179,18 @@
       return;
     }
     if (VID_RE.test(name)) { fallback('This format needs the full player — Enter opens it.'); return; }
+    if (FilesxCore.TABLE_RE.test(name)) {
+      var tf = document.createElement('iframe');
+      tf.title = name;
+      tf.src = '/table.html?ql=1&path=' + encodeURIComponent(abs);
+      body.appendChild(tf);
+      // It reads the file again itself, and stays where the reader is.
+      pvwArm(abs, e.mtime, e.size, function(st) {
+        qlInfoEl.textContent = kindOf(name, false) + ' · ' + fmtSize(st.size);
+        try { tf.contentWindow.tableReload(); } catch (err) {}
+      });
+      return;
+    }
     if (/\.pdf$/i.test(name) || OFF_RE.test(name)) {
       var f = document.createElement('iframe');
       f.title = name;
@@ -3347,6 +3359,10 @@
     if (k < 0) qlClose(); else qlIdx = k;
   }
   document.getElementById('ql-close').addEventListener('click', qlClose);
+  // Esc or Space inside the table: its frame has the keys once it was clicked.
+  window.addEventListener('message', function(ev) {
+    if (ev.origin === location.origin && ev.data && ev.data.type === 'close-app' && ev.data.app === 'table') qlClose();
+  });
   document.getElementById('ql-open').addEventListener('click', qlOpenEntry);
   qlEl.addEventListener('click', function(ev) { if (ev.target === qlEl) qlClose(); });
 

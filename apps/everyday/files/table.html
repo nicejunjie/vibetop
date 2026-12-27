@@ -1,0 +1,486 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Table — Vibetop</title>
+<!-- A read-only view of a .csv/.tsv, shown by Files (double-click and Quick Look). The file stays
+     as bytes with an index of where its rows begin; only the cells on screen are ever made. -->
+<style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; }
+  body { display: flex; flex-direction: column; background: #0e1117; color: #d4d8de;
+         font: 13px system-ui, sans-serif; -webkit-tap-highlight-color: transparent; }
+  .bar { display: flex; align-items: center; gap: 10px; flex-shrink: 0; padding: 6px 10px;
+         background: #161b22; border-bottom: 1px solid #2a3040; }
+  #q { flex: 0 1 280px; min-width: 0; height: 30px; padding: 0 10px; color: #d4d8de; background: #0e1117;
+       border: 1px solid #2a3040; border-radius: 6px; font: 13px system-ui, sans-serif; outline: none;
+       -webkit-appearance: none; appearance: none; }
+  #q:focus { border-color: #8a4adb; }
+  #q::placeholder { color: #6b7488; }
+  #info { flex: 1; min-width: 0; color: #8a93a6; font-size: 12px; font-variant-numeric: tabular-nums;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #note { flex-shrink: 0; padding: 5px 12px; font-size: 12px; color: #aab4c5; background: #12161d;
+          border-bottom: 1px solid #20262f; }
+  #wrap { flex: 1; min-height: 0; position: relative; }
+  #sc { position: absolute; inset: 0; overflow: auto; outline: none; overscroll-behavior: contain; }
+  #space { position: relative; min-width: 100%; }
+  #head { position: sticky; top: 0; z-index: 2; background: #161b22; border-bottom: 1px solid #2a3040; min-width: 100%; }
+  .row { position: absolute; left: 0; min-width: 100%; border-bottom: 1px solid #1a202a; cursor: default; }
+  .row.odd { background: #11151c; }
+  .c { position: absolute; top: 0; height: 100%; padding: 0 10px; white-space: pre; overflow: hidden;
+       text-overflow: ellipsis; border: 0; }
+  .c.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .g { position: sticky; left: 0; z-index: 1; display: block; height: 100%; padding: 0 8px; text-align: right;
+       color: #5b6577; background: #10151d; border-right: 1px solid #1e2632; font-size: 11.5px;
+       font-variant-numeric: tabular-nums; }
+  #head .g { background: #161b22; }
+  #head button { color: #b9c2d0; background: none; font: 600 12.5px system-ui, sans-serif; text-align: left; cursor: pointer; }
+  #head button.n { text-align: right; }
+  #head button:focus-visible { outline: 2px solid #8a4adb; outline-offset: -2px; }
+  #head button.by { color: #c9a5ff; }
+  .c.on { box-shadow: inset 0 0 0 2px #8a4adb; }
+  mark { background: #6a4b00; color: #ffe9b0; border-radius: 2px; }
+  #cell { flex-shrink: 0; display: flex; align-items: flex-start; gap: 10px; max-height: 38%;
+          padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); background: #161b22; border-top: 1px solid #2a3040; }
+  #cell[hidden], #note[hidden], #msg[hidden] { display: none; }
+  #cell-k { flex: 0 1 auto; max-width: 35%; color: #8a93a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #cell-v { flex: 1; min-width: 0; max-height: 30vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+            user-select: text; -webkit-user-select: text; }
+  #cell-x { flex-shrink: 0; width: 28px; height: 24px; margin: -3px -6px 0 0; color: #8a93a6; background: none; border: 0; font-size: 14px; cursor: pointer; }
+  #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+         padding: 24px; color: #8a93a6; text-align: center; pointer-events: none; }
+  @media (hover: hover) { .row:hover { background: #18202b; } #head button:hover { color: #fff; } }
+  @media (pointer: coarse) {
+    #q { flex: 1 1 55%; height: 36px; font-size: 16px; }   /* smaller, and an iPhone zooms the page in */
+    #info { flex: 0 1 auto; }
+    #cell-x { width: 40px; height: 34px; margin: -7px -8px 0 0; }
+  }
+</style>
+</head>
+<body>
+<div class="bar">
+  <input id="q" type="search" placeholder="Search" aria-label="Show only the rows containing this" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+  <span id="info" role="status"></span>
+</div>
+<div id="note" hidden></div>
+<div id="wrap">
+  <div id="sc" tabindex="0"><div id="space"><div id="head"></div><div id="rows"></div></div></div>
+  <div id="msg">Loading…</div>
+</div>
+<div id="cell" hidden><span id="cell-k"></span><span id="cell-v"></span><button id="cell-x" aria-label="Close">✕</button></div>
+<script>
+// core: no page needed (table.test.js runs it)
+var Table = (function() {
+  var QUOTE = 34, LF = 10, CR = 13;
+
+  // The separator: the one that cuts the first lines into the same number of cells, most of them.
+  function delimiterOf(text, tsv) {
+    var best = tsv ? '\t' : ',', top = 0;
+    [',', '\t', ';', '|'].forEach(function(d) {
+      var n = [], cells = 1, q = false, start = true;
+      for (var i = 0; i < text.length && n.length < 30; i++) {
+        var c = text[i];
+        if (q) { if (c === '"') { if (text[i + 1] === '"') i++; else q = false; } continue; }
+        if (c === '"' && start) { q = true; start = false; continue; }
+        start = c === d;
+        if (c === d) cells++;
+        else if (c === '\n') { n.push(cells); cells = 1; start = true; }
+      }
+      if (!n.length) n.push(cells);
+      if (n[0] < 2) return;
+      var same = n.filter(function(x) { return x === n[0]; }).length / n.length;
+      var score = same * 1000 + Math.min(n[0], 200) + (d === '\t' && tsv ? 500 : 0);
+      if (score > top) { top = score; best = d; }
+    });
+    return best;
+  }
+
+  // Where rows begin and end, found as the bytes come in. A quote only counts at the start of a
+  // cell (5" pipe), and one that is never closed is only a character: it must not eat the file.
+  function Index(delim) {
+    this.d = delim.charCodeAt(0); this.n = 0; this.i = 0; this.st = 0; this.row = 0; this.open = -1; this.literal = -1;
+    this.from = new Uint32Array(4096); this.to = new Uint32Array(4096);
+  }
+  Index.LONG = 1 << 20;
+  Index.prototype.add = function(a, b, buf) {
+    if (b > a && buf[b - 1] === CR) b--;
+    if (b === a) return;                                 // an empty line
+    if (this.n === this.from.length) {
+      var f = new Uint32Array(this.n * 2), t = new Uint32Array(this.n * 2);
+      f.set(this.from); t.set(this.to); this.from = f; this.to = t;
+    }
+    this.from[this.n] = a; this.to[this.n++] = b;
+  };
+  Index.prototype.scan = function(buf, len, last) {
+    var i = this.i, st = this.st, d = this.d, c;         // st 0 cell begins, 1 in it, 2 in quotes, 3 after a quote in quotes
+    for (;;) {
+      for (; i < len; i++) {
+        c = buf[i];
+        if (st === 2) {
+          if (c === QUOTE) st = 3;
+          else if (i - this.open > Index.LONG) { this.literal = i = this.open; st = 1; }
+          continue;
+        }
+        if (st === 3 && c === QUOTE) { st = 2; continue; }
+        if (c === LF) { this.add(this.row, i, buf); this.row = i + 1; st = 0; }
+        else if (c === d) st = 0;
+        else if (c === QUOTE && st === 0 && i !== this.literal) { st = 2; this.open = i; }
+        else st = 1;
+      }
+      if (last && st === 2) { this.literal = i = this.open; st = 1; continue; }
+      break;
+    }
+    if (last && this.row < len) { this.add(this.row, len, buf); this.row = len; }
+    this.i = i; this.st = st;
+  };
+
+  function cells(line, d) {
+    if (line.indexOf('"') < 0) return line.split(d);
+    var out = [], i = 0, n = line.length, j, s;
+    for (;;) {
+      if (line[i] === '"') {
+        s = ''; j = i + 1;
+        for (;;) {
+          var k = line.indexOf('"', j);
+          if (k < 0) { s = null; break; }
+          s += line.slice(j, k);
+          if (line[k + 1] === '"') { s += '"'; j = k + 2; continue; }
+          j = k + 1; break;
+        }
+        if (s !== null) {
+          var e = line.indexOf(d, j); if (e < 0) e = n;
+          out.push(s + line.slice(j, e));
+          if (e >= n) return out;
+          i = e + 1; continue;
+        }
+      }
+      j = line.indexOf(d, i);
+      if (j < 0) { out.push(line.slice(i)); return out; }
+      out.push(line.slice(i, j)); i = j + 1;
+    }
+  }
+
+  // 1234, -1,234.5, $12.50, 85%, 1e-3; NaN for anything else.
+  var NUM = /^[-+]?[$€£¥]?(\d{1,3}(,\d{3})+|\d+)?(\.\d*)?(e[-+]?\d+)?\s?%?$/i;
+  function number(s) {
+    s = s.trim();
+    if (!s || !NUM.test(s) || !/\d/.test(s)) return NaN;
+    return parseFloat(s.replace(/[,$€£¥]/g, ''));
+  }
+  function blank(s) { return /^\s*(nan|n\/a|null|none|-)?\s*$/i.test(s); }
+
+  // Row numbers in the order of their keys, empty ones last both ways, equal ones as in the file.
+  function order(rows, keys, down) {
+    var nums = new Float64Array(keys.length), numeric = true, any = false, i;
+    for (i = 0; i < keys.length && numeric; i++) {
+      if (blank(keys[i])) { nums[i] = NaN; continue; }
+      nums[i] = number(keys[i]); any = true;
+      if (nums[i] !== nums[i]) numeric = false;
+    }
+    var full = [], none = [], sign = down ? -1 : 1;
+    for (i = 0; i < keys.length; i++) (blank(keys[i]) ? none : full).push(i);
+    if (numeric && any) full.sort(function(a, b) { return sign * (nums[a] - nums[b]) || a - b; });
+    else {
+      // The careful comparison (a2 before a10, é beside e) is far too slow for a million rows.
+      var cmp = full.length <= 200000 ? new Intl.Collator(undefined, { numeric: true }).compare
+        : function(a, b) { return a < b ? -1 : a > b ? 1 : 0; };
+      full.sort(function(a, b) { return sign * cmp(keys[a], keys[b]) || a - b; });
+    }
+    return Uint32Array.from(full.concat(none), function(k) { return rows[k]; });
+  }
+
+  // A first row without a single number in it, over at least one more, is the header.
+  function hasHeader(first, more) {
+    return more && first.some(function(c) { return !blank(c); }) &&
+      !first.some(function(c) { return number(c) === number(c); });
+  }
+  function letter(i) { var s = ''; for (i++; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + (i - 1) % 26) + s; return s; }
+
+  // UTF-8, or what a Chinese or a Western Excel writes when it does not.
+  function encodingOf(bytes) {
+    var names = ['utf-8', 'gb18030'];
+    for (var k = 0; k < names.length; k++) {
+      // The piece may end in the middle of a character: `stream` forgives that.
+      try { new TextDecoder(names[k], { fatal: true }).decode(bytes, { stream: true }); return names[k]; } catch (e) {}
+    }
+    return 'windows-1252';
+  }
+  return { delimiterOf: delimiterOf, Index: Index, cells: cells, number: number, order: order,
+           hasHeader: hasHeader, letter: letter, encodingOf: encodingOf };
+})();
+// /core
+
+(function() {
+  var $ = function(id) { return document.getElementById(id); };
+  var params = new URLSearchParams(location.search), inQuickLook = params.has('ql');
+  var path = '/' + (params.get('path') || '').replace(/^\/+/, '');
+  var coarse = matchMedia('(pointer: coarse)').matches;
+  var MAX = (coarse ? 32 : 128) * 1048576;               // how much of a file is held
+  var H = coarse ? 36 : 28, TALL = 12e6;                 // no browser draws a page much taller than this
+  var sc = $('sc'), space = $('space'), head = $('head'), rowsEl = $('rows'), qEl = $('q');
+  document.title = path.split('/').pop();
+
+  var buf, len, index, dec, enc, delim, total, done;     // the file
+  var first, names, X, W, isNum, gutter;                 // the columns: X left edges, W widths
+  var view = null;                                       // row numbers shown; null = all, as in the file
+  var sortBy = -1, down = false, query = '', picked = null;
+  var loadNo = 0, viewNo = 0;
+
+  function line(r) { return dec.decode(buf.subarray(index.from[r], index.to[r])); }
+  function cellsOf(r) { return Table.cells(line(r), delim); }
+  function count() { return view ? view.length : Math.max(0, index.n - first); }
+  function rowAt(i) { return view ? view[i] : i + first; }
+  function fmt(n) { return n.toLocaleString('en-US'); }
+  function size(n) { return n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.round(n / 1048576) + ' MB'; }
+  function message(t) { $('msg').textContent = t || ''; $('msg').hidden = !t; }
+  function pause() { return new Promise(function(r) { setTimeout(r, 0); }); }
+
+  function info(busy) {
+    var all = Math.max(0, index.n - first);
+    var t = view && query ? fmt(view.length) + ' of ' + fmt(all) + ' rows' : fmt(all) + (all === 1 ? ' row' : ' rows');
+    if (!coarse && names.length) t += ' · ' + names.length + (names.length === 1 ? ' column' : ' columns');
+    $('info').textContent = busy || t + (done ? '' : ' · loading…');
+  }
+
+  // ---- columns: names, kind and width, from the first rows ----
+  var pen = document.createElement('canvas').getContext('2d');
+  function measure() {
+    var n = Math.min(index.n, 300), sample = [], cols = 0, r, c;
+    for (r = 0; r < n; r++) { sample.push(cellsOf(r)); cols = Math.max(cols, sample[r].length); }
+    first = n && Table.hasHeader(sample[0], n > 1) ? 1 : 0;
+    names = []; W = []; isNum = [];
+    var most = Math.max(140, Math.min(420, sc.clientWidth * (coarse ? 0.6 : 0.4)));
+    for (c = 0; c < cols; c++) {
+      var name = first ? (sample[0][c] || '').trim() : '';
+      names.push(name || Table.letter(c));
+      pen.font = '600 12.5px system-ui, sans-serif';
+      var w = pen.measureText(names[c]).width + 34, num = 0, text = 0;   // room for the arrow
+      pen.font = '13px system-ui, sans-serif';
+      for (r = first; r < n; r++) {
+        var v = sample[r][c] || '';
+        if (!v.trim()) continue;
+        if (Table.number(v) === Table.number(v)) num++; else text++;
+        if (w < most) w = Math.max(w, pen.measureText(v.slice(0, 80)).width + 24);
+      }
+      W.push(Math.ceil(Math.max(56, Math.min(most, w))));
+      isNum.push(num > 0 && num >= text * 9);
+    }
+    layout();
+  }
+  function layout() {
+    gutter = 26 + 7 * String(index.n).length;
+    X = [gutter]; W.forEach(function(w, c) { X.push(X[c] + w); });
+    drawHead(); extent();
+  }
+  function extent() {
+    space.style.width = X[W.length] + 'px';
+    space.style.height = H + Math.min(TALL, count() * H) + 'px';
+  }
+  function el(tag, cls, text) { var e = document.createElement(tag); e.className = cls; if (text != null) e.textContent = text; return e; }
+  function place(e, c) { e.style.left = X[c] + 'px'; e.style.width = W[c] + 'px'; e.style.lineHeight = H - 1 + 'px'; return e; }
+  function drawHead() {
+    head.textContent = ''; head.style.height = H + 'px'; head.style.width = X[W.length] + 'px';
+    var g = el('span', 'g', ''); g.style.width = gutter + 'px'; head.appendChild(g);
+    names.forEach(function(n, c) {
+      if (c > 2000) return;
+      var b = place(el('button', 'c' + (isNum[c] ? ' n' : '') + (sortBy === c ? ' by' : ''), n + (sortBy === c ? (down ? ' ↓' : ' ↑') : '')), c);
+      b.title = n; b.dataset.c = c; head.appendChild(b);
+    });
+  }
+
+  // ---- the cells on screen ----
+  var drawn = null;
+  function draw(force) {
+    if (!index || !names) return;
+    var n = count(), top = sc.scrollTop, vh = sc.clientHeight, fit = Math.ceil(vh / H) + 1;
+    // Beyond TALL a scroll position stands for a share of the rows rather than for a pixel.
+    var squeezed = n * H > TALL;
+    var a = squeezed ? Math.round(top / Math.max(1, space.offsetHeight - vh) * Math.max(0, n - fit + 2)) : Math.floor(top / H);
+    var left = sc.scrollLeft, right = left + sc.clientWidth;
+    if (!force && drawn && !squeezed && a >= drawn.a + (drawn.a ? 4 : 0) && a + fit <= drawn.b - (drawn.b < n ? 4 : 0) &&
+        left >= drawn.l && right <= drawn.r) return;
+    var from = Math.max(0, a - 24), to = Math.min(n, a + fit + 24), l = left - 400, r = right + 400, c1 = 0, c2 = W.length;
+    while (c1 < W.length && X[c1 + 1] < l) c1++;
+    while (c2 > c1 && X[c2 - 1] > r) c2--;
+    drawn = { a: from, b: to, l: c1 ? X[c1] + gutter : -1, r: c2 < W.length ? X[c2] : 1e9 };
+    var out = document.createDocumentFragment();
+    for (var i = from; i < to; i++) {
+      var no = rowAt(i), v = cellsOf(no), row = el('div', 'row' + (i % 2 ? ' odd' : ''));
+      row.style.top = H + (squeezed ? top + (i - a) * H : i * H) + 'px';
+      row.style.height = H + 'px'; row.style.width = X[W.length] + 'px'; row.dataset.r = no;
+      var g = el('span', 'g', fmt(no + 1 - first)); g.style.width = gutter + 'px'; g.style.lineHeight = H - 1 + 'px'; row.appendChild(g);
+      for (var c = c1; c < c2 && c < v.length; c++) {
+        if (!v[c]) continue;
+        var e = place(el('span', 'c' + (isNum[c] ? ' n' : '')), c);
+        e.dataset.c = c; put(e, v[c].length > 400 ? v[c].slice(0, 400) : v[c]);
+        if (picked && picked.r === no && picked.c === c) e.className += ' on';
+        row.appendChild(e);
+      }
+      out.appendChild(row);
+    }
+    rowsEl.replaceChildren(out);
+  }
+  function put(e, text) {
+    text = text.replace(/\s*\n\s*/g, ' ⏎ ');
+    var k = query ? text.toLowerCase().indexOf(query) : -1;
+    if (k < 0) { e.textContent = text; return; }
+    e.append(text.slice(0, k), el('mark', '', text.slice(k, k + query.length)), text.slice(k + query.length));
+  }
+  var frame = 0;
+  sc.addEventListener('scroll', function() { if (!frame) frame = requestAnimationFrame(function() { frame = 0; draw(); }); }, { passive: true });
+  new ResizeObserver(function() { draw(true); }).observe(sc);
+
+  // ---- which rows, in which order ----
+  // Works in slices, so typing and scrolling go on; a newer question ends an older one.
+  async function arrange(keepPlace) {
+    var my = ++viewNo, n = index.n, r, rows = null, t = performance.now();
+    async function breathe(what) {
+      if (performance.now() - t < 40) return true;
+      info(what); await pause(); t = performance.now();
+      return my === viewNo;
+    }
+    if (query) {
+      rows = [];
+      for (r = first; r < n; r += 2000) {
+        var end = Math.min(n, r + 2000);
+        // A piece without it is passed over whole: most of them, in most searches.
+        if (dec.decode(buf.subarray(index.from[r], index.to[end - 1])).toLowerCase().indexOf(query) >= 0)
+          for (var k = r; k < end; k++) if (line(k).toLowerCase().indexOf(query) >= 0) rows.push(k);
+        if (!await breathe('Searching…')) return;
+      }
+      rows = Uint32Array.from(rows);
+    }
+    if (sortBy >= 0) {
+      if (!rows) { rows = new Uint32Array(n - first); for (r = 0; r < rows.length; r++) rows[r] = r + first; }
+      var keys = new Array(rows.length);
+      for (r = 0; r < rows.length; r++) {
+        keys[r] = cellsOf(rows[r])[sortBy] || '';
+        if (r % 1000 === 0 && !await breathe('Sorting…')) return;
+      }
+      info('Sorting…'); await pause();
+      if (my !== viewNo) return;
+      rows = Table.order(rows, keys, down);
+    }
+    view = rows; extent();
+    if (!keepPlace) sc.scrollTop = 0;
+    draw(true); info();
+    message(query && !count() && done ? 'No row contains “' + qEl.value.trim() + '”.' : '');
+  }
+  head.addEventListener('click', function(ev) {
+    var b = ev.target.closest('button'); if (!b) return;
+    var c = +b.dataset.c;
+    if (sortBy !== c) { sortBy = c; down = false; } else if (!down) down = true; else { sortBy = -1; down = false; }
+    drawHead(); arrange();
+  });
+  var typing = 0;
+  qEl.addEventListener('input', function() {
+    clearTimeout(typing);
+    typing = setTimeout(function() {
+      var q = qEl.value.trim().toLowerCase();
+      if (q === query || !index) return;
+      query = q; arrange();
+    }, 160);
+  });
+
+  // ---- one cell in full ----
+  function pick(r, c) {
+    picked = r == null ? null : { r: r, c: c };
+    $('cell').hidden = !picked;
+    if (picked) { $('cell-k').textContent = names[c]; $('cell-v').textContent = cellsOf(r)[c] || ''; $('cell-v').scrollTop = 0; }
+    draw(true);
+    var row = picked && rowsEl.querySelector('.row[data-r="' + r + '"]');   // not under the bar that just opened
+    if (row) sc.scrollTop += Math.max(0, row.getBoundingClientRect().bottom - sc.getBoundingClientRect().bottom);
+  }
+  rowsEl.addEventListener('click', function(ev) {
+    var e = ev.target.closest('.c'); if (!e) { if (picked) pick(null); return; }
+    var r = +e.parentNode.dataset.r, c = +e.dataset.c;
+    if (picked && picked.r === r && picked.c === c) pick(null); else pick(r, c);
+  });
+  $('cell-x').addEventListener('click', function() { pick(null); });
+
+  document.addEventListener('keydown', function(ev) {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'f') { ev.preventDefault(); qEl.focus(); qEl.select(); return; }
+    if (ev.key === 'Enter' && ev.target === qEl) { qEl.blur(); sc.focus(); return; }
+    if (ev.key === ' ' && inQuickLook && ev.target !== qEl && ev.target.tagName !== 'BUTTON') { ev.preventDefault(); close(); return; }
+    if (ev.key !== 'Escape') return;
+    ev.preventDefault();
+    if (picked) pick(null);
+    else if (qEl.value) { qEl.value = ''; query = ''; if (index) arrange(); }
+    else close();
+  });
+  function close() { try { parent.postMessage({ type: 'close-app', app: 'table' }, location.origin); } catch (e) {} }
+
+  // ---- the file ----
+  async function load(again) {
+    var my = ++loadNo, res;
+    try { res = await fetch('/api/fs/download?inline=1&max=' + MAX + '&path=' + encodeURIComponent(path), { cache: 'no-store' }); }
+    catch (e) { if (!again) message('Couldn’t read this file.'); return; }
+    if (my !== loadNo) return;
+    if (!res.ok) {
+      var why = await res.json().catch(function() { return {}; });
+      if (!again) message(why.code === 'eperm' || why.code === 'eacces' ? 'You don’t have permission to read this file.'
+        : why.code === 'enoent' ? 'This file is no longer there.' : 'Couldn’t read this file.');
+      return;
+    }
+    var b = new Uint8Array(Math.min(MAX, +res.headers.get('Content-Length') || 1 << 20)), n = 0, wide = false;
+    var whole = +res.headers.get('X-File-Size') || 0, reader = res.body.getReader(), shown = 0, ix = null, d, e8;
+    function use() {                                     // from here on the page shows this file
+      buf = b; len = n; index = ix; delim = d; dec = new TextDecoder(e8); enc = e8; total = whole;
+    }
+    function begin() {
+      e8 = Table.encodingOf(b.subarray(0, n));
+      d = Table.delimiterOf(new TextDecoder(e8).decode(b.subarray(0, Math.min(n, 65536))), /\.tsv$/i.test(path));
+      ix = new Table.Index(d);
+      if (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) ix.i = ix.row = 3;
+    }
+    try {
+      for (;;) {
+        var got = await reader.read();
+        if (my !== loadNo) { reader.cancel().catch(function() {}); return; }
+        if (got.done) break;
+        var part = got.value.subarray(0, MAX - n);
+        if (n + part.length > b.length) { var bigger = new Uint8Array(Math.min(MAX, Math.max(b.length * 2, n + part.length))); bigger.set(b.subarray(0, n)); b = bigger; }
+        b.set(part, n); n += part.length;
+        if (n >= 2) wide = b[0] === 0xFF && b[1] === 0xFE || b[0] === 0xFE && b[1] === 0xFF;
+        if (n >= MAX) { reader.cancel().catch(function() {}); break; }
+        if (again || wide || n < 65536) continue;
+        if (!ix) begin();
+        ix.scan(b, n);
+        // Something to look at from the first piece on; after that a few times a second.
+        if (ix.n > 1 && performance.now() - shown > 250) {
+          var was = index; done = false; use();
+          if (!was) { measure(); message(''); } else if (26 + 7 * String(index.n).length !== gutter) layout(); else extent();
+          draw(!was); info(); shown = performance.now();
+          await pause();
+        }
+      }
+    } catch (e) { if (!n || again) { if (!again) message('Couldn’t read this file.'); return; } }
+    if (my !== loadNo) return;
+    var cut = whole > n;
+    if (wide) {                                          // UTF-16, "Unicode text" from Excel
+      b = new TextEncoder().encode(new TextDecoder(b[0] === 0xFF ? 'utf-16le' : 'utf-16be').decode(b.subarray(0, n))); n = b.length;
+    }
+    var before = e8;
+    if (!ix || Table.encodingOf(b.subarray(0, n)) !== before) { begin(); }
+    ix.scan(b, n, !cut);                                 // the last row of a file cut short is not a whole one
+    var place = again ? [sc.scrollTop, sc.scrollLeft] : null, asked = names && names.join('\n');
+    var keep = names && !again;
+    done = true; use();
+    if (!index.n) { names = []; view = null; $('info').textContent = ''; head.textContent = ''; rowsEl.textContent = ''; message(whole || n ? 'There are no rows in this file.' : 'This file is empty.'); return; }
+    if (!keep || e8 !== before) measure(); else layout();
+    if (again && asked !== names.join('\n')) { sortBy = -1; pick(null); drawHead(); }
+    $('note').hidden = !cut;
+    if (cut) $('note').textContent = 'A file of ' + size(whole) + ': these are the rows in its first ' + size(MAX) + '.';
+    message('');
+    if (query || sortBy >= 0) await arrange(true); else { view = null; draw(true); info(); }
+    if (place) { sc.scrollTop = place[0]; sc.scrollLeft = place[1]; }
+  }
+  window.tableReload = function() { if (done) load(true); };
+  load(false);
+  if (!inQuickLook) { window.focus(); sc.focus({ preventScroll: true }); }
+})();
+</script>
+</body>
+</html>
