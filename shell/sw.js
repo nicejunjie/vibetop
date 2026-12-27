@@ -16,7 +16,7 @@
  * caches. sw.js itself is served no-store (nginx `location /`), so the browser
  * re-checks it on navigation and picks up the new VERSION.
  */
-const VERSION = 'v921';
+const VERSION = 'v922';
 const CACHE = 'shell-' + VERSION;
 // A ring of the last navigations this worker answered (path, how it was
 // served, status, elapsed). It outlives VERSION so the shell can read it after
@@ -73,6 +73,7 @@ function unreachablePage(why) {
 const PRECACHE = [
   '/',
   '/vibe-modal.js',
+  '/kbd-room.js',
   '/coach.js',
   '/system-tray.js', '/appreg.js', '/deskstate.js', '/usage-strips.js', '/winmgr.js', '/notify.js',
   '/keybar.js',

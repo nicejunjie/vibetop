@@ -109,3 +109,25 @@ test('Files: names are typed as they are, and a tap that closes a menu does only
   assert.match(src, /'autocapitalize', 'off'\); input\.setAttribute\('autocorrect', 'off'/);
   assert.match(src, /tapPointer === 'touch' && ev\.target\.closest\('\.main'\)/);
 });
+
+test('a low phone on its side: the text slides over tabs and bars, and nothing is resized', () => {
+  const src = shell.slice(shell.indexOf('    var raised = 0;'), shell.indexOf('    function applyLift(px) {'));
+  const el = { style: {} };
+  const low = (h, w, win) => new Function('baseH', 'baseW', 'windowModeOn', 'framesEl', 'frameOf', src + '; return [lowPhone(), raise];')(h, w, () => win, el, () => null);
+  assert.equal(low(375, 667, false)[0], true);
+  assert.equal(low(894, 440, false)[0], false);
+  assert.equal(low(800, 1200, false)[0], false);
+  assert.equal(low(375, 667, true)[0], false);
+  const raise = low(375, 667, false)[1];
+  raise(25); assert.equal(el.style.transform, 'translateY(-25px)');
+  raise(0); assert.equal(el.style.transform, '');
+  assert.match(shell, /raise\(0\); setCover\(false\);\n\s+applyLift\(0\);/, 'undone when the keyboard goes');
+});
+
+test('a touched × on a terminal tab asks first; a mouse closes at once', () => {
+  const src = read('apps/everyday/terminal/terminals.html');
+  assert.match(src, /coarse = e\.pointerType === 'touch'/);
+  assert.match(src, /if \(!coarse \|\| !window\.vibeConfirm\) \{ removeTab\(n\); return; \}/);
+  assert.match(src, /then\(function\(ok\) \{ if \(ok\) removeTab\(n\); \}\)/);
+  assert.match(src, /<script src="\/vibe-modal\.js"><\/script>/);
+});

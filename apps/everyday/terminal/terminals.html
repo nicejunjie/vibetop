@@ -33,6 +33,8 @@
     -webkit-overflow-scrolling: touch; scrollbar-width: none;
   }
   .frames { z-index: 1; }
+  /* A phone on its side with the keyboard up: the lifted text covers the tabs (desktop.html). */
+  .kb-low .tabbar { z-index: 0; }
   .tabs::-webkit-scrollbar { display: none; }
   .tab {
     position: relative; flex-shrink: 0;
@@ -343,6 +345,7 @@
   <div class="frames" id="frames"></div>
 <!-- Pure tab-set reconciliation (unit-tested in terminal/lib/tab-sync.test.js).
      Content-hash ?v= is sed'd in by terminal/install.sh, like terminal-kbd.js. -->
+<script src="/vibe-modal.js"></script>
 <script src="/tab-sync.js?v=@SYNC_VER@"></script>
 <script src="/terminal-frame.js?v=@FRAME_VER@"></script>
 <script>
@@ -1272,10 +1275,17 @@
     var tab = e.target.closest('.tab');
     if (tab && +tab.dataset.n !== active) activate(+tab.dataset.n);
   });
+  var coarse = false;
+  tabs.addEventListener('pointerdown', function(e) { coarse = e.pointerType === 'touch'; }, true);
   tabs.addEventListener('click', function(e) {
     if (e.target.closest('.close')) {
       var tab = e.target.closest('.tab');
-      if (tab) removeTab(+tab.dataset.n);
+      if (!tab || tabs.querySelectorAll('.tab').length <= 1) return;
+      var n = +tab.dataset.n;
+      // The × is small beside the name a finger aims for, and closing ends what runs there.
+      if (!coarse || !window.vibeConfirm) { removeTab(n); return; }
+      window.vibeConfirm('What is running in it stops.', { title: 'Close “' + tab.querySelector('.label').textContent + '”?',
+        okText: 'Close', danger: true }).then(function(ok) { if (ok) removeTab(n); });
       return;
     }
     var tab = e.target.closest('.tab');     // touch / fallback activation

@@ -8,6 +8,7 @@
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; }
+  body { height: calc(100% - var(--kb, 0px)); }   /* ends above a phone's keyboard: kbd-room.js */
   body { display: flex; flex-direction: column; background: #0e1117; font-family: system-ui, sans-serif; color: #d4d8de; }
   /* Tab bar — one tab per note. Double-click a tab to rename; drag to reorder. */
   .tabbar {
@@ -46,11 +47,13 @@
   .link-chip:hover { background: #245089; color: #fff; }
   .link-chip .lbl { overflow: hidden; text-overflow: ellipsis; }
   textarea { flex: 1; min-height: 0; width: 100%; resize: none; background: #0e1117; color: #d4d8de; border: none; outline: none; padding: 16px 20px; font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; }
+  textarea { padding-bottom: calc(16px + var(--kb-end, 0px)); }
   textarea:focus-visible { box-shadow: inset 0 0 0 1px #2e9e92; }
   textarea::placeholder { color: #3a4050; }
   textarea:disabled { color: #46506a; }
 </style>
   <script src="/vibe-modal.js"></script>
+  <script src="/kbd-room.js"></script>
 </head>
 <body>
   <div class="tabbar">

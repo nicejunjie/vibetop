@@ -2857,6 +2857,22 @@
     // Apply the lift. Reads NOTHING back from the transform (see above); the
     // style-diff check makes it idempotent, and a terminals.html reload resets
     // the transform with the element, which the next write restores.
+    // A phone on its side has room for one line between the tabs and the keys. The text
+    // slides over the tabs, and over the usage bars, instead: `raised` is how far #frames
+    // moves up, the rest is the lift. Nothing changes size, so no program redraws.
+    var raised = 0;
+    function lowPhone() { return baseH > 0 && baseH <= 500 && baseW > baseH && !windowModeOn(); }
+    function raise(px) {
+      if (px === raised) return;
+      raised = px;
+      framesEl.style.transform = px ? 'translateY(-' + px + 'px)' : '';
+    }
+    function setCover(on) {
+      try {
+        var d = frameOf('terminal').contentWindow.document;
+        d.documentElement.classList.toggle('kb-low', on);
+      } catch (e) {}
+    }
     function applyLift(px) {
       px = Math.max(0, Math.round(px));
       var el = null;
@@ -2974,11 +2990,19 @@
             lift = Math.max(0, Math.round(target - barR.top));
           }
         } catch (e) {}
-        applyLift(lift);
+        var low = lowPhone(), up = 0;
+        if (low && r) {
+          // r.top was measured with the last raise in it; without it, it is what is above.
+          lift += raised;
+          up = Math.min(lift, Math.max(0, Math.round(r.top + raised + window.pageYOffset)));
+        }
+        raise(up); setCover(low);
+        applyLift(lift - up);
         dbgBeacon('sync', { kbUp: 1, barTop: st.barTop, lift: lift });
         armTick();
       } else {
         bar.style.display = 'none'; dismissHint(false);                // keyboard closed / suppressed → hide
+        raise(0); setCover(false);
         applyLift(0);
         disarmTick();
       }

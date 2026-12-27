@@ -640,7 +640,8 @@
   }
 
   /* ---- editor overlay (editable text ≤1MB; header/✕ reuse .pv-head) ---- */
-  .ed { position: fixed; inset: 0; z-index: 10; display: none; flex-direction: column; background: #0e1117; }
+  /* --kb: what a phone's keyboard covers (kbd-room.js). */
+  .ed { position: fixed; inset: 0; box-sizing: border-box; padding-bottom: var(--kb, 0px); z-index: 10; display: none; flex-direction: column; background: #0e1117; }
   .ed.open { display: flex; }
   #ed-dirty { display: none; color: #8a4adb; margin-right: 6px; }
   .ed.dirty #ed-dirty { display: inline; }
@@ -651,14 +652,14 @@
      numbers line up; the gutter scrolls with the text. */
   .ed-body { flex: 1; min-height: 0; display: flex; overflow: hidden; }
   .ed-gutter {
-    flex: 0 0 auto; overflow: hidden; padding: 14px 8px 14px 12px;
+    flex: 0 0 auto; overflow: hidden; padding: 14px 8px calc(14px + var(--kb-end, 0px)) 12px;
     background: #10151d; border-right: 1px solid #1e2632; color: #5b6577;
     font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
     text-align: right; white-space: pre; user-select: none; -webkit-user-select: none;
   }
   .ed textarea {
     flex: 1; min-width: 0; min-height: 0; resize: none; border: 0; outline: none;
-    background: #0e1117; color: #d4d8de; padding: 14px 18px;
+    background: #0e1117; color: #d4d8de; padding: 14px 18px calc(14px + var(--kb-end, 0px));
     font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace;
     white-space: pre; tab-size: 4; overflow: auto;
   }
@@ -1029,6 +1030,7 @@
 <script src="/filesx-core.js?v=@FSX_VER@"></script>
 <!-- Two-finger pinch maths, shared with the Image viewer: shared/pinch.js. -->
 <script src="/pinch.js?v=@PINCH_VER@"></script>
+<script src="/kbd-room.js"></script>
 <script>
   // Path/format/type helpers live in filesx-core.js (pure, tested). Bound to the
   // same local names so the call sites below read exactly as they always did.

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_599 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_600 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -622,6 +622,7 @@ _599 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [iOS's own Paste taken back: no candidates for Chinese on a real iPhone (v1.38.264, 2026-12-26)](#ioss-own-paste-taken-back-no-candidates-for-chinese-on-a-real-iphone-v138264-2026-12-26)
 - [Phone layout pass on real iOS: what only the simulator showed (v1.38.265, 2026-12-26)](#phone-layout-pass-on-real-ios-what-only-the-simulator-showed-v138265-2026-12-26)
 - [Hands-on pass on iPhone 17 Pro Max and SE (v1.38.266, 2026-12-26)](#hands-on-pass-on-iphone-17-pro-max-and-se-v138266-2026-12-26)
+- [A phone's keyboard hides the end of a text, and all of a sideways terminal (v1.38.267, 2026-12-26)](#a-phones-keyboard-hides-the-end-of-a-text-and-all-of-a-sideways-terminal-v138267-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23491,5 +23492,23 @@ away helps. In the client log a `boot` at `/?vtbuild=` is a reload, not a restar
 - **iOS's Copy menu over a game.** `user-select: none` sat on the boards only; now on the body.
 - **Settings in Files on a small phone on its side** had its title and Done off the screen. A card
   scrolls now, and focusing Done must not scroll it to the end.
-- **Known, waiting for a decision** because they concern the keyboard: long texts in Notes and the
-  Files editor end behind it, and on its side a small phone shows one row of terminal.
+
+## A phone's keyboard hides the end of a text, and all of a sideways terminal (v1.38.267, 2026-12-26)
+
+**Symptom.** In Notes and the Files editor the last 6 to 14 lines could not be scrolled into view
+while typing. With the phone on its side an iPhone SE showed one row of terminal, none in Safari.
+
+**Cause.** iOS lays the keyboard over the page and tells only `visualViewport`. A text box that
+fills the page runs on beneath it. The terminal is lifted, but only up to its tabs.
+
+**Fix.** `shared/kbd-room.js` measures the covered part and sets `--kb`; the two pages end that much
+higher, and a line tapped low is scrolled above the new edge. Now and then iOS leaves the floating
+✓ bar out of its figure (546 for 478), so the text also gets 72px of blank after its end. For a low phone on its side
+`desktop.html` slides the lifted terminal over the tabs and the usage bars (`raise()`): 5 rows
+on the SE. The grid keeps its size, so nothing redraws. Neither touches focus or input fields.
+
+**Rejected.** Shrinking the terminal's frame, or hiding tabs and bars with `display:none`: both
+resize it, and every program in it redraws each time the keyboard comes and goes.
+
+Also: the × on a terminal's tab asks first when touched. It is 16px beside the name, and one tap
+ended what was running. A mouse closes at once as before.
