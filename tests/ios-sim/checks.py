@@ -53,7 +53,7 @@ def check(p, out):
         p.do("clipboard", text="PASTED text")
         start()
         w, top = p.js("[innerWidth, screen.height - innerHeight]")
-        inset = 62 if top > 40 else 20     # where the page starts under the clock
+        inset = 62 if p.js("screen.height") > 736 else 20     # where the page starts under the clock
         inset = p.js("window.__inset || 0") or inset
         for up in (False, True):
             name = "%s, keyboard %s: " % (mode, "up" if up else "down")
@@ -123,7 +123,7 @@ def table(p, out):
     for mode, start in (("safari", p.open), ("installed", p.open_installed)):
         shot = lambda s: p.shot(os.path.join(out, "table-%s-%s.png" % (mode, s)))
         start("files")
-        inset = 62 if p.js("screen.height - innerHeight") > 40 else 20
+        inset = 62 if p.js("screen.height") > 736 else 20      # a phone with a Home button: a low clock
         inset = p.js("window.__inset || 0") or inset
         row = "[].find.call(L.document.querySelectorAll('.row'), function (r) { return /results.csv/.test(r.textContent); })"
         p.until(TABLE % ("!!" + row))
@@ -139,7 +139,8 @@ def table(p, out):
         want(t("cell(0)[0]") == "item 0", name + "it starts at the first row")
         shot("open")
         x, y = t("at($('#sc'))")
-        p.swipe(x, y + 200, x, y - 150, .12)
+        reach = min(180, t("$('#sc').clientHeight") * .35)
+        p.swipe(x, y + reach, x, y - reach, .12)
         time.sleep(2)
         top = t("$('#sc').scrollTop")
         want(top > 500, name + "a flick scrolls on by itself (%d)" % top)
