@@ -158,16 +158,6 @@ done
 if [ -e "/var/lib/systemd/linger/$APP_USER" ]; then ok "linger enabled for $APP_USER (snap chromium survives logout)"
 else adv "linger NOT enabled for $APP_USER — Browser may go blank after logout. Fix: 'sudo loginctl enable-linger $APP_USER'"; fi
 
-# 4. KillMode=process on the session unit — so closing a tab spares detached
-#    processes (ssh ControlPersist, tmux, nohup).
-if unit_exists vibetop-session@.service; then
-    # `systemctl show` can't query an uninstantiated template, so read the unit
-    # file directly (skip comment lines).
-    if grep -qE '^KillMode=process' /etc/systemd/system/vibetop-session@.service; then
-        ok "vibetop-session KillMode=process (detached procs survive a tab close)"
-    else adv "vibetop-session is not KillMode=process — closing a tab may kill ssh/tmux/nohup"; fi
-fi
-
 # 5. The private apps D-Bus bus — GNOME/GTK launcher apps hang ~33s on portal
 #    activation timeouts without it.
 if unit_exists vibetop-x11-dbus.service; then ok "vibetop-x11-dbus present (GNOME apps skip the 33s portal hang)"

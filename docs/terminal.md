@@ -87,19 +87,19 @@ Validation: `node --test apps/everyday/terminal/terminal-resume.test.js`,
 
 ## Architecture: vibetop-session + ttyd + nginx
 
-Two systemd template units, instantiated for each terminal:
+Two transient units per terminal, which the manager starts with `systemd-run` as the logged-in user:
 
-1. **`vibetop-session@N.service`** (`Type=simple`) — runs
-   `vibetop-session serve N` as user `myuser`. The daemon spawns
-   `/bin/bash -l` in a PTY, listens on `/tmp/vibetop-session-N.sock`,
+1. **`vibetop-uterm-USER-N.service`** — runs
+   `vibetop-session serve USER-N`. The daemon spawns
+   `/bin/bash -l` in a PTY, listens on its own unix socket,
    and records output in a 2MB ring buffer. On connect, it sends
    `\033[0m` (SGR reset) + ring buffer contents for screen repaint.
    When bash exits (e.g. user types `exit`), the daemon clears the
    ring buffer and spawns a new bash. `Restart=always` handles daemon
    crashes. `WorkingDirectory=~` makes new shells start in `$HOME`.
    Sets `TERM=xterm-256color`, `LANG=en_US.UTF-8`, `TERM_ID=N`.
-2. **`vibetop-ttyd@N.service`** — runs `ttyd-run.sh N`, which execs
-   `ttyd -W -i 127.0.0.1 -p $((7680+N)) -b /tN/ -t reconnect=3
+2. **`vibetop-uttyd-USER-N.service`** — runs `ttyd-run.sh`, which execs
+   `ttyd -W -i 127.0.0.1 -p PORT -b /tN/ -t reconnect=3
    -t "titleFixed=Terminal N" -t scrollback=50000
    vibetop-session attach N`. Each browser tab spawns its own attach
    process; the daemon multiplexes them. `-t reconnect=3` makes the
@@ -291,8 +291,6 @@ doesn't work on touch, hence the explicit Copy button.
 - `apps/everyday/terminal/ttyd-run.sh` — ttyd launcher; takes instance
   number, computes port and attach command.
 - `apps/everyday/terminal/terminals.html` — tabbed UI page.
-- `/etc/systemd/system/vibetop-session@.service` — session daemon template.
-- `/etc/systemd/system/vibetop-ttyd@.service` — ttyd template.
 - `/etc/nginx/sites-available/vibetop` — per-instance `location /tN/`
   proxy blocks with `sub_filter` for scrollback and clipboard, plus
   `include /etc/nginx/snippets/vibetop-extras.d/*.conf` so sibling
@@ -303,16 +301,15 @@ doesn't work on touch, hence the explicit Copy button.
 ## Operations
 
 ```bash
-sudo systemctl status 'vibetop-*@*'
-sudo systemctl restart vibetop-ttyd@2          # reconnect t2; session daemon untouched
-sudo systemctl restart vibetop-session@2       # kills daemon + shell, restarts fresh
-journalctl -u vibetop-ttyd@2 -f
-journalctl -u vibetop-session@2 -f
+sudo systemctl status 'vibetop-uterm-*' 'vibetop-uttyd-*'
+sudo systemctl restart vibetop-uttyd-USER-2          # reconnect t2; session daemon untouched
+sudo systemctl restart vibetop-uterm-USER-2       # kills daemon + shell, restarts fresh
+journalctl -u vibetop-uttyd-USER-2 -f
+journalctl -u vibetop-uterm-USER-2 -f
 ```
 
-Terminal units are **provisioned on demand** by the manager API (the systemd
-template units are not pre-enabled); only `vibetop-manager.service` starts at
-boot. Starting terminal N brings up `vibetop-session@N` + `vibetop-ttyd@N`.
+Terminal units are **provisioned on demand** by the manager API; only `vibetop-manager.service` starts at
+boot. Starting terminal N brings up `vibetop-uterm-USER-N` + `vibetop-uttyd-USER-N`.
 
 ## Resetting a terminal
 
@@ -512,8 +509,8 @@ Services:
   - Reset: `POST /api/reset` — the logout button's "fresh start": stops all running terminals (session + ttyd units), clears the desktop registry **and bumps `reset_epoch`** (so every other live instance detects the logout and clears itself), clears in-memory `_office_sessions`, and resets the Browser (stop `vibetop-browser-xpra` → wipe Chromium's session-restore files → start) so the next login is pristine
   - Upload: `POST /api/upload` (streaming multipart parser, writes into `UPLOAD_DIR`, default `~/Uploads`), `GET /api/upload/list`, `POST /api/upload/clear`
   - Update: `GET /api/update` (installed commit/date/subject), `POST /api/update` (`git fetch` + fast-forward to `origin/main` + redeploy; ignores untracked files; auto-resets a dirty tree that already matches upstream — the rsync case; refuses to clobber genuine tracked-file edits unless called with `{force:true}`, which `git stash`es them first — recoverable)
-- `vibetop-session@N.service` — `vibetop-session serve N` (Python daemon holding bash in a PTY, started on demand)
-- `vibetop-ttyd@N.service` — ttyd on `127.0.0.1:$((7680+N))`, base path `/tN/` (started on demand)
+- `vibetop-uterm-USER-N.service` — `vibetop-session serve USER-N` (Python daemon holding bash in a PTY, started on demand)
+- `vibetop-uttyd-USER-N.service` — ttyd on that user's loopback port, base path `/tN/` (started on demand)
 
 nginx proxies `/tN/` to the corresponding loopback port via the `map`-based regex location. `sub_filter` injects scrollback config, clipboard polyfill, and a `window.open` override that sends URL clicks to the embedded Chromium browser via `/api/browser/open`.
 

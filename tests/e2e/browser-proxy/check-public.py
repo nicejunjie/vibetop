@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 from urllib.parse import quote, urlsplit
+from engines import CHROMIUM, WEBKIT
 from playwright.async_api import async_playwright, expect
 
 async def main():
@@ -25,9 +26,9 @@ async def main():
     async with async_playwright() as p:
         options = dict(headless=True, proxy={'server': config['browserProxy']})
         if engine == 'chromium':
-            options.update(executable_path='/opt/vibetop/browser-lite/browsers/chromium-1243/chrome-linux64/chrome', chromium_sandbox=True)
+            options.update(executable_path=CHROMIUM, chromium_sandbox=True)
         else:
-            options.update(executable_path='/opt/vibetop/browser-lite/test-browsers/webkit-2359/pw_run.sh')
+            options.update(executable_path=WEBKIT)
         browser = await getattr(p, engine).launch(**options)
         for name, url in [('wikipedia','https://www.wikipedia.org/'), ('github','https://github.com/python/cpython'),
                           ('codemirror','https://codemirror.net/try/'), ('google','https://www.google.com/')]:

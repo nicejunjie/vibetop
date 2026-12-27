@@ -23,18 +23,18 @@ profile, user session or terminal is touched. The driver launches and stops it.
 On this host, run sequentially (they use the same fixture ports):
 
 ```sh
-VT_REALM_TEST=1 /opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-gateway.py chromium
-VT_REALM_TEST=1 /opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-gateway.py webkit
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-ui.py chromium --slow --drop-responses
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-ui.py webkit --drop-responses
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-history.py chromium --slow
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-history.py webkit
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-history-boundaries.py chromium
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-history-boundaries.py webkit
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-history-retry.py chromium
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-history-retry.py webkit
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-optional-chain.py chromium
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-optional-chain.py webkit
+VT_REALM_TEST=1 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-gateway.py chromium
+VT_REALM_TEST=1 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-gateway.py webkit
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-ui.py chromium --slow --drop-responses
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-ui.py webkit --drop-responses
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history.py chromium --slow
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history.py webkit
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-boundaries.py chromium
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-boundaries.py webkit
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-retry.py chromium
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-retry.py webkit
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-optional-chain.py chromium
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-optional-chain.py webkit
 ```
 
 The driver uses a loopback CONNECT proxy to resolve only the fixture namespace;
@@ -93,8 +93,8 @@ only fixture physical hosts, so a missed rewrite cannot escape to the original
 website. Stop the harness with SIGINT; it removes its unit and temporary state.
 
 ```sh
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-public.py chromium /tmp/vt-public-harness.log
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-public.py webkit /tmp/vt-public-harness.log
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-public.py chromium /tmp/vt-public-harness.log
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-public.py webkit /tmp/vt-public-harness.log
 ```
 
 These search Wikipedia and check the article portrait, open a GitHub README, edit
@@ -154,8 +154,8 @@ message alone or globally suppress it in the public-site test.
 Worker network and module coverage:
 
 ```sh
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-workers.py chromium
-/opt/vibetop/browser-lite/venv/bin/python tests/e2e/browser-proxy/check-workers.py webkit
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-workers.py chromium
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-workers.py webkit
 ```
 
 The default includes module-worker startup, eval/Function-created imports and

@@ -67,7 +67,7 @@ test('every page keeps its text size when a phone is turned', () => {
     for (const a of fs.readdirSync(path.join(root, 'apps', s))) {
       const d = path.join(root, 'apps', s, a);
       if (!fs.statSync(d).isDirectory()) continue;
-      for (const f of fs.readdirSync(d)) if (f.endsWith('.html') && !/browser-lite-frame|proxy-launcher/.test(f)) pages.push(path.join(d, f));
+      for (const f of fs.readdirSync(d)) if (f.endsWith('.html') && !/proxy-launcher/.test(f)) pages.push(path.join(d, f));
     }
   }
   assert.ok(pages.length > 20);

@@ -5,10 +5,11 @@ scripts and styles are untouched; asset requests are delayed 250 ms to expose
 layout timing. Page errors remain in the output. This is not an acceptance pass.
 """
 import asyncio,json,re
+from engines import WEBKIT
 from playwright.async_api import async_playwright,expect
 async def main():
  async with async_playwright() as p:
-  b=await p.webkit.launch(executable_path='/opt/vibetop/browser-lite/test-browsers/webkit-2359/pw_run.sh')
+  b=await p.webkit.launch(executable_path=WEBKIT)
   c=await b.new_context(**{k:v for k,v in p.devices['iPhone 13'].items() if k!='default_browser_type'})
   async def headers(route):
    response=await route.fetch();h=dict(response.headers)

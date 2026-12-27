@@ -6,7 +6,6 @@ import re
 import subprocess
 import time
 
-import browser_lite
 import browser_proxy
 
 from ..core.background import _cache, _cached
@@ -167,7 +166,6 @@ class AuthRoutes:
         if not user:
             return self._json(401, {"error": "not signed in"})
         self._revoke_browser_user(user, invalidate_main=True)
-        browser_lite.stop(user)
         log.info("logout-all: %s (all sessions invalidated)", user)
         self._clear_session_cookie()
 

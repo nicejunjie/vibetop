@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 from urllib.parse import urlsplit
+from engines import CHROMIUM, SANDBOX, WEBKIT
 from playwright.async_api import async_playwright, expect
 
 async def main():
@@ -17,9 +18,9 @@ async def main():
         async with async_playwright() as p:
             options = {'headless': True, 'proxy': {'server': config['browserProxy']}}
             if engine == 'chromium':
-                options.update(executable_path='/opt/vibetop/browser-lite/browsers/chromium-1243/chrome-linux64/chrome', chromium_sandbox=True)
+                options.update(executable_path=CHROMIUM, chromium_sandbox=SANDBOX)
             else:
-                options.update(executable_path='/opt/vibetop/browser-lite/test-browsers/webkit-2359/pw_run.sh')
+                options.update(executable_path=WEBKIT)
             browser = await getattr(p, engine).launch(**options)
             context = await browser.new_context(ignore_https_errors=True)
             await context.add_cookies([config['cookie']])

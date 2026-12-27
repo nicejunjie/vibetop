@@ -6,7 +6,6 @@ import socket
 import subprocess
 import time
 
-import browser_lite
 
 from ..services import updates
 from ..core.background import (
@@ -361,7 +360,6 @@ class DesktopRoutes:
         except Exception:
             pass
 
-        browser_lite.stop(user)  # Lite pages close; website profile persists.
         self._revoke_browser_user(user)
 
         # 4. Reset THIS user's Browser xpra to a blank Chromium: stop it, wipe

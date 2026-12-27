@@ -27,7 +27,7 @@ plus the auth handshake (`/api/login`, `/api/authcheck`).
   checked-in file) and installs `vibetop-manager.service`. It also deploys the
   Terminal app, which is why it carries TWO directories: `APP_DIR` (here) and
   `TERM_APP_DIR` (`apps/everyday/terminal/`). The manager unit renders with the
-  first, `vibetop-session@`/`vibetop-ttyd@` with the second.
+  first; the terminal scripts come from the second.
 - `tests/` — the whole manager suite (`cd server && python -m pytest tests/ -q`).
 
 ## Why this is not under `apps/`

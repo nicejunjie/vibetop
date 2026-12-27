@@ -1,11 +1,12 @@
 import asyncio,json,sys
+from engines import CHROMIUM, SANDBOX, WEBKIT
 from playwright.async_api import async_playwright
 async def main():
  engine=sys.argv[1]
  async with async_playwright() as p:
   opts={'headless':True}
-  if engine=='chromium':opts.update(executable_path='/opt/vibetop/browser-lite/browsers/chromium-1243/chrome-linux64/chrome',chromium_sandbox=True)
-  else:opts.update(executable_path='/opt/vibetop/browser-lite/test-browsers/webkit-2359/pw_run.sh')
+  if engine=='chromium':opts.update(executable_path=CHROMIUM,chromium_sandbox=SANDBOX)
+  else:opts.update(executable_path=WEBKIT)
   b=await getattr(p,engine).launch(**opts);c=await b.new_context();page=await c.new_page();errs=[]
   page.on('pageerror',lambda e:errs.append(str(e)+'\n'+(e.stack or '')))
   page.on('response',lambda r:print('bad',r.status,r.url,flush=True) if r.status>=400 else None)

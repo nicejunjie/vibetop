@@ -43,7 +43,6 @@ TERM_APP_DIR="${TERM_APP_DIR:-$(cd "$APP_DIR/../apps/everyday/terminal" && pwd)}
 BASE_PORT="${BASE_PORT:-7680}"
 NGINX_SITE_NAME="${NGINX_SITE_NAME:-vibetop}"
 APP_HOME="$(getent passwd "$APP_USER" | cut -d: -f6)"
-APP_UID="$(id -u "$APP_USER" 2>/dev/null || true)"
 # xpra X display the session shells export (so X11 apps started from a terminal
 # render on the X11 desktop). Matches apps/everyday/browser/install.sh's X11_DISPLAY_NUM (:98).
 X11_DISPLAY="${X11_DISPLAY:-:98}"
@@ -601,16 +600,13 @@ done
 
 # 3. systemd unit templates --------------------------------------------------
 if (( INSTALL_SYSTEMD )); then
-    echo "== installing systemd unit templates =="
-    for unit in vibetop-session@.service vibetop-ttyd@.service; do
-        rendered="$(sed \
-            -e "s|@APP_USER@|$APP_USER|g" \
-            -e "s|@APP_DIR@|$TERM_APP_DIR|g" \
-            -e "s|@BASE_PORT@|$BASE_PORT|g" \
-            -e "s|@X11_DISPLAY@|$X11_DISPLAY|g" \
-            -e "s|@APP_UID@|$APP_UID|g" \
-            "$TERM_APP_DIR/systemd/$unit")"
-        echo "$rendered" | write_root "/etc/systemd/system/$unit"
+    # Terminals are per-user units the manager starts itself. The templates from before multi-user
+    # ran a terminal as the SERVICE account on a port any local process could open: gone.
+    for unit in vibetop-ttyd@ vibetop-session@; do
+        if [ -e "/etc/systemd/system/$unit.service" ]; then
+            run sudo systemctl stop "$unit*.service" 2>/dev/null || true
+            run sudo rm -f "/etc/systemd/system/$unit.service"
+        fi
     done
 
     # Terminal manager API
@@ -897,22 +893,16 @@ fi
 
 # 6. Enable & start services -------------------------------------------------
 if (( INSTALL_SYSTEMD )); then
-    echo "== enabling terminal manager =="
-    run sudo systemctl enable --now vibetop-manager.service
-
-    # Start terminal 1 if nothing is running
-    if ! systemctl is-active --quiet vibetop-ttyd@1.service 2>/dev/null; then
-        echo "== starting terminal 1 =="
-        run sudo systemctl start vibetop-session@1.service vibetop-ttyd@1.service
+    # Debian's and Ubuntu's ttyd package also starts a service of its own: a login prompt, run by
+    # root, on 127.0.0.1:7681. Only the package's untouched default goes; a ttyd set up by hand stays.
+    if [ "$BASE_PORT" = 7680 ] && systemctl is-enabled --quiet ttyd.service 2>/dev/null &&
+       grep -qE '^TTYD_OPTIONS=.*-p 7681 .*-O login' /etc/default/ttyd 2>/dev/null; then
+        echo "== stopping the ttyd package's own service (vibetop does not use it) =="
+        run sudo systemctl disable --now ttyd.service
     fi
 
-    # Stop and disable any pre-provisioned instances beyond what's running
-    echo "== disabling pre-provisioned instances (now on-demand) =="
-    for i in $(seq 1 99); do
-        if systemctl is-enabled --quiet "vibetop-ttyd@$i.service" 2>/dev/null; then
-            run sudo systemctl disable "vibetop-ttyd@$i.service" "vibetop-session@$i.service" 2>/dev/null || true
-        fi
-    done
+    echo "== enabling terminal manager =="
+    run sudo systemctl enable --now vibetop-manager.service
 fi
 
 echo

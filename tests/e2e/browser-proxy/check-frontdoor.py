@@ -171,7 +171,8 @@ location / {{proxy_pass http://127.0.0.1:{manager.server_port}; proxy_set_header
                 break
             except OSError:
                 time.sleep(.02)
-        subprocess.run(["runuser", "-u", user, "--", "/opt/vibetop/browser-lite/venv/bin/python", str(Path(__file__).with_name("frontdoor-browser.py")), str(resolver.server_port), sys.argv[1] if len(sys.argv) > 1 else "chromium"], check=True, timeout=240)
+        tools = os.path.expanduser("~" + user + "/.cache/vibetop/lite-test")
+        subprocess.run(["runuser", "-u", user, "--", "env", "VIBETOP_LITE_TEST=" + tools, tools + "/venv/bin/python", str(Path(__file__).with_name("frontdoor-browser.py")), str(resolver.server_port), sys.argv[1] if len(sys.argv) > 1 else "chromium"], check=True, timeout=240)
         assert handoffs.count("device-a") >= 2, handoffs
         print("PASS: full TLS frontdoor, in-place sign-in renewal, manager/daemon restart, independent device logout")
     except BaseException:

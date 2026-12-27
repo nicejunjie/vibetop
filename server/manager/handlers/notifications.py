@@ -2,7 +2,7 @@
 import json
 
 from ..core.identity import _ctx_user
-from ..services.notifications import _push, _reset_alerts_status
+from ..services.notifications import _push
 
 
 class NotificationsRoutes:
@@ -33,19 +33,3 @@ class NotificationsRoutes:
             return self._json(200, {"ok": True, "sent": [
                 {"service": h, "status": st, "device": dev} for h, st, dev in sent]})
         return self._json(200, {"ok": True, "subscriptions": len(_push.subscriptions(user))})
-
-    def _handle_reset_alerts(self, save=False):
-        user = self._require_authed()
-        if not user:
-            return
-        enabled = None
-        if save:
-            body = self._read_body(1024)
-            try:
-                data = json.loads(body) if body else None
-            except ValueError:
-                data = None
-            if not isinstance(data, dict) or type(data.get("enabled")) is not bool:
-                return self._json(400, {"error": "enabled must be a boolean"})
-            enabled = data["enabled"]
-        return self._json(200, _reset_alerts_status(user, enabled))

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 from urllib.parse import quote
+from engines import CHROMIUM, SANDBOX, WEBKIT
 from playwright.async_api import async_playwright, expect
 
 async def main():
@@ -18,8 +19,8 @@ async def main():
         config=json.loads(await asyncio.wait_for(proc.stdout.readline(),15))
         async with async_playwright() as p:
             options={'headless':True,'proxy':{'server':config['browserProxy']}}
-            if engine=='chromium':options.update(executable_path='/opt/vibetop/browser-lite/browsers/chromium-1243/chrome-linux64/chrome',chromium_sandbox=True)
-            else:options.update(executable_path='/opt/vibetop/browser-lite/test-browsers/webkit-2359/pw_run.sh')
+            if engine=='chromium':options.update(executable_path=CHROMIUM,chromium_sandbox=SANDBOX)
+            else:options.update(executable_path=WEBKIT)
             browser=await getattr(p,engine).launch(**options)
             device={k:v for k,v in p.devices['iPhone 13'].items() if k!='default_browser_type'} if engine=='webkit' else {'viewport':{'width':1280,'height':800}}
             context=await browser.new_context(ignore_https_errors=True,**device)

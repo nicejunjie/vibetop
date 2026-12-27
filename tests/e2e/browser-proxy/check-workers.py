@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from urllib.parse import quote, urlsplit
+from engines import CHROMIUM, WEBKIT
 from playwright.async_api import async_playwright, expect
 
 async def main():
@@ -20,7 +21,7 @@ async def main():
         config=json.loads(await asyncio.wait_for(fixture.stdout.readline(),15))
         async with async_playwright() as p:
             options={'headless':True,'proxy':{'server':config['browserProxy']}}
-            options['executable_path']='/opt/vibetop/browser-lite/browsers/chromium-1243/chrome-linux64/chrome' if engine=='chromium' else '/opt/vibetop/browser-lite/test-browsers/webkit-2359/pw_run.sh'
+            options['executable_path']=CHROMIUM if engine=='chromium' else WEBKIT
             if engine=='chromium':options['chromium_sandbox']=True
             browser=await getattr(p,engine).launch(**options)
             device={k:v for k,v in p.devices['iPhone 13'].items() if k!='default_browser_type'} if engine=='webkit' else {}

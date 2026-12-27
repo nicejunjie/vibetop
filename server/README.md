@@ -20,11 +20,11 @@ The installer is idempotent — re-running it re-renders config and reloads.
 
 - **`vibetop-manager.service`** — Python HTTP API on `127.0.0.1:7680`
   that starts/stops terminal instances on demand.
-- **`vibetop-session@N.service`** (template) — `vibetop-session serve N`,
+- **`vibetop-uterm-USER-N.service`** — `vibetop-session serve N`,
   a custom Python daemon that holds bash in a PTY with a 256KB ring buffer
   for screen state replay on reconnect. Started on demand by the manager.
-- **`vibetop-ttyd@N.service`** (template) — ttyd on
-  `127.0.0.1:$((7680+N))`, base path `/tN/`, connecting to the session
+- **`vibetop-uttyd-USER-N.service`** — ttyd on
+  that user's loopback port, base path `/tN/`, connecting to the session
   daemon. Started on demand by the manager.
 - An nginx site with a `map`-based regex location that routes `/tN/` to the
   correct port (supports up to 50 instances).
@@ -63,8 +63,6 @@ All optional, set as env vars before running `./install.sh`:
 ## Files written
 
 ```
-/etc/systemd/system/vibetop-session@.service   # session daemon template
-/etc/systemd/system/vibetop-ttyd@.service       # ttyd template
 /etc/systemd/system/vibetop-manager.service     # terminal manager API
 /etc/nginx/sites-available/vibetop              # nginx site (map + regex location)
 /etc/nginx/sites-enabled/vibetop                # symlink
@@ -81,12 +79,12 @@ curl -X POST http://localhost/api/terminals/5/stop
 curl http://localhost/api/terminals/status
 
 # Via systemd (direct):
-sudo systemctl restart vibetop-ttyd@2          # reconnect t2; shell untouched
-sudo systemctl restart vibetop-session@2       # fresh shell for t2
+sudo systemctl restart vibetop-uttyd-USER-2          # reconnect t2; shell untouched
+sudo systemctl restart vibetop-uterm-USER-2       # fresh shell for t2
 sudo systemctl status vibetop-manager          # API server
 
-journalctl -u vibetop-ttyd@2 -f
-journalctl -u vibetop-session@2 -f
+journalctl -u vibetop-uttyd-USER-2 -f
+journalctl -u vibetop-uterm-USER-2 -f
 ```
 
 ## Uninstall

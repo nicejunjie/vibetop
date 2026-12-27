@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_603 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_604 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -626,6 +626,7 @@ _603 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Turning the phone while typing lost the key bar (v1.38.268, 2026-12-26)](#turning-the-phone-while-typing-lost-the-key-bar-v138268-2026-12-26)
 - [iOS's held space bar moves the terminal's cursor: a trial, off by default (v1.38.269, 2026-12-26)](#ioss-held-space-bar-moves-the-terminals-cursor-a-trial-off-by-default-v138269-2026-12-26)
 - [The held space bar stalled, then leapt: a quick slide is a selection (v1.38.270, 2026-12-27)](#the-held-space-bar-stalled-then-leapt-a-quick-slide-is-a-selection-v138270-2026-12-27)
+- [Fewer outside parts, first step (v1.38.272, 2026-12-27)](#fewer-outside-parts-first-step-v138272-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23576,3 +23577,23 @@ is taken as the new reference and not sent. Measured: a step every 17 ms, 14 to 
 
 **Since v1.38.271** it is no trial any more: the user tried it on the real phone and wanted it always on,
 without the switch. iOS and iPadOS only.
+
+## Fewer outside parts, first step (v1.38.272, 2026-12-27)
+
+**Wanted.** As few external dependencies as possible, without writing security code or a remote
+desktop ourselves.
+
+**Removed.** (1) Browser Lite's first engine: Playwright, its Chromium and WebKit, a Python venv and
+a per-user agent, 827 MB in `/opt/vibetop/browser-lite`. The page has used the rewriting proxy since
+2026-10-13 and the old API saw no request in two weeks of logs. The browsers now serve only the
+`tests/e2e/browser-proxy` checks, from the developer's `~/.cache/vibetop/lite-test`. (2) Claude reset
+announcements from clauderesets.com, a third-party site, hidden with notifications since v1.38.251.
+(3) The ttyd package's own `ttyd.service`.
+
+**Found on the way.** `ttyd.service` is a login prompt run by root on 127.0.0.1:7681. That is also
+the port of the service account's terminal 1, which `server/install.sh` still tried to start on
+every deploy, from templates older than multi-user. The start had always failed here because the
+port was taken; with the port free it would have offered the shell of the account that owns the
+deployed code to every local process. The templates and that start are gone too.
+
+**Kept.** nginx, PAM, the crypto library, xpra and Chromium, cloudflared; Pillow is optional.

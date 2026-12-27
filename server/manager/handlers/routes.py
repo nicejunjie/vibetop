@@ -8,7 +8,6 @@ import stat
 import time
 import urllib.parse
 
-import browser_lite
 import browser_proxy
 import service_discovery
 import terminal_transport
@@ -20,7 +19,6 @@ from ..core.identity import _can_sudo, _ctx_home, _ctx_user, _is_admin
 from ..core.logs import log
 from ..core.registry import _user_token_epoch
 from ..core.settings import MAX_INSTANCE
-from ..core.units import _resource_props, _selinux_props
 from ..core.user_files import _as_user, _read_user_text
 from ..services.agy_usage import _agy_usage_payload
 from ..services.answers import _attach_screens
@@ -94,8 +92,6 @@ class Dispatch:
             except (ValueError, KeyError, TypeError):
                 return self._json(401, {"error": "Browser Lite sign-in has ended."})
             return self._json(200, result)
-        if self.path.startswith("/api/browser-lite/"):
-            return browser_lite.handle(self, _ctx_user(), _resource_props() + _selinux_props())
         if self.path == "/api/logout":
             return self._handle_logout()
         if self.path == "/api/logout/all":
@@ -184,8 +180,6 @@ class Dispatch:
             return self._handle_desktop_close()
         if self.path == "/api/desktop/ui":
             return self._handle_desktop_ui()
-        if self.path == "/api/claude/reset-alerts":
-            return self._handle_reset_alerts(save=True)
         if self.path in ("/api/push/subscribe", "/api/push/unsubscribe", "/api/push/test"):
             return self._handle_push(self.path.rsplit("/", 1)[1])
         if self.path == "/api/push/contact":
@@ -294,8 +288,6 @@ class Dispatch:
             return
         if self.path == "/api/authcheck":
             return self._handle_authcheck()
-        if self.path.startswith("/api/browser-lite/"):
-            return browser_lite.handle(self, _ctx_user(), _resource_props() + _selinux_props())
         if self.path.split("?", 1)[0] == "/api/fileview/enter":
             return self._handle_fileview_enter()
         if self.path.startswith("/api/fileview/raw/"):
@@ -395,8 +387,6 @@ class Dispatch:
             if admin:      # the address itself is the admin's to see and change
                 out["contactValue"] = _push.contact or ""
             return self._json(200, out)
-        if self.path == "/api/claude/reset-alerts":
-            return self._handle_reset_alerts()
         if self.path == "/api/work":
             user = _ctx_user()
             running = list(self._get_running_terminals())

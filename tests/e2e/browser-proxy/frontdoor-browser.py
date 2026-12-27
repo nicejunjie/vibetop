@@ -2,6 +2,7 @@ import asyncio
 import sys
 import re
 from urllib.parse import urlsplit
+from engines import CHROMIUM, WEBKIT
 from playwright.async_api import async_playwright, expect
 
 
@@ -9,7 +10,7 @@ async def main():
     engine = sys.argv[2]
     async with async_playwright() as playwright:
         browser_type = getattr(playwright, engine)
-        executable = "/opt/vibetop/browser-lite/browsers/chromium-1243/chrome-linux64/chrome" if engine == "chromium" else "/opt/vibetop/browser-lite/test-browsers/webkit-2359/pw_run.sh"
+        executable = CHROMIUM if engine == "chromium" else WEBKIT
         options = {"headless": True, "executable_path": executable, "proxy": {"server": "http://127.0.0.1:" + sys.argv[1]}}
         if engine == "chromium":
             options["chromium_sandbox"] = True

@@ -232,22 +232,10 @@ test('tapping a notification focuses an open desktop on that tab, or opens one',
   assert.deepStrictEqual(s.openedWin, ['/?term=6', '/']);
 });
 
-test('a Claude reset notification opens the official account usage page', async () => {
-  const s = sw();
-  const push = ev({ data: { json: () => ({
-    kind: 'claude_reset', title: 'Claude free reset announced', body: 'Check your account'
-  }) } });
-  s.handlers.push(push); await push.p;
-  const click = ev({ notification: { close() {}, data: s.shown[0].o.data } });
-  s.handlers.notificationclick(click); await click.p;
-  assert.deepStrictEqual(s.openedWin, ['https://claude.ai/settings/usage']);
-});
-
-test('notifications are hidden: no row, no script, no reset alerts, no watcher', () => {
+test('notifications are hidden: no row, no script, no watcher', () => {
   const read = (f) => fs.readFileSync(path.join(__dirname, f), 'utf8');
   assert.match(read('appreg.js'), /notify:\s+\{[^}]*hidden: true \}/);
   assert.doesNotMatch(SHELL, /<script src="\/notify\.js">/);
-  assert.match(read('usage-strips.js'), /VT_RESET_ALERTS = false/);
   assert.match(read('../server/manager/services/notifications.py'), /^NOTIFICATIONS = False$/m);
 });
 

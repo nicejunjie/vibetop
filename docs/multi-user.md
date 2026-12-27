@@ -51,7 +51,7 @@ level.
 
 Each per-user resource must be re-provisioned per identity:
 
-- **Terminals** — `vibetop-session@N` / `vibetop-ttyd@N` run **as the mapped
+- **Terminals** — `vibetop-uterm-USER-N` / `vibetop-uttyd-USER-N` run **as the mapped
   user**, on a per-user number/port block; nginx must route `/tN/` by *who* you
   are (today the `map` keys only on `N`).
 - **Browser** — today one shared xpra `:99` as `APP_USER`; multi-user needs a
