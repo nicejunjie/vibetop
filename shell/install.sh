@@ -40,7 +40,7 @@ run mkdir -p "$DST_DIR"
 # exactly what "did a fresh shell load?" wants to show).
 VERSION="$(cat "$REPO/VERSION" 2>/dev/null | tr -d ' \t\r\n')"
 VERSION="${VERSION:-dev}"
-SW_VERSION="$(grep -o "VERSION = 'v[0-9]\+'" "$DIR/sw.js" 2>/dev/null | grep -o 'v[0-9]\+')"
+SW_VERSION="$(grep -o "VERSION = 'v[0-9.]\+'" "$DIR/sw.js" 2>/dev/null | grep -o 'v[0-9.]\+')"
 SW_VERSION="${SW_VERSION:-?}"
 
 # ---------------------------------------------------------------------------

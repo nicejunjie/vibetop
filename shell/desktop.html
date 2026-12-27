@@ -4657,21 +4657,20 @@
   // VERSION file) so a VERSION bump — or a `git pull` that only touched VERSION —
   // shows up with NO shell redeploy or sw bump. The @VERSION@ stamped into this
   // page at deploy time is just the offline/initial fallback.
-  // The build number is a bare integer ("build 236"): drop the leading "v" of the
+  // The build number is its date and that day's count ("build 20261227.1"): drop the "v" of the
   // stamped @SW_VERSION@ so it doesn't read as a second version alongside v1.13.x.
   var _bsw = document.getElementById('build-sw');
   if (_bsw) _bsw.textContent = _bsw.textContent.replace(/^v/i, '');
   fetch('/api/update?version=1').then(function(r) { return r.json(); }).then(function(d) {
     var el = document.getElementById('build-ver');
     if (el && d && d.version) el.textContent = d.version;
-    // Full version stamp on the desktop wallpaper — version · build · release date ·
+    // Full version stamp on the desktop wallpaper — version · build (it carries its date) ·
     // commit, all live from the manager (VERSION file + git) + the stamped shell, so
     // it self-updates on every deploy with nothing hardcoded in the image.
     var vv = document.getElementById('wp-ver');
     if (vv && d && d.version) {
       var sw = _bsw ? _bsw.textContent : '';
       var parts = ['Vibetop v' + d.version + (sw ? ' (build ' + sw + ')' : '')];
-      if (d.version_date) parts.push(d.version_date);
       if (d.commit) parts.push(d.commit);
       vv.textContent = parts.join('  ·  ');
     }
@@ -4779,10 +4778,10 @@
   // install.sh substitutes this token; a dev checkout keeps the literal, which
   // the guard turns back into the old baseline-from-the-server behaviour. Read
   // from a stamped CONSTANT, not from the build-tag element — that element is
-  // rewritten at runtime (it prints "429", not "v429") and a DOM-shaped check
+  // rewritten at runtime (it prints it without the "v") and a DOM-shaped check
   // silently matched nothing.
   var STAMPED_SHELL_VER = '@SW_VERSION@';
-  var loadedShellVer = /^v\d+$/.test(STAMPED_SHELL_VER) ? STAMPED_SHELL_VER : null;
+  var loadedShellVer = /^v[\d.]+$/.test(STAMPED_SHELL_VER) ? STAMPED_SHELL_VER : null;
   // A cache-busting reload uses this transient query parameter. Remove it from
   // the visible URL once the fresh document is running.
   try {

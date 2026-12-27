@@ -11,7 +11,7 @@ const { chromium, webkit, devices, expect } = require('@playwright/test');
 
 const root = path.resolve(__dirname, '../..');
 const sw = fs.readFileSync(path.join(root, 'shell/sw.js'), 'utf8');
-const build = sw.match(/const VERSION = '(v\d+)'/)[1];
+const build = sw.match(/const VERSION = '(v[\d.]+)'/)[1];
 const desktop = fs.readFileSync(path.join(root, 'shell/desktop.html'), 'utf8')
   .replaceAll('@SW_VERSION@', build).replaceAll('@VERSION@', 'test');
 
