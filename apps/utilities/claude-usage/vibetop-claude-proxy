@@ -93,6 +93,8 @@ class StreamMeter:
         fd, self.path = tempfile.mkstemp(dir=LIVE_DIR, prefix=session + ".")
         os.close(fd)
         self.prefill_path = os.path.join(LIVE_DIR, session + ".prefill")
+        self.last_path = os.path.join(LIVE_DIR, session + ".last")
+        self.prefill = None
         self.inputs = 0
         self.start = time.monotonic()
         self.first = self.last = self.count = 0
@@ -106,9 +108,7 @@ class StreamMeter:
         self.samples.append((now, self.count))
         while len(self.samples) > 2 and self.samples[1][0] < now - 3:
             self.samples.pop(0)
-        with open(self.path + ".tmp", "w") as f:
-            json.dump([self.start, self.first, self.samples], f)
-        os.replace(self.path + ".tmp", self.path)
+        self.write(self.path, [self.start, self.first, self.samples])
 
     def feed(self, chunk):
         if self.inflater:
@@ -130,6 +130,12 @@ class StreamMeter:
                 self.inputs = (usage.get("input_tokens") or 0) + (
                     usage.get("cache_creation_input_tokens") or 0)
                 continue
+            if event.get("type") == "content_block_start" and not self.first:
+                self.begin(time.monotonic())   # hidden thinking sends a block and no text
+                continue
+            if event.get("type") == "message_delta":
+                self.finish((event.get("usage") or {}).get("output_tokens") or 0)
+                continue
             if event.get("type") != "content_block_delta":
                 continue
             delta = event["delta"]
@@ -137,18 +143,32 @@ class StreamMeter:
             if not text:
                 continue
             now = time.monotonic()
-            initial = not self.first
-            if initial:
-                self.first = now
-                self.samples.clear()
-                if self.inputs and now > self.start:
-                    with open(self.path + ".tmp", "w") as f:
-                        json.dump([self.start, self.inputs / (now - self.start)], f)
-                    os.replace(self.path + ".tmp", self.prefill_path)
+            if not self.first:
+                self.begin(now)
             # Approximate English/code output until the API reports actual usage.
             self.count += len(text.encode()) / 4
-            if initial or now - self.last >= 0.2:
+            if now - self.last >= 0.2:
                 self.publish(now)
+
+    def write(self, path, what):
+        with open(self.path + ".tmp", "w") as f:
+            json.dump(what, f)
+        os.replace(self.path + ".tmp", path)
+
+    def begin(self, now):
+        self.first = now
+        self.samples.clear()
+        # With nearly everything cached, the wait says nothing about prefill speed.
+        if self.inputs >= 1000 and now > self.start:
+            self.prefill = self.inputs / (now - self.start)
+            self.write(self.prefill_path, [self.start, self.prefill])
+        self.publish(now)
+
+    def finish(self, tokens):
+        """The API's own count, over the time it was sending. Not for a title or other scrap."""
+        took = time.monotonic() - self.first
+        if self.first and took >= 0.5 and tokens >= 30:
+            self.write(self.last_path, [self.prefill, tokens / took])
 
     def close(self):
         for path in (self.path, self.path + ".tmp"):

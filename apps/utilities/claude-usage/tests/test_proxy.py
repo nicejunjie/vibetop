@@ -171,7 +171,7 @@ def test_live_meter(proxy, tmp_path, monkeypatch):
     meter.feed(b'data: {"type":"content_block_delta","delta":{"thi')
     meter.feed(b'nking":"abcdefgh"}}\n\n')
     _, first, samples = json.loads(path.read_text())
-    assert first and samples[-1][1] == 2
+    assert first and samples and meter.count == 2
     assert "abcdefgh" not in path.read_text()
     meter.close()
     assert not path.exists()
@@ -180,24 +180,44 @@ def test_live_meter(proxy, tmp_path, monkeypatch):
 def test_footer_tracks_stream(proxy, tmp_path, monkeypatch):
     import runpy
     from pathlib import Path
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(proxy, "LIVE_DIR", str(tmp_path / ".cache/vibetop-claude"))
+    monkeypatch.setattr(proxy, "LIVE_DIR", str(tmp_path))
     footer = runpy.run_path(str(Path(__file__).resolve().parents[1] / "statusline.py"))
     clock = [100.0]
     monkeypatch.setattr(proxy.time, "monotonic", lambda: clock[0])
-    meter = proxy.start_meter({"X-Claude-Code-Session-Id": "abc"}, b"")
-    live = footer["live_rate"]
-    assert live("abc") == "prefill … tok/s"
-    assert live("xyz") is None
-    meter.feed(b'data: {"type":"message_start","message":{"usage":'
-               b'{"input_tokens":100,"cache_creation_input_tokens":1500,"cache_read_input_tokens":8000}}}\n')
-    for size, expected in [(4, "· …"), (40, "≈10.0"), (80, "≈15.0")]:
+
+    def show(session="abc"):
+        return footer["status"](session, tmp_path)
+
+    def event(meter, **what):
+        meter.feed(b"data: " + json.dumps(what).encode() + b"\n")
+
+    def begin(tokens):
+        meter = proxy.start_meter({"X-Claude-Code-Session-Id": "abc"}, b"")
+        event(meter, type="message_start", message={"usage": {
+            "input_tokens": 100, "cache_creation_input_tokens": tokens, "cache_read_input_tokens": 8000}})
+        return meter
+
+    assert show() == show("../x") == show(None) == ""
+    meter = begin(1500)
+    assert show() == "now: prefill …"
+    clock[0] += 1
+    event(meter, type="content_block_start", content_block={"type": "thinking"})
+    assert show() == "now: prefill ≈1,600 tok/s · decode …"
+    for size, expected in [(40, 10), (120, 20)]:
         clock[0] += 1
-        meter.feed(b'data: {"type":"content_block_delta","delta":{"text":"' +
-                   b'x' * size + b'"}}\n')
-        assert live("abc") == "prefill ≈1,600 tok/s · decode " + expected + " tok/s"
+        event(meter, type="content_block_delta", delta={"text": "x" * size})
+        assert show() == "now: prefill ≈1,600 tok/s · decode ≈%d tok/s" % expected
+    event(meter, type="message_delta", delta={}, usage={"output_tokens": 100})
     meter.close()
-    assert live("abc") is None
-    next_meter = proxy.start_meter({"X-Claude-Code-Session-Id": "abc"}, b"")
-    assert live("abc") == "prefill · last ≈1,600 tok/s"
-    next_meter.close()
+    assert show() == "last reply: prefill ≈1,600 tok/s · decode 50 tok/s", "the API's count, not the estimate"
+    assert show("other") == ""
+
+    meter = begin(5)                      # nearly all of it cached, and a scrap of an answer
+    assert show() == "now: prefill … (before: ≈1,600 tok/s)"
+    clock[0] += 1
+    event(meter, type="content_block_start", content_block={"type": "text"})
+    assert show() == "now: decode …"
+    clock[0] += 1
+    event(meter, type="message_delta", delta={}, usage={"output_tokens": 9})
+    meter.close()
+    assert show() == "last reply: prefill ≈1,600 tok/s · decode 50 tok/s"
