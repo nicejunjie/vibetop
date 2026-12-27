@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_604 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_605 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -627,6 +627,7 @@ _604 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [iOS's held space bar moves the terminal's cursor: a trial, off by default (v1.38.269, 2026-12-26)](#ioss-held-space-bar-moves-the-terminals-cursor-a-trial-off-by-default-v138269-2026-12-26)
 - [The held space bar stalled, then leapt: a quick slide is a selection (v1.38.270, 2026-12-27)](#the-held-space-bar-stalled-then-leapt-a-quick-slide-is-a-selection-v138270-2026-12-27)
 - [Fewer outside parts, first step (v1.38.272, 2026-12-27)](#fewer-outside-parts-first-step-v138272-2026-12-27)
+- [Our own terminal server in ttyd's place, on trial (v1.38.273, 2026-12-27)](#our-own-terminal-server-in-ttyds-place-on-trial-v138273-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23597,3 +23598,28 @@ port was taken; with the port free it would have offered the shell of the accoun
 deployed code to every local process. The templates and that start are gone too.
 
 **Kept.** nginx, PAM, the crypto library, xpra and Chromium, cloudflared; Pillow is optional.
+
+## Our own terminal server in ttyd's place, on trial (v1.38.273, 2026-12-27)
+
+**Wanted.** ttyd is a compiled program from outside, installed differently on every distribution,
+and its page is one 730 kB file we patch with nginx `sub_filter` at anchors in minified code.
+
+**What it is.** `vibetop-termweb` + `terminal-page.src.html`, see `docs/terminal.md`. It keeps
+ttyd's messages and starts the same `attach` on a PTY, so the session daemon, the manager, nginx and
+the injected scripts are unchanged and either side can be swapped back per terminal.
+
+**Different on purpose.**
+- ttyd's loopback port answered every local account: `sudo -u nobody curl 127.0.0.1:17001/t1/` got
+  the page, and the socket behind it is that user's shell. The new server looks its peer up in
+  `/proc/net/tcp` and lets in only root, the web server and the user.
+- The page never reconnects by itself. ttyd's own retry raced `terminal-connection.js`.
+- No token request before the first connection, and xterm.js is cached instead of sent every time.
+- A silent browser is dropped after 30 s, not 10: a slow link under load is not a dead one.
+
+**Kept.** The canvas renderer and xterm.js 5.5: `terminal-kbd.js` relies on both, and 6.0 dropped
+the canvas renderer. permessage-deflate, because terminal output on a phone link needs it. No
+`Origin` check here: nginx and the manager do it, and the HTTPS fallback connects without one.
+
+**Test trap.** A shell in a vibetop terminal carries `VIBETOP_TERM_STATE`. A session daemon started
+from it by a test loads THAT terminal's saved scrollback and writes its own over it. The tests now
+drop the variable.

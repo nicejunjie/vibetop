@@ -285,6 +285,22 @@ suppressed on the overlay (`user-select:none` + `-webkit-touch-callout:none`) so
 these handlers own the gesture — the desktop copy-on-`onSelectionChange` path
 doesn't work on touch, hence the explicit Copy button.
 
+## ttyd's replacement, on trial
+
+`vibetop-termweb` (Python, standard library) and `terminal-page.src.html` do what ttyd did for us:
+the page, a WebSocket, a PTY per browser with `vibetop-session attach` on it. xterm.js is in
+`xterm/`. The messages on the socket are ttyd's own, so a page of one works with a server of the
+other, and the HTTPS fallback works with both. ttyd still runs everything unless a user asks:
+
+```bash
+mkdir -p ~/.config/vibetop && echo "8" > ~/.config/vibetop/termweb    # terminal 8; "all" for all
+sudo systemctl stop vibetop-uttyd-USER-8     # only for one already open; the session stays
+```
+
+It starts when that terminal is next opened. Remove the number and do the same to go back.
+Tests: `server/tests/test_termweb.py`; `tests/e2e/terminal-{fit,http,resume}.py` run on it, or on
+ttyd with `--ttyd`.
+
 ## Files
 
 - `apps/everyday/terminal/vibetop-session` — Python session daemon/attach tool.

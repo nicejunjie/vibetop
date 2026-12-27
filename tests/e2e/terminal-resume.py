@@ -6,10 +6,13 @@ are started. Pass --browser-path when using a separately installed Chromium.
 """
 import os, sys, time, subprocess, pathlib, socket, json, signal
 from playwright.sync_api import sync_playwright
+# Run from a vibetop terminal, this names THAT terminal's saved state: a test daemon would load and overwrite it.
+os.environ.pop('VIBETOP_TERM_STATE', None)
 import argparse
 parser = argparse.ArgumentParser(description='Disposable ttyd/browser test of cached scrollback recovery')
 parser.add_argument('--browser-path')
 parser.add_argument('--engine', choices=['chromium', 'webkit'], default='chromium')
+parser.add_argument('--ttyd', action='store_true', help='ttyd in place of vibetop-termweb')
 args = parser.parse_args()
 root=pathlib.Path(__file__).resolve().parents[2]
 script=root/'apps/everyday/terminal/vibetop-session'
@@ -25,7 +28,7 @@ try:
  for _ in range(100):
   if os.path.exists(path+'.resume'):break
   time.sleep(.05)
- ttyd=subprocess.Popen(['/usr/bin/ttyd','-W','-i','127.0.0.1','-p',str(port),'-b','/t1','-t','rendererType=canvas','-t','scrollback=50000','-t','disableLeaveAlert=true',str(script),'attach',instance,'--resume'],stdout=logs,stderr=logs,start_new_session=True)
+ ttyd=subprocess.Popen([*(['/usr/bin/ttyd','-W','-i','127.0.0.1','-p',str(port),'-b','/t1','-t','rendererType=canvas','-t','scrollback=50000','-t','disableLeaveAlert=true'] if args.ttyd else [sys.executable,str(script.with_name('vibetop-termweb')),'-p',str(port),'-b','/t1','--assets',str(script.with_name('xterm'))]),str(script),'attach',instance,'--resume'],stdout=logs,stderr=logs,start_new_session=True)
  with sync_playwright() as p:
   browser=getattr(p, args.engine).launch(headless=True, executable_path=args.browser_path, args=['--no-sandbox','--disable-features=LocalNetworkAccessChecks,LocalNetworkAccessChecksWebSockets,LocalNetworkAccessChecksWebRTC'] if args.engine == 'chromium' else [])
   context=browser.new_context()

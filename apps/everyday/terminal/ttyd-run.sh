@@ -21,6 +21,15 @@ PORT="${2:-$(( ${BASE_PORT:-7680} + BASE_N ))}"
 case "$PORT" in ''|*[!0-9]*) echo "port must be numeric" >&2; exit 2 ;; esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# On trial: vibetop-termweb, our own server and page, in ttyd's place. A user turns it on for some
+# of their terminals with their numbers (or "all") in ~/.config/vibetop/termweb. Same port, same
+# session: removing the number and reopening the terminal goes back to ttyd.
+TRIAL="$HOME/.config/vibetop/termweb"
+if [ -r "$TRIAL" ] && grep -qwE "all|${BASE_N}" "$TRIAL"; then
+    exec /usr/bin/env python3 "${SCRIPT_DIR}/vibetop-termweb" -p "$PORT" -b "/t${BASE_N}" \
+        "${SCRIPT_DIR}/vibetop-session" attach "${INST}" --resume
+fi
+
 # Resolve ttyd rather than hardcoding /usr/bin/ttyd: where a distro has no ttyd
 # package (Debian, RPM distros) the installer drops the upstream binary in
 # /usr/local/bin, and a hardcoded path fails with a bare status 127 —

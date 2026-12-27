@@ -244,7 +244,7 @@ def capture(root, stage):
     def get(path):
         return urllib.request.urlopen(urllib.request.Request("http://127.0.0.1" + path, headers={"Cookie": c}), timeout=10).read()
     try:
-        ttyd = get("/t%d/" % json.loads(get("/api/terminals/status"))["running"][0])
+        ttyd = get("/t%d/" % int(os.environ.get("VT_SIM_TERM") or json.loads(get("/api/terminals/status"))["running"][0]))
         live = {"/api/" + x: json.loads(get("/api/" + x)) for x in LIVE}
         with open(os.path.join(keep, "ttyd.html"), "wb") as f:
             f.write(ttyd)

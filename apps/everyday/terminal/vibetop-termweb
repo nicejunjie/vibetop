@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""The web side of one terminal: its page, and a WebSocket onto `vibetop-session attach`.
+
+    vibetop-termweb -p PORT -b /tN COMMAND [ARG...]
+
+nginx proxies /tN/ here. Every WebSocket gets its own COMMAND on its own PTY, exactly as ttyd did
+it, and speaks ttyd's messages, so a page and a server of either kind work with each other:
+
+    browser -> server   {"columns":C,"rows":R}   first message: start COMMAND at that size
+                        '0' bytes   input        '1' {"columns":C,"rows":R}   resize
+                        '2' / '3'   stop / go on sending output
+    server -> browser   '0' bytes   output
+
+It listens on loopback, where any local account could connect and get this user's shell. So it asks
+the kernel whose socket the other end is: only root (the manager), the web server and the user
+themselves are let in.
+"""
+import argparse
+import base64
+import fcntl
+import hashlib
+import html
+import json
+import os
+import pwd
+import re
+import select
+import signal
+import socket
+import socketserver
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+import zlib
+from http.server import BaseHTTPRequestHandler
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PAGE = 'terminal-page.src.html'
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+MAX_MESSAGE = 16 * 1024 * 1024     # a paste arrives as one message
+CHUNK = 64 * 1024
+PING_EVERY = 5.0                   # Cloudflare drops a connection that is silent for 100s
+SILENT_MAX = 30.0                  # nothing back for this long: the browser is gone
+DEFLATE_MIN = 64                   # an echoed key is not worth compressing
+WEB_USERS = ('www-data', 'nginx', 'http', 'wwwrun')
+
+
+def web_uids(conf='/etc/nginx/nginx.conf'):
+    names = list(WEB_USERS)
+    try:
+        with open(conf) as f:
+            names += re.findall(r'^\s*user\s+([\w.-]+)', f.read(), re.M)
+    except OSError:
+        pass
+    out = set()
+    for name in names:
+        try:
+            out.add(pwd.getpwnam(name).pw_uid)
+        except KeyError:
+            pass
+    return out
+
+
+def peer_uid(client_port, server_port, table='/proc/net/tcp'):
+    """Owner of the socket that connected from 127.0.0.1:client_port, or None."""
+    local, remote = '0100007F:%04X' % client_port, '0100007F:%04X' % server_port
+    try:
+        with open(table) as f:
+            for line in f:
+                p = line.split()
+                if len(p) > 7 and p[1] == local and p[2] == remote and p[3] == '01':
+                    return int(p[7])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def unmask(data, mask):
+    n = len(data)
+    if not n:
+        return b''
+    key = (mask * (n // 4 + 1))[:n]
+    return (int.from_bytes(data, 'big') ^ int.from_bytes(key, 'big')).to_bytes(n, 'big')
+
+
+def accepts_deflate(offer):
+    """The browser's permessage-deflate offer -> our answer, or None for uncompressed."""
+    for ext in offer.split(','):
+        name, *params = [x.strip() for x in ext.split(';')]
+        if name.lower() != 'permessage-deflate':
+            continue
+        keys = {p.split('=')[0].strip().lower() for p in params}
+        if keys <= {'client_max_window_bits', 'client_no_context_takeover'}:
+            return 'permessage-deflate'
+    return None
+
+
+class Closed(Exception):
+    pass
+
+
+class WebSocket:
+    """Server side of one RFC 6455 connection. One reader thread, any number of senders."""
+
+    def __init__(self, sock, reader, deflate):
+        self.sock, self.reader = sock, reader
+        self.lock = threading.Lock()
+        self.closing = False
+        self.heard = time.monotonic()
+        self.pack = zlib.compressobj(6, zlib.DEFLATED, -15) if deflate else None
+        self.unpack = zlib.decompressobj(-15) if deflate else None
+
+    def _frame(self, opcode, payload, rsv1=0):
+        n = len(payload)
+        head = bytes([0x80 | rsv1 | opcode])
+        if n < 126:
+            head += bytes([n])
+        elif n < 65536:
+            head += b'\x7e' + struct.pack('!H', n)
+        else:
+            head += b'\x7f' + struct.pack('!Q', n)
+        try:
+            self.sock.sendall(head + payload)
+        except OSError as e:       # includes the send timeout: a browser that stopped reading
+            raise Closed from e
+
+    def send(self, payload):
+        with self.lock:
+            if self.closing:
+                raise Closed
+            if self.pack and len(payload) >= DEFLATE_MIN:
+                data = self.pack.compress(payload) + self.pack.flush(zlib.Z_SYNC_FLUSH)
+                self._frame(2, data[:-4], 0x40)
+            else:
+                self._frame(2, payload)
+
+    def control(self, opcode, payload=b''):
+        with self.lock:
+            if self.closing:
+                raise Closed
+            self._frame(opcode, payload)
+
+    def close(self, code=1000):
+        with self.lock:
+            if not self.closing:
+                self.closing = True
+                try:
+                    self._frame(8, struct.pack('!H', code))
+                except Closed:
+                    pass
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _read(self, n):
+        try:
+            data = self.reader.read(n)
+        except (OSError, ValueError) as e:
+            raise Closed from e
+        if len(data) != n:
+            raise Closed
+        return data
+
+    def recv(self):
+        """The next whole message. Pings, pongs and closing are dealt with here."""
+        parts, size, packed = [], 0, False
+        while True:
+            a, b = self._read(2)
+            opcode, n = a & 15, b & 127
+            if n == 126:
+                n = struct.unpack('!H', self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack('!Q', self._read(8))[0]
+            size += n
+            if not b & 128 or size > MAX_MESSAGE or (opcode >= 8 and n > 125):
+                self.close(1009 if size > MAX_MESSAGE else 1002)
+                raise Closed
+            mask = self._read(4)
+            data = unmask(self._read(n), mask)
+            self.heard = time.monotonic()
+            if opcode == 8:
+                self.close(1000)
+                raise Closed
+            if opcode >= 8:
+                size -= n
+                if opcode == 9:
+                    self.control(10, data)
+                continue
+            if opcode:
+                packed = bool(a & 0x40)
+            parts.append(data)
+            if a & 128:
+                break
+        data = b''.join(parts)
+        if packed:
+            if not self.unpack:
+                self.close(1002)
+                raise Closed
+            try:
+                data = self.unpack.decompress(data + b'\x00\x00\xff\xff', MAX_MESSAGE)
+            except zlib.error as e:
+                self.close(1007)
+                raise Closed from e
+            if self.unpack.unconsumed_tail:
+                self.close(1009)
+                raise Closed
+        return data
+
+
+class Program:
+    """COMMAND on its own PTY."""
+
+    def __init__(self, argv, cols, rows):
+        self.master, slave = os.openpty()
+        self.size = None
+        try:
+            self.resize(cols, rows)
+            self.proc = subprocess.Popen(
+                argv, stdin=slave, stdout=slave, stderr=slave, start_new_session=True,
+                env={**os.environ, 'TERM': 'xterm-256color'})
+        except BaseException:
+            os.close(self.master)
+            raise
+        finally:
+            os.close(slave)
+
+    def resize(self, cols, rows):
+        size = (rows, cols)
+        if size == self.size:
+            return
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+        started, self.size = self.size is not None, size
+        # The PTY is not COMMAND's controlling terminal, so the kernel does not tell it.
+        if started:
+            self.kill(signal.SIGWINCH)
+
+    def kill(self, sig):
+        if self.proc.poll() is None:
+            try:
+                self.proc.send_signal(sig)
+            except ProcessLookupError:
+                pass
+
+    def write(self, data):
+        view = memoryview(data)
+        while view:
+            view = view[os.write(self.master, view):]
+
+    def read(self):
+        """What is there now, up to CHUNK; b'' when COMMAND has closed the terminal."""
+        out = b''
+        while len(out) < CHUNK:
+            if out and not select.select([self.master], [], [], 0)[0]:
+                break
+            try:
+                data = os.read(self.master, CHUNK)
+            except OSError:
+                data = b''
+            if not data:
+                break
+            out += data
+        return out
+
+    def end(self):
+        self.kill(signal.SIGHUP)       # attach gives its place up on this
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+        os.close(self.master)
+
+
+def read_size(data):
+    d = json.loads(data)
+    cols, rows = int(d['columns']), int(d['rows'])
+    if not (0 < cols < 10000 and 0 < rows < 10000):
+        raise ValueError('size')
+    return cols, rows
+
+
+def pump_output(ws, prog, go):
+    """COMMAND -> browser, and the pings. Ends the connection when either side is gone."""
+    code, ping = 1000, time.monotonic() + PING_EVERY
+    try:
+        while True:
+            now = time.monotonic()
+            if now - ws.heard > SILENT_MAX:
+                break
+            if now >= ping:
+                ws.control(9)
+                ping = now + PING_EVERY
+            wait = max(0.0, ping - now)
+            if not go.is_set():
+                go.wait(wait)
+                continue
+            if not select.select([prog.master], [], [], wait)[0] or not go.is_set():
+                continue
+            data = prog.read()
+            if not data:
+                try:
+                    code = 1000 if prog.proc.wait(2) == 0 else 1011
+                except subprocess.TimeoutExpired:
+                    pass
+                break
+            ws.send(b'0' + data)
+    except (Closed, OSError):
+        pass
+    ws.close(code)
+    prog.kill(signal.SIGHUP)           # also frees a reader blocked in prog.write()
+
+
+def talk(ws, argv):
+    """One browser connection, from its first message to the end."""
+    prog = pump = None
+    go = threading.Event()
+    go.set()
+    try:
+        while True:
+            data = ws.recv()
+            kind, rest = data[:1], data[1:]
+            if prog is None:
+                if kind != b'{':
+                    continue
+                try:
+                    size = read_size(data)
+                except (ValueError, KeyError, TypeError):
+                    size = (80, 24)
+                prog = Program(argv, *size)
+                pump = threading.Thread(target=pump_output, args=(ws, prog, go), daemon=True)
+                pump.start()
+            elif kind == b'0':
+                prog.write(rest)
+            elif kind == b'1':
+                try:
+                    prog.resize(*read_size(rest))
+                except (ValueError, KeyError, TypeError):
+                    pass
+            elif kind == b'2':
+                go.clear()
+            elif kind == b'3':
+                go.set()
+    except (Closed, OSError):
+        pass
+    finally:
+        ws.close()
+        go.set()
+        if prog:
+            prog.kill(signal.SIGHUP)
+            pump.join()
+            prog.end()
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    timeout = 60
+
+    def log_message(self, *a):
+        pass
+
+    def _reply(self, code, body=b'', kind='text/plain; charset=utf-8', **headers):
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != 'HEAD':
+            self.wfile.write(body)
+
+    def do_GET(self):
+        path, base = self.path.split('?', 1)[0], self.server.base
+        if path == base + '/ws' and 'websocket' in self.headers.get('Upgrade', '').lower():
+            return self._websocket()
+        if path == base + '/':
+            return self._reply(200, self.server.page, 'text/html; charset=utf-8')
+        if path == base:
+            return self._reply(302, Location=base + '/')
+        if path == base + '/token':        # a page ttyd served, still open, asks for this
+            return self._reply(200, b'{"token": ""}', 'application/json')
+        name = path[1:]
+        if self.server.assets and re.fullmatch(r'xterm[\w-]*\.js', name):
+            try:
+                with open(os.path.join(self.server.assets, name), 'rb') as f:
+                    return self._reply(200, f.read(), 'text/javascript')
+            except OSError:
+                pass
+        self._reply(404, b'not found\n')
+
+    do_HEAD = do_GET
+
+    def _websocket(self):
+        key = self.headers.get('Sec-WebSocket-Key', '')
+        if self.command != 'GET' or not key or self.headers.get('Sec-WebSocket-Version') != '13':
+            return self._reply(400, b'bad websocket request\n')
+        deflate = accepts_deflate(self.headers.get('Sec-WebSocket-Extensions', ''))
+        accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        self.send_response(101)
+        self.send_header('Upgrade', 'websocket')
+        self.send_header('Connection', 'Upgrade')
+        self.send_header('Sec-WebSocket-Accept', accept)
+        if 'tty' in [p.strip() for p in self.headers.get('Sec-WebSocket-Protocol', '').split(',')]:
+            self.send_header('Sec-WebSocket-Protocol', 'tty')
+        if deflate:
+            self.send_header('Sec-WebSocket-Extensions', deflate)
+        self.end_headers()
+        self.close_connection = True
+        self.connection.settimeout(None)
+        self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO,
+                                   struct.pack('ll', int(SILENT_MAX), 0))
+        talk(WebSocket(self.connection, self.rfile, deflate), self.server.argv)
+
+
+class Server(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 32
+
+    def __init__(self, port, base, argv, assets=None, page=None):
+        self.base, self.argv, self.assets = base, argv, assets
+        self.allowed = web_uids() | {0, os.getuid()}
+        with open(page or os.path.join(HERE, PAGE), encoding='utf-8') as f:
+            self.page = f.read().replace(
+                '@TITLE@', html.escape('Terminal ' + base.rsplit('/t', 1)[-1])).encode()
+        super().__init__(('127.0.0.1', port), Handler)
+
+    def verify_request(self, request, client_address):
+        return peer_uid(client_address[1], self.server_address[1]) in self.allowed
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], OSError):
+            super().handle_error(request, client_address)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('-p', dest='port', type=int, required=True)
+    ap.add_argument('-b', dest='base', default='')
+    ap.add_argument('--assets', help='also serve /xterm*.js from here (tests; nginx does it live)')
+    ap.add_argument('--page', help='another page file (tests)')
+    ap.add_argument('command', nargs=argparse.REMAINDER)
+    a = ap.parse_args()
+    if not a.command:
+        ap.error('no command')
+    Server(a.port, a.base.rstrip('/'), a.command, a.assets, a.page).serve_forever()
+
+
+if __name__ == '__main__':
+    main()

@@ -20,6 +20,8 @@ import time
 import uuid
 
 from playwright.sync_api import sync_playwright
+# Run from a vibetop terminal, this names THAT terminal's saved state: a test daemon would load and overwrite it.
+os.environ.pop('VIBETOP_TERM_STATE', None)
 
 ROOT = Path(__file__).resolve().parents[2]
 SESSION = ROOT / 'apps/everyday/terminal/vibetop-session'

@@ -563,7 +563,7 @@ if (( ! DRY_RUN )); then vt_require_commands nginx setfacl python3 openssl ttyd;
 if (( DEPS_ONLY )); then exit 0; fi
 
 # 2. ttyd-run.sh executable bit ---------------------------------------------
-run chmod +x "$TERM_APP_DIR/ttyd-run.sh" "$TERM_APP_DIR/vibetop-session"
+run chmod +x "$TERM_APP_DIR/ttyd-run.sh" "$TERM_APP_DIR/vibetop-session" "$TERM_APP_DIR/vibetop-termweb"
 
 # 2b. World-readable copies of the per-user helper scripts -------------------
 # Multi-user: a terminal runs AS the logged-in user via systemd-run, so the
@@ -575,6 +575,8 @@ run chmod +x "$TERM_APP_DIR/ttyd-run.sh" "$TERM_APP_DIR/vibetop-session"
 run sudo install -d -m 0755 /usr/local/lib/vibetop
 run sudo install -m 0755 "$TERM_APP_DIR/vibetop-session" /usr/local/lib/vibetop/vibetop-session
 run sudo install -m 0755 "$TERM_APP_DIR/ttyd-run.sh" /usr/local/lib/vibetop/ttyd-run.sh
+run sudo install -m 0755 "$TERM_APP_DIR/vibetop-termweb" /usr/local/lib/vibetop/vibetop-termweb
+run sudo install -m 0644 "$TERM_APP_DIR/terminal-page.src.html" /usr/local/lib/vibetop/terminal-page.src.html
 # Must follow the installs: restorecon only relabels files that exist. Without
 # this the per-user session unit fails 203/EXEC on SELinux hosts.
 run vt_selinux_label_helpers /usr/local/lib/vibetop

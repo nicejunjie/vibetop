@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>@TITLE@</title>
+<style>
+  html, body { height: 100%; min-height: 100%; margin: 0; overflow: hidden;
+    -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  #terminal-container { width: auto; height: 100%; margin: 0 auto; padding: 0; }
+  #terminal-container .terminal { padding: 5px; height: calc(100% - 10px); }
+  .vt-note { position: absolute; padding: .2em .5em; border-radius: 15px; font-size: xx-large;
+    color: #101010; background: #f0f0f0; opacity: .75; pointer-events: none; user-select: none;
+    -webkit-user-select: none; top: 50%; left: 50%; transform: translate(-50%, -50%); }
+  /* xterm.js 5.5.0, xterm.css */
+  .xterm {
+      cursor: text;
+      position: relative;
+      user-select: none;
+      -ms-user-select: none;
+      -webkit-user-select: none;
+  }
+  .xterm.focus,
+  .xterm:focus {
+      outline: none;
+  }
+  .xterm .xterm-helpers {
+      position: absolute;
+      top: 0;
+      z-index: 5;
+  }
+  .xterm .xterm-helper-textarea {
+      padding: 0;
+      border: 0;
+      margin: 0;
+      position: absolute;
+      opacity: 0;
+      left: -9999em;
+      top: 0;
+      width: 0;
+      height: 0;
+      z-index: -5;
+      white-space: nowrap;
+      overflow: hidden;
+      resize: none;
+  }
+  .xterm .composition-view {
+      background: #000;
+      color: #FFF;
+      display: none;
+      position: absolute;
+      white-space: nowrap;
+      z-index: 1;
+  }
+  .xterm .composition-view.active {
+      display: block;
+  }
+  .xterm .xterm-viewport {
+      background-color: #000;
+      overflow-y: scroll;
+      cursor: default;
+      position: absolute;
+      right: 0;
+      left: 0;
+      top: 0;
+      bottom: 0;
+  }
+  .xterm .xterm-screen {
+      position: relative;
+  }
+  .xterm .xterm-screen canvas {
+      position: absolute;
+      left: 0;
+      top: 0;
+  }
+  .xterm .xterm-scroll-area {
+      visibility: hidden;
+  }
+  .xterm-char-measure-element {
+      display: inline-block;
+      visibility: hidden;
+      position: absolute;
+      top: 0;
+      left: -9999em;
+      line-height: normal;
+  }
+  .xterm.enable-mouse-events {
+      cursor: default;
+  }
+  .xterm.xterm-cursor-pointer,
+  .xterm .xterm-cursor-pointer {
+      cursor: pointer;
+  }
+  .xterm.column-select.focus {
+      cursor: crosshair;
+  }
+  .xterm .xterm-accessibility:not(.debug),
+  .xterm .xterm-message {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      right: 0;
+      z-index: 10;
+      color: transparent;
+      pointer-events: none;
+  }
+  .xterm .xterm-accessibility-tree:not(.debug) *::selection {
+    color: transparent;
+  }
+  .xterm .xterm-accessibility-tree {
+    user-select: text;
+    white-space: pre;
+  }
+  .xterm .live-region {
+      position: absolute;
+      left: -9999px;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+  }
+  .xterm-dim {
+      opacity: 1 !important;
+  }
+  .xterm-underline-1 { text-decoration: underline; }
+  .xterm-underline-2 { text-decoration: double underline; }
+  .xterm-underline-3 { text-decoration: wavy underline; }
+  .xterm-underline-4 { text-decoration: dotted underline; }
+  .xterm-underline-5 { text-decoration: dashed underline; }
+  .xterm-overline {
+      text-decoration: overline;
+  }
+  .xterm-overline.xterm-underline-1 { text-decoration: overline underline; }
+  .xterm-overline.xterm-underline-2 { text-decoration: overline double underline; }
+  .xterm-overline.xterm-underline-3 { text-decoration: overline wavy underline; }
+  .xterm-overline.xterm-underline-4 { text-decoration: overline dotted underline; }
+  .xterm-overline.xterm-underline-5 { text-decoration: overline dashed underline; }
+  .xterm-strikethrough {
+      text-decoration: line-through;
+  }
+  .xterm-screen .xterm-decoration-container .xterm-decoration {
+  	z-index: 6;
+  	position: absolute;
+  }
+  .xterm-screen .xterm-decoration-container .xterm-decoration.xterm-decoration-top-layer {
+  	z-index: 7;
+  }
+  .xterm-decoration-overview-ruler {
+      z-index: 8;
+      position: absolute;
+      top: 0;
+      right: 0;
+      pointer-events: none;
+  }
+  .xterm-decoration-top {
+      z-index: 2;
+      position: relative;
+  }
+</style>
+<script src="/xterm.js?v=5.5.0-1"></script>
+<script src="/xterm-canvas.js?v=5.5.0-1"></script>
+<script src="/xterm-fit.js?v=5.5.0-1"></script>
+<script src="/xterm-web-links.js?v=5.5.0-1"></script>
+<script src="/xterm-unicode11.js?v=5.5.0-1"></script>
+</head>
+<body><div id="terminal-container"></div>
+<script>
+// The terminal page's own half: xterm.js on one side, a WebSocket to vibetop-termweb on the other
+// (the messages are described there). nginx adds the terminal-*.js scripts at the end of the head.
+// They find this object as window.__vibetopTtyd, and terminal-connection.js owns every reconnect:
+// it calls dispose(), refreshToken(), connect(). Nothing here retries by itself.
+(function () {
+  'use strict';
+  var INPUT = 48, RESIZE = '1', PAUSE = '2', RESUME = '3', OUTPUT = 48;
+  // Ask the server to wait when this many 100 kB steps are still being drawn.
+  var STEP = 100000, HIGH = 10, LOW = 4;
+  var enc = new TextEncoder();
+
+  function Page(box) {
+    var self = this;
+    this.socket = null; this.opened = false; this.off = []; this.written = 0; this.pending = 0;
+    var t = this.terminal = new Terminal({
+      fontSize: 13, fontFamily: 'Consolas,Liberation Mono,Menlo,Courier,monospace',
+      scrollback: 50000, cursorStyle: 'bar', cursorInactiveStyle: 'bar',
+      macOptionClickForcesSelection: true, allowProposedApi: true,
+      theme: { foreground: '#d2d2d2', background: '#2b2b2b', cursor: '#adadad', black: '#000000',
+        red: '#d81e00', green: '#5ea702', yellow: '#cfae00', blue: '#427ab3', magenta: '#89658e',
+        cyan: '#00a7aa', white: '#dbded8', brightBlack: '#686a66', brightRed: '#f54235',
+        brightGreen: '#99e343', brightYellow: '#fdeb61', brightBlue: '#84b0d8',
+        brightMagenta: '#bc94b7', brightCyan: '#37e6e8', brightWhite: '#f1f1f0' }
+    });
+    this.fitAddon = new FitAddon.FitAddon();
+    window.__vibetopTtyd = this;
+    window.term = t;
+    t.fit = function () { self.fitAddon.fit(); };
+    t.loadAddon(this.fitAddon);
+    t.loadAddon(new WebLinksAddon.WebLinksAddon());
+    t.loadAddon(new Unicode11Addon.Unicode11Addon());
+    t.unicode.activeVersion = '11';
+    t.open(box);
+    // Canvas, not WebGL: a lost GL context leaves a blank terminal with no way back.
+    try { t.loadAddon(new CanvasAddon.CanvasAddon()); } catch (_) {}
+    this.fitAddon.fit();
+    t.onData(function (s) { self.input(enc.encode(s)); });
+    t.onBinary(function (s) { self.input(Uint8Array.from(s, function (c) { return c.charCodeAt(0); })); });
+    t.onResize(function (s) {
+      self.send(RESIZE + JSON.stringify({ columns: s.cols, rows: s.rows }));
+      if (self.live()) self.note(s.cols + 'x' + s.rows, 300);
+    });
+    window.addEventListener('resize', function () { self.fitAddon.fit(); });
+  }
+  Page.prototype = {
+    live: function () { return !!this.socket && this.socket.readyState === 1; },
+    send: function (text) { if (this.live()) this.socket.send(enc.encode(text)); },
+    input: function (bytes) {
+      if (!this.live()) return;
+      var out = new Uint8Array(bytes.length + 1);
+      out[0] = INPUT; out.set(bytes, 1);
+      this.socket.send(out);
+    },
+    write: function (bytes) {
+      var self = this;
+      this.written += bytes.length;
+      if (this.written <= STEP) { this.terminal.write(bytes); return; }
+      this.written = 0;
+      if (++this.pending > HIGH) this.send(PAUSE);
+      this.terminal.write(bytes, function () {
+        self.pending = Math.max(self.pending - 1, 0);
+        if (self.pending < LOW) self.send(RESUME);
+      });
+    },
+    note: function (text, ms) {
+      var host = this.terminal.element;
+      if (!host) return;
+      if (!this.noteEl) { this.noteEl = document.createElement('div'); this.noteEl.className = 'vt-note'; }
+      var el = this.noteEl;
+      el.textContent = text;
+      if (!el.parentNode) host.appendChild(el);
+      clearTimeout(this.noteTimer);
+      this.noteTimer = setTimeout(function () { el.remove(); }, ms);
+    },
+    dispose: function () { this.off.splice(0).forEach(function (f) { f(); }); },
+    refreshToken: function () { return Promise.resolve(); },
+    connect: function () {
+      this.dispose();
+      var self = this;
+      var ws = this.socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') +
+        location.host + location.pathname.replace(/\/+$/, '') + '/ws' + location.search, ['tty']);
+      ws.binaryType = 'arraybuffer';
+      function on(type, f) {
+        ws.addEventListener(type, f);
+        self.off.push(function () { ws.removeEventListener(type, f); });
+      }
+      on('open', function () {
+        var t = self.terminal;
+        self.pending = 0; self.written = 0;
+        self.send(JSON.stringify({ columns: t.cols, rows: t.rows }));
+        if (self.opened) { t.reset(); self.note('Reconnected', 300); }
+        self.opened = true;
+        t.focus();
+      });
+      on('message', function (e) {
+        // A text frame only comes from the HTTPS fallback's and the tests' stand-in sockets.
+        var b = typeof e.data === 'string' ? enc.encode(e.data) : new Uint8Array(e.data);
+        if (b[0] === OUTPUT) self.write(b.subarray(1));
+      });
+      on('close', function () { self.dispose(); });
+    }
+  };
+  new Page(document.getElementById('terminal-container')).connect();
+})();
+</script>
+</body>
+</html>

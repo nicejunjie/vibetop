@@ -16,6 +16,10 @@ import sys
 
 import pytest
 
+# In a vibetop terminal this names that terminal's saved state, and a session daemon started by
+# a test would load it and overwrite it.
+os.environ.pop("VIBETOP_TERM_STATE", None)
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _SERVER_DIR = os.path.dirname(_HERE)
 _REPO = os.path.dirname(_SERVER_DIR)

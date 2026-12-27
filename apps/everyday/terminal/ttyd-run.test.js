@@ -38,3 +38,24 @@ test('the renderer flag reaches the real ttyd exec, not just a comment', () => {
   assert.ok(code.indexOf('-t rendererType=canvas') > execIdx,
     'the flag must be part of the ttyd exec argument list');
 });
+
+test('our own server runs only for the terminals named in the trial file', () => {
+  const os = require('node:os'), cp = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vt-run-'));
+  try {
+    fs.copyFileSync(SCRIPT, path.join(dir, 'ttyd-run.sh'));
+    fs.writeFileSync(path.join(dir, 'vibetop-termweb'), 'import sys\nprint("ours", *sys.argv[1:])\n');
+    fs.writeFileSync(path.join(dir, 'ttyd'), '#!/bin/sh\necho ttyd\n', { mode: 0o755 });
+    const conf = path.join(dir, '.config/vibetop');
+    fs.mkdirSync(conf, { recursive: true });
+    const run = (n, trial) => {
+      if (trial !== undefined) fs.writeFileSync(path.join(conf, 'termweb'), trial);
+      return cp.execFileSync('bash', [path.join(dir, 'ttyd-run.sh'), 'u-' + n, '17003', String(n)],
+        { env: { ...process.env, HOME: dir, TTYD_BIN: path.join(dir, 'ttyd') }, encoding: 'utf8' }).trim();
+    };
+    assert.equal(run(3), 'ttyd', 'no file: ttyd');
+    assert.equal(run(3, '3 8\n'), `ours -p 17003 -b /t3 ${dir}/vibetop-session attach u-3 --resume`);
+    assert.equal(run(38), 'ttyd', 'whole numbers only');
+    assert.match(run(38, 'all\n'), /^ours /);
+  } finally { fs.rmSync(dir, { recursive: true }); }
+});

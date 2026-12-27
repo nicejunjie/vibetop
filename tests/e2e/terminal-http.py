@@ -16,6 +16,8 @@ import threading
 import time
 import urllib.request
 from playwright.sync_api import sync_playwright
+# Run from a vibetop terminal, this names THAT terminal's saved state: a test daemon would load and overwrite it.
+os.environ.pop('VIBETOP_TERM_STATE', None)
 
 root = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / 'server'))
@@ -23,6 +25,7 @@ import terminal_transport as transport
 parser = argparse.ArgumentParser()
 parser.add_argument('--engine', default='chromium', choices=['chromium', 'webkit'])
 parser.add_argument('--browser-path')
+parser.add_argument('--ttyd', action='store_true', help='ttyd in place of vibetop-termweb')
 args = parser.parse_args()
 instance = f'http-test-{os.getpid()}'
 helper = root / 'apps/everyday/terminal/vibetop-session'
@@ -70,8 +73,9 @@ try:
     for _ in range(100):
         if pathlib.Path(f'/tmp/vibetop-session-{instance}.sock').exists(): break
         time.sleep(.05)
-    ttyd = subprocess.Popen(['/usr/bin/ttyd', '-W', '-i', '127.0.0.1', '-p', str(port), '-b', '/t1',
-                             '-t', 'rendererType=canvas', '-t', 'disableLeaveAlert=true', str(helper), 'attach', instance],
+    server_cmd = (['/usr/bin/ttyd', '-W', '-i', '127.0.0.1', '-p', str(port), '-b', '/t1', '-t', 'rendererType=canvas', '-t', 'disableLeaveAlert=true']
+                  if args.ttyd else [sys.executable, str(helper.with_name('vibetop-termweb')), '-p', str(port), '-b', '/t1', '--assets', str(helper.with_name('xterm'))])
+    ttyd = subprocess.Popen([*server_cmd, str(helper), 'attach', instance],
                             stdout=logs, stderr=logs, start_new_session=True)
     time.sleep(.2)
     with sync_playwright() as p:
@@ -97,7 +101,7 @@ try:
         url = f'http://127.0.0.1:{server.server_address[1]}/t1/'
         start = time.monotonic()
         page.goto(url)
-        page.wait_for_function("window.__vibetopTtyd?.socket?.readyState === 1 && window.term && term.buffer.active.getLine(0)?.translateToString().trim().length > 0", timeout=20000)
+        page.wait_for_function("window.__vibetopTtyd?.socket?.readyState === 1 && window.term && [0,1,2,3].some(i => term.buffer.active.getLine(i)?.translateToString().trim())", timeout=20000)
         print(args.engine, 'blocked-WebSocket fallback attached in', round(time.monotonic() - start, 2), 'seconds', flush=True)
         def screen():
             return page.evaluate("Array.from({length:term.buffer.active.length},(_,i)=>term.buffer.active.getLine(i)?.translateToString()).join('\\n')")
