@@ -2810,6 +2810,7 @@
       try { localStorage.setItem('vibetop:kbBase:' + baseW, String(Math.round(baseH))); } catch (e) {}
     }
     priorsLoad();
+    priorsSaveBase();   // a phone turned with the keyboard up comes back to this
     // --- the lift ---------------------------------------------------------
     // Bottom of the active terminal's last NON-BLANK row, as a top-frame
     // client Y — read synchronously through the same-origin frame chain
@@ -2929,7 +2930,11 @@
       // Without this, baseH only ever grew, so after an iPad was ever in a TALLER
       // orientation the shorter one read as "keyboard up" forever (bar stuck on).
       var w = window.innerWidth;
-      if (w !== baseW) { baseW = w; baseH = 0; priorsLoad(); }
+      if (w !== baseW) {
+        // Turned with the keyboard up, the viewport is already short and would become the
+        // baseline: no key bar, and iOS's scrolled-up page left alone. The page is not short.
+        baseW = w; baseH = document.documentElement.clientHeight || 0; priorsLoad(); priorsSaveBase();
+      }
       var h = curH();
       if (h > baseH) { baseH = h; priorsSaveBase(); }   // taller reading -> new baseline, remembered
       // Typing while the keyboard is still rising makes iOS scroll the whole page up to

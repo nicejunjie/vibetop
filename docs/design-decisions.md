@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_600 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_601 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -623,6 +623,7 @@ _600 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Phone layout pass on real iOS: what only the simulator showed (v1.38.265, 2026-12-26)](#phone-layout-pass-on-real-ios-what-only-the-simulator-showed-v138265-2026-12-26)
 - [Hands-on pass on iPhone 17 Pro Max and SE (v1.38.266, 2026-12-26)](#hands-on-pass-on-iphone-17-pro-max-and-se-v138266-2026-12-26)
 - [A phone's keyboard hides the end of a text, and all of a sideways terminal (v1.38.267, 2026-12-26)](#a-phones-keyboard-hides-the-end-of-a-text-and-all-of-a-sideways-terminal-v138267-2026-12-26)
+- [Turning the phone while typing lost the key bar (v1.38.268, 2026-12-26)](#turning-the-phone-while-typing-lost-the-key-bar-v138268-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23512,3 +23513,15 @@ resize it, and every program in it redraws each time the keyboard comes and goes
 
 Also: the × on a terminal's tab asks first when touched. It is 16px beside the name, and one tap
 ended what was running. A mouse closes at once as before.
+
+## Turning the phone while typing lost the key bar (v1.38.268, 2026-12-26)
+
+**Symptom.** On an iPhone with a fresh install: keyboard up in the terminal, turn the phone. No
+esc/tab bar, the page pushed up under the clock, and turning back did not mend it.
+
+**Cause.** "Keyboard up" means shorter than the height remembered for this width. That height was
+saved only when a taller one came along, so the one at launch never was; and after the turn the
+first reading, already shortened by the keyboard (154 of 402), became the remembered one.
+
+**Fix.** Save it at launch, and start a new width from `documentElement.clientHeight`, which the
+keyboard does not shorten. A wrong value already stored is overruled the same way.
