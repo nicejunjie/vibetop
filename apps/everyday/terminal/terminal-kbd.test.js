@@ -238,6 +238,15 @@ test('a pinch changes the text size and keeps it; a two-finger tap still only re
   editEvent(h.shield, 'touchend', { touches: [{}], changedTouches: [{}] });
   editEvent(h.shield, 'touchend', { touches: [], changedTouches: [{}] });
   assert.equal(h.sent.length, 2, 'a pinch is not a tap');
+  const tap = () => {
+    editEvent(h.shield, 'touchstart', two(100)); h.advance(60);
+    editEvent(h.shield, 'touchend', { touches: [], changedTouches: [{}] });
+  };
+  tap(); h.advance(1000); tap();
+  assert.equal(h.term.options.fontSize, 24, 'two slow taps are two taps');
+  h.advance(1000); tap(); h.advance(150); tap();
+  assert.equal(h.term.options.fontSize, 13, 'a double tap resets');
+  assert.equal(h.kept['vibetop:term-font'], '13');
   const page = fs.readFileSync(path.join(__dirname, 'terminal-page.src.html'), 'utf8');
   assert.match(page, /fontSize: textSize\(\)/);
   assert.match(page, /getItem\('vibetop:term-font'\)/, 'the page opens with it');

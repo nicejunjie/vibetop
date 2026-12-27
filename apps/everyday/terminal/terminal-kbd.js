@@ -1519,7 +1519,7 @@
     var twoFinger = false, twoFingerStart = 0;
     // Two fingers moving apart or together change the text size, kept for this device (the page
     // reads it when it opens; other open terminals hear of it through `storage`).
-    var FONT_KEY = 'vibetop:term-font', pinch = null, fontToast = null;
+    var FONT_KEY = 'vibetop:term-font', FONT = 13, pinch = null, fontToast = null, lastTwoTap = 0;
     function apart(e) {
       var a = e.touches[0], b = e.touches[1];
       return Math.sqrt(Math.pow(a.clientX - b.clientX, 2) + Math.pow(a.clientY - b.clientY, 2));
@@ -1531,6 +1531,13 @@
       fitNow('font');
       return true;
     }
+    function chooseFont(n) {
+      if (!setFont(n)) return false;
+      try { localStorage.setItem(FONT_KEY, String(n)); } catch (_) {}
+      if (fontToast) fontToast.remove();
+      fontToast = flash('Text size ' + n);
+      return true;
+    }
     function pinchMove(e) {
       if (!pinch || e.touches.length !== 2) return;
       var by = apart(e) / pinch.from;
@@ -1538,13 +1545,9 @@
       pinch.on = true;
       var now = Date.now();
       if (now - pinch.at < 80) return;                       // each step redraws what runs in the shell
-      if (!setFont(Math.max(8, Math.min(24, Math.round(pinch.size * by))))) return;
-      pinch.at = now;
-      try { localStorage.setItem(FONT_KEY, String(window.term.options.fontSize)); } catch (_) {}
-      if (fontToast) fontToast.remove();
-      fontToast = flash('Text size ' + window.term.options.fontSize);
+      if (chooseFont(Math.max(8, Math.min(24, Math.round(pinch.size * by))))) pinch.at = now;
     }
-    window.addEventListener('storage', function (e) { if (e.key === FONT_KEY) setFont(+e.newValue || 13); });
+    window.addEventListener('storage', function (e) { if (e.key === FONT_KEY) setFont(+e.newValue || FONT); });
     shield.addEventListener('touchstart', function (e) {
       if (e.touches.length >= 2) {                 // two fingers → resize gesture (no keyboard)
         twoFinger = true; twoFingerStart = Date.now();
@@ -1614,7 +1617,14 @@
         if (e.touches.length === 0) {              // last finger up → gesture complete
           var d2 = now - twoFingerStart; twoFinger = false;
           var pinched = pinch && pinch.on; pinch = null;
-          if (d2 < 600 && !pinched) { flash('↔ resized'); claimSize(); }   // hint stays until the user taps it (or the max-showings cap)
+          if (pinched) lastTwoTap = 0;
+          else if (d2 < 600) {
+            // A second one right after it: back to the usual text size.
+            var again = now - lastTwoTap < 450 && chooseFont(FONT);
+            lastTwoTap = again ? 0 : now;
+            if (!again) flash('↔ resized');
+            claimSize();
+          }   // hint stays until the user taps it (or the max-showings cap)
         }
         return;
       }
@@ -1669,7 +1679,7 @@
       if (!host || host.getBoundingClientRect().height < 40) return;
       window.vibeCoach([
         { key: 'vibetop:2fingerhint:v2', text: 'Tip: two-finger tap to resize the terminal to this screen' },
-        { key: 'vibetop:tip:term-pinch:v1', text: 'Tip: pinch the terminal to change its text size' },
+        { key: 'vibetop:tip:term-pinch:v2', text: 'Tip: pinch the terminal to change its text size; double-tap with two fingers to reset it' },
         { key: 'vibetop:tip:term-link:v1', text: 'Tip: tap a link in the terminal to open it in the Browser' },
         { key: 'vibetop:tip:term-copy:v2', text: 'Tip: long-press the terminal to copy or paste' }
       ], { surface: 'terminal', rotate: true });
