@@ -946,13 +946,13 @@
     <button id="a-copy" title="Copy (Ctrl+C)"><span class="abi">⧉</span><span class="abl">Copy</span></button>
     <button id="a-cut" title="Cut (Ctrl+X)"><span class="abi">✂</span><span class="abl">Cut</span></button>
     <span class="dv" id="a-dv2"></span>
-    <button id="a-download" title="Download original files"><span class="abi">⭳</span><span class="abl">Download</span></button>
+    <button id="a-download" title="Download original files"><span class="abi">⤓</span><span class="abl">Download</span></button>
     <button id="a-delete" class="danger" title="Delete (Del)"><span class="abi">🗑</span><span class="abl">Delete</span></button>
   </div>
   <div class="aud" id="aud" hidden>
     <span class="aud-name" id="aud-name"></span>
     <audio id="aud-el" controls preload="metadata"></audio>
-    <button id="aud-dl" title="Download">⭳</button>
+    <button id="aud-dl" title="Download">⤓</button>
     <button id="aud-x" class="xclose" title="Close">✕ Close</button>
   </div>
   <div class="main" id="main" tabindex="0" role="listbox" aria-label="Files" aria-multiselectable="true"></div>
@@ -1010,7 +1010,7 @@
   <div class="pdfov" id="pdfov" role="dialog" aria-modal="true" aria-label="PDF viewer">
     <div class="pv-head">
       <span class="pv-name" id="pdf-name"></span>
-      <button id="pdf-dl" title="Download">⭳ Download</button>
+      <button id="pdf-dl" title="Download">⤓ Download</button>
       <button id="pdf-close" class="xclose" title="Close (Esc)">✕ Close</button>
     </div>
     <div class="pdf-body" id="pdf-body"></div>
@@ -3486,7 +3486,7 @@
     pdfBodyEl.innerHTML = '';
     var fb = el('div', 'pdf-fb');
     fb.appendChild(el('div', null, 'Couldn’t display ' + name + ' — download to view.'));
-    var dl = el('button', null, '⭳ Download');
+    var dl = el('button', null, '⤓ Download');
     dl.addEventListener('click', function() { pdfDownload(absPath, name); });
     fb.appendChild(dl);
     pdfBodyEl.appendChild(fb);

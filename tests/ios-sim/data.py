@@ -24,7 +24,7 @@ def work(n, name, state, last):
 
 FILES = {
     HOME: ["Documents/", "Downloads/", "Pictures/", "projects/", "Uploads/", "a-very-long-file-name-that-does-not-fit-on-any-phone-screen-2026-12-26.tar.gz",
-           "notes.txt", "report.pdf", "photo.jpg", "photo with spaces.png", "script.py", "song.mp3", "clip.mp4", "\u4f1a\u8bae\u8bb0\u5f55.docx"],
+           "results.csv", "notes.txt", "report.pdf", "photo.jpg", "photo with spaces.png", "script.py", "song.mp3", "clip.mp4", "\u4f1a\u8bae\u8bb0\u5f55.docx"],
     HOME + "/projects": ["app-%02d/" % i for i in range(30)] + ["log-%03d.txt" % i for i in range(120)],
 }
 FIXED = {
@@ -64,7 +64,16 @@ def entry(name):
     return {"name": name.rstrip("/"), "isDir": folder, "size": 4096 if folder else n * 7919, "mtime": NOW - n * 5000, "mode": 0o755 if folder else 0o644}
 
 
+def table():
+    """100,000 rows; row 7, 1007, ... hold a word to search for."""
+    return "name,score,\u57ce\u5e02,note\n" + "".join(
+        '%s %d,%d,%s,"a note, long enough not to fit into the column of a phone, number %d"\n'
+        % ("needle" if i % 1000 == 7 else "item", i, i * 7919 % 100003, "\u5317\u4eac" if i % 2 else "\u4e0a\u6d77", i) for i in range(100000))
+
+
 def answer(path, q):
+    if path == "/api/fs/download":
+        return table()
     if path == "/api/fs/list":
         names = FILES.get(q.get("path", "").rstrip("/"), ["inside-%d.txt" % i for i in range(5)])
         return {"ok": True, "path": q.get("path"), "entries": [entry(n) for n in names]}

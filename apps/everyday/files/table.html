@@ -224,6 +224,7 @@ var Table = (function() {
 
   var buf, len, index, dec, enc, delim, total, done;     // the file
   var first, names, X, W, isNum, gutter;                 // the columns: X left edges, W widths
+  var need, across;                                      // the widths they would like, the width shared out
   var view = null;                                       // row numbers shown; null = all, as in the file
   var sortBy = -1, down = false, query = '', picked = null;
   var loadNo = 0, viewNo = 0;
@@ -244,33 +245,49 @@ var Table = (function() {
     $('info').textContent = busy || t + (done ? '' : ' · loading…');
   }
 
-  // ---- columns: names, kind and width, from the first rows ----
+  // ---- columns: names, kind and width, from the first rows and some all through the file ----
   var pen = document.createElement('canvas').getContext('2d');
   function measure() {
     var n = Math.min(index.n, 300), sample = [], cols = 0, r, c;
-    for (r = 0; r < n; r++) { sample.push(cellsOf(r)); cols = Math.max(cols, sample[r].length); }
+    for (r = 0; r < n; r++) sample.push(cellsOf(r));
+    for (var k = 1; k <= 300 && index.n > n; k++) sample.push(cellsOf(n + Math.floor((index.n - n - 1) * k / 300)));
+    sample.forEach(function(v) { cols = Math.max(cols, v.length); });
     first = n && Table.hasHeader(sample[0], n > 1) ? 1 : 0;
-    names = []; W = []; isNum = [];
-    var most = Math.max(140, Math.min(420, sc.clientWidth * (coarse ? 0.6 : 0.4)));
+    names = []; need = []; isNum = [];
     for (c = 0; c < cols; c++) {
       var name = first ? (sample[0][c] || '').trim() : '';
       names.push(name || Table.letter(c));
       pen.font = '600 12.5px system-ui, sans-serif';
       var w = pen.measureText(names[c]).width + 34, num = 0, text = 0;   // room for the arrow
       pen.font = '13px system-ui, sans-serif';
-      for (r = first; r < n; r++) {
+      for (r = first; r < sample.length; r++) {
         var v = sample[r][c] || '';
         if (!v.trim()) continue;
         if (Table.number(v) === Table.number(v)) num++; else text++;
-        if (w < most) w = Math.max(w, pen.measureText(v.slice(0, 80)).width + 24);
+        if (w < 900) w = Math.max(w, pen.measureText(v.slice(0, 160)).width + 24);
       }
-      W.push(Math.ceil(Math.max(56, Math.min(most, w))));
+      need.push(Math.ceil(Math.max(56, Math.min(900, w))));
       isNum.push(num > 0 && num >= text * 9);
     }
     layout();
   }
+  // The rows a search or a sort brought up may hold longer cells than any seen so far.
+  function widen() {
+    var was = need.join(), n = count(), some = Math.min(n, 300);
+    pen.font = '13px system-ui, sans-serif';
+    for (var k = 0; k < some; k++) cellsOf(rowAt(Math.floor(k * n / some))).forEach(function(v, c) {
+      if (v && need[c] < 900) need[c] = Math.max(need[c], Math.ceil(Math.min(900, pen.measureText(v.slice(0, 160)).width + 24)));
+    });
+    if (need.join() !== was) layout();
+  }
   function layout() {
     gutter = 26 + 7 * String(index.n).length;
+    across = sc.clientWidth;
+    var most = Math.max(140, Math.min(420, across * (coarse ? 0.6 : 0.4))), left = across - gutter, short = 0;
+    W = need.map(function(w) { w = Math.min(w, most); left -= w; return w; });
+    // Room left over goes to the columns that had to be cut.
+    need.forEach(function(w, c) { short += w - W[c]; });
+    if (left > 0 && short > 0) W = W.map(function(w, c) { return Math.floor(w + (need[c] - w) * Math.min(1, left / short)); });
     X = [gutter]; W.forEach(function(w, c) { X.push(X[c] + w); });
     drawHead(); extent();
   }
@@ -330,7 +347,7 @@ var Table = (function() {
   }
   var frame = 0;
   sc.addEventListener('scroll', function() { if (!frame) frame = requestAnimationFrame(function() { frame = 0; draw(); }); }, { passive: true });
-  new ResizeObserver(function() { draw(true); }).observe(sc);
+  new ResizeObserver(function() { if (names && names.length && sc.clientWidth !== across) layout(); draw(true); }).observe(sc);
 
   // ---- which rows, in which order ----
   // Works in slices, so typing and scrolling go on; a newer question ends an older one.
@@ -363,7 +380,8 @@ var Table = (function() {
       if (my !== viewNo) return;
       rows = Table.order(rows, keys, down);
     }
-    view = rows; extent();
+    view = rows; if (view) widen();
+    extent();
     if (!keepPlace) sc.scrollTop = 0;
     draw(true); info();
     message(query && !count() && done ? 'No row contains “' + qEl.value.trim() + '”.' : '');
@@ -467,10 +485,9 @@ var Table = (function() {
     if (!ix || Table.encodingOf(b.subarray(0, n)) !== before) { begin(); }
     ix.scan(b, n, !cut);                                 // the last row of a file cut short is not a whole one
     var place = again ? [sc.scrollTop, sc.scrollLeft] : null, asked = names && names.join('\n');
-    var keep = names && !again;
     done = true; use();
     if (!index.n) { names = []; view = null; $('info').textContent = ''; head.textContent = ''; rowsEl.textContent = ''; message(whole || n ? 'There are no rows in this file.' : 'This file is empty.'); return; }
-    if (!keep || e8 !== before) measure(); else layout();
+    measure();
     if (again && asked !== names.join('\n')) { sortBy = -1; pick(null); drawHead(); }
     $('note').hidden = !cut;
     if (cut) $('note').textContent = 'A file of ' + size(whole) + ': these are the rows in its first ' + size(MAX) + '.';

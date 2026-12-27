@@ -90,6 +90,106 @@ def check(p, out):
     return bool(bad)
 
 
+# Expressions about the table inside Files: T its window, and at(element) its middle on the page.
+TABLE = """(function () {
+  function sub(w, s) { var f = w.document.querySelector('iframe[src*="' + s + '"]'); return f && f.contentWindow; }
+  var F = document.querySelector('iframe[src*="files.html"]').contentWindow, T = sub(F, 'table.html'), L = sub(F, 'filesx.html');
+  function at(e) { var r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    for (var w = e.ownerDocument.defaultView; w !== window; w = w.parent) { var f = w.frameElement.getBoundingClientRect(); x += f.left; y += f.top; } return [x, y]; }
+  function $(s) { return T.document.querySelector(s); }
+  function cell(c) { return [].map.call(T.document.querySelectorAll('.row'), function (r) { return [r.getBoundingClientRect().top, r.querySelector('[data-c="' + c + '"]')]; })
+    .filter(function (x) { return x[0] >= $('#head').getBoundingClientRect().bottom - 2; }).map(function (x) { return x[1] ? x[1].textContent : ''; }); }
+  return %s; })()"""
+
+
+def table(p, out):
+    """A .csv of 100,000 rows in Files, with fingers: open, scroll, sort, search, one cell, sideways."""
+    bad = []
+
+    def want(ok, what):
+        print(("ok    " if ok else "FAIL  ") + what, flush=True)
+        if not ok:
+            bad.append(what)
+            p.shot(os.path.join(out, "table-fail-%d.png" % len(bad)))
+
+    def t(code):
+        return p.js(TABLE % code)
+
+    def tap(code):
+        x, y = t("at(%s)" % code)
+        p.tap(x, y + inset)
+
+    p.install()
+    for mode, start in (("safari", p.open), ("installed", p.open_installed)):
+        shot = lambda s: p.shot(os.path.join(out, "table-%s-%s.png" % (mode, s)))
+        start("files")
+        inset = 62 if p.js("screen.height - innerHeight") > 40 else 20
+        inset = p.js("window.__inset || 0") or inset
+        row = "[].find.call(L.document.querySelectorAll('.row'), function (r) { return /results.csv/.test(r.textContent); })"
+        p.until(TABLE % ("!!" + row))
+        t("(%s.scrollIntoView({ block: 'center' }), 1)" % row)
+        time.sleep(.5)
+        tap(row)                           # selects it
+        time.sleep(.8)
+        tap(row)
+        name = mode + ": "
+        want(p.until(TABLE % "!!T && /^100,000 rows$/.test($('#info').textContent)"), name + "a second tap on the file opens it")
+        if bad:
+            break
+        want(t("cell(0)[0]") == "item 0", name + "it starts at the first row")
+        shot("open")
+        x, y = t("at($('#sc'))")
+        p.swipe(x, y + 200, x, y - 150, .12)
+        time.sleep(2)
+        top = t("$('#sc').scrollTop")
+        want(top > 500, name + "a flick scrolls on by itself (%d)" % top)
+        want(t("cell(0)[0].endsWith(' ' + Math.ceil($('#sc').scrollTop / 36))") or t("cell(0).length") > 5, name + "with rows where it stops")
+        p.swipe(x + 120, y, x - 120, y, .3)
+        time.sleep(1.2)
+        want(t("$('#sc').scrollLeft") > 50 and t("$('.row .g').getBoundingClientRect().left") == 0, name + "sideways the row numbers stay")
+        want(t("Math.abs($('#head [data-c=\"3\"]').getBoundingClientRect().left - $('.row [data-c=\"3\"]').getBoundingClientRect().left) < 1"), name + "and the header moves along")
+        shot("scrolled")
+        t("$('#sc').scrollLeft = 0")
+        time.sleep(.5)
+        tap("$('#head [data-c=\"1\"]')")
+        want(p.until(TABLE % "cell(1)[0] === '0' && cell(1)[1] === '1'"), name + "a tap on a column sorts by it, as numbers")
+        tap("$('#head [data-c=\"1\"]')")
+        want(p.until(TABLE % "cell(1)[0] === '100002'"), name + "a second tap the other way round")
+        shot("sorted")
+        tap("$('#q')")
+        want(p.keyboard(True), name + "the search field raises the keyboard")
+        want(p.js("visualViewport.scale") == 1 and p.js("pageYOffset") == 0, name + "without zooming or moving the page")
+        p.type("needle")
+        want(p.until(TABLE % "$('#info').textContent === '100 of 100,000 rows'"), name + "typing filters the rows")
+        want(t("at($('#q'))[1]") > 0 and t("$('#q').getBoundingClientRect().top") >= 0, name + "and the field stays in sight")
+        shot("search")
+        p.type("\n")
+        want(p.keyboard(False), name + "Search on the keyboard puts it away")
+        t("$('#sc').scrollTop = 1e9")
+        time.sleep(1)
+        tap("[].slice.call(T.document.querySelectorAll('.row'), -1)[0].querySelector('[data-c=\"0\"]')")
+        time.sleep(.7)
+        want(t("/^needle/.test($('#cell-v').textContent)"), name + "a tap on the last row shows the cell in full")
+        want(t("$('.c.on').getBoundingClientRect().bottom <= $('#cell').getBoundingClientRect().top + 1"), name + "and the row is not under it")
+        want(t("$('.c.on').scrollWidth <= $('.c.on').clientWidth"), name + "a column is wide enough for what comes later in the file")
+        shot("cell")
+        tap("$('#cell-x')")
+        time.sleep(.5)
+        want(t("$('#cell').hidden"), name + "its cross closes it")
+        p.rotate(True)
+        time.sleep(1)
+        want(t("$('#sc').clientHeight > 100 && cell(0).length > 3"), name + "on its side there are rows")
+        want(t("$('.row').getBoundingClientRect().right >= $('#sc').clientWidth - 1 && $('.row [data-c=\"3\"]').getBoundingClientRect().width > 300"), name + "and long text gets the room")
+        shot("landscape")
+        p.rotate(False)
+        tap("F.document.getElementById('v-close')")
+        time.sleep(.7)
+        want(t("!F.document.getElementById('viewer').classList.contains('on')"), name + "Close closes it")
+        want(not [x for x in p.log() if x[2] == "error"], mode + ": no script errors")
+    print("%d failed" % len(bad))
+    return bool(bad)
+
+
 def sweep(p, out):
     """Every app, both ways of running, both orientations: a screenshot each, and the audit."""
     report = {}

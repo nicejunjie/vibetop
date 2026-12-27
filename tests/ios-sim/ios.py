@@ -305,7 +305,7 @@ def start(a):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["start", "check", "sweep", "stop"])
+    ap.add_argument("command", choices=["start", "check", "table", "sweep", "stop"])
     ap.add_argument("--model", default="iPhone 17 Pro Max")
     ap.add_argument("--port", type=int, default=8931)
     ap.add_argument("--root", default=os.path.join(HERE, "../.."))
