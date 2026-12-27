@@ -613,6 +613,25 @@ test('a held space bar moves the cursor by what the caret passes, then all is as
   assert.equal(o.style.letterSpacing, '');
 });
 
+test('a quick slide, which iOS turns into a selection, moves the cursor just the same', () => {
+  const h = spaceHarness(), o = h.overlay;
+  const range = (a, b) => { o.selectionStart = a; o.selectionEnd = b; h.emit('doc:selectionchange'); };
+  h.caret(0); const mid = o.selectionStart;
+  range(mid - 1, mid); range(mid - 4, mid); range(mid - 6, mid); range(mid - 5, mid);
+  assert.equal(h.input.join(''), '\x02'.repeat(6) + '\x06');
+  range(mid, mid + 1); range(mid, mid + 3);
+  assert.equal(h.input.join(''), '\x02'.repeat(6) + '\x06'.repeat(9));
+});
+
+test('after a rest in mid-gesture the cursor goes on from where it is, without a leap', () => {
+  const h = spaceHarness(); h.caret(0);
+  const mid = h.overlay.selectionStart;
+  h.caret(mid - 1); h.caret(mid - 2); h.settle();
+  h.caret(0);                                        // the finger, still down, moves again
+  h.caret(mid - 18); h.caret(mid - 19);
+  assert.equal(h.input.join(''), '\x02\x02\x02');
+});
+
 test('typing, deleting and pinyin right after it send only what was typed', () => {
   let h = spaceHarness(), o = h.overlay;
   h.caret(0); let mid = o.selectionStart; h.caret(mid - 1);

@@ -1020,7 +1020,7 @@
     // Every blank the caret passes sideways is one Ctrl+B / Ctrl+F, the same keys as
     // sliding on an arrow. A moment after the last move all is as before. Nothing is different
     // while typing, except that the invisible caret rests mid-row to have room on both sides.
-    var PAD = '\u00a0', PAD_ROW = 20, pads = 0, padAt = 0, padTimer = null;
+    var PAD = '\u00a0', PAD_ROW = 20, pads = 0, padAt = 0, padFrom = 0, padFirst = false, padTimer = null;
     var isPhoneOS = /iPhone|iPad|iPod/.test(navigator.userAgent || '') ||
       (/Macintosh/.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1);
     function spaceMoves() {
@@ -1053,6 +1053,7 @@
       ov.value = new Array(all + 1).join(new Array(pads + 1).join(PAD) + '\n');
       padAt = Math.min(pads - 1, Math.round(w / 2 / cell));
       var at = above * (pads + 1) + padAt;
+      padFrom = at; padFirst = true;
       ov.setSelectionRange(at, at);
       padSoon();
     }
@@ -1079,18 +1080,22 @@
         clearTimeout(caretTimer); caretTimer = setTimeout(caretBack, 150);
       }
       if (!spaceMoves()) return;
-      var at = ov.selectionStart;
-      if (at !== ov.selectionEnd) return;
+      var at = ov.selectionStart, to = ov.selectionEnd;
       if (!pads) {
-        if (at === 0 && ov.value && Date.now() - lastInputTs > 300) padOpen();
+        if (at === 0 && to === 0 && ov.value && Date.now() - lastInputTs > 300) padOpen();
         return;
       }
+      // A quick slide makes iOS select from where it began instead of moving the caret: one end
+      // stays, the other is under the finger.
+      if (at !== to && Math.abs(to - padFrom) > Math.abs(at - padFrom)) at = to;
       // Past the first or last row the caret is thrown to the very start or end; no finger does that.
       var thrown = at === 0 || at >= ov.value.length - 1;
       at %= pads + 1;                                  // which row does not matter
       if (at === padAt) return;
       if (thrown && Math.abs(at - padAt) > 3) { padSoon(); return; }
-      var n = at - padAt; padAt = at;
+      var n = at - padAt, first = padFirst; padAt = at; padFirst = false;
+      // After a rest iOS goes on from where the finger is, not from the middle of the new row.
+      if (first && Math.abs(n) > 3) { padSoon(); return; }
       returnToTypingLine();
       sendRaw(new Array(Math.abs(n) + 1).join(n < 0 ? KBD_KEY_BYTES.CtrlB : KBD_KEY_BYTES.CtrlF));
       padSoon();

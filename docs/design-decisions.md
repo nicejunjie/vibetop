@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_602 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_603 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -625,6 +625,7 @@ _602 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A phone's keyboard hides the end of a text, and all of a sideways terminal (v1.38.267, 2026-12-26)](#a-phones-keyboard-hides-the-end-of-a-text-and-all-of-a-sideways-terminal-v138267-2026-12-26)
 - [Turning the phone while typing lost the key bar (v1.38.268, 2026-12-26)](#turning-the-phone-while-typing-lost-the-key-bar-v138268-2026-12-26)
 - [iOS's held space bar moves the terminal's cursor: a trial, off by default (v1.38.269, 2026-12-26)](#ioss-held-space-bar-moves-the-terminals-cursor-a-trial-off-by-default-v138269-2026-12-26)
+- [The held space bar stalled, then leapt: a quick slide is a selection (v1.38.270, 2026-12-27)](#the-held-space-bar-stalled-then-leapt-a-quick-slide-is-a-selection-v138270-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23557,3 +23558,18 @@ showing it. Hence the switch too. One row of blanks: a finger drifting up lands 
 
 **Known.** With it on, iOS's own small underline under a pinyin draft shows mid-row, because the
 invisible caret rests there to have room on both sides.
+
+## The held space bar stalled, then leapt: a quick slide is a selection (v1.38.270, 2026-12-27)
+
+**Symptom.** On a real iPhone the trial of v1.38.269 worked but did not feel like iOS's own.
+
+**Cause.** On a quick slide iOS does not move the caret, it selects from where the slide began: one
+end stays, the other is under the finger. Ranges were ignored, so nothing happened for 700 ms,
+until the row of blanks was laid out anew; then iOS went on from the finger's place, not from the
+middle, and the cursor leapt 17 to 29 cells. The first measurements had only used slow slides.
+
+**Fix.** The end that is away from the start is followed, and a leap straight after a new layout
+is taken as the new reference and not sent. Measured: a step every 17 ms, 14 to 17 cells for 90pt
+(Notes: 14).
+
+**Left.** The visible cursor still waits for the server's echo, about 70 ms on the user's phone.
