@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_605 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_607 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -628,6 +628,8 @@ _605 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The held space bar stalled, then leapt: a quick slide is a selection (v1.38.270, 2026-12-27)](#the-held-space-bar-stalled-then-leapt-a-quick-slide-is-a-selection-v138270-2026-12-27)
 - [Fewer outside parts, first step (v1.38.272, 2026-12-27)](#fewer-outside-parts-first-step-v138272-2026-12-27)
 - [Our own terminal server in ttyd's place, on trial (v1.38.273, 2026-12-27)](#our-own-terminal-server-in-ttyds-place-on-trial-v138273-2026-12-27)
+- [Any local account could open another user's Browser (2026-12-27)](#any-local-account-could-open-another-users-browser-2026-12-27)
+- [The schedule form was behind the keyboard on a phone held sideways (2026-12-27)](#the-schedule-form-was-behind-the-keyboard-on-a-phone-held-sideways-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23634,3 +23636,30 @@ restarted by them, and a page opened before the update still uses them.
 terminal again tried to start its session unit too, which systemd refused as already loaded, so
 `/tN/` was a 502 until that terminal was closed, shell and all. Now only the web half is started,
 and a web half that fails to start never stops a shell that was already running.
+
+## Any local account could open another user's Browser (2026-12-27)
+
+**Symptom.** None reported. `sudo -u nobody curl 127.0.0.1:<browser port>` answered: xpra's per-user
+ports have no password, since nginx has checked the login by then. Whoever could run a process on
+the host could see and drive another user's Browser and X11 desktop.
+
+**Fix.** An nftables table of our own, `inet vibetop` (`services/portguard.py`), looks at the uid
+that opens a loopback connection to those ports: root, the web server and the port's user pass, all
+others get a reset. The whole table is replaced in one `nft -f` step, so there is no moment without it,
+and it never touches ufw's or Docker's tables. If nft is missing or fails, displays still start and
+the log and `doctor.sh` say so.
+
+**Rejected.** *An xpra password:* it would have to be in the page's URL or script, and changing it
+restarts running browsers. *A Unix socket per user:* nginx would need its path by identity and
+access to it, and running displays would have to restart. *The uid check from vibetop-termweb:* it
+is inside our own server; xpra is not ours.
+
+## The schedule form was behind the keyboard on a phone held sideways (2026-12-27)
+
+**Cause.** The soft keyboard covers a frame without making it smaller. The panel's height came from
+the frame's `100vh`, and the terminal's key bar was drawn over what was left.
+
+**Fix.** `placeSched()` in `terminals.html` measures with the TOP window's visual viewport and the
+frame's position in it, and gives up the tab strip's room when there is under 150 px. The key bar
+leaves while that form has the focus: its keys go to the shell, not to the form. Fields have a
+`scroll-margin` the height of the sticky button row, or `scrollIntoView` leaves them under it.

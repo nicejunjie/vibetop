@@ -489,7 +489,7 @@ if (( INSTALL_DEPS )); then
     echo "== installing packages ($VT_FAMILY: ${VT_OS_ID:-unknown} ${VT_OS_VER:-}) =="
     run vt_pkg_refresh
     run vt_enable_epel
-    run vt_pkg_install nginx acl python3 openssl
+    run vt_pkg_install nginx acl python3 openssl nftables
 fi
 
 if (( ! DRY_RUN )); then vt_require_commands nginx setfacl python3 openssl; fi

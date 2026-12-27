@@ -92,6 +92,7 @@ test("the terminal's own resize paths follow the live bottom", () => {
 function interactionHarness(touch = false, nav = {}) {
   let now = 5000;
   const listeners = {}, sent = [], input = [];
+  const kept = {}, localStorage = { getItem: (k) => kept[k] || null, setItem: (k, v) => { kept[k] = v; } };
   const intervals = new Map(), timeouts = new Map(), later = [], made = [];
   const term = { rows: 69, cols: 257, element: { clientWidth: 1800 },
     buffer: { active: { type: 'normal', baseY: 0, viewportY: 0 } }, input(s) { input.push(s); }, onScroll() {}, scrollToBottom() { this.buffer.active.viewportY = this.buffer.active.baseY; } };
@@ -106,7 +107,7 @@ function interactionHarness(touch = false, nav = {}) {
   if (touch) {
     document.addEventListener = (n, f) => (listeners['doc:' + n] ||= []).push(f);
     document.body = { appendChild() {} };
-    document.createElement = () => made[made.push(Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {}, appendChild() {},
+    document.createElement = () => made[made.push(Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {}, appendChild() {}, remove() {},
       focus() { document.activeElement = this; }, blur() { if (document.activeElement === this) document.activeElement = null; } })) - 1];
   }
   const window = { term, WebSocket: Socket, matchMedia: () => ({ matches: touch }),
@@ -115,13 +116,13 @@ function interactionHarness(touch = false, nav = {}) {
       clearTimeout(id) { timeouts.delete(id); },
     }) },
     addEventListener: (name, fn) => (listeners[name] ||= []).push(fn) };
-  vm.runInNewContext(SRC, { window, document, navigator: nav, getComputedStyle: () => ({ font: '16px x' }), location: { pathname: '/t1/', origin: 'https://desk' }, Date: { now: () => now },
+  vm.runInNewContext(SRC, { window, document, navigator: nav, getComputedStyle: () => ({ font: '16px x' }), location: { pathname: '/t1/', origin: 'https://desk' }, localStorage, Date: { now: () => now },
     TextEncoder, setTimeout: (fn, ms) => later.push({ fn, ms }), clearTimeout() {},
     setInterval(fn) { const id = Symbol(); intervals.set(id, fn); return id; },
     clearInterval(id) { intervals.delete(id); }, requestAnimationFrame() {} });
   if (touch) Array.from(intervals.values()).at(-1)(); // initialize the overlay
   new window.WebSocket('ws://test/t1/ws');
-  return { window, made, later, document, sent, input, term, overlay: window.__termOverlay, shield: window.__termShield,
+  return { window, kept, made, later, document, sent, input, term, overlay: window.__termOverlay, shield: window.__termShield,
     flush(ms) { for (const [id, timer] of timeouts) if (timer.ms === ms) { timeouts.delete(id); timer.fn(); } },
     geometry: () => window.__vibetopTerminalGeometry(), advance(ms) { now += ms; },
     emit(type, extra = {}) { for (const fn of listeners[type] || []) fn({ type, ...extra }); } };
@@ -214,6 +215,33 @@ for (const up of [true, false]) {
       assert.equal(h.made.find((e) => e.textContent === label).style.display || '', '');
   });
 }
+
+test('a pinch changes the text size and keeps it; a two-finger tap still only resizes', () => {
+  const h = interactionHarness(true);
+  let fits = 0;
+  Object.assign(h.term, { options: { fontSize: 13 }, fit() { fits++; } });
+  h.term.element.clientHeight = 600;
+  const two = (gap) => ({ touches: [{ clientX: 100, clientY: 200 }, { clientX: 100 + gap, clientY: 200 }] });
+  editEvent(h.shield, 'touchstart', two(100));
+  editEvent(h.shield, 'touchmove', two(106));
+  editEvent(h.shield, 'touchend', { touches: [], changedTouches: [{}] });
+  assert.equal(h.term.options.fontSize, 13, 'fingers never land perfectly still');
+  assert.equal(h.sent.length, 2, 'the tap claims the size');
+  editEvent(h.shield, 'touchstart', two(100));
+  editEvent(h.shield, 'touchmove', two(140));
+  assert.equal(h.term.options.fontSize, 18);
+  assert.equal(h.kept['vibetop:term-font'], '18');
+  assert.equal(fits, 1, 'the grid follows at once');
+  h.advance(100);
+  editEvent(h.shield, 'touchmove', two(900));
+  assert.equal(h.term.options.fontSize, 24, 'within limits');
+  editEvent(h.shield, 'touchend', { touches: [{}], changedTouches: [{}] });
+  editEvent(h.shield, 'touchend', { touches: [], changedTouches: [{}] });
+  assert.equal(h.sent.length, 2, 'a pinch is not a tap');
+  const page = fs.readFileSync(path.join(__dirname, 'terminal-page.src.html'), 'utf8');
+  assert.match(page, /fontSize: textSize\(\)/);
+  assert.match(page, /getItem\('vibetop:term-font'\)/, 'the page opens with it');
+});
 
 test('a tap raises the keyboard from inside the touch handler', () => {
   const h = interactionHarness(true);

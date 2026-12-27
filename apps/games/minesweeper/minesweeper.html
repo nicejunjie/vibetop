@@ -214,7 +214,13 @@
      still shows, because then nothing else is naming the page. */
   html.embedded .bar .title { display: none; }
   /* A finger is wider than a mouse pointer. */
-  @media (pointer: coarse) { .bar select { min-height: 32px; } #helpX { min-width: 36px; min-height: 36px; } }
+  @media (pointer: coarse) { 
+    /* iOS gives a native select the height of its text, whatever min-height says. */
+    .bar select {
+      -webkit-appearance: none; appearance: none; min-height: 36px; font-size: 14px; padding: 4px 26px 4px 10px;
+      background: #0e1117 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238b93a6' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 9px center;
+    }
+    #helpX { min-width: 36px; min-height: 36px; } }
 </style>
 <script>try{if(window.parent!==window)document.documentElement.classList.add('embedded');}catch(e){}</script>
 
@@ -295,6 +301,9 @@
     medium: { cols: 16, rows: 16, mines: 40 },
     hard:   { cols: 30, rows: 16, mines: 99 }
   };
+  // Medium on an upright phone: 16 columns leave cells of 24px, too small for a finger. Fewer
+  // cells at the same density of mines.
+  var MEDIUM_TALL = { cols: 12, rows: 16, mines: 30 };
   var HARD_MIN_W = 640;   // hide Hard below this width — it can't render usably
 
   var boardEl = document.getElementById('board');
@@ -311,7 +320,7 @@
   var ovTitle = document.getElementById('ovTitle');
   var ovMsg = document.getElementById('ovMsg');
 
-  var diff, cols, rows, mineCount;
+  var diff, cols, rows, mineCount, tall = false;
   var grid = [];          // {mine, open, mark(0 none|1 flag|2 ?), n, el}
   var started = false;    // mines placed (after first reveal)
   var over = false, winState = false;
@@ -406,12 +415,14 @@
     lsSet('vt-mine-diff', diff);
     lsDel(SAVE_KEY);            // a reload must not resurrect the run this replaces
     sess = vibeScores.session();
-    deal();
+    var w = wrapEl.clientWidth;
+    deal(diff === 'medium' && w < 520 && wrapEl.clientHeight > w);
   }
   // A covered, mine-less board for `diff` (the mines go down on the first click).
-  function deal() {
+  function deal(isTall) {
     diffEl.value = diff;
-    var cfg = DIFFS[diff];
+    tall = isTall;
+    var cfg = tall ? MEDIUM_TALL : DIFFS[diff];
     cols = cfg.cols; rows = cfg.rows; mineCount = cfg.mines;
     grid = []; started = false; over = false; winState = false; openCount = 0;
     flagCount = 0; elapsed = 0;
@@ -450,7 +461,7 @@
       m += grid[i].mine ? '1' : '0';
       s += grid[i].open ? '1' : String(grid[i].mark ? grid[i].mark + 1 : 0);
     }
-    lsSet(SAVE_KEY, JSON.stringify({ diff: diff, m: m, s: s, t: elapsed, sess: sess }));
+    lsSet(SAVE_KEY, JSON.stringify({ diff: diff, tall: tall, m: m, s: s, t: elapsed, sess: sess }));
   }
   // Returns false (and leaves everything untouched) unless the stored game is
   // complete, well-formed and still in play — the caller then deals a fresh one.
@@ -460,7 +471,8 @@
     if (!st || typeof st !== 'object' || typeof st.diff !== 'string') return false;
     if (!Object.prototype.hasOwnProperty.call(DIFFS, st.diff)) return false;
     if (st.diff === 'hard' && window.innerWidth < HARD_MIN_W) return false;
-    var cfg = DIFFS[st.diff], n = cfg.cols * cfg.rows, i;
+    var isTall = st.tall === true && st.diff === 'medium';
+    var cfg = isTall ? MEDIUM_TALL : DIFFS[st.diff], n = cfg.cols * cfg.rows, i;
     if (typeof st.m !== 'string' || typeof st.s !== 'string') return false;
     if (st.m.length !== n || st.s.length !== n) return false;
     if (!/^[01]+$/.test(st.m) || !/^[0-3]+$/.test(st.s)) return false;
@@ -478,7 +490,7 @@
     updateHardOption();
     diff = st.diff;
     lsSet('vt-mine-diff', diff);
-    deal();
+    deal(isTall);
     for (i = 0; i < n; i++) grid[i].mine = st.m.charAt(i) === '1';
     numberCells();
     for (i = 0; i < n; i++) {

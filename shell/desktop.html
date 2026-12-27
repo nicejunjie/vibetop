@@ -262,6 +262,8 @@
      to turns the feature off on every device (user, 2026-09-13). Opposite
      corner, opposite meaning. */
   .cu-strip .cu-x { position: absolute; top: 2px; left: 5px; cursor: pointer; color: #6a7a8a; padding: 1px 7px; border-radius: 4px; line-height: 1.3; }
+  /* A finger gets the whole empty corner, not just the glyph. */
+  @media (pointer: coarse) { .cu-strip .cu-x { top: 0; bottom: 0; left: 0; width: 30px; padding: 0; display: flex; align-items: center; justify-content: center; } }
   .cu-strip .cu-x:hover { background: rgba(255,255,255,0.08); color: #c0d0e0; }
   /* Phone: the strips stack, one line each, and SHARE their columns. The wrapper
      is the grid and each strip borrows its tracks (subgrid), with the per-window
@@ -2976,6 +2978,9 @@
       // the Files address bar" report). The Browser is also excluded — it has its
       // own real <input> whose iOS AutoFill/^v/Done accessory would collide here.
       var suppress = (active !== 'terminal');
+      // Nor in the terminal's own schedule form, where the bar's keys would go to the shell
+      // behind it and the bar would cover the form's buttons.
+      try { suppress = suppress || !!f.contentDocument.activeElement.closest('#sched-panel'); } catch (e) {}
       if (st.kbUp && !suppress) {
         bar.style.top = st.barTop + 'px'; bar.style.display = 'flex';
         if (!wasUp) maybeShowHint();

@@ -74,6 +74,9 @@ else
     run systemctl stop "${transient[@]}"
 fi
 
+# The manager's own packet-filter table (services/portguard.py).
+if nft list table inet vibetop >/dev/null 2>&1; then run nft delete table inet vibetop; fi
+
 # 2. static services ---------------------------------------------------------
 echo "== stopping & disabling services =="
 units=(vibetop-manager vibetop-browser-xpra vibetop-x11-xpra vibetop-x11-dbus

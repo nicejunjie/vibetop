@@ -132,8 +132,7 @@ function load(random, opts) {
   const docListeners = {};
 
   const get = (id) => { if (!els.has(id)) els.set(id, makeEl("div")); return els.get(id); };
-  get("wrap").clientWidth = 600;
-  get("wrap").clientHeight = 600;
+  [get("wrap").clientWidth, get("wrap").clientHeight] = opts.wrap || [600, 600];
 
   const document = {
     getElementById: get,
@@ -687,4 +686,24 @@ test("the how-to-play card still opens only on a first visit, save or no save", 
   const g = midGame();
   assert.strictEqual(g.store.get("vt-mine-help"), "1");
   assert.ok(!reopen(g).get("helpOv").classList.contains("show"), "a returning player goes straight to the board");
+});
+
+test("Medium on an upright phone has fewer, bigger cells, and that board survives a reload", () => {
+  const cells = (h) => h.board.children.length;
+  const wide = load(zeroRandom, { storage: { "vt-mine-diff": "medium" } });
+  assert.strictEqual(cells(wide), 256);
+  const phone = load(zeroRandom, { storage: { "vt-mine-diff": "medium" }, wrap: [440, 650] });
+  assert.strictEqual(cells(phone), 192);
+  phone.tap(0);
+  const saved = Object.fromEntries(phone.store);
+  assert.strictEqual(JSON.parse(saved[KEY]).tall, true);
+  // Turned on its side, the game goes on as it was dealt.
+  const back = load(zeroRandom, { storage: saved, wrap: [900, 300] });
+  assert.strictEqual(cells(back), 192);
+  assert.deepStrictEqual(back.all(back.open), phone.all(phone.open));
+  // A 16x16 game begun before this change does too.
+  wide.tap(0);
+  const old = Object.fromEntries(wide.store);
+  const st = JSON.parse(old[KEY]); delete st.tall; old[KEY] = JSON.stringify(st);
+  assert.strictEqual(cells(load(zeroRandom, { storage: old, wrap: [440, 650] })), 256);
 });

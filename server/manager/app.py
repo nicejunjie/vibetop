@@ -28,6 +28,7 @@ from .services.idle import _reaper_loop
 from .services.media import _video_cache_sweep_loop
 from .services.metrics import _hist_loop
 from .services.notifications import NOTIFICATIONS, _work_watch_loop
+from .services.portguard import _guard_user_ports
 from .services.schedules import _schedule_loop
 from .services.terminals import _restore_terminals_at_start, _write_browser_token
 from .services.updates import _seed_update_history
@@ -152,6 +153,7 @@ def main():
     # new terminal needed. Cheap + idempotent; runs once at startup.
     for _u in list(_read_users_registry().keys()):
         _write_browser_token(_u)
+    threading.Thread(target=_guard_user_ports, daemon=True).start()   # Browser/X11 ports: their user only
     threading.Thread(target=_watchdog_loop, args=(port,), daemon=True).start()
     threading.Thread(target=_reaper_loop, daemon=True).start()  # idle reaper (opt-in)
     threading.Thread(target=_restore_terminals_at_start, daemon=True).start()

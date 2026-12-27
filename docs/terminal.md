@@ -258,6 +258,7 @@ so gestures are dispatched explicitly:
 | vertical drag | scrollback |
 | long-press (~0.45s) | select the word under the finger, drag to extend, then a floating **Copy** button + two iOS-style drag handles |
 | two-finger tap | re-claim the terminal shape (see above) |
+| pinch | text size, 8 to 24, kept per device (`vibetop:term-font`); other open terminals follow |
 
 **Selection internals (each line is a fixed bug).** The long-press **blurs the
 overlay** on select-start *and* on touchend — `preventDefault` alone didn't

@@ -175,11 +175,18 @@
   var STEP = 100000, HIGH = 10, LOW = 4;
   var enc = new TextEncoder();
 
+  // Set on a touch screen by a pinch (terminal-kbd.js), for this device.
+  function textSize() {
+    var n = 0;
+    try { n = +localStorage.getItem('vibetop:term-font'); } catch (_) {}
+    return n >= 8 && n <= 24 ? Math.round(n) : 13;
+  }
+
   function Page(box) {
     var self = this;
     this.socket = null; this.opened = false; this.off = []; this.written = 0; this.pending = 0;
     var t = this.terminal = new Terminal({
-      fontSize: 13, fontFamily: 'Consolas,Liberation Mono,Menlo,Courier,monospace',
+      fontSize: textSize(), fontFamily: 'Consolas,Liberation Mono,Menlo,Courier,monospace',
       scrollback: 50000, cursorStyle: 'bar', cursorInactiveStyle: 'bar',
       macOptionClickForcesSelection: true, allowProposedApi: true,
       theme: { foreground: '#d2d2d2', background: '#2b2b2b', cursor: '#adadad', black: '#000000',

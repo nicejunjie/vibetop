@@ -18,6 +18,7 @@ from ..core.units import (
     _provision_user, _resource_props, _sanitize_unit, _term_helper, _unit_age,
     _unit_alive, _user_block_port, _wait_tcp, _workdir_props,
 )
+from .portguard import _guard_user_ports
 
 # The X display for the X11 desktop — a SECOND xpra session, separate from the
 # Browser's Chromium display (:99), so the Browser stays its own app. The Apps
@@ -110,6 +111,7 @@ def _start_user_xpra(user, kind):
     except (OSError, subprocess.SubprocessError):
         pass
     _provision_user(user)               # linger -> /run/user/<uid> for snap + xpra
+    _guard_user_ports(user)             # before the port opens: it has no password of its own
     helper = _term_helper("xpra-app.sh")
     setenvs = ["--setenv", f"HOME={pw.pw_dir}",
                "--setenv", f"XDG_RUNTIME_DIR=/run/user/{pw.pw_uid}",

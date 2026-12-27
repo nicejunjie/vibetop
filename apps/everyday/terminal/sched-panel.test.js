@@ -1,0 +1,39 @@
+"use strict";
+// Where the schedule form goes on a phone: between the tabs and the soft keyboard.
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const SRC = fs.readFileSync(path.join(__dirname, "terminals.html"), "utf8");
+const FN = SRC.match(/  function placeSched\(\) \{[\s\S]*?\n  \}\n/)[0];
+
+function place({ touch = true, visible, offset = 0, frameTop = 25, height = 375 }) {
+  const style = {}, body = {};
+  const window = { innerHeight: height, frameElement: { getBoundingClientRect: () => ({ top: frameTop }) },
+    top: { visualViewport: { height: visible, offsetTop: offset } } };
+  vm.runInNewContext(FN + "placeSched();", { window, isTouch: touch, Math,
+    document: { body, activeElement: body }, schedBtn: { getBoundingClientRect: () => ({ bottom: 33 }) },
+    schedPanel: { style, contains: () => false } });
+  const top = parseInt(style.top, 10);
+  return { top, bottom: top + parseInt(style.maxHeight, 10) };
+}
+
+test("the form ends above the keyboard, and keeps clear of the tabs when it can", () => {
+  const up = place({ visible: 478, height: 750 });
+  assert.equal(up.top, 37);
+  assert.ok(up.bottom <= 478 - 25, String(up.bottom));
+  const sideways = place({ visible: 148 });
+  assert.ok(sideways.top < 33, "no room to spare for the tabs");
+  assert.ok(sideways.bottom <= 148 - 25, String(sideways.bottom));
+});
+
+test("a page iOS has scrolled up still shows the whole form", () => {
+  const p = place({ visible: 200, offset: 100 });
+  assert.ok(p.top >= 100 - 25 && p.bottom <= 300 - 25, JSON.stringify(p));
+});
+
+test("a desktop window goes by the frame alone", () => {
+  assert.deepEqual(place({ touch: false, visible: 100, height: 700 }), { top: 37, bottom: 692 });
+});

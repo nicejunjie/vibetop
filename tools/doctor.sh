@@ -84,6 +84,11 @@ have cloudflared && ok "cloudflared present (tunnel)" || info "cloudflared not f
 
 # ---------------------------------------------------------------------------
 head_ "Services"
+if [ "$IS_ROOT" = 1 ] && [ "$MULTIUSER" = 1 ]; then
+    if ! have nft; then adv "nft not found — other local accounts can open a user's Browser and X11 ports (install nftables, restart vibetop-manager)"
+    elif nft list table inet vibetop 2>/dev/null | grep -q 'reject with tcp reset'; then ok "Browser and X11 ports are closed to other local accounts"
+    else adv "no packet filter on the Browser and X11 ports — other local accounts can open them (restart vibetop-manager)"; fi
+fi
 [ "$MULTIUSER" = 1 ] && info "multi-user host — shared xpra units are legacy; per-user transient units replace them"
 
 # The manager is the one service that must be up on every layout.

@@ -286,11 +286,14 @@
   /* A phone on its side (the same query as the desktop shell's). */
   @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
     .tab { padding: 5px 26px; min-width: 96px; font-size: 13px; }
+    .tabs { min-height: 30px; }
+    .sched-btn { min-width: 52px; justify-content: center; }
     .sched-panel { width: 460px; padding: 8px 10px; }
     /* The lit tab right above already says which terminal. */
     .sched-panel .hint, .sched-panel h3 { display: none; }
     .sp-list { margin-bottom: 6px; }
-    /* The submit row stays in view while the rest scrolls. */
+    /* The submit row stays in view while the rest scrolls, and never over the field in use. */
+    .sched-panel textarea, .sched-panel input, .sched-panel select { scroll-margin: 8px 0 46px; }
     .sched-panel .sp-actions { position: sticky; bottom: -8px; padding-bottom: 8px; margin-bottom: -8px; background: inherit; }
   }
 </style>
@@ -802,15 +805,38 @@
     spList.style.maxHeight = Math.ceil(h + Math.min(SP_LIST_PEEK, next * 0.5)) + 'px';
   }
 
+  // Between the tabs and the bottom of what can be SEEN: the soft keyboard covers this frame
+  // without making it smaller, so only the top window's visual viewport knows where it ends.
+  function placeSched() {
+    var top = Math.round(schedBtn.getBoundingClientRect().bottom + 4), end = window.innerHeight - 8;
+    var vv = null, frame = null;
+    try { vv = window.top.visualViewport; frame = window.frameElement; } catch (e) {}
+    if (isTouch && vv && frame) {
+      var at = frame.getBoundingClientRect().top;
+      end = Math.min(end, Math.round(vv.offsetTop + vv.height - at) - 4);
+      top = Math.max(top, Math.round(vv.offsetTop - at) + 4);
+      // A phone on its side: with the keyboard up there is no room to spare for the tabs.
+      if (end - top < 150) top = Math.max(2, Math.round(vv.offsetTop - at) + 2);
+    }
+    schedPanel.style.top = top + 'px';
+    schedPanel.style.maxHeight = Math.max(80, end - top) + 'px';
+    var el = document.activeElement;
+    if (isTouch && el && el !== document.body && schedPanel.contains(el) && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' });
+  }
+  function replaceSched() { if (!schedPanel.hidden) placeSched(); }
+  window.addEventListener('resize', replaceSched);
+  schedPanel.addEventListener('focusin', function () {
+    try { window.top.__syncKeybar(); } catch (e) {}  // the key bar is for the terminal: it leaves
+    replaceSched();
+  });
+
   function openSched() {
     if (!active) return;
     schedPanel.hidden = false;
     schedBtn.classList.add('open');
     // Anchor under the bar. Fixed positioning + a measured top keeps it correct
     // regardless of the tab strip's height or horizontal scroll.
-    var bar = schedBtn.getBoundingClientRect();
-    schedPanel.style.top = Math.round(bar.bottom + 4) + 'px';
-    schedPanel.style.maxHeight = 'calc(100vh - ' + Math.round(bar.bottom + 12) + 'px)';
+    placeSched();
     spErr.textContent = '';
     // Always open at NOW, so the field reads as "send it now" and the quick-adds
     // count up from there. closeSched clears it, so this seeds on every open — a
@@ -1240,6 +1266,9 @@
   // on WebSocket-connect — that path is suppressed by the touch guard injected
   // into the /tN/ page itself (see terminal/install.sh sub_filter).
   var isTouch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  try {                                            // the keyboard moves or covers the schedule panel
+    if (isTouch) ['resize', 'scroll'].forEach(function (n) { window.top.visualViewport.addEventListener(n, replaceSched); });
+  } catch (e) {}
   // Set while a tab is being renamed so focusTerminal's delayed focus doesn't
   // steal focus from the rename input (which blurred it and cancelled the edit).
   var renaming = false;

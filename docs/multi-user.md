@@ -160,3 +160,11 @@ Vibetop runs each of the host's **real Linux users** as themselves (Option B, im
 
 With `VIBETOP_ADMINS` unset (a home-owned single-operator install) all three identities collapse onto one user — the degenerate case the defaults preserve.
 
+## Browser and X11 ports are closed to other accounts
+
+xpra's per-user ports are on loopback and have no password, so loopback alone would let every local
+account into another user's Browser. `server/manager/services/portguard.py` keeps an nftables table,
+`inet vibetop`, that refuses connections to them unless they come from root, the web server or the
+user the port belongs to. The manager writes it when it starts and before it starts a display.
+`sudo nft list table inet vibetop` shows it, `doctor.sh` checks it, `uninstall.sh` removes it.
+Without nftables everything works, unguarded.
