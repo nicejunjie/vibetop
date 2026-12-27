@@ -115,6 +115,8 @@
     th, td { padding: 6px 5px; }
     .hide-sm { display: none; }
     th:first-child { width: 52%; }
+    /* cut off, two models read the same */
+    .model-name { white-space: normal; overflow-wrap: anywhere; }
   }
   /* A finger is wider than a mouse pointer. */
   @media (pointer: coarse) { .seg button { min-height: 32px; padding: 3px 14px; font-size: 12px; } }
@@ -417,7 +419,7 @@ function renderModels(models){
   document.getElementById('modelRows').innerHTML = models.map(function(m){
     var c = color(m.model);
     var full = String(m.model || 'Unknown model');
-    var shown = middleEllipsis(full, window.innerWidth <= 720 ? 28 : 48);
+    var shown = middleEllipsis(full, 48);
     return '<tr>'
       + '<td class="model-cell"><span class="mdot" style="background:'+c+'"></span>'
       + '<span class="model-name" title="'+esc(full)+'">'+esc(shown)+'</span></td>'

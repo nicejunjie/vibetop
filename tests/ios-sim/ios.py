@@ -188,7 +188,10 @@ class Phone:
 
     # --- fingers --------------------------------------------------------------------------
     def touch(self, *fingers):
-        self.ok("touch", fingers=[[list(p) for p in f] for f in fingers], orientation=3 if self.landscape else 1)
+        if self.landscape:                  # touches are given on the upright screen
+            w = self.js("Math.min(screen.width, screen.height)")
+            fingers = [[(w - y, x, t) for x, y, t in f] for f in fingers]
+        self.ok("touch", fingers=[[list(p) for p in f] for f in fingers], orientation=1)
 
     def tap(self, x, y):
         self.touch([(x, y, 0), (x, y, .06)])

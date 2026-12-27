@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_598 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_599 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -621,6 +621,7 @@ _598 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [iPhone terminal: iOS's own Paste, one menu at a time (v1.38.263, 2026-12-26)](#iphone-terminal-ioss-own-paste-one-menu-at-a-time-v138263-2026-12-26)
 - [iOS's own Paste taken back: no candidates for Chinese on a real iPhone (v1.38.264, 2026-12-26)](#ioss-own-paste-taken-back-no-candidates-for-chinese-on-a-real-iphone-v138264-2026-12-26)
 - [Phone layout pass on real iOS: what only the simulator showed (v1.38.265, 2026-12-26)](#phone-layout-pass-on-real-ios-what-only-the-simulator-showed-v138265-2026-12-26)
+- [Hands-on pass on iPhone 17 Pro Max and SE (v1.38.266, 2026-12-26)](#hands-on-pass-on-iphone-17-pro-max-and-se-v138266-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23477,3 +23478,18 @@ away helps. In the client log a `boot` at `/?vtbuild=` is a reload, not a restar
 - **Start gone.** The phone's taskbar scrolls as one, so with many apps open Start scrolled away.
   It is `sticky` now.
 - **Tips over the taskbar.** They sat 60px up; the bar is taller on a phone with a home bar.
+
+## Hands-on pass on iPhone 17 Pro Max and SE (v1.38.266, 2026-12-26)
+
+- **The desktop stood 62pt too high after turning the phone back.** iOS scrolls the page by the
+  clock's height during the turn and only sometimes takes it back (14 times in 13 turns it had to
+  be corrected). `afterTurn()` scrolls to 0 after a change of width, never while a keyboard is up.
+- **File names came out "corrected".** `spellcheck=false` alone does not stop iOS; the name fields
+  need `autocapitalize` and `autocorrect` off (`nameInput()`).
+- **Closing a menu in Files also selected the row under the finger.** By touch that tap is
+  swallowed; a mouse click still goes through.
+- **iOS's Copy menu over a game.** `user-select: none` sat on the boards only; now on the body.
+- **Settings in Files on a small phone on its side** had its title and Done off the screen. A card
+  scrolls now, and focusing Done must not scroll it to the end.
+- **Known, waiting for a decision** because they concern the keyboard: long texts in Notes and the
+  Files editor end behind it, and on its side a small phone shows one row of terminal.

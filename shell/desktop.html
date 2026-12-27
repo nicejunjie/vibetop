@@ -1321,8 +1321,8 @@
     .taskbar::-webkit-scrollbar { display: none; }
     .start-btn, .task-app, .tb-stats, .tb-logout { flex-shrink: 0; }
     /* Start stays put while the rest scrolls under it: with many apps open it was gone. */
-    .start-btn { position: sticky; left: 8px; z-index: 2; box-shadow: -8px 0 0 #161b22, 6px 0 0 #161b22; }
-    .start-btn.open { box-shadow: -8px 0 0 #161b22, 6px 0 0 #161b22, 0 0 0 2px rgba(210,105,30,0.5) inset; }
+    .start-btn { position: sticky; left: 8px; z-index: 2; box-shadow: -12px 0 0 4px #161b22, 2px 0 0 4px #161b22; }
+    .start-btn.open { box-shadow: -12px 0 0 4px #161b22, 2px 0 0 4px #161b22, 0 0 0 2px rgba(210,105,30,0.5) inset; }
     .task-app { scroll-margin-left: 112px; }
     /* On phones the whole taskbar scrolls as one unit, so the tab strip should
        be its natural width (no grow, no nested scroll) and let the bar scroll. */
@@ -3321,6 +3321,22 @@
       if (b && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     } catch (_) {}
   }
+  // Turning the phone changes how much of the bar fits. iOS also leaves the page
+  // scrolled up by the clock's height now and then: usage bars gone, an empty band
+  // below. Nothing here scrolls, so put it back, unless a keyboard is up (iOS moves
+  // the page on purpose then).
+  var turnedW = window.innerWidth;
+  function afterTurn() {
+    revealActiveTask();
+    var vv = window.visualViewport;
+    if (vv && (document.documentElement.clientHeight - vv.height > 120 || vv.scale > 1.01)) return;
+    if (window.pageYOffset) window.scrollTo(0, 0);
+  }
+  window.addEventListener('resize', function() {
+    if (window.innerWidth === turnedW) return;
+    turnedW = window.innerWidth;
+    [0, 300, 800, 1800].forEach(function(ms) { setTimeout(afterTurn, ms); });
+  });
 
   var terminalCount = 0;   // live terminal backends — lights Terminal's dot even with no window open
 
@@ -3633,6 +3649,8 @@
 
   // --- events ---
   startBtn.addEventListener('click', function(e) { e.stopPropagation(); toggleMenu(); });
+  // Its click never gets this far, so both menus stood open.
+  document.getElementById('tb-logout').addEventListener('click', function() { if (menuEl.classList.contains('open')) closeMenu(); });
   (function () {
     var sd = document.getElementById('sd-btn');
     if (sd) sd.addEventListener('click', function (e) { e.stopPropagation(); showDesktop(); });

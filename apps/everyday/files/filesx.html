@@ -445,6 +445,8 @@
     max-width: min(440px, calc(100vw - 32px)); width: 100%;
     padding: 18px 18px 14px; color: #e6edf3;
   }
+  /* A phone on its side: the settings were cut at both ends, Done included. */
+  .mcard { max-height: 100%; overflow-y: auto; overscroll-behavior: contain; }
   .mcard h3 { margin: 0 0 8px; font-size: 15px; font-weight: 650; color: #f0f4f8; }
   .mcard p { margin: 0 0 14px; font-size: 13px; line-height: 1.5; color: #b9c6d4; }
   .mcard ul { margin: 0 0 14px; padding: 0; list-style: none; max-height: 180px; overflow-y: auto; }
@@ -844,7 +846,7 @@
     .sbar { flex-wrap: wrap; gap: 7px; }
     .sbar input { flex: 1 0 100%; padding: 9px 10px; font-size: 14px; }
     .seg button { min-height: 38px; padding: 5px 12px; font-size: 13px; }
-    .scope { flex: 1 1 auto; }
+    .scope { flex: 1 1 0; }   /* 0: a long text must not push the × to a line of its own */
     .sbar .sx { min-height: 40px; min-width: 44px; }
     .row.sres .snip { margin-left: 0; }
     .shr-sm { min-height: 40px; }
@@ -2543,6 +2545,15 @@
       if (!done) { done = true; commit(input.value); }
     });
   }
+  // A phone's keyboard must not capitalize or "correct" a file name.
+  function nameInput(value, label) {
+    var input = el('input', 'edit');
+    input.type = 'text'; input.value = value;
+    input.setAttribute('aria-label', label);
+    input.setAttribute('autocapitalize', 'off'); input.setAttribute('autocorrect', 'off');
+    input.setAttribute('autocomplete', 'off'); input.spellcheck = false;
+    return input;
+  }
   function newFolder() {
     if (!path) return;
     var existing = mainEl.querySelector('input.edit');
@@ -2551,9 +2562,7 @@
     var r = el('div', 'row dir');
     r.appendChild(el('span', 'ck', ''));
     r.appendChild(el('span', 'ic', '📁'));
-    var input = el('input', 'edit');
-    input.type = 'text'; input.value = 'New folder';
-    input.setAttribute('aria-label', 'New folder name');
+    var input = nameInput('New folder', 'New folder name');
     r.appendChild(input);
     mainEl.insertBefore(r, mainEl.firstChild);
     mainEl.scrollTop = 0;
@@ -2585,9 +2594,7 @@
     var r = el('div', 'row');
     r.appendChild(el('span', 'ck', ''));
     r.appendChild(el('span', 'ic', '📄'));
-    var input = el('input', 'edit');
-    input.type = 'text'; input.value = 'New file.txt';
-    input.setAttribute('aria-label', 'New file name');
+    var input = nameInput('New file.txt', 'New file name');
     r.appendChild(input);
     mainEl.insertBefore(r, mainEl.firstChild);
     mainEl.scrollTop = 0;
@@ -2627,9 +2634,7 @@
     if (i < 0 || !r || r.querySelector('input.edit')) return;
     var nm = r.querySelector('.nm');
     nm.style.display = 'none';
-    var input = el('input', 'edit');
-    input.type = 'text'; input.value = name;
-    input.setAttribute('aria-label', 'New name');
+    var input = nameInput(name, 'New name');
     nm.parentNode.insertBefore(input, nm.nextSibling);
     input.focus();
     var dot = name.lastIndexOf('.');
@@ -4431,7 +4436,7 @@
     ok.addEventListener('click', m.close);
     btns.appendChild(ok);
     m.card.appendChild(btns);
-    ok.focus();
+    ok.focus({ preventScroll: true });   // it is the last thing on a card that may scroll
   }
 
   // Small anchored popovers: the New / Upload submenus and the mobile ⋯
@@ -4537,6 +4542,14 @@
     if (morePop && !ev.target.closest('.morepop') && !ev.target.closest('.main')) closeMore();
   });
 
+  // By touch, the tap that closes a menu does only that; it also selected the row under it.
+  var tapPointer = '';
+  document.addEventListener('pointerdown', function(ev) { tapPointer = ev.pointerType; }, true);
+  document.addEventListener('click', function(ev) {
+    if (morePop && tapPointer === 'touch' && ev.target.closest('.main')) {
+      ev.preventDefault(); ev.stopPropagation(); closeMore();
+    }
+  }, true);
   document.addEventListener('click', function(ev) {
     if (morePop && !ev.target.closest('.morepop') &&
         !(popAnchor && popAnchor.contains(ev.target))) closeMore();

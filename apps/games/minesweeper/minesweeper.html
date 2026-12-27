@@ -13,6 +13,8 @@
     background: #0e1117; color: #d4d8de;
     font-family: system-ui, sans-serif;
     -webkit-tap-highlight-color: transparent;
+    /* a held finger selects the text of a card, with iOS's Copy menu over the game */
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   }
   /* ---- header bar ---- */
   .bar {

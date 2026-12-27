@@ -57,12 +57,11 @@ test('on a phone only the app in front keeps its taskbar name, and stays in view
   assert.ok(sq && +sq[1] >= 40, 'a background app is a tap target of at least 40px');
   const x = narrow[0].match(/\.task-app\.active \.close \{ width: (\d+)px; height: (\d+)px;/);
   assert.ok(x && +x[1] >= 28 && +x[2] >= 28, 'the close button on the app in front is at least 28px');
-  assert.equal((shell.match(/revealActiveTask\(\);/g) || []).length, 2, 'both render paths reveal the active button');
+  assert.equal((shell.match(/revealActiveTask\(\);/g) || []).length, 3, 'both render paths and a turned phone reveal the active button');
 });
 
 // iOS enlarges some text on a phone on its side unless the page says no.
 test('every page keeps its text size when a phone is turned', () => {
-  const fs = require('node:fs'), path = require('node:path'), root = path.join(__dirname, '..');
   const pages = fs.readdirSync(__dirname).filter((f) => f.endsWith('.html')).map((f) => path.join(__dirname, f));
   for (const s of fs.readdirSync(path.join(root, 'apps'))) {
     for (const a of fs.readdirSync(path.join(root, 'apps', s))) {
@@ -76,4 +75,37 @@ test('every page keeps its text size when a phone is turned', () => {
     const src = fs.readFileSync(p, 'utf8');
     if (src.includes('<style')) assert.match(src, /text-size-adjust: ?100%/, path.relative(root, p));
   }
+});
+
+test('turning a phone puts a scrolled-up desktop back, but never while a keyboard is up', () => {
+  const src = shell.slice(shell.indexOf('  var turnedW ='), shell.indexOf('  var terminalCount = 0;'));
+  const run = (vvH, off) => {
+    const on = {}, calls = [];
+    const w = { innerWidth: 956, pageYOffset: off, visualViewport: { height: vvH, scale: 1 },
+      addEventListener: (t, f) => { on[t] = f; }, scrollTo: (x, y) => { calls.push(y); w.pageYOffset = 0; } };
+    new Function('window', 'document', 'setTimeout', 'revealActiveTask', src)(
+      w, { documentElement: { clientHeight: 894 } }, (f) => f(), () => {});
+    on.resize(); assert.equal(calls.length, 0, 'same width: not a turn');
+    w.innerWidth = 440; on.resize();
+    return calls;
+  };
+  assert.deepEqual(run(894, 62), [0]);
+  assert.deepEqual(run(894, 0), []);
+  assert.deepEqual(run(520, 62), []);
+});
+
+test('a held finger never selects text in a game', () => {
+  for (const g of ['circuit', 'game2048', 'minesweeper', 'solitaire', 'tetris']) {
+    const src = fs.readFileSync(path.join(__dirname, '../apps/games', g, g + '.html'), 'utf8');
+    const body = /\n  body \{[\s\S]*?\n  \}/.exec(src)[0];
+    assert.match(body, /-webkit-user-select: none; -webkit-touch-callout: none/, g);
+  }
+});
+
+test('Files: names are typed as they are, and a tap that closes a menu does only that', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../apps/everyday/files/filesx.html'), 'utf8');
+  assert.equal((src.match(/= nameInput\(/g) || []).length, 3);
+  assert.equal((src.match(/el\('input', 'edit'\)/g) || []).length, 1, 'only nameInput makes one');
+  assert.match(src, /'autocapitalize', 'off'\); input\.setAttribute\('autocorrect', 'off'/);
+  assert.match(src, /tapPointer === 'touch' && ev\.target\.closest\('\.main'\)/);
 });

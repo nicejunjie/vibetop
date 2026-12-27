@@ -13,6 +13,8 @@
     font-family: system-ui, sans-serif;
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior: none; touch-action: none;
+    /* a held finger selects the text of a card, with iOS's Copy menu over the game */
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   }
   #app { display: flex; flex-direction: column; height: 100%; }
   /* Landscape lock for a phone held in portrait: rotate the whole app rather
