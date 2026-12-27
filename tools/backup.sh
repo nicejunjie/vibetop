@@ -149,7 +149,9 @@ if [ -n "$RESTORE_FILE" ]; then
     # The same `./` bites the manifest read on the next line (GNU tar does not
     # normalise it for member selection), so that is anchored too. Both spellings
     # are accepted so an archive made by any future `tar` invocation still works.
-    if tar tzf "$RESTORE_FILE" | grep -qE '^\./?MANIFEST$'; then
+    # And read the WHOLE listing (no `grep -q`): it leaves at the first match, tar
+    # dies of SIGPIPE, and pipefail makes the match a failure: legacy branch again.
+    if tar tzf "$RESTORE_FILE" | grep -E '^(\./)?MANIFEST$' >/dev/null; then
         if (( DRY_RUN )); then
             # `--dry-run --restore FILE` used to RESTORE: the restore block runs
             # before DRY_RUN is consulted anywhere, while the usage text

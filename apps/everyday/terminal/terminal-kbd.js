@@ -783,7 +783,47 @@
     return el;
   }
 
+  // ---- Text size: a pinch on touch, Ctrl + wheel (or a trackpad pinch) elsewhere --------------
+  // Kept for this device: the page reads it when it opens, other open terminals hear of it
+  // through `storage`.
+  var FONT_KEY = 'vibetop:term-font', FONT = 13, fontToast = null;
+  function setFont(n) {
+    var t = window.term;
+    if (!t || !t.options || !(n >= 8 && n <= 24) || t.options.fontSize === n) return false;
+    t.options.fontSize = n;
+    fitNow('font');
+    return true;
+  }
+  function chooseFont(n) {
+    if (!setFont(n)) return false;
+    try { localStorage.setItem(FONT_KEY, String(n)); } catch (_) {}
+    if (fontToast) fontToast.remove();
+    fontToast = flash('Text size ' + n);
+    return true;
+  }
+  window.addEventListener('storage', function (e) { if (e.key === FONT_KEY) setFont(+e.newValue || FONT); });
+
   if (!isTouch) {
+    var fontAcc = 0, fontAt = 0;
+    window.addEventListener('wheel', function (e) {
+      var t = window.term;
+      if (!(e.ctrlKey || e.metaKey) || !e.deltaY || !t || !t.options) return;
+      e.preventDefault(); e.stopImmediatePropagation();      // not the browser's page zoom
+      // A mouse sends a notch at a time, a trackpad pinch many small moves.
+      var px = e.deltaMode ? e.deltaY * 40 : e.deltaY, now = Date.now();
+      if (now - fontAt > 400 || fontAcc * px < 0) fontAcc = 0;
+      fontAt = now; fontAcc += Math.abs(px) >= 40 ? (px > 0 ? 12 : -12) : px;
+      if (Math.abs(fontAcc) < 12) return;
+      chooseFont(t.options.fontSize + (fontAcc > 0 ? -1 : 1));
+      fontAcc = 0;
+    }, { capture: true, passive: false });
+    // The browser's own key for it. At the usual size it is still the browser's.
+    window.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === '0' && chooseFont(FONT)) {
+        e.preventDefault(); e.stopImmediatePropagation();
+      }
+    }, true);
+
     // Desktop: double-click re-claims the shared PTY's shape for THIS device
     // (see claimSize) — needed because terminal N is one shared PTY owned by
     // whichever device resized last, so the desktop otherwise shows the phone's
@@ -1517,26 +1557,11 @@
     // it belongs to iOS's native text selection / Paste bubble on the editable
     // overlay, and fighting it (the old keyboard-up double-tap) also popped that menu.
     var twoFinger = false, twoFingerStart = 0;
-    // Two fingers moving apart or together change the text size, kept for this device (the page
-    // reads it when it opens; other open terminals hear of it through `storage`).
-    var FONT_KEY = 'vibetop:term-font', FONT = 13, pinch = null, fontToast = null, lastTwoTap = 0;
+    // Two fingers moving apart or together change the text size.
+    var pinch = null, lastTwoTap = 0;
     function apart(e) {
       var a = e.touches[0], b = e.touches[1];
       return Math.sqrt(Math.pow(a.clientX - b.clientX, 2) + Math.pow(a.clientY - b.clientY, 2));
-    }
-    function setFont(n) {
-      var t = window.term;
-      if (!t || !t.options || !(n >= 8 && n <= 24) || t.options.fontSize === n) return false;
-      t.options.fontSize = n;
-      fitNow('font');
-      return true;
-    }
-    function chooseFont(n) {
-      if (!setFont(n)) return false;
-      try { localStorage.setItem(FONT_KEY, String(n)); } catch (_) {}
-      if (fontToast) fontToast.remove();
-      fontToast = flash('Text size ' + n);
-      return true;
     }
     function pinchMove(e) {
       if (!pinch || e.touches.length !== 2) return;
@@ -1547,7 +1572,6 @@
       if (now - pinch.at < 80) return;                       // each step redraws what runs in the shell
       if (chooseFont(Math.max(8, Math.min(24, Math.round(pinch.size * by))))) pinch.at = now;
     }
-    window.addEventListener('storage', function (e) { if (e.key === FONT_KEY) setFont(+e.newValue || FONT); });
     shield.addEventListener('touchstart', function (e) {
       if (e.touches.length >= 2) {                 // two fingers → resize gesture (no keyboard)
         twoFinger = true; twoFingerStart = Date.now();

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_607 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_608 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -630,6 +630,7 @@ _607 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Our own terminal server in ttyd's place, on trial (v1.38.273, 2026-12-27)](#our-own-terminal-server-in-ttyds-place-on-trial-v138273-2026-12-27)
 - [Any local account could open another user's Browser (2026-12-27)](#any-local-account-could-open-another-users-browser-2026-12-27)
 - [The schedule form was behind the keyboard on a phone held sideways (2026-12-27)](#the-schedule-form-was-behind-the-keyboard-on-a-phone-held-sideways-2026-12-27)
+- [Restoring a backup put everything in one home and said "Restored." (2026-12-27)](#restoring-a-backup-put-everything-in-one-home-and-said-restored-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23663,3 +23664,20 @@ the frame's `100vh`, and the terminal's key bar was drawn over what was left.
 frame's position in it, and gives up the tab strip's room when there is under 150 px. The key bar
 leaves while that form has the focus: its keys go to the shell, not to the form. Fields have a
 `scroll-margin` the height of the sticky button row, or `scrollIntoView` leaves them under it.
+
+## Restoring a backup put everything in one home and said "Restored." (2026-12-27)
+
+**Symptom.** Found by a drill, before anyone needed it: `backup.sh --restore` run on last night's
+real archive, in a mount namespace with empty directories over every target. All 32 files landed in
+the admin's home as `users/...` and `system/...`; no global state, no secrets, no second user.
+
+**Cause.** The archive's format is told by its MANIFEST: `tar tzf FILE | grep -qE ...`. `grep -q`
+leaves at the first match, tar dies of SIGPIPE, and `pipefail` turns the match into a failure. It
+failed 30 times out of 30 on the real archive; the tests' tiny ones got through before grep left.
+
+**Fix.** grep reads the whole listing. **Rule:** under `pipefail`, never decide on `producer | grep -q`
+when the producer may still be writing.
+
+**The drill.** `unshare -m`, bind empty directories over `/home`, `/opt/vibetop`, `/var/lib/vibetop`
+and `/etc/vibetop` (with a copy of `tools/` in place), restore, then compare with the live files from
+outside. It touches nothing real; repeat it after changing `backup.sh`.

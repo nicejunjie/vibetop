@@ -261,6 +261,8 @@ so gestures are dispatched explicitly:
 | pinch | text size, 8 to 24, kept per device (`vibetop:term-font`); other open terminals follow |
 | two-finger double tap | text size back to 13 |
 
+On a computer the text size is Ctrl (or Cmd) + wheel, or a trackpad pinch; Ctrl+0 resets it.
+
 **Selection internals (each line is a fixed bug).** The long-press **blurs the
 overlay** on select-start *and* on touchend — `preventDefault` alone didn't
 reliably un-focus the textarea iOS had already focused, so the keyboard popped up

@@ -130,6 +130,27 @@ try:
             if not ok:
                 failures.append(name)
 
+        if not touch:
+            page.wait_for_timeout(1500)
+            size = lambda: frame().evaluate('window.term.options.fontSize')
+            wait(lambda s: s['sock'] == 1)
+            page.mouse.move(300, 300)
+            page.keyboard.down('Control')
+            for _ in range(4):
+                page.mouse.wheel(0, -120)
+                page.wait_for_timeout(60)
+            page.keyboard.up('Control')
+            page.wait_for_timeout(300)
+            if size() != 17:
+                failures.append('Ctrl + wheel')
+            check('Ctrl + wheel: text size %s' % size(), 300)
+            page.mouse.click(300, 300)
+            page.keyboard.press('Control+0')
+            page.wait_for_timeout(300)
+            if size() != 13:
+                failures.append('Ctrl+0')
+            check('Ctrl+0: text size %s' % size(), 300)
+
         def restart_during(change):
             global srv
             srv.kill(); srv.wait()

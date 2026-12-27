@@ -252,6 +252,33 @@ test('a pinch changes the text size and keeps it; a two-finger tap still only re
   assert.match(page, /getItem\('vibetop:term-font'\)/, 'the page opens with it');
 });
 
+test('on a computer Ctrl + wheel changes the text size and Ctrl+0 resets it', () => {
+  const h = interactionHarness();
+  h.document.body = { appendChild() {} };
+  h.document.createElement = () => ({ style: {}, remove() {} });
+  Object.assign(h.term, { options: { fontSize: 13 }, fit() {} });
+  let kept = 0;
+  const ev = (type, props) => {
+    kept = 0;
+    h.emit(type, { deltaMode: 0, preventDefault() { kept++; }, stopImmediatePropagation() {}, ...props });
+    return h.term.options.fontSize;
+  };
+  assert.equal(ev('wheel', { deltaY: -120 }), 13, 'a plain wheel scrolls');
+  assert.equal(kept, 0);
+  assert.equal(ev('wheel', { deltaY: -120, ctrlKey: true }), 14);
+  assert.equal(kept, 1, 'and the page is not zoomed');
+  assert.equal(ev('wheel', { deltaY: -3, deltaMode: 1, ctrlKey: true }), 15, 'Firefox counts lines');
+  assert.equal(h.kept['vibetop:term-font'], '15');
+  for (let i = 0; i < 3; i++) assert.equal(ev('wheel', { deltaY: 3, ctrlKey: true }), 15);
+  assert.equal(ev('wheel', { deltaY: 3, ctrlKey: true }), 14, 'a trackpad pinch adds up');
+  for (let i = 0; i < 30; i++) ev('wheel', { deltaY: 120, metaKey: true });
+  assert.equal(h.term.options.fontSize, 8);
+  assert.equal(ev('keydown', { key: '0', ctrlKey: true }), 13);
+  assert.equal(kept, 1);
+  ev('keydown', { key: '0', ctrlKey: true });
+  assert.equal(kept, 0, "at the usual size it is the browser's key");
+});
+
 test('a tap raises the keyboard from inside the touch handler', () => {
   const h = interactionHarness(true);
   gesture(h, 50);

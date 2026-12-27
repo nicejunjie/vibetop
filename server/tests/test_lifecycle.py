@@ -410,11 +410,26 @@ def test_a_real_archive_is_detected_as_v2_not_legacy(two_users):
     detector = [l for l in body.splitlines() if "MANIFEST$" in l and "grep" in l]
     assert detector, "the v2 detector line moved — re-point this test"
     import re as _re
-    pat = _re.search(r"grep -qE? '([^']+)'", detector[0]).group(1)
+    pat = _re.search(r"grep -E '([^']+)'", detector[0]).group(1)
     names = [l.lstrip() for l in listing.splitlines()]
     assert any(_re.match(pat.replace("\\\\", "\\"), n) for n in names), (
         f"the detector pattern {pat!r} matches no member of a REAL archive "
         f"(members look like {names[:2]}) — restore silently takes the legacy path")
+
+
+def test_restore_knows_the_archive_even_when_its_listing_is_long(two_users, tmp_path):
+    """The detector was `tar | grep -q` under pipefail. grep left at the first match, tar died of
+    SIGPIPE, and a real archive was unpacked as a legacy one: everything into one home, "Restored."
+    A listing longer than a pipe's buffer makes that certain instead of a race."""
+    import io
+    import tarfile
+    archive = tmp_path / "long.tar.gz"
+    with tarfile.open(archive, "w:gz") as t:
+        for name in ["./MANIFEST"] + ["./users/alice/Documents/%s-%05d" % ("x" * 60, i) for i in range(3000)]:
+            t.addfile(tarfile.TarInfo(name), io.BytesIO())
+    rc, out = _backup(two_users, "--dry-run", "--restore", str(archive))
+    assert rc == 0 and "nothing will be written" in out and "alice" in out, out[:600]
+    assert "legacy archive" not in out
 
 
 def test_dry_run_restore_writes_nothing(two_users):
