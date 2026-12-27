@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Real ttyd/Codex regression: every line remains reachable after replay wrap.
+"""Real terminal/Codex regression: every line remains reachable after replay wrap.
 
-Requires Playwright browsers, ttyd and an authenticated local Codex 0.160+.
+Requires Playwright browsers and an authenticated local Codex 0.160+.
 No model request is submitted: all responses are synthetic saved history.
 Run with --codex PATH; --daemon PATH exercises a legacy daemon plus scoped
 recovery (without restarting the shell). Uses only disposable sessions.
@@ -78,8 +78,8 @@ try:
         port = listener.getsockname()[1]
     serve = subprocess.Popen([str(args.daemon), 'serve', ident], stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True, env=dict(os.environ, CLAUDE_SESSION_BUFSIZE='4096'))
-    bridge = subprocess.Popen(['ttyd', '-W', '-i', '127.0.0.1', '-p', str(port),
-        '-t', 'rendererType=canvas', '-t', 'scrollback=50000', '-t', 'disableLeaveAlert=true',
+    bridge = subprocess.Popen([str(SESSION.with_name('vibetop-termweb')), '-p', str(port),
+        '--assets', str(SESSION.with_name('xterm')),
         str(SESSION), 'attach', ident], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     for _ in range(60):
         try:

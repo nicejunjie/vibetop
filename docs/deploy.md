@@ -63,7 +63,7 @@ that changes nothing won't reload — which would otherwise sever live terminal/
 Browser WebSockets; `nginx_write` returns the change as its pipe exit status):
 
 ```bash
-sudo ./server/install.sh   # 1. nginx site skeleton (extras include) + manager API + ttyd
+sudo ./server/install.sh   # 1. nginx site skeleton (extras include) + manager API + terminals
 sudo ./apps/everyday/browser/install.sh    # 2. xpra + Chromium (snap) + LibreOffice (office View) — extras snippet
 sudo ./apps/everyday/files/install.sh      # 3. Files app support: ffmpeg + /fileview/ extras snippet + per-user file agent
 sudo ./apps/everyday/office/install.sh     # 4. Docker + OnlyOffice Document Server at /onlyoffice/ (office Edit)
@@ -71,7 +71,7 @@ sudo ./apps/everyday/office/install.sh     # 4. Docker + OnlyOffice Document Ser
 sudo ./tunnel/install.sh     # 6. cloudflared (tunnel setup is interactive — see tunnel/README.md)
 ```
 
-Deps the installers handle automatically: `ttyd`/`nginx`/`acl` (apt), `xpra` (xpra.org
+Deps the installers handle automatically: `nginx`/`acl` (apt), `xpra` (xpra.org
 apt repo, suite derived from the OS codename) + `chromium` (snap) + `libreoffice`
 (apt), `ffmpeg` (Files app video player), and
 **Docker** (`docker.io`) running `onlyoffice/documentserver` (~2 GB pull, loopback
@@ -96,7 +96,7 @@ scripts are backed up under `/var/backups/vibetop-motd/`.
 
 ## Shared nginx
 
-One nginx site at `/etc/nginx/sites-available/vibetop` (`listen 80 default_server`). The terminal project owns this file. A `map $uri $term_port` directive (generated for 1..50) routes `/tN/` to port `7680+N` via a single regex location block. Sibling projects extend via `include /etc/nginx/snippets/vibetop-extras.d/*.conf`.
+One nginx site at `/etc/nginx/sites-available/vibetop` (`listen 80 default_server`). The terminal project owns this file. One regex location routes every `/tN/` to the port the manager names for the logged-in user. Sibling projects extend via `include /etc/nginx/snippets/vibetop-extras.d/*.conf`.
 
 ## Uninstall
 

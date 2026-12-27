@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Mobile reconnect must claim visible geometry without any user interaction.
-Actual ttyd HTML, mocked transports: no real terminal resize or input is sent.
+Actual terminal page, mocked transports: no real terminal resize or input is sent.
 """
 import argparse,json,subprocess
 from pathlib import Path

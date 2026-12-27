@@ -368,18 +368,18 @@ def _term_start_lock(user, n):
 
 
 def _start_user_terminal(user, n):
-    """Launch the session daemon + ttyd for (user, N) as that user. Returns
+    """Launch the session daemon + web server for (user, N) as that user. Returns
     (ok, port_or_error).
 
     A terminal is TWO units, and only both together are a terminal. The session
-    daemon can die under a live ttyd — an OOM kill of anything the user ran in
+    daemon can die under a live web server — an OOM kill of anything the user ran in
     that shell took the daemon's whole unit down (a 42G local-LLM run, 2026-09-22)
-    — and the orphan ttyd then spawns `vibetop-session attach`, which exits 1 at
+    — and the orphan web server then spawns `vibetop-session attach`, which exits 1 at
     once, on every reconnect: the tab flashes "reconnecting" every ~3s forever.
-    Nothing healed it, because "is N running?" asks only about ttyd. So: a
+    Nothing healed it, because "is N running?" asks only about the web server. So: a
     healthy pair is left alone (a racing second start is a no-op, not an
-    "already loaded" failure), and an orphan ttyd is stopped and the pair
-    restarted. Serialized per terminal so two cold /tN/ requests cannot both
+    "already loaded" failure), and an orphan web server is stopped and the pair
+    restarted; when only the web half died, only it is started. Serialized per terminal so two cold /tN/ requests cannot both
     tear down and relaunch."""
     with _term_start_lock(user, n):
         sess_unit, ttyd_unit = _term_units(user, n)
@@ -387,7 +387,7 @@ def _start_user_terminal(user, n):
         if _unit_alive(ttyd_unit):
             if _unit_alive(sess_unit):
                 return True, _user_term_port(user, n)
-            log.warning("terminal %s-%d: session daemon gone under a live ttyd; "
+            log.warning("terminal %s-%d: session daemon gone under a live web server; "
                         "restarting the pair", user, n)
             try:
                 subprocess.run(["systemctl", "stop", ttyd_unit, sess_unit],
@@ -420,55 +420,62 @@ def _start_user_terminal_locked(user, n, keep_name=False):
     setenvs = []
     for e in _user_terminal_setenvs(user):
         setenvs += ["--setenv", e]
-    # Only the session daemon saves/restores; ttyd never needs the path.
+    # Only the session daemon saves/restores; the web server never needs the path.
     restorable = n in _restorable_terminals(user)
     state_env = ["--setenv", "VIBETOP_TERM_STATE=" + _term_state_dir(user, n)]
+    # The web server died and the shell did not: start only the web half (a second
+    # start of the session unit would fail as "already loaded").
+    session_alive = _unit_alive(sess_unit)
     try:
-        # OOMPolicy=continue: when the kernel OOM-kills something the user ran
-        # in this shell, kill THAT process and keep the terminal. systemd's
-        # default (stop) tears the whole unit down — the session daemon, the
-        # shell, every job in it — for one runaway child.
-        r1 = subprocess.run(
-            base + ["--property", "OOMPolicy=continue",
-                    f"--unit={sess_unit}"] + setenvs + state_env +
-            [_term_helper("vibetop-session"), "serve", inst],
-            capture_output=True, text=True, timeout=30)
-        if r1.returncode != 0:
-            return False, (r1.stderr or r1.stdout or "session start failed").strip()
-        # Wait for the daemon to bind its socket before starting ttyd (which would
-        # otherwise `attach` to a not-yet-existent socket and exit). Mirrors the
-        # old ttyd unit's ExecStartPre.
-        #
-        # THE SAME SHAPE AS THE PRIVATE-D-BUS BUG, and reached from
-        # _handle_authcheck, so nginx pays it on a cold /tN/: systemd-run above
-        # returns 0 when the unit is ACCEPTED, and a session daemon that dies on
-        # startup leaves this polling a socket that will never appear. Bail on a
-        # dead unit instead of sleeping out all 5s and then launching ttyd to
-        # `attach` to nothing, which produced a tab that was slow AND broken.
-        sock = f"/tmp/vibetop-session-{inst}.sock"
-        if not _wait_path(sock, 5.0, sess_unit):
-            subprocess.run(["systemctl", "stop", sess_unit],
-                           capture_output=True, timeout=15)
-            return False, "session daemon never bound %s" % sock
+        if not session_alive:
+            # OOMPolicy=continue: when the kernel OOM-kills something the user ran
+            # in this shell, kill THAT process and keep the terminal. systemd's
+            # default (stop) tears the whole unit down — the session daemon, the
+            # shell, every job in it — for one runaway child.
+            r1 = subprocess.run(
+                base + ["--property", "OOMPolicy=continue",
+                        f"--unit={sess_unit}"] + setenvs + state_env +
+                [_term_helper("vibetop-session"), "serve", inst],
+                capture_output=True, text=True, timeout=30)
+            if r1.returncode != 0:
+                return False, (r1.stderr or r1.stdout or "session start failed").strip()
+            # Wait for the daemon to bind its socket before starting the web server (which would
+            # otherwise `attach` to a not-yet-existent socket and exit). Mirrors the
+            # old unit's ExecStartPre.
+            #
+            # THE SAME SHAPE AS THE PRIVATE-D-BUS BUG, and reached from
+            # _handle_authcheck, so nginx pays it on a cold /tN/: systemd-run above
+            # returns 0 when the unit is ACCEPTED, and a session daemon that dies on
+            # startup leaves this polling a socket that will never appear. Bail on a
+            # dead unit instead of sleeping out all 5s and then launching a server to
+            # `attach` to nothing, which produced a tab that was slow AND broken.
+            sock = f"/tmp/vibetop-session-{inst}.sock"
+            if not _wait_path(sock, 5.0, sess_unit):
+                subprocess.run(["systemctl", "stop", sess_unit],
+                               capture_output=True, timeout=15)
+                return False, "session daemon never bound %s" % sock
         r2 = subprocess.run(
             base + [f"--unit={ttyd_unit}"] + setenvs +
             [_term_helper("ttyd-run.sh"), inst, str(port), str(int(n))],
             capture_output=True, text=True, timeout=30)
+        # Never take a shell that was already running down with a failed web half.
+        ours = [] if session_alive else [sess_unit]
         if r2.returncode != 0:
-            subprocess.run(["systemctl", "stop", sess_unit],
-                           capture_output=True, timeout=15)
-            return False, (r2.stderr or r2.stdout or "ttyd start failed").strip()
-        # The RESULT of this wait used to be discarded, so a ttyd that never bound
+            if ours:
+                subprocess.run(["systemctl", "stop", *ours],
+                               capture_output=True, timeout=15)
+            return False, (r2.stderr or r2.stdout or "terminal web server start failed").strip()
+        # The RESULT of this wait used to be discarded, so a server that never bound
         # was reported as a successful start: the caller cached the port, nginx
         # proxied to nothing, and the user got a 502 tab with no error anywhere.
         if not _wait_tcp(port, unit=ttyd_unit):
-            subprocess.run(["systemctl", "stop", ttyd_unit, sess_unit],
+            subprocess.run(["systemctl", "stop", ttyd_unit, *ours],
                            capture_output=True, timeout=15)
-            return False, f"ttyd never bound port {port}"
+            return False, f"the terminal web server never bound port {port}"
     except (OSError, subprocess.SubprocessError) as e:
         return False, str(e)
     # A restored session is the same terminal coming back, so it keeps its name.
-    if not (was_running or keep_name or restorable):
+    if not (was_running or keep_name or restorable or session_alive):
         _forget_tab_name(user, n)       # fresh session -> clean name
     return True, port
 

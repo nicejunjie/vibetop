@@ -82,7 +82,7 @@ vt_pkg_name() {
 # DEBIAN_FRONTEND must be passed THROUGH sudo, not merely exported: sudo strips
 # the environment by default, so `export DEBIAN_FRONTEND=noninteractive` in
 # deploy.sh never reaches `sudo apt-get`. That was survivable while we only
-# installed ttyd/nginx/acl (none of which prompt) — but installing chromium on a
+# installed nginx/acl (none of which prompt) — but installing chromium on a
 # snap-less Debian pulls in keyboard-configuration, which opens an interactive
 # debconf dialog and BLOCKS FOREVER. Observed as a matrix row sitting at
 # "Setting up keyboard-configuration" for 5h19m at zero host load.
@@ -93,13 +93,13 @@ vt_pkg_refresh() {
     esac
 }
 
-# vt_enable_epel — EL (not Fedora) keeps ttyd/wmctrl/xdotool/xpra in EPEL only,
-# so without this four core packages are simply unresolvable. No-op elsewhere.
+# vt_enable_epel — EL (not Fedora) keeps wmctrl/xdotool/xpra in EPEL only,
+# so without this three core packages are simply unresolvable. No-op elsewhere.
 vt_enable_epel() {
     [ "$VT_FAMILY" = rhel ] || return 0
     [ "$VT_OS_ID" = fedora ] && return 0
     rpm -q epel-release >/dev/null 2>&1 && return 0
-    echo "== enabling EPEL (ttyd/wmctrl/xdotool live there on EL) =="
+    echo "== enabling EPEL (wmctrl/xdotool live there on EL) =="
     vt_as_root dnf install -y epel-release
 }
 

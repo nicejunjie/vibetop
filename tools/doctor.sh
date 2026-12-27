@@ -74,7 +74,7 @@ printf '%svibetop doctor%s — user=%s home=%s %s\n' "$(c b)" "$(c 0)" "$APP_USE
 # ---------------------------------------------------------------------------
 head_ "Required tools"
 # name:hint pairs. chromium/soffice/docker/cloudflared are feature-optional.
-for tool in ttyd nginx xpra wmctrl git setfacl; do
+for tool in nginx xpra wmctrl git setfacl; do
     if have "$tool"; then ok "$tool present"; else bad "$tool MISSING — core dependency (re-run the installer)"; fi
 done
 if have chromium || [ -x /snap/bin/chromium ]; then ok "chromium present"; else adv "chromium not found — the Browser app needs snap chromium (apps/everyday/browser/install.sh)"; fi
@@ -144,7 +144,7 @@ if unit_exists vibetop-manager.service; then
 fi
 
 # 2. Installed unit files must have no unsubstituted @PLACEHOLDER@ (a latent
-#    install bug — e.g. @BASE_PORT@ left literal makes ttyd never bind).
+#    install bug — e.g. @BASE_PORT@ left literal makes a server never bind).
 left=""
 for f in /etc/systemd/system/vibetop-*.service; do
     [ -f "$f" ] || continue

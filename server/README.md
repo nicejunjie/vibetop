@@ -1,6 +1,6 @@
 # vibetop
 
-Browser-accessible persistent terminals (xterm.js → ttyd → vibetop-session)
+Browser-accessible persistent terminals (xterm.js → vibetop-termweb → vibetop-session)
 behind nginx. Close the tab, reopen from any device, same shell still there.
 
 ## One-command deploy
@@ -23,11 +23,10 @@ The installer is idempotent — re-running it re-renders config and reloads.
 - **`vibetop-uterm-USER-N.service`** — `vibetop-session serve N`,
   a custom Python daemon that holds bash in a PTY with a 256KB ring buffer
   for screen state replay on reconnect. Started on demand by the manager.
-- **`vibetop-uttyd-USER-N.service`** — ttyd on
+- **`vibetop-uttyd-USER-N.service`** — `vibetop-termweb` on
   that user's loopback port, base path `/tN/`, connecting to the session
   daemon. Started on demand by the manager.
-- An nginx site with a `map`-based regex location that routes `/tN/` to the
-  correct port (supports up to 50 instances).
+- An nginx site that routes `/tN/` to the port the manager names for the user.
 - A tabbed UI at `/terminals/` that dynamically creates/destroys terminals
   via the manager API.
 
@@ -36,7 +35,7 @@ The installer is idempotent — re-running it re-renders config and reloads.
 Terminals are created and destroyed on demand — no pre-provisioned instances.
 
 - Click **+** in the tabbed UI → calls `POST /api/terminals/N/start` →
-  starts session + ttyd services → loads terminal in iframe.
+  starts session + web services → loads terminal in iframe.
 - Click **×** → calls `POST /api/terminals/N/stop` → stops services →
   removes iframe. Next "+" gives a clean shell.
 - On page load, the UI queries `GET /api/terminals/status` to discover
@@ -48,13 +47,13 @@ All optional, set as env vars before running `./install.sh`:
 
 | Var | Default | Meaning |
 |---|---|---|
-| `MAX_INSTANCES` | `50` | Max terminal slots in nginx map |
+| `MAX_INSTANCES` | `50` | Max terminal slots |
 | `APP_USER` | invoking user | System user that owns the shells |
 | `APP_DIR` | dir of `install.sh` | Where `ttyd-run.sh` and `vibetop-session` live |
 | `BASE_PORT` | `7680` | Loopback port base; `tN` → `BASE_PORT+N`, manager on `BASE_PORT` |
 | `NGINX_SITE_NAME` | `vibetop` | Filename under `sites-available` |
 | `LANDING_DIR` | `~APP_USER/vibetop-www` | Where `terminals.html` is deployed |
-| `INSTALL_DEPS` | `1` | apt-install ttyd, nginx, acl |
+| `INSTALL_DEPS` | `1` | apt-install nginx, acl |
 | `INSTALL_SYSTEMD` | `1` | Render & enable systemd units |
 | `INSTALL_NGINX` | `1` | Write & enable the nginx site |
 | `SCROLLBACK` | `50000` | xterm.js scrollback lines |

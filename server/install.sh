@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
-# One-command deploy for vibetop: persistent ttyd terminals behind nginx.
+# One-command deploy for vibetop: persistent terminals behind nginx.
 #
 # Usage:
 #   ./install.sh                  # full install with defaults
 #   ./install.sh --dry-run        # show what would happen, change nothing
 #
 # Configurable via env vars (all optional):
-#   MAX_INSTANCES    max terminal slots in nginx map             (default 50)
+#   MAX_INSTANCES    max terminal slots                          (default 50)
 #   APP_USER         system user that owns the shells            (default: invoking user)
 #   APP_DIR          where ttyd-run.sh lives                     (default: script dir)
 #   BASE_PORT        loopback port base; tN -> BASE_PORT+N       (default 7680)
 #   X11_DISPLAY     xpra X display exported into terminal shells (default :98)
 #   NGINX_SITE_NAME  filename under sites-available              (default vibetop)
 #   LANDING_DIR      where the landing index.html goes           (default ~APP_USER/vibetop-www)
-#   INSTALL_DEPS     install ttyd/nginx via apt                  (default 1)
+#   INSTALL_DEPS     install nginx, acl, … from the distro       (default 1)
 #   INSTALL_SYSTEMD  render & enable systemd units               (default 1)
 #   INSTALL_NGINX    write & enable nginx site                   (default 1)
 #   SCROLLBACK       xterm.js scrollback lines                   (default 50000)
@@ -23,18 +23,12 @@
 set -euo pipefail
 
 MAX_INSTANCES="${MAX_INSTANCES:-50}"
-# Upstream ttyd, used only where the distro has no package (Debian, RPM distros).
-# 1.7.7 is what this project already runs, and the nginx sub_filter anchor
-# ('fontSize:13,' in ttyd's bundled JS) is verified against it — bumping this
-# means re-checking that the scrollback/cursor injection still lands.
-TTYD_VERSION="${TTYD_VERSION:-1.7.7}"
-TTYD_BIN="${TTYD_BIN:-/usr/local/bin/ttyd}"
 APP_USER="${APP_USER:-${SUDO_USER:-$(id -un)}}"
 APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 # The Terminal APP (front end, per-user runtime and its unit templates) lives with
 # the other apps; this installer stays in server/ because it also generates the
 # GLOBAL nginx site config, which is nobody's app. Two directories, two @APP_DIR@
-# substitutions — the manager unit points here, the session/ttyd units point there.
+# substitutions — the manager unit points here, the terminal helpers come from there.
 TERM_APP_DIR="${TERM_APP_DIR:-$(cd "$APP_DIR/../apps/everyday/terminal" && pwd)}"
 # Everything that differs between distro families (package names, nginx layout,
 # PAM stack names, SELinux) lives in one place — see tools/lib/osdeps.sh.
@@ -131,12 +125,6 @@ map \$remote_addr \$vt_is_lan {
     fi
 
     # 4b. Build port map for terminal routing
-    map_entries=""
-    for i in $(seq 1 "$MAX_INSTANCES"); do
-        map_entries+="    ~^/t${i}(/|\$)  $((BASE_PORT + i));
-"
-    done
-
     # Keep the map and its use in this same generated file. Removing an optional
     # Browser Lite vhost must never leave nginx with an undefined variable.
     browser_host_map='map $host $vt_browser_main_host_allowed { default 1; }'
@@ -159,11 +147,6 @@ map \$remote_addr:\$http_x_forwarded_proto \$vt_external_scheme {
 }
 $browser_host_map
 
-# Terminal port map: /tN/ -> port BASE_PORT+N
-map \$uri \$term_port {
-    default \"\";
-$map_entries}
-
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
@@ -182,7 +165,7 @@ $tls_listen    server_name _;
         # nginx gzips text/html implicitly, and nginx.conf ships gzip_types
         # COMMENTED OUT — so every .js and .css in the web root went over the
         # wire raw. That is ~300KB per cold desktop load (shared modules, the
-        # xpra/ttyd patch scripts) and 2.2MB for the RTS game's 117 plain
+        # xpra/terminal patch scripts) and 2.2MB for the RTS game's 117 plain
         # scripts, all of which compress ~3x. Invisible on the LAN; the whole
         # cost over the Cloudflare tunnel on a phone. Static files only — the
         # sub_filter locations below re-gzip separately, after filtering, since
@@ -328,10 +311,10 @@ $tls_redirect_if        auth_request /internal/authcheck;
         proxy_read_timeout 3600;
     }
 
-    # Dynamic terminal routing: /tN/ -> the PER-USER ttyd port. The authcheck
+    # Dynamic terminal routing: /tN/ -> the PER-USER terminal port. The authcheck
     # subrequest resolves the logged-in user's terminal N (starting it on demand)
-    # and returns it in X-Term-Port, which we route to. (The \$term_port map above
-    # is retained but unused — routing is by identity now, not by N alone.)
+    # and returns it in X-Term-Port, which we route to:
+    # routing is by identity, not by N alone.
     location ~ ^/t(\d+)/(.*)$ {
         auth_request /internal/authcheck;
         auth_request_set \$tport \$upstream_http_x_term_port;
@@ -351,10 +334,7 @@ $tls_redirect_if        auth_request /internal/authcheck;
         # reload silently keeps old behaviour.
         add_header Cache-Control 'no-store' always;
 
-        # ttyd's page is a single ~240KB HTML (xterm.js inlined), served
-        # uncompressed because sub_filter needs a plain upstream body. Re-gzip
-        # the filtered output to the client — on slow/mobile links the
-        # uncompressed page was the terminal's whole time-to-content.
+        # sub_filter needs a plain upstream body, so gzip the filtered page here.
         # WebSocket frames are unaffected.
         gzip on;
         gzip_proxied any;
@@ -365,9 +345,7 @@ $tls_redirect_if        auth_request /internal/authcheck;
         gzip_types text/javascript application/javascript text/css application/json;
         gzip_min_length 1024;
 
-        # Expose ttyd's connection owner for recovery without a frame reload.
-        sub_filter 'this.terminal=new' '(window.__vibetopTtyd=this),this.terminal=new';
-        sub_filter 'fontSize:13,' 'fontSize:13,scrollback:$SCROLLBACK,cursorStyle:\"bar\",cursorInactiveStyle:\"bar\",';
+        sub_filter 'scrollback: 50000' 'scrollback: $SCROLLBACK';
         sub_filter '</head>' '<script>(function(){var isMac=/Mac/.test(navigator.platform);var isTouch=window.matchMedia&&window.matchMedia(\"(pointer: coarse)\").matches;var blockTa=true;var _ec=document.execCommand.bind(document);document.execCommand=function(c){if(c===\"copy\"&&!window.__allowCopy)throw 0;return _ec.apply(document,arguments)};if(isTouch){document.addEventListener(\"focusin\",function(e){var t=e.target;if(blockTa&&t&&t.classList&&t.classList.contains(\"xterm-helper-textarea\")){var o=window.__termOverlay;if(window.__termArmed&&o&&document.activeElement!==o){window.__termBouncing=1;try{o.focus({preventScroll:true})}catch(_){try{o.focus()}catch(__){t.blur()}}window.__termBouncing=0}else{t.blur()}}},true)}function copySelection(){var t=window.term;if(!t||!t.hasSelection())return;var s=t.getSelection();if(!s)return;var ta=document.querySelector(\".xterm-helper-textarea\");if(ta){ta.value=s;blockTa=false;ta.select();try{window.__allowCopy=true;document.execCommand(\"copy\")}finally{window.__allowCopy=false;blockTa=true;ta.value=\"\"}}}var check=setInterval(function(){if(!window.term)return;clearInterval(check);var t=window.term;t.attachCustomKeyEventHandler(function(e){if(e.type!==\"keydown\")return true;var mod=isMac?e.metaKey:e.ctrlKey;if(!mod||e.shiftKey||e.altKey)return true;if(isMac&&e.ctrlKey)return true;if(e.key===\"c\"){if(t.hasSelection()){copySelection();t.clearSelection();e.preventDefault();return false}if(isMac){e.preventDefault();return false}return true}if(e.key===\"v\"||e.key===\"V\"){if(!isMac)return false;var ta=document.querySelector(\".xterm-helper-textarea\");if(ta){ta.value=\"\";ta.focus()}return true}return true})},100);document.addEventListener(\"auxclick\",function(e){if(e.button!==1)return;e.preventDefault();var ta=document.querySelector(\".xterm-helper-textarea\");if(ta){ta.value=\"\";ta.focus()}});function sendToBrowser(u){fetch(\"/api/browser/open\",{method:\"POST\",headers:{\"Content-Type\":\"application/json\"},body:JSON.stringify({url:u})});try{window.top.postMessage({type:\"switch-to-browser\"},\"*\")}catch(e){}}var wo=window.open;window.open=function(u){if(u&&(u.startsWith(\"http://\")||u.startsWith(\"https://\"))){sendToBrowser(u);return null}if(!u){return{opener:null,location:Object.defineProperty({},\"href\",{set:function(v){sendToBrowser(v)}})}}return wo.apply(this,arguments)}})();</script><script src=\"/terminal-profile.js?v=${PROFILE_VER}\"></script><script src=\"/terminal-http.js?v=${HTTP_VER}\"></script><script src=\"/terminal-connection.js?v=${CONN_VER}\"></script><script src=\"/terminal-resume.js?v=${RESUME_VER}\"></script><script src=\"/terminal-clipboard.js?v=${CLIP_VER}\"></script><script src=\"/coach.js\"></script><script src=\"/kbd-input.js?v=${KBDIN_VER}\"></script><script src=\"/terminal-kbd.js?v=${KBD_VER}\"></script></head>';
         sub_filter_once off;
     }
@@ -507,59 +485,14 @@ EOF
 echo
 
 # 1. Dependencies ------------------------------------------------------------
-# ttyd is handled separately from nginx/acl: it is in Ubuntu's `universe` but has
-# NO package in Debian ("E: Package 'ttyd' has no installation candidate"), which
-# meant a distro we document as supported did not install at all. So prefer the
-# distro package and fall back to the pinned upstream static binary — the portable
-# answer for any distro whose repos lack it (the same pattern the Files installer
-# used for the FileBrowser binary, before that app was retired).
-install_ttyd_binary() {
-    local arch url sums tmp want got
-    case "$(uname -m)" in
-        x86_64)  arch=x86_64 ;;
-        aarch64|arm64) arch=aarch64 ;;
-        armv7l)  arch=armhf ;;
-        armv6l)  arch=arm ;;
-        i386|i686) arch=i686 ;;
-        s390x)   arch=s390x ;;
-        *) echo "no upstream ttyd build for $(uname -m) — install ttyd manually" >&2; return 1 ;;
-    esac
-    url="https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/ttyd.${arch}"
-    if (( DRY_RUN )); then echo "+ download $url -> $TTYD_BIN (checksum-verified)"; return 0; fi
-    tmp="$(mktemp)"
-    curl -fsSL "$url" -o "$tmp" || { echo "ttyd download failed: $url" >&2; rm -f "$tmp"; return 1; }
-    # Verify against the release's SHA256SUMS — this is a curl-to-root-binary, so
-    # an unverified download would be a supply-chain hole.
-    sums="$(curl -fsSL "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/SHA256SUMS" 2>/dev/null || true)"
-    want="$(printf '%s\n' "$sums" | awk -v f="ttyd.$arch" '$2==f || $2=="*"f {print $1}' | head -1)"
-    got="$(sha256sum "$tmp" | awk '{print $1}')"
-    if [ -n "$want" ] && [ "$want" != "$got" ]; then
-        echo "ttyd checksum mismatch (want $want, got $got) — refusing to install" >&2
-        rm -f "$tmp"; return 1
-    fi
-    [ -n "$want" ] || echo "WARN: no SHA256SUMS entry for ttyd.$arch; installing unverified" >&2
-    sudo install -m 0755 "$tmp" "$TTYD_BIN" && rm -f "$tmp"
-}
-
 if (( INSTALL_DEPS )); then
     echo "== installing packages ($VT_FAMILY: ${VT_OS_ID:-unknown} ${VT_OS_VER:-}) =="
     run vt_pkg_refresh
     run vt_enable_epel
     run vt_pkg_install nginx acl python3 openssl
-    if command -v ttyd >/dev/null 2>&1; then
-        echo "== ttyd already present ($(command -v ttyd)) =="
-    elif (( DRY_RUN )) || vt_pkg_available ttyd; then
-        run vt_pkg_install ttyd
-        echo "== installed ttyd from the distro repo =="
-    else
-        # Debian has no ttyd package at all; EL has it only via EPEL. Falling
-        # back keeps the install working wherever the repos come up short.
-        echo "== no ttyd package here; installing upstream $TTYD_VERSION binary =="
-        install_ttyd_binary
-    fi
 fi
 
-if (( ! DRY_RUN )); then vt_require_commands nginx setfacl python3 openssl ttyd; fi
+if (( ! DRY_RUN )); then vt_require_commands nginx setfacl python3 openssl; fi
 if (( DEPS_ONLY )); then exit 0; fi
 
 # 2. ttyd-run.sh executable bit ---------------------------------------------
@@ -893,7 +826,17 @@ if (( write_landing )); then
     fi
 fi
 
-# 6. Enable & start services -------------------------------------------------
+# 6. Terminals opened before v1.38.274 still run ttyd: put vibetop-termweb in its place. The session
+# daemon is another unit, so the shell and what runs in it stay; an open page reconnects by itself.
+for unit in $(systemctl list-units --plain --no-legend --state=running 'vibetop-uttyd-*' 2>/dev/null | awk '{print $1}'); do
+    pid="$(systemctl show -p MainPID --value "$unit" 2>/dev/null || true)"
+    if [ "$(cat "/proc/${pid:-0}/comm" 2>/dev/null || true)" = ttyd ]; then
+        echo "== $unit: ttyd -> vibetop-termweb =="
+        run sudo systemctl restart "$unit" || echo "   WARN: $unit did not restart; it starts again when opened" >&2
+    fi
+done
+
+# 7. Enable & start services -------------------------------------------------
 if (( INSTALL_SYSTEMD )); then
     # Debian's and Ubuntu's ttyd package also starts a service of its own: a login prompt, run by
     # root, on 127.0.0.1:7681. Only the package's untouched default goes; a ttyd set up by hand stays.

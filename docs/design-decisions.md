@@ -23623,3 +23623,14 @@ the canvas renderer. permessage-deflate, because terminal output on a phone link
 **Test trap.** A shell in a vibetop terminal carries `VIBETOP_TERM_STATE`. A session daemon started
 from it by a test loads THAT terminal's saved scrollback and writes its own over it. The tests now
 drop the variable.
+
+**Since v1.38.274** it is the only one: the user tried it and said switch. ttyd left the installers,
+the nginx edits, `doctor.sh` and the tests. `server/install.sh` restarts the web unit of every
+terminal that still runs ttyd; the session daemon is another unit, so the shells stay. The names
+`ttyd-run.sh`, `vibetop-uttyd-*` and `__vibetopTtyd` stay too: those running units are found and
+restarted by them, and a page opened before the update still uses them.
+
+**Found on the way.** A web unit that died alone (or was stopped) could not come back: starting the
+terminal again tried to start its session unit too, which systemd refused as already loaded, so
+`/tN/` was a 502 until that terminal was closed, shell and all. Now only the web half is started,
+and a web half that fails to start never stops a shell that was already running.

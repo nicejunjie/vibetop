@@ -10,10 +10,10 @@ Project dir: `apps/everyday/terminal/` (the app) + `server/` (the manager) (repo
 
 ## What it is
 
-- Up to 50 independent `ttyd` instances on loopback ports `127.0.0.1:7681..7730`
-  (base `BASE_PORT`+N, default 7680), each serving an xterm.js terminal under a
+- Up to 50 terminals per user, each with its own `vibetop-termweb` (our web server) on one of that
+  user's loopback ports, serving an xterm.js terminal under a
   base path (`/t1/`..`/t50/`), provisioned on demand (not pre-started).
-- Each ttyd runs `vibetop-session attach N`, which connects to a
+- For each browser it runs `vibetop-session attach N`, which connects to a
   per-instance `vibetop-session` daemon over a Unix socket. The daemon
   holds bash in a PTY and:
   - the shell process persists across disconnects;
@@ -23,10 +23,9 @@ Project dir: `apps/everyday/terminal/` (the app) + `server/` (the manager) (repo
     to all connected clients);
   - output passes through transparently (no escape sequence processing),
     so xterm.js's 50k-line scrollback buffer works via mouse wheel.
-- nginx on port 80 path-routes `/tN/` -> `127.0.0.1:$(7680+N)`.
-- nginx injects `scrollback:50000` into xterm.js's Terminal constructor
-  via `sub_filter` (ttyd 1.7.4's runtime setter doesn't work) and a
-  clipboard polyfill for auto-copy on HTTP origins.
+- nginx on port 80 path-routes `/tN/` to the logged-in user's port for terminal N.
+- nginx adds a clipboard polyfill and the `terminal-*.js` scripts to the page with `sub_filter`, and
+  sets the scrollback length from the installer's `SCROLLBACK`.
 - Browser tab titles show "Terminal 1" through "Terminal N", and each
   shell has `$TERM_ID` set (1–N) for prompt customization.
 - **Scroll**: trackpad / mouse wheel scrolls xterm.js's 50k-line buffer.
@@ -63,7 +62,7 @@ session daemons and terminate their shells.
 
 Validation: `node --test apps/everyday/terminal/terminal-resume.test.js`,
 `pytest server/tests/test_vibetop_session.py`, and
-`python tests/e2e/terminal-resume.py` (real browser + disposable ttyd session).
+`python tests/e2e/terminal-resume.py` (real browser + disposable session).
 
 ## Tabbed UI
 
@@ -85,7 +84,10 @@ Validation: `node --test apps/everyday/terminal/terminal-resume.test.js`,
 - No auth. LAN-only. Exposed publicly via Cloudflare Tunnel at
   `https://service.example.com/` with Access auth.
 
-## Architecture: vibetop-session + ttyd + nginx
+## Architecture: vibetop-session + vibetop-termweb + nginx
+
+Until v1.38.274 the web server was ttyd. Its name survives in ours: `ttyd-run.sh`,
+`vibetop-uttyd-*`, `window.__vibetopTtyd`, and the messages on the socket.
 
 Two transient units per terminal, which the manager starts with `systemd-run` as the logged-in user:
 
@@ -99,25 +101,16 @@ Two transient units per terminal, which the manager starts with `systemd-run` as
    crashes. `WorkingDirectory=~` makes new shells start in `$HOME`.
    Sets `TERM=xterm-256color`, `LANG=en_US.UTF-8`, `TERM_ID=N`.
 2. **`vibetop-uttyd-USER-N.service`** — runs `ttyd-run.sh`, which execs
-   `ttyd -W -i 127.0.0.1 -p PORT -b /tN/ -t reconnect=3
-   -t "titleFixed=Terminal N" -t scrollback=50000
-   vibetop-session attach N`. Each browser tab spawns its own attach
-   process; the daemon multiplexes them. `-t reconnect=3` makes the
-   browser auto-reconnect 3 s after an *abnormal* WS drop. A *clean*
-   close (code 1000 — what iOS sends when it suspends a backgrounded
-   tab) instead shows ttyd's "Press ⏎ to Reconnect" overlay. The injected
-   `terminal-connection.js` guard reloads only the disconnected terminal frame
-   on its next 500ms tick while visible. A no-status close is handled the same way;
-   any closed socket recovers immediately on foreground return, even before its
-   delayed close event arrives. Abnormal closes get the native three-second retry
-   and fall back to frame reload at four seconds if no new socket is opened.
-   Recovery never synthesizes terminal input. Two reconnect paths (ttyd's and
-   the guard's in-place one) can race, so the guard lets only the newest socket
-   reach ttyd, closes the one it supersedes and has ttyd dispose that socket's
-   listeners (its `onData` handler too); otherwise each keystroke and echo
-   doubles. It also drops ttyd's "Press ⏎ to Reconnect" key listener once a socket
-   opens, so the next Enter does not reconnect a second time. `-t macOptionClickForcesSelection=true` makes Option+drag select (then
-   Cmd+C copy) inside mouse-tracking TUIs such as Claude Code's fullscreen mode.
+   `vibetop-termweb -p PORT -b /tN vibetop-session attach USER-N --resume`: Python, standard
+   library. It serves the page and gives each browser a WebSocket and a PTY with its own attach
+   process; the daemon multiplexes them. It lets in only root, the nginx account and the user (the
+   peer's uid from `/proc/net/tcp`), pings every 5 s and drops a browser silent for 30 s.
+   The page never reconnects by itself: `terminal-connection.js` owns every reconnect. It
+   recovers a closed socket in place on its next 500ms tick while visible, or at once on
+   foreground return, lets only the newest socket reach the page, and never synthesizes
+   terminal input. If this unit dies alone, opening the terminal starts it again; the shell
+   stays. Option+drag selects (then Cmd+C copies) inside mouse-tracking TUIs such as Claude
+   Code's fullscreen mode.
    `terminal-clipboard.js` handles OSC 52 (apps that copy for you, e.g. Claude
    Code's copy-on-select): it writes `navigator.clipboard`, and when Safari
    refuses that outside a gesture, Cmd+C with no xterm selection copies it.
@@ -151,8 +144,8 @@ the xterm cursor from `compositionupdate`; display only. The desktop's `#kbd-inp
 (Browser) does the same in a pill above the keyboard (`showDraft`).
 
 **The fit invariant (every device).** While a terminal is visible its grid must
-be exactly what FitAddon proposes for its frame. ttyd itself cannot keep that:
-it fits when xterm opens and afterwards only from a window `resize` listener it
+be exactly what FitAddon proposes for its frame. A page cannot keep that alone:
+ttyd's fitted when xterm opens and afterwards only from a window `resize` listener it
 adds when its socket opens and removes when the socket closes, and it does not
 fit on reconnect. A frame resized during a connection gap therefore kept a stale
 grid (rows cut off below the frame, or a blank band underneath) and sent that
@@ -160,7 +153,7 @@ size to the PTY on reconnect. `terminal-kbd.js`'s `fitNow()` owns the fit
 instead: it calls the FitAddon directly (`term.fit`, which works with the socket
 closed), is a no-op when the grid is right, never fits a hidden terminal, and
 runs from an observer on the container, window `resize`, becoming visible, the
-socket opening (before ttyd's handshake reads cols/rows), the end of a replay,
+socket opening (before the handshake reads cols/rows), the end of a replay,
 and a 2s watchdog. A correction is logged as `clientlog … "k": "terminal-fit"`
 with the signal that caught it. History and evidence:
 `docs/design-decisions.md` §"The terminal grid went stale whenever the frame
@@ -171,15 +164,15 @@ changed during a connection gap". Regression: `tests/e2e/terminal-fit.py`.
 ("the screen wrapped itself, I did nothing"), most often when a brief WebSocket
 blip reconnects and **replays the ring buffer at a stale width** (a scrollbar or
 layout shift does it too). `terminal-kbd.js`'s non-touch branch fires a
-`resize`→FitAddon heal on its own: after each ttyd (re)connect's replay settles,
+`resize`→FitAddon heal on its own: after each (re)connect's replay settles,
 on a `ResizeObserver` of the terminal box, and when the tab returns to the
-foreground. Debounced and guarded to a non-zero size; ttyd only resizes the PTY
+foreground. Debounced and guarded to a non-zero size; the PTY is only resized
 when the computed cols/rows actually change, so a steady terminal sees no churn.
 
 **Manual re-claim.** A **double-click** (desktop) / **two-finger tap** (touch)
-re-sends *this* device's size via `claimSize()`, which writes straight to ttyd's
+re-sends *this* device's size via `claimSize()`, which writes straight to the terminal's
 WebSocket (`RESIZE_TERMINAL="1"` + `{columns,rows}`; the socket is captured by
-wrapping `window.WebSocket` before ttyd opens it) so the **visible xterm grid
+wrapping `window.WebSocket` before the page opens it) so the **visible xterm grid
 never resizes** — resizing the grid is what made the content visibly "shake".
 Because the kernel raises SIGWINCH only when the winsize actually *changes*,
 sending the current dims would be a silent no-op, so `claimSize` **nudges the
@@ -285,30 +278,18 @@ suppressed on the overlay (`user-select:none` + `-webkit-touch-callout:none`) so
 these handlers own the gesture — the desktop copy-on-`onSelectionChange` path
 doesn't work on touch, hence the explicit Copy button.
 
-## ttyd's replacement, on trial
-
-`vibetop-termweb` (Python, standard library) and `terminal-page.src.html` do what ttyd did for us:
-the page, a WebSocket, a PTY per browser with `vibetop-session attach` on it. xterm.js is in
-`xterm/`. The messages on the socket are ttyd's own, so a page of one works with a server of the
-other, and the HTTPS fallback works with both. ttyd still runs everything unless a user asks:
-
-```bash
-mkdir -p ~/.config/vibetop && echo "8" > ~/.config/vibetop/termweb    # terminal 8; "all" for all
-sudo systemctl stop vibetop-uttyd-USER-8     # only for one already open; the session stays
-```
-
-It starts when that terminal is next opened. Remove the number and do the same to go back.
-Tests: `server/tests/test_termweb.py`; `tests/e2e/terminal-{fit,http,resume}.py` run on it, or on
-ttyd with `--ttyd`.
+Tests of the server and page: `server/tests/test_termweb.py`,
+`tests/e2e/terminal-{fit,http,resume}.py`.
 
 ## Files
 
 - `apps/everyday/terminal/vibetop-session` — Python session daemon/attach tool.
-- `apps/everyday/terminal/ttyd-run.sh` — ttyd launcher; takes instance
-  number, computes port and attach command.
+- `apps/everyday/terminal/vibetop-termweb`, `terminal-page.src.html`, `xterm/` — the web server, its
+  page and xterm.js.
+- `apps/everyday/terminal/ttyd-run.sh` — starts it with the port and the attach command.
 - `apps/everyday/terminal/terminals.html` — tabbed UI page.
 - `/etc/nginx/sites-available/vibetop` — per-instance `location /tN/`
-  proxy blocks with `sub_filter` for scrollback and clipboard, plus
+  proxy block with `sub_filter`, plus
   `include /etc/nginx/snippets/vibetop-extras.d/*.conf` so sibling
   projects (vibetop-browser) can drop in their own location blocks.
 - `/etc/nginx/conf.d/vibetop-upgrade.conf` — `$connection_upgrade`
@@ -470,9 +451,8 @@ or typed at the prompt; see below).
 ## Adding more terminals
 
 Terminals are created dynamically on demand via the manager API — click
-"+" in the tabbed UI or `POST /api/terminals/N/start`. Up to 50 slots
-are pre-configured in the nginx `map`. To increase beyond 50, bump
-`MAX_INSTANCES` and re-run `install.sh`.
+"+" in the tabbed UI or `POST /api/terminals/N/start`. The limit is the manager's
+`MAX_INSTANCES` (50).
 
 ## Why vibetop-session (after tmux)
 
@@ -497,7 +477,7 @@ on reconnect. `abduco` would work but isn't packaged for Ubuntu.
 # Architecture summary
 
 > How the terminal stack hangs together, plus scheduled messages and URL
-> forwarding. Deep mechanism for the daemon/ttyd/nginx layer is above.
+> forwarding. Deep mechanism for the daemon/web server/nginx layer is above.
 
 ## Terminal stack
 
@@ -522,16 +502,15 @@ Services:
   - Auto-refresh: `GET /api/events` (SSE) — pushes a `reload` event when the deployed `sw.js` VERSION changes, so every client refreshes on deploy (see `docs/desktop.md` §PWA / service worker)
   - Claude usage/stats (opt-in — see `docs/apps.md` §Claude plan-usage strip / §Token consumption stats): `GET/POST /api/claude/usage` (Max-plan usage strip + on/off toggle) and `GET /api/claude/stats` (token/cost analytics parsed from `~/.claude/projects/**/*.jsonl`, via the `claude_stats` sibling module)
   - Desktop state: `GET /api/desktop?instance=<id>` (this instance's own windows for restore + the live cross-instance `running` union for Start-menu dots + `reset_epoch` + `close_targets`) and `POST /api/desktop {instance, open, active}` (upserts that instance into the registry + heartbeat). Both responses also carry the **shared shell-level UI toggles** — `sys_stats` (System Stats readout on/off) and `claude_usage` (Claude Usage strip on/off, read from `_claude_usage_enabled()`) — so both converge across clients on this same 5s channel (`onDesktopResp` → `applyServerSysStats`/`applyServerClaudeUsage`), plus the **folded-in shell polls**: `terminals_running` (count for the Start-menu Terminal badge) always, `system` (the `/api/system/status` payload for the taskbar readout) when `sys_stats` is on, and `claude` (the `/api/claude/usage` numbers, via `_claude_usage_payload()`) when `claude_usage` is on, and **`warnings`** (system-health alerts, **always** — see below) — all memoized/cheap and collected outside `_desktop_lock`. This makes the desktop heartbeat the single shell-tier poll: system stats, terminal badge, and Claude-Usage numbers all ride it (the standalone `/api/system/status`, `/api/terminals/status`, and 30s `/api/claude/usage` client loops were all removed). `POST /api/desktop/close {app}` records the live instances holding `app` so each closes it (cross-device "close on all devices"). `POST /api/desktop/ui {sysStats}` sets the shared System-Stats preference on the state. File `~/.local/share/desktop-state.json` = `{instances:{id:{open,active,ts}}, reset_epoch, close_targets, sys_stats}`; per-instance registry with a `DESKTOP_TTL` (120s) liveness window and `DESKTOP_MAX_INSTANCES` cap, guarded by `_desktop_lock` (`claude_usage` is NOT stored here — it derives from `~/.claude/settings.json`, computed fresh per response)
-  - Reset: `POST /api/reset` — the logout button's "fresh start": stops all running terminals (session + ttyd units), clears the desktop registry **and bumps `reset_epoch`** (so every other live instance detects the logout and clears itself), clears in-memory `_office_sessions`, and resets the Browser (stop `vibetop-browser-xpra` → wipe Chromium's session-restore files → start) so the next login is pristine
+  - Reset: `POST /api/reset` — the logout button's "fresh start": stops all running terminals (session + web units), clears the desktop registry **and bumps `reset_epoch`** (so every other live instance detects the logout and clears itself), clears in-memory `_office_sessions`, and resets the Browser (stop `vibetop-browser-xpra` → wipe Chromium's session-restore files → start) so the next login is pristine
   - Upload: `POST /api/upload` (streaming multipart parser, writes into `UPLOAD_DIR`, default `~/Uploads`), `GET /api/upload/list`, `POST /api/upload/clear`
   - Update: `GET /api/update` (installed commit/date/subject), `POST /api/update` (`git fetch` + fast-forward to `origin/main` + redeploy; ignores untracked files; auto-resets a dirty tree that already matches upstream — the rsync case; refuses to clobber genuine tracked-file edits unless called with `{force:true}`, which `git stash`es them first — recoverable)
 - `vibetop-uterm-USER-N.service` — `vibetop-session serve USER-N` (Python daemon holding bash in a PTY, started on demand)
-- `vibetop-uttyd-USER-N.service` — ttyd on that user's loopback port, base path `/tN/` (started on demand)
+- `vibetop-uttyd-USER-N.service` — `vibetop-termweb` on that user's loopback port, base path `/tN/` (started on demand)
 
-nginx proxies `/tN/` to the corresponding loopback port via the `map`-based regex location. `sub_filter` injects scrollback config, clipboard polyfill, and a `window.open` override that sends URL clicks to the embedded Chromium browser via `/api/browser/open`.
+nginx proxies `/tN/` to the port the manager names for the logged-in user (`X-Term-Port`). `sub_filter` injects the clipboard polyfill, and a `window.open` override that sends URL clicks to the embedded Chromium browser via `/api/browser/open`.
 
-`vibetop-session` is a custom lightweight replacement for tmux that passes terminal output through transparently (no screen repainting), enabling xterm.js's 50k-line scrollback buffer. It records output in a 2MB ring buffer and replays it on reconnect so the screen state is preserved. Typing `exit` respawns a fresh shell within ~1s; ttyd's `reconnect=3` auto-reconnects the browser tab. ttyd auto-reconnects after an **abnormal** WS close. A **clean** close (code 1000,
-common on iOS suspension) waits for Enter in ttyd itself; our injected connection
+`vibetop-session` is a custom lightweight replacement for tmux that passes terminal output through transparently (no screen repainting), enabling xterm.js's 50k-line scrollback buffer. It records output in a 2MB ring buffer and replays it on reconnect so the screen state is preserved. Typing `exit` respawns a fresh shell within ~1s. When the socket closes, our injected connection
 guard promptly reloads that terminal frame when visible, without sending a
 keypress. The persistent shell and daemon ring remain intact. Startup/token or
 handshake stalls still use the bounded 12-second deadline. No-status closes also
@@ -558,11 +537,11 @@ Because the overlay would otherwise eat every touch, gestures are routed: **tap*
 
 **Re-claim the terminal shape (`terminal-kbd.js`)** — terminal N is **one shared `vibetop-session` PTY**, so its `rows×cols` belong to whichever device resized last; after you switch active device the TUI inside renders at the *other* device's shape (phone-shaped text on the desktop, and vice versa). The PTY can't be two shapes at once, so re-claiming is inherently symmetric — the other device sees mis-shaped output until *it* re-claims. Three mechanisms:
 
-- **Auto-refit self-heal (desktop, v1.16.53).** The terminal can also drift to a wrong width *mid-session on the same device* — every line wrapping ~1 col too narrow ("the screen wrapped itself, I did nothing"), most often when a WebSocket blip reconnects and **replays the ring buffer at a stale width**. `terminal-kbd.js`'s non-touch branch fires a `resize`→FitAddon heal on its own: after each ttyd (re)connect's replay settles, on a `ResizeObserver` of the terminal box, and when the tab returns to the foreground. Debounced + guarded to non-zero size; ttyd only resizes the PTY when the computed cols/rows actually change, so a steady terminal sees no churn.
-- **Manual re-claim** — **double-click** (desktop) / **two-finger tap** (touch). `claimSize()` writes straight to ttyd's WebSocket so the visible xterm grid never resizes, and **nudges the column and back** (`{c-1,r}` → `{c,r}`) because the kernel raises SIGWINCH only on an actual size *change* — sending the current dims is a silent no-op. **Do not "simplify" that nudge away**: doing so once killed the re-claim while looking like a clean fix.
+- **Auto-refit self-heal (desktop, v1.16.53).** The terminal can also drift to a wrong width *mid-session on the same device* — every line wrapping ~1 col too narrow ("the screen wrapped itself, I did nothing"), most often when a WebSocket blip reconnects and **replays the ring buffer at a stale width**. `terminal-kbd.js`'s non-touch branch fires a `resize`→FitAddon heal on its own: after each (re)connect's replay settles, on a `ResizeObserver` of the terminal box, and when the tab returns to the foreground. Debounced + guarded to non-zero size; the PTY is only resized when the computed cols/rows actually change, so a steady terminal sees no churn.
+- **Manual re-claim** — **double-click** (desktop) / **two-finger tap** (touch). `claimSize()` writes straight to the terminal's WebSocket so the visible xterm grid never resizes, and **nudges the column and back** (`{c-1,r}` → `{c,r}`) because the kernel raises SIGWINCH only on an actual size *change* — sending the current dims is a silent no-op. **Do not "simplify" that nudge away**: doing so once killed the re-claim while looking like a clean fix.
 - **Windows Chromium focus fix** — any `term.resize()` blurs xterm's hidden input textarea on Windows Chromium and it never refocuses, leaving the terminal untypable (macOS/touch self-restore). Cure: re-`term.focus()` right after `term.onResize`, deferred a tick, **guarded by `document.hasFocus()`**.
 
-Mechanism + derivations: §"Architecture: vibetop-session + ttyd + nginx" above (socket nudge, self-heal, focus fix) and `docs/design-decisions.md` §"Killing the terminal 'shake'…" / §"Mobile terminal resize" (why two-finger tap, and why a single-finger double-tap is deliberately NOT a resize — it belongs to iOS's Paste bubble).
+Mechanism + derivations: §"Architecture: vibetop-session + vibetop-termweb + nginx" above (socket nudge, self-heal, focus fix) and `docs/design-decisions.md` §"Killing the terminal 'shake'…" / §"Mobile terminal resize" (why two-finger tap, and why a single-finger double-tap is deliberately NOT a resize — it belongs to iOS's Paste bubble).
 
 ## Scheduled terminal messages (⏱ on the Terminal tab bar)
 
@@ -624,7 +603,7 @@ preserved; only their client transport changes.
 
 `terminal-http.js` is injected before the connection guard. The manager's
 `POST /api/terminal-transport` requires a valid user session and passes the usual
-CSRF gate. The backend resolves the user's allocated ttyd port itself; clients
+CSRF gate. The backend resolves the user's allocated terminal port itself; clients
 cannot choose an upstream address. Output stays in bounded memory until acknowledged,
 and sequenced input retries are deduplicated. Relays expire after 90 seconds
 without requests, with a maximum of 16 per user and 128 globally.
@@ -636,6 +615,6 @@ with proxy buffering disabled. Responses renew every ten seconds; received outpu
 is acknowledged separately, so a broken stream can replay unacknowledged frames.
 Older clients retain the long-poll operation. Servers advertise streaming support
 when opening the relay, allowing the new client to work with an older backend.
-Queued ttyd input frames are combined while an earlier input request is pending;
+Queued input frames are combined while an earlier input request is pending;
 auth, resize and flow-control frames retain their order and frame boundaries.
 Sequence numbers belong to transmitted batches and are reused on retries.

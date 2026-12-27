@@ -4,8 +4,8 @@ Listens on 127.0.0.1:7680, proxied by nginx at /api/.
 Runs as root so it can manage systemd units.
 
 Endpoints:
-  POST /api/terminals/{n}/start   — start session + ttyd for instance N
-  POST /api/terminals/{n}/stop    — stop ttyd + session for instance N
+  POST /api/terminals/{n}/start   — start session + web server for instance N
+  POST /api/terminals/{n}/stop    — stop web server + session for instance N
   GET  /api/terminals/status      — {"running": [...], "order": [...], "schedules": [...]}
   POST /api/terminals/order       — save this user's tab order (synced per user)
   GET/POST /api/terminals/schedules — messages queued to be typed into a terminal

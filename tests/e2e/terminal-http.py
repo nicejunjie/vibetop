@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real ttyd/xterm with blocked native WebSockets, lost POST response and replay.
+"""Real terminal server/xterm with blocked native WebSockets, lost POST response and replay.
 Uses a disposable PTY and loopback HTTP fixture; never touches live terminals.
 """
 import argparse
@@ -25,7 +25,6 @@ import terminal_transport as transport
 parser = argparse.ArgumentParser()
 parser.add_argument('--engine', default='chromium', choices=['chromium', 'webkit'])
 parser.add_argument('--browser-path')
-parser.add_argument('--ttyd', action='store_true', help='ttyd in place of vibetop-termweb')
 args = parser.parse_args()
 instance = f'http-test-{os.getpid()}'
 helper = root / 'apps/everyday/terminal/vibetop-session'
@@ -62,7 +61,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = response.read(); kind = response.headers['Content-Type']
             if self.path == '/t1/':
                 body = body.replace(b'</head>', b'<script src="/terminal-http.js"></script><script src="/terminal-connection.js"></script></head>')
-                body = body.replace(b'this.terminal=new', b'(window.__vibetopTtyd=this),this.terminal=new')
         self.send_response(200); self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
 
@@ -73,8 +71,7 @@ try:
     for _ in range(100):
         if pathlib.Path(f'/tmp/vibetop-session-{instance}.sock').exists(): break
         time.sleep(.05)
-    server_cmd = (['/usr/bin/ttyd', '-W', '-i', '127.0.0.1', '-p', str(port), '-b', '/t1', '-t', 'rendererType=canvas', '-t', 'disableLeaveAlert=true']
-                  if args.ttyd else [sys.executable, str(helper.with_name('vibetop-termweb')), '-p', str(port), '-b', '/t1', '--assets', str(helper.with_name('xterm'))])
+    server_cmd = [sys.executable, str(helper.with_name('vibetop-termweb')), '-p', str(port), '-b', '/t1', '--assets', str(helper.with_name('xterm'))]
     ttyd = subprocess.Popen([*server_cmd, str(helper), 'attach', instance],
                             stdout=logs, stderr=logs, start_new_session=True)
     time.sleep(.2)

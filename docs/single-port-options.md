@@ -9,7 +9,7 @@ Extend the existing nginx site so every service sits under one URL:
 
 ```
 /                 → landing page (existing)
-/t1/ .. /t50/     → ttyd terminals (dynamic, on-demand)
+/t1/ .. /t50/     → terminals (dynamic, on-demand)
 /browser/         → xpra Chromium (existing)
 /app-a/           → 127.0.0.1:8501  (an HTTP+WS app)
 /app-b/           → 127.0.0.1:8080  (with WS)

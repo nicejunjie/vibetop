@@ -10,7 +10,7 @@ tests/e2e/run-vm.sh
 ```
 
 This boots a **real KVM VM** (libvirt/vagrant), deploys the stack inside it
-(`deploy.sh --no-browser --no-office` → nginx + manager + ttyd),
+(`deploy.sh --no-browser --no-office` → nginx + manager + terminals),
 mints a session cookie **inside** the VM, runs Playwright against
 `http://localhost:8091` (the VM's forwarded port 80), then destroys the VM.
 

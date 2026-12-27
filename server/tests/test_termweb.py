@@ -318,7 +318,22 @@ def test_vendored_xterm_matches_the_version_in_the_page():
     assert h[:16] == "0228adf422d185a7", "changed: set a new ?v= in the page, and both values here"
 
 
-def test_the_page_survives_the_edits_nginx_makes_for_ttyd():
+def test_the_page_has_the_anchors_nginx_edits():
     page = (TERM / "terminal-page.src.html").read_text()
     assert page.count("</head>") == 1
-    assert "this.terminal=new" not in page and "fontSize:13," not in page
+    assert page.count("scrollback: 50000") == 1
+    assert "sub_filter 'scrollback: 50000'" in (TERM.parents[2] / "server/install.sh").read_text()
+
+
+def test_an_update_of_the_page_reaches_a_terminal_that_is_already_open(tmp_path):
+    f = tmp_path / "page.html"
+    f.write_text("one @TITLE@")
+    srv = tw.Server(0, "/t3", ["true"], page=str(f))
+    try:
+        assert srv.page() == b"one Terminal 3"
+        f.write_text("two")
+        assert srv.page() == b"two"
+        f.unlink()
+        assert srv.page() == b"two", "the moment an update replaces the file"
+    finally:
+        srv.server_close()

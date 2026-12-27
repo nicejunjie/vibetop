@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise actual ttyd HTML with synthetic sockets; never attach a real PTY."""
+"""Exercise the actual terminal page with synthetic sockets; never attach a real PTY."""
 import argparse, subprocess, json
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -21,9 +21,7 @@ with sync_playwright() as pw:
   page.route('**/terminal-connection.js*',lambda r:r.fulfill(body=source,content_type='text/javascript'))
   def html(route):
    response=route.fetch();text=response.text()
-   if 'window.__vibetopTtyd=this' not in text:
-    assert text.count('this.terminal=new')==1
-    text=text.replace('this.terminal=new','(window.__vibetopTtyd=this),this.terminal=new')
+   assert 'window.__vibetopTtyd = this' in text
    route.fulfill(response=response,body=text)
   page.route('http://127.0.0.1/t4/',html)
   def socket(route):

@@ -378,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == base + '/ws' and 'websocket' in self.headers.get('Upgrade', '').lower():
             return self._websocket()
         if path == base + '/':
-            return self._reply(200, self.server.page, 'text/html; charset=utf-8')
+            return self._reply(200, self.server.page(), 'text/html; charset=utf-8')
         if path == base:
             return self._reply(302, Location=base + '/')
         if path == base + '/token':        # a page ttyd served, still open, asks for this
@@ -425,10 +425,20 @@ class Server(socketserver.ThreadingTCPServer):
     def __init__(self, port, base, argv, assets=None, page=None):
         self.base, self.argv, self.assets = base, argv, assets
         self.allowed = web_uids() | {0, os.getuid()}
-        with open(page or os.path.join(HERE, PAGE), encoding='utf-8') as f:
-            self.page = f.read().replace(
-                '@TITLE@', html.escape('Terminal ' + base.rsplit('/t', 1)[-1])).encode()
+        self.file, self.last = page or os.path.join(HERE, PAGE), b''
+        if not self.page():
+            raise SystemExit('cannot read ' + self.file)
         super().__init__(('127.0.0.1', port), Handler)
+
+    def page(self):
+        """Read for every request: this process lives as long as the terminal, through many updates."""
+        try:
+            with open(self.file, encoding='utf-8') as f:
+                self.last = f.read().replace(
+                    '@TITLE@', html.escape('Terminal ' + self.base.rsplit('/t', 1)[-1])).encode() or self.last
+        except OSError:
+            pass                             # an update is replacing it
+        return self.last
 
     def verify_request(self, request, client_address):
         return peer_uid(client_address[1], self.server_address[1]) in self.allowed

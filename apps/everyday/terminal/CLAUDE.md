@@ -1,6 +1,6 @@
 # vibetop (terminal-in-browser)
 
-Session persistence via `vibetop-session` (custom Python daemon), served by ttyd,
+Session persistence via `vibetop-session` (custom Python daemon), served by `vibetop-termweb`,
 behind nginx. Tabbed UI at `/terminals/`.
 
 Full documentation: [`docs/terminal.md`](../docs/terminal.md).

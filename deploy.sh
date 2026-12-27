@@ -149,7 +149,7 @@ fi
 INST_ENV=(); [ -n "$LEGACY_WWW" ] || INST_ENV=("${VT_ENV_ARRAY[@]}")
 INST_ENV+=(INSTALL_DEPS=0)
 
-step "1/6  Terminal — nginx site + manager + ttyd"
+step "1/6  Terminal — nginx site + manager + terminals"
 env "${INST_ENV[@]}" "$REPO_DIR/server/install.sh" "${DRYFLAG[@]}"
 
 if (( DO_BROWSER )); then

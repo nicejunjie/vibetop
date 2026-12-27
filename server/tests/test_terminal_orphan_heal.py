@@ -83,3 +83,18 @@ def test_an_oom_kill_in_the_shell_does_not_stop_the_session_unit(mgr, systemd):
     mgr._start_user_terminal(user, 1)
     (cmd,) = _launched(calls, sess)
     assert "OOMPolicy=continue" in cmd
+
+
+def test_a_dead_web_server_comes_back_without_touching_the_shell(mgr, systemd, monkeypatch):
+    state, calls = systemd
+    user = mgr.APP_USER
+    sess, web = mgr._term_units(user, 4)
+    state[sess] = True
+    forgot = []
+    monkeypatch.setattr(mgr, "_forget_tab_name", lambda u, n: forgot.append(n))
+    assert mgr._start_user_terminal(user, 4)[0]
+    assert _launched(calls, web) and not _launched(calls, sess)
+    assert forgot == []
+    monkeypatch.setattr(mgr, "_wait_tcp", lambda *a, **k: False)
+    assert not mgr._start_user_terminal(user, 4)[0]
+    assert not any(c[:2] == ["systemctl", "stop"] and sess in c for c in calls), "the shell was killed"

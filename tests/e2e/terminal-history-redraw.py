@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reading-anchor regression against ttyd's actual page, with all WebSockets mocked.
+"""Reading-anchor regression against the actual terminal page, with all WebSockets mocked.
 
 Requires authenticated local vibetop, sudo cookie minting and Playwright browsers.
 No real PTY connection, resize or input is sent. Output is entirely synthetic.

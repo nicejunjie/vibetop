@@ -16,7 +16,7 @@ re-derive it here, and put new detail in the area doc rather than growing this f
 | Run or add tests (`./run-tests.sh`, tiers, e2e VM, install matrix); full mobile release pass | `docs/testing.md`, `docs/mobile-functional-test-plan.md` |
 | A host is misbehaving | `sudo ./tools/doctor.sh` first, then `docs/operations.md` |
 | Desktop shell: Start menu, taskbar, window mode, heartbeat, PWA/sw, mobile | `docs/desktop.md` |
-| Terminal stack (ttyd + vibetop-session), scheduled messages, URL forwarding | `docs/terminal.md` |
+| Terminal stack (vibetop-termweb + vibetop-session), scheduled messages, URL forwarding | `docs/terminal.md` |
 | Browser (xpra/Chromium) + X11 Launcher | `docs/browser.md` |
 | Files, Notes, Upload, Update, Config, Claude-usage, Token Stats, Services, Tunnel | `docs/apps.md` |
 | Multi-user / identity (`APP_USER` vs `OPERATOR` vs the request user) | `docs/multi-user.md` |
@@ -50,7 +50,7 @@ Six sub-projects deliver a unified "mini-OS" desktop experience on the host (ref
 | Directory | URL path | What |
 |---|---|---|
 | `server/` | `/api/` | The manager — the backend for EVERY app, plus the generated nginx site config |
-| `apps/everyday/terminal/` | `/t1/`..`/t50/`, `/terminals/` | Dynamic persistent bash terminals (ttyd + vibetop-session) |
+| `apps/everyday/terminal/` | `/t1/`..`/t50/`, `/terminals/` | Dynamic persistent bash terminals (vibetop-termweb + vibetop-session) |
 | `apps/everyday/browser/` | `/browser/`, `/x11-display/` | Persistent Chromium via xpra HTML5 (`:99`) + a second xpra display (`:98`) for the X11 Launcher's GUI apps |
 | `shell/` + `apps/` | `/` | Unified desktop UI with taskbar, iframe viewport, and status bar; `apps/<section>/<item>/` mirrors the Start menu |
 | `apps/everyday/files/` | `/files.html` | The Files app — vibetop's own file manager, browsing from `/` as the authenticated user through a per-user file agent |
@@ -86,7 +86,7 @@ more centralized than that suggests. Four facts explain most of the layout:
 - **Root proxies, per-user daemons act.** The manager never touches a user's files
   itself: it launches per-user `systemd-run` transient units and proxies bytes to
   them over AF_UNIX/ports — `apps/everyday/files/fileagent.py` (file ops), `vibetop-session` +
-  ttyd (terminals), xpra. Unix permissions are the entire authorization
+  `vibetop-termweb` (terminals), xpra. Unix permissions are the entire authorization
   fence, so *anything* that reads or writes user data belongs in the per-user
   daemon, never in the root process.
 - **nginx is the front door and the only gate.** Every protected location carries

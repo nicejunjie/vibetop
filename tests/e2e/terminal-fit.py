@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Real terminal-server regression: the terminal grid always fits its frame.
 
-ttyd re-fits only from a window 'resize' listener that exists while its socket
+The page re-fits only from a window 'resize' listener that exists while its socket
 is open, so a frame resized during a connection gap used to keep a stale grid
 (rows cut off below the frame, or a blank band underneath) and send that stale
 size to the PTY on reconnect. terminal-kbd.js now owns the fit; this drives the
-gaps for real: a private ttyd on a spare port, the same injected scripts as
+gaps for real: a private vibetop-termweb on a spare port, the same injected scripts as
 prod, stopped and restarted under a live page.
 
-Requires Playwright browsers and ttyd. Touches no vibetop session or service.
+Requires Playwright browsers. Touches no vibetop session or service.
     python tests/e2e/terminal-fit.py [--engine webkit|chromium]
 webkit runs as an iPhone with the touch code paths; chromium as a desktop.
 """
@@ -28,7 +28,6 @@ TERM = ROOT / 'apps/everyday/terminal'
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--engine', choices=['chromium', 'webkit'], default='webkit')
 parser.add_argument('--executable', help='browser binary, if Playwright cannot find its own')
-parser.add_argument('--ttyd', action='store_true', help='ttyd in place of vibetop-termweb')
 args = parser.parse_args()
 touch = args.engine == 'webkit'
 
@@ -40,17 +39,10 @@ index = tmp / 'index.html'
 
 
 def serve(custom):
-    if not args.ttyd:
-        return listening(subprocess.Popen(
-            [sys.executable, str(TERM / 'vibetop-termweb'), '-p', str(PORT), '--assets', str(TERM / 'xterm'),
-             *(['--page', str(index)] if custom else []), 'bash', '--norc', '--noprofile'],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
-    cmd = ['ttyd', '-W', '-i', '127.0.0.1', '-p', str(PORT)]
-    if custom:
-        cmd += ['-I', str(index)]
-    cmd += ['-t', 'rendererType=canvas', '-t', 'reconnect=3', '-t', 'disableLeaveAlert=true',
-            'bash', '--norc', '--noprofile']
-    return listening(subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+    return listening(subprocess.Popen(
+        [sys.executable, str(TERM / 'vibetop-termweb'), '-p', str(PORT), '--assets', str(TERM / 'xterm'),
+         *(['--page', str(index)] if custom else []), 'bash', '--norc', '--noprofile'],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
 
 def listening(proc):
@@ -68,14 +60,10 @@ def inline(path):
     return '<script>' + path.read_text().replace('</script>', '<\\/script>') + '</script>'
 
 
-# ttyd's own page, with what server/install.sh's sub_filter injects in prod.
+# The terminal page, with what server/install.sh's sub_filter injects in prod.
 srv = serve(False)
 page_src = urllib.request.urlopen(f'http://127.0.0.1:{PORT}/').read().decode('utf-8', 'surrogateescape')
 srv.kill(); srv.wait()
-anchor = 'this.terminal=new'
-if args.ttyd and anchor not in page_src:
-    sys.exit('ttyd page has no "this.terminal=new" anchor (unsupported ttyd version)')
-page_src = page_src.replace(anchor, '(window.__vibetopTtyd=this),' + anchor)
 STUB = '''<script>(function(){
 if(/touch/.test(location.hash)){var mm=window.matchMedia.bind(window);window.matchMedia=function(q){
   if(/pointer:\\s*coarse/.test(q))return{matches:true,media:q,addEventListener:function(){},removeEventListener:function(){},addListener:function(){},removeListener:function(){}};

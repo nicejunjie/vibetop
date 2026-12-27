@@ -142,7 +142,7 @@ extracted logic where possible.
 
 
 Terminal history redraw regression: run `tests/e2e/terminal-history-redraw.py`
-against authenticated local ttyd with mocked WebSockets (no user's PTY is touched).
+against authenticated local terminal page with mocked WebSockets (no user's PTY is touched).
 Verify repeated response headings do not change the selected passage across a
 split clear/reprint, the partial redraw has identical visible pixels, new history
 navigation takes precedence, and a missing passage cannot leave a stale screen.

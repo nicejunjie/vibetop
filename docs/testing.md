@@ -313,13 +313,13 @@ bug did.
 For the terminal's fit invariant (the grid always matches its frame, including
 after a connection gap), run `tests/e2e/terminal-fit.py --engine webkit` and
 `--engine chromium` (`--executable PATH` if Playwright cannot find its browser).
-It starts a private ttyd on a spare port with the same injected scripts as prod
+It starts a private `vibetop-termweb` on a spare port with the same injected scripts as prod
 and stops and restarts it under a live page, so it touches no vibetop session.
 
 For the terminal's split conversation redraw regression, run
 `tests/e2e/terminal-history-redraw.py --chromium PATH --webkit PATH` using the
 Playwright Python environment and installed browser executables. It serves the
-actual authenticated local ttyd page but intercepts every WebSocket and clientlog
+actual authenticated local terminal page but intercepts every WebSocket and clientlog
 request, so the user's PTY and diagnostic records are untouched. The test checks
 identical visible pixels while replay is incomplete, repeated heading collisions,
 navigation precedence, and bounded stale-screen removal. `--source PATH

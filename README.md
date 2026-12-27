@@ -19,7 +19,7 @@ fully self-installing, Docker and all (AMD or NVIDIA).
 ## Features
 
 - **Multi-user** — everyone signs in with their real Linux username + password (PAM). Terminals, Files, Browser and X11 apps all run **as that user** in their own `$HOME`, so Unix permissions are the isolation boundary — a Terminal is exactly an SSH session as yourself
-- **Terminal** — persistent bash sessions over ttyd; tabs survive disconnects via a custom `vibetop-session` daemon (2 MB replay ring buffer + 50k-line xterm.js scrollback). On touch, tapping the terminal raises the keyboard via an in-page overlay that makes **iOS dictation work** (no character pile-up); on Windows, Ctrl+V pastes cleanly. Queue a message to be typed into a terminal at a set time (⏱) — for the Claude Code session that stops at its token limit overnight
+- **Terminal** — persistent bash sessions; tabs survive disconnects via a custom `vibetop-session` daemon (2 MB replay ring buffer + 50k-line xterm.js scrollback). On touch, tapping the terminal raises the keyboard via an in-page overlay that makes **iOS dictation work** (no character pile-up); on Windows, Ctrl+V pastes cleanly. Queue a message to be typed into a terminal at a set time (⏱) — for the Claude Code session that stops at its token limit overnight
 - **Browser** — a real, persistent Chromium driven by xpra's HTML5 client; mobile gets tap-click, drag-scroll, two-finger pinch zoom, and a toggleable on-screen keyboard
 - **X11 Launcher** — run any GUI app (evince, eog, gnuplot, a snap Firefox) on its own X11 display, one tab per window. Apps started from a Terminal show up here automatically
 - **Files** — a native file manager rooted at `/` (your reach is your Unix permissions), every toolbar action visible inline, with a purpose-built mobile layout. Open a Word/Excel/PPT file (double-click on desktop, double-tap on touch) to **View** it — the server renders a read-only PDF via headless LibreOffice in an in-app viewer with **Download** (the original file, not the PDF) and **Edit** buttons; videos open in a built-in player, and any file or folder can be turned into a **public share link**
@@ -50,7 +50,7 @@ VNC and remote desktops stream **pixels** — a compressed video of the whole sc
 
 | Sub-project | URL path | What |
 |---|---|---|
-| `terminal` | `/t1/`..`/t50/`, `/terminals/`, `/api/` | Dynamic persistent bash terminals (ttyd + vibetop-session) + manager API |
+| `terminal` | `/t1/`..`/t50/`, `/terminals/`, `/api/` | Dynamic persistent bash terminals (vibetop-termweb + vibetop-session) + manager API |
 | `browser`  | `/browser/`, `/x11-display/` | Persistent Chromium via xpra HTML5, plus a second display for the X11 Launcher's GUI apps |
 | `landing`  | `/` | Unified desktop UI with taskbar, iframe viewport, and status bar |
 | `files`    | `/files.html`, `/filesx.html` | Native file manager rooted at `/` (as the authenticated user) |
@@ -108,7 +108,7 @@ idempotent, `--dry-run`-able, env-var configurable, and only reloads nginx when
 its config actually changed — so a re-run won't blip live terminals):
 
 ```bash
-sudo ./server/install.sh   # nginx skeleton + manager API + ttyd
+sudo ./server/install.sh   # nginx skeleton + manager API + terminals
 sudo ./apps/everyday/browser/install.sh    # xpra + Chromium (snap) + LibreOffice (office View)
 sudo ./apps/everyday/files/install.sh      # Files app support (ffmpeg, /fileview/ snippet, per-user fileagent)
 sudo ./apps/everyday/office/install.sh     # Docker + OnlyOffice Document Server at /onlyoffice/
@@ -116,7 +116,7 @@ sudo ./apps/everyday/office/install.sh     # Docker + OnlyOffice Document Server
 sudo ./tunnel/install.sh     # cloudflared (tunnel setup is interactive)
 ```
 
-The installers pull their own dependencies — `ttyd`/`nginx`/`acl` (apt), `xpra`
+The installers pull their own dependencies — `nginx`/`acl` (apt), `xpra`
 (xpra.org repo) + `chromium` (snap) + `libreoffice` (apt), `ffmpeg` (for the
 Files app's video player), and **Docker** (`docker.io`) for the OnlyOffice container
 (`onlyoffice/documentserver`, ~2 GB pull) — and set up the systemd units, nginx
