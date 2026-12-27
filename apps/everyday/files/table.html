@@ -425,7 +425,8 @@ var Table = (function() {
       return;
     }
     var b = new Uint8Array(Math.min(MAX, +res.headers.get('Content-Length') || 1 << 20)), n = 0, wide = false;
-    var whole = +res.headers.get('X-File-Size') || 0, reader = res.body.getReader(), shown = 0, ix = null, d, e8;
+    // No X-File-Size: a file agent from before an update, which sends the whole file.
+    var whole = +(res.headers.get('X-File-Size') || res.headers.get('Content-Length')) || 0, reader = res.body.getReader(), shown = 0, ix = null, d, e8;
     function use() {                                     // from here on the page shows this file
       buf = b; len = n; index = ix; delim = d; dec = new TextDecoder(e8); enc = e8; total = whole;
     }

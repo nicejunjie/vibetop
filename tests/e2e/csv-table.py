@@ -34,6 +34,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send_error(404)
         q = parse_qs(u.query)
         path, cap = q['path'][0], int(q['max'][0])
+        if path == '/old-agent.csv':                    # ignores `max`, names no size
+            return self.give(b'a,b\n' + b'1,2\n' * (34 << 18), 'text/csv')
         if path == '/made.csv':
             return self.give(MADE.encode()[:cap], 'text/csv', len(MADE))
         with open(path, 'rb') as f:
@@ -120,6 +122,9 @@ with sync_playwright() as p:
         assert not page.locator('#cell').is_visible()
         assert not page.errors, page.errors
         page.close()
+    page = open_page(browser, True, '/old-agent.csv')
+    assert 'its first 32 MB' in page.locator('#note').text_content(), 'a file cut short says so'
+    page.close()
     print(args.engine, 'made-up file: ok')
     for f in args.file:
         for phone in (False, True):
