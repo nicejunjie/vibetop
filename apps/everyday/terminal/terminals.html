@@ -1240,9 +1240,15 @@
   // steal focus from the rename input (which blurred it and cancelled the edit).
   var renaming = false;
   function focusTerminal(n) {
-    if (isTouch) return;
     var iframe = document.getElementById('frame-' + n);
     if (!iframe) return;
+    if (isTouch) {
+      // On an iPhone: focus without the keyboard, so that a long-press can paste. iOS only
+      // counts it from inside a tap.
+      var ev = window.event;
+      if (!renaming && ev && ev.isTrusted && ev.type === 'click') try { iframe.contentWindow.__termPrime(); } catch (e) {}
+      return;
+    }
     iframe.focus();
     setTimeout(function() {
       if (renaming) return;
@@ -1446,7 +1452,7 @@
     }
     // Relay the desktop's system key bar (arrows/Esc/Tab/^C) DOWN to the active
     // terminal's /tN/ iframe, where terminal-kbd.js turns it into PTY bytes.
-    if ((e.data.type === 'kbd-key' || e.data.type === 'kbd-paste') && active) {
+    if (e.data.type === 'kbd-key' && active) {
       var kf = document.getElementById('frame-' + active);
       if (kf && kf.contentWindow) { try { kf.contentWindow.postMessage(e.data, location.origin); } catch (_) {} }
     }

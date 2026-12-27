@@ -11,8 +11,11 @@
 Coordinates are screen points. See README.md."""
 import argparse
 import base64
+import http.client
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,10 +23,15 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONF = os.path.expanduser("~/.config/vibetop/ios-sim-host")
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ForwardX11=no", "-o", "ServerAliveInterval=30"]
+# One connection for everything, and not the person's own shared one, which has a limit on sessions.
+LINE = os.path.expanduser("~/.cache/vibetop/ios-sim/ssh")
+SSH = ["ssh", "-o", "ControlMaster=no", "-o", "ControlPath=" + LINE, "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ForwardX11=no"]
+if os.path.exists(CONF):            # further lines: ssh options, e.g. how to reach it
+    SSH += [x for line in open(CONF).read().split("\n")[1:] if line.strip() for x in ("-o", line.strip())]
 
 
 def mac():
@@ -31,10 +39,28 @@ def mac():
     return host or sys.exit("set VIBETOP_IOS_HOST, or put the Mac's ssh name in " + CONF)
 
 
+def connect():
+    """Log in, unless we are. Gone after 4 idle hours."""
+    os.makedirs(os.path.dirname(LINE), exist_ok=True)
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    for wait in (0, 10, 30, 60):
+        if subprocess.run(SSH + ["-O", "check", mac()], **quiet).returncode == 0:
+            return
+        time.sleep(wait)
+        try:
+            subprocess.run(SSH[:1] + ["-o", "ControlMaster=yes", "-o", "ControlPersist=4h", "-o", "ServerAliveInterval=5",      # ssh takes the first of two
+                                      "-o", "ServerAliveCountMax=12"] + SSH[1:] + [mac(), "true"], timeout=25, **quiet)
+        except subprocess.TimeoutExpired:
+            pass
+    if subprocess.run(SSH + ["-O", "check", mac()], **quiet).returncode:
+        sys.exit("the Mac does not answer ssh")
+
+
 def tunnel(port):
-    """The Mac serves on its own localhost only; bring that port here. Gone after 4 idle hours."""
-    subprocess.run(SSH + ["-f", "-o", "ExitOnForwardFailure=yes", "-L", "127.0.0.1:%d:127.0.0.1:%d" % (port, port), mac(),
-                          "sleep 14400"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    """The Mac serves on its own localhost only; bring that port here."""
+    connect()
+    subprocess.run(SSH + ["-O", "forward", "-L", "127.0.0.1:%d:127.0.0.1:%d" % (port, port), mac()],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 class Phone:
@@ -43,17 +69,17 @@ class Phone:
 
     def http(self, path, data=None, timeout=60):
         body = None if data is None else json.dumps(data).encode()
-        for last in (False, True):
+        for left in (2, 1, 0):          # Wi-Fi drops the ssh connection now and then
             try:
                 with urllib.request.urlopen(urllib.request.Request(self.base + path, body), timeout=timeout) as r:
                     return r.read().decode()
-            except urllib.error.URLError as e:     # refused, so never sent: the ssh connection dropped
-                if last or not isinstance(e.reason, ConnectionRefusedError):
+            except (urllib.error.URLError, ConnectionError, http.client.HTTPException) as e:
+                if not left or isinstance(getattr(e, "reason", None), TimeoutError):
                     raise
                 tunnel(self.port)
 
     def _ask(self, who, cmd, timeout):
-        r = json.loads(self.http("/%s/ask" % who, dict(cmd, timeout=timeout), timeout + 10))
+        r = json.loads(self.http("/%s/ask" % who, dict(cmd, timeout=timeout, key=uuid.uuid4().hex), timeout + 10))
         if "error" in r:
             raise TimeoutError("%s: %s" % (who, r["error"]))
         return r["result"]
@@ -86,11 +112,26 @@ class Phone:
         if app:
             self.app(app)
 
-    def install(self):
-        """Put the desktop on the Home Screen, as a person does it, unless it is there."""
+    def icon(self):
+        """Go to the Home Screen page with vibetop's icon on it. False if there is none."""
         self.do("home")
         time.sleep(1)
-        if "'Vibetop'" in self.tree("home"):
+        self.do("home")                     # and to its first page
+        time.sleep(1)
+        w = 300
+        for _ in range(3):
+            m = re.search(r"Icon, [^\n]*{{(-?[\d.]+), [^}]*}, {([\d.]+),[^\n]*'Vibetop'", self.tree("home"))
+            if not m:
+                return False
+            if 0 <= float(m.group(1)) < 360 and float(m.group(2)):   # on a page not drawn yet it is all 0
+                return True
+            self.swipe(w, 300, 20, 300, .15)
+            time.sleep(1)
+        return False
+
+    def install(self):
+        """Put the desktop on the Home Screen, as a person does it, unless it is there."""
+        if self.icon():
             return
         self.open(app=None)
         for label in ("MoreMenuButton", "Share", "View More", "Add to Home Screen", "Add"):
@@ -100,8 +141,8 @@ class Phone:
     def open_installed(self, app="terminal"):
         """Start the installed app afresh: no address bar, so more room, and its own storage."""
         self.do("kill", app="webapp")
-        self.do("home")
-        time.sleep(1)
+        if not self.icon():
+            raise RuntimeError("not installed")
         self.http("/reset")
         self.ok("tapLabel", label="Vibetop", app="home")
         self.wait("desk")
@@ -117,9 +158,9 @@ class Phone:
 
     def app(self, name):
         self.js("__launch(%s), 1" % json.dumps(name))
-        if name == "terminal":
+        if name == "terminal" and not self.js("!!document.querySelector('iframe[src*=\"/terminals/\"]').contentWindow.__activeTermFrame?.()?.contentWindow.term"):
             self.wait("terminal")
-        time.sleep(1)
+        time.sleep(1.5)
 
     def until(self, code, seconds=15):
         """Until that expression in the page is true. True if it became so."""
@@ -168,8 +209,15 @@ class Phone:
         self.ok("type", text=text)
 
     def shot(self, path):
+        png = base64.b64decode(self.do("shot"))
         with open(path, "wb") as f:
-            f.write(base64.b64decode(self.do("shot")))
+            f.write(png)
+        if self.landscape:                  # the screen's own pixels are always upright
+            try:
+                from PIL import Image
+                Image.open(path).transpose(Image.Transpose.ROTATE_90).save(path)
+            except ImportError:
+                pass
         return path
 
     def tree(self, app="safari"):
@@ -179,7 +227,7 @@ class Phone:
 
 
 LIVE = ("system/status", "system/history", "update", "services/discover", "config/disk", "config/hints", "config/idle",
-        "config/resources", "config/services", "config/sessions", "config/terminal", "config/users")
+        "config/resources", "config/services", "config/sessions", "config/terminal", "config/users", "claude/stats", "codex/stats", "agy/stats")
 
 
 def capture(root, stage):
@@ -207,6 +255,7 @@ def capture(root, stage):
 
 
 def start(a):
+    connect()
     host, root = mac(), os.path.abspath(a.root)
     with tempfile.TemporaryDirectory() as stage:
         web = os.path.join(stage, "web")
@@ -222,12 +271,13 @@ def start(a):
                     if f.endswith((".html", ".js", ".css", ".svg", ".png", ".json")) and not f.endswith(".test.js"):
                         shutil.copy(os.path.join(folder, f), web)
         capture(root, stage)
-        subprocess.run(["rsync", "-a", "--delete", "--exclude", "/out", "--exclude", "/dd", "-e", " ".join(SSH),
+        subprocess.run(["rsync", "-a", "--delete", "--exclude", "/out", "--exclude", "/dd", "-e", shlex.join(SSH),
                         stage + "/", host + ":ios-sim/"], check=True)
     # On its own there: it must outlive a dropped connection.
     run = SSH + [host]
-    subprocess.run(run + ["cd ios-sim && mkdir -p out && rm -f out/start-%d.log && nohup bash mac.sh '%s' %d >out/start-%d.log 2>&1 </dev/null &"
-                          % (a.port, a.model, a.port, a.port)], check=True)
+    last = "pkill -f 'mac.sh .* %d$'; pkill -f 'ios-sim/srv.py %d$'; pkill -f 'test-without-building.*=vibetop %s ' && sleep 3" % (a.port, a.port, a.model)
+    subprocess.run(run + ["%s; cd ios-sim && mkdir -p out && rm -f out/start-%d.log; nohup bash mac.sh '%s' %d >out/start-%d.log 2>&1 </dev/null &"
+                          % (last, a.port, a.model, a.port, a.port)], check=True)
     phone, end = Phone(a.port), time.time() + 280
     while time.time() < end:
         time.sleep(1)

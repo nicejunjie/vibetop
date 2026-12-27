@@ -19,6 +19,7 @@ final class Agent: XCTestCase {
     let label = c["label"] as? String ?? "", a = app(c["app"] as? String)
     switch c["do"] as? String ?? "" {
     case "touch": return Synth.touch(c["fingers"] as! [[[NSNumber]]], orientation: c["orientation"] as? Int ?? 1)
+    case "press": app("home").coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: c["x"] as! Double, dy: c["y"] as! Double)).press(forDuration: c["s"] as! Double); return ""
     case "type": return Synth.type(c["text"] as! String)
     case "shot": return XCUIScreen.main.screenshot().pngRepresentation.base64EncodedString()
     case "open": XCUIDevice.shared.system.open(URL(string: c["url"] as! String)!); return ""
@@ -31,7 +32,8 @@ final class Agent: XCTestCase {
     case "tapLabel":                                  // for the system's own screens
       let e = a.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR identifier == %@", label, label)).firstMatch
       guard e.waitForExistence(timeout: 8) else { return "no \(label)" }
-      e.tap(); return ""
+      let f = e.frame                                  // tap() fails the whole run when it cannot
+      return Synth.touch([[[f.midX as NSNumber, f.midY as NSNumber, 0], [f.midX as NSNumber, f.midY as NSNumber, 0.06]]], orientation: 1)
     default: return "unknown command"
     }
   }

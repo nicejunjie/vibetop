@@ -32,3 +32,9 @@ does what it is told: fingers, screenshots, rotation. JavaScript runs in the pag
   and `tapLabel` would hang for a minute.
 - The simulator window plugs the Mac's own keyboard in and the soft one never shows;
   `mac.sh` turns that off. Quit the window once if it was open before.
+- iOS's own text menu comes only for a field that got the focus in an *earlier* touch, and
+  only if a real touch gave it. `document.activeElement` does not tell the difference.
+- ssh that hangs at `SSH2_MSG_KEX_ECDH_REPLY` while ping is fine: this host has two network
+  cards on the Mac's subnet, and packets leave by one and come back by the other
+  (`docs/dual-homed-network.md`). Further lines in `ios-sim-host` are ssh options, so a
+  `ProxyCommand` bound to one card (`SO_BINDTODEVICE`; `ssh -B` does not do it) gets through.

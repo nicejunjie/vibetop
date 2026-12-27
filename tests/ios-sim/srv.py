@@ -24,17 +24,22 @@ class Desk:
     """Commands from ios.py, waiting for whoever runs them: the agent or the page."""
 
     def __init__(self):
-        self.todo, self.results, self.n, self.boot = queue.Queue(), {}, 0, ""
+        self.todo, self.results, self.keys, self.n, self.boot = queue.Queue(), {}, {}, 0, ""
         self.lock = threading.Condition()
 
     def ask(self, cmd, timeout):
+        key = cmd.pop("key")
         with self.lock:
-            self.n += 1
-            cmd["id"] = n = self.n
-        self.todo.put(cmd)
+            again = key in self.keys       # asked before, over a connection that broke
+            if not again:
+                self.n += 1
+                self.keys[key] = self.n
+            cmd["id"] = n = self.keys[key]
+        if not again:
+            self.todo.put(cmd)
         with self.lock:
             self.lock.wait_for(lambda: n in self.results, timeout)
-            return {"result": self.results.pop(n)} if n in self.results else {"error": "no answer in %ds" % timeout}
+            return {"result": self.results[n]} if n in self.results else {"error": "no answer in %ds" % timeout}
 
     def next(self, boot, first):
         """The next command. Only the newest page gets one: a reloaded page's old request

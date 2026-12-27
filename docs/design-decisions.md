@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_595 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_596 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -618,6 +618,7 @@ _595 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Nothing on a phone could paste into the terminal (v1.38.260, 2026-12-26)](#nothing-on-a-phone-could-paste-into-the-terminal-v138260-2026-12-26)
 - [Long-press in the phone terminal: two Pastes, and the keyboard jumped up (v1.38.261, 2026-12-26)](#long-press-in-the-phone-terminal-two-pastes-and-the-keyboard-jumped-up-v138261-2026-12-26)
 - [Long-press in the phone terminal, third time: no finger may land on the input (v1.38.262, 2026-12-26)](#long-press-in-the-phone-terminal-third-time-no-finger-may-land-on-the-input-v138262-2026-12-26)
+- [iPhone terminal: iOS's own Paste, one menu at a time (v1.38.263, 2026-12-26)](#iphone-terminal-ioss-own-paste-one-menu-at-a-time-v138263-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23419,3 +23420,28 @@ input and leave it there (tabs gone, taskbar under the keys). `syncBar` puts it 
 
 **Rejected.** Two releases of reasoning about focus without a phone. `tests/ios-sim/` now
 drives a real Safari with real touches; its `check` fails ten ways on v1.38.261.
+
+## iPhone terminal: iOS's own Paste, one menu at a time (v1.38.263, 2026-12-26)
+
+**Symptom.** Our Paste button worked, but iOS then showed its own "Paste" to confirm, so
+pasting took two. And the key bar had one key too many.
+
+**Cause.** `clipboard.readText()` always asks. Only iOS's own edit menu pastes at once. It
+appears for a long-press on a field that got the focus from an *earlier* touch, never from
+the same press, and never for a focus given outside a touch.
+
+**Fix.** The overlay keeps the focus at all times, with `inputmode="none"` so that no keyboard
+comes (`prime()`: after a scroll, a tab tap, a taskbar tap). A tap sets it to `text`. The
+`shield` still takes every touch, but steps aside 120 ms into a press on an empty spot or the
+input line (a space between words counts as empty), and iOS's menu comes. On text nothing changes: we select the word, only Copy
+shows. A tap or scroll puts the menu away by making the overlay 1px wide for a moment (WebKit
+suppresses its selection UI on a tiny field); iOS leaves it up otherwise. The key bar's paste
+key and its `kbd-paste` message are gone.
+
+**Left over.** The first press after a page load or after the keyboard's ✓ (which always
+blurs) gets our own button and iOS's question. Android keeps our two buttons.
+
+**Rejected.** Cutting holes in the shield over empty space: a plain tap there brought the menu
+up too. Stepping aside at 300 ms: too late, WebKit has already looked. Focusing again in the
+`blur` or `visibilitychange` handler: the page has the focus, iOS does not count it, and the
+long-press then shows nothing at all. iOS's own Copy: terminal text is not DOM text.

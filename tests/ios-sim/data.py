@@ -73,6 +73,6 @@ def answer(path, q):
         return {"ok": True, "stat": dict(entry(name + ("" if "." in name else "/")), path=q.get("path"))}
     if path == "/api/fs/read":
         return {"ok": True, "size": len(TEXT), "truncated": False, "binary": False, "lossy": False, "text": TEXT}
-    if path.startswith("/api/notes/"):
-        return TEXT
+    if path == "/api/notes" and "id" in q:
+        return {"id": q["id"], "content": TEXT, "rev": "r1"}
     return FIXED.get(path) or LIVE.get(path) or {"ok": True}

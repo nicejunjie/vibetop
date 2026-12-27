@@ -1,7 +1,10 @@
 """What ios.py check and ios.py sweep do. Each check is a bug that reached a real phone."""
 import json
 import os
+import re
 import time
+
+from PIL import Image
 
 APPS = ("terminal", "files", "notes", "upload", "board", "monitor", "home", "tokenstats", "speedtest", "browserlite", "x11launcher",
         "office", "update", "config", "minesweeper", "solitaire", "game2048", "circuit", "tetris")
@@ -38,6 +41,11 @@ BAR = """(function () {
   return b; })()"""
 
 
+BOTTOM = """(function () {
+  var f = document.querySelector('iframe[src*="/terminals/"]'), g = f.contentWindow.__activeTermFrame();
+  return f.getBoundingClientRect().top + g.getBoundingClientRect().bottom; })()"""
+
+
 def check(p, out):
     """Long-press, paste and the keyboard, in Safari and in the installed app."""
     bad = []
@@ -52,9 +60,8 @@ def check(p, out):
     for mode, start in (("safari", p.open), ("installed", p.open_installed)):
         p.do("clipboard", text="PASTED text")
         start()
-        w, top = p.js("[innerWidth, screen.height - innerHeight]")
-        inset = 62 if top > 40 else 20     # where the page starts under the clock
-        inset = p.js("window.__inset || 0") or inset
+        w = p.js("innerWidth")
+        app = "safari" if mode == "safari" else "webapp"
         for up in (False, True):
             name = "%s, keyboard %s: " % (mode, "up" if up else "down")
             if up:
@@ -63,28 +70,54 @@ def check(p, out):
                 p.type("ab")               # typing while the keyboard rises used to push the page up
                 want(p.keyboard(True), name + "a tap raises it")
                 want(p.js("pageYOffset") == 0, name + "typing at once leaves the page in place")
+                time.sleep(1)
                 want([x[3] for x in p.log() if x[2] == "sent"][-2:] == ["a", "b"], name + "typed text arrives in order")
+            else:
+                p.swipe(300, 350, 300, 400)    # any touch readies iOS's own menu
+            time.sleep(.5)
             height = p.js("visualViewport.height")
+
+            def calm(what):
+                want(not {"input-focus", "input-blur", "vvH"} & {x[2] for x in p.log(True)} and p.js("visualViewport.height") == height, name + what + " leaves the keyboard alone")
+
+            def menu():                    # iOS's own; where its Paste is
+                if app == "webapp":        # in the installed app the tree leaves it out, so look
+                    x, y = 59, p.js(BOTTOM) + p.js("screen.height - innerHeight") - 72
+                    pic = Image.open(p.shot(os.path.join(out, "look.png"))).convert("L")
+                    scale = pic.width / w
+                    box = pic.crop([int(v * scale) for v in (x - 24, y - 12, x + 24, y + 12)])
+                    return (x, y) if sorted(box.getdata())[box.width * box.height // 2] > 90 else None
+                m = re.search(r"{{([\d.]+), ([\d.]+)}, {([\d.]+), ([\d.]+)}}[^\n]*label: 'Paste'", p.tree(app))
+                return m and (float(m[1]) + float(m[3]) / 2, float(m[2]) + float(m[4]) / 2)
+
+            def held(x, y, what):
+                p.hold(x, y)
+                time.sleep(1.5)
+                p.shot(os.path.join(out, "%s-%s-%s.png" % (mode, "up" if up else "down", what)))
+                return p.js(BAR), menu()
+
             p.log(True)
-            p.hold(130, 330)
-            time.sleep(1.2)
-            p.shot(os.path.join(out, "%s-%s.png" % (mode, "up" if up else "down")))
-            events = [x[2] for x in p.log()]
-            bar = p.js(BAR)
-            tree = p.tree("safari" if mode == "safari" else "webapp")
-            want("Copy" in bar and "Paste" in bar, name + "a long-press offers Copy and Paste")
-            want("MenuItem" not in tree, name + "iOS shows no menu of its own")
-            want(not {"input-focus", "input-blur", "vvH"} & set(events) and p.js("visualViewport.height") == height, name + "a long-press leaves the keyboard alone")
-            if "Paste" not in bar:
+            bar, own = held(85, 330, "text")
+            want("Copy" in bar and "Paste" not in bar and not own, name + "a long-press on text offers Copy and nothing else")
+            calm("that")
+            bar, own = held(w - 40, 330, "empty")
+            want(own and not bar, name + "a long-press on an empty spot gets iOS's menu, and only that")
+            calm("that")
+            if not own:
                 continue
-            x, y = bar["Paste"]
-            p.tap(x, y + inset)
-            time.sleep(1.2)
-            p.shot(os.path.join(out, "%s-%s-asked.png" % (mode, "up" if up else "down")))
-            p.tap(x, y + inset + 46)       # iOS's own question
-            time.sleep(1.5)
-            want(any(x[2] == "sent" and "PASTED text" in x[3] for x in p.log()), name + "Paste pastes")
-            want(p.js("visualViewport.height") == height, name + "pasting leaves the keyboard alone")
+            p.tap(w - 40, 260)
+            time.sleep(1)
+            want(not menu(), name + "a tap puts the menu away")
+            calm("that")
+            bar, own = held(w - 40, 330, "again")
+            want(own, name + "and it comes again")
+            if not own:
+                continue
+            p.log(True)
+            p.tap(*own)
+            time.sleep(1)
+            want([x[3] for x in p.log() if x[2] == "sent"] == ["\x1b[200~PASTED text\x1b[201~"], name + "Paste pastes at once, one time")
+            calm("pasting")
         want(not [x for x in p.log() if x[2] == "error"], mode + ": no script errors")
     print("%d failed" % len(bad))
     return bool(bad)
@@ -97,15 +130,13 @@ def sweep(p, out):
     for mode, start in (("safari", p.open), ("installed", p.open_installed)):
         start(None)
         p.shot(os.path.join(out, mode + "-startmenu.png"))
-        for app in APPS:
-            for side in (False, True):
+        for side in (False, True):
+            p.rotate(side)
+            for app in APPS:
                 name = "%s-%s%s" % (mode, app, "-landscape" if side else "")
                 try:
-                    if p.landscape != side:
-                        p.rotate(side)
                     p.log(True)
                     p.app(app)
-                    time.sleep(1.5)
                     report[name] = p.js(AUDIT) + ["script error: %s" % x[3] for x in p.log() if x[2] == "error"]
                 except (TimeoutError, OSError) as e:
                     report[name] = ["DRIVER: %s" % e]
