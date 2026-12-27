@@ -321,7 +321,7 @@
 
   // Pause polling when the desktop switches away from this app, resume when back.
   // Track whether WE are the active app so a tab foreground doesn't resume the 2s
-  // wmctrl poll while some other app (e.g. Terminal) is showing — the launcher
+  // window poll while some other app (e.g. Terminal) is showing — the launcher
   // iframe stays mounted (display:none) when inactive, so an unconditional resume
   // on visibilitychange kept shelling out /api/x/windows invisibly.
   var appActive = true;   // the frame only loads once it's first activated

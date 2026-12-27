@@ -314,7 +314,7 @@ test("polling stops when another app is showing and resumes when we are", async 
   const before = h.polls();
   h.message({ type: "vibetop:active", active: "terminal" });
   h.advance(6000); await flush();
-  assert.equal(h.polls(), before, "no invisible wmctrl polling while another app is up");
+  assert.equal(h.polls(), before, "no invisible window polling while another app is up");
   h.message({ type: "vibetop:active", active: "x11launcher" });
   await flush();
   assert.ok(h.polls() > before, "coming back polls immediately");

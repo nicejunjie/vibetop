@@ -40,7 +40,7 @@ a request the container makes unauthenticated).
 |---|---|---|
 | `chromium <url>` via `su -c` (`/api/browser/open`) | `_valid_browser_url` — must be `http(s)://`, rejects shell metachars `(' " \` $ ; ) \n` | ✅ injection-safe; unit-tested |
 | GUI launch (`/api/x/launch`) | `_valid_launch_cmd` — rejects only empty / >1024 / `\n\r\0` | ✅ correct for the model (arbitrary cmd is intended; NUL/newline can't split the `su -c` string into extra commands) |
-| `wmctrl -i -a/-c <id>` | `_valid_x_window_id` — `^0x[0-9a-fA-F]{1,16}$`, passed as argv (not shell) | ✅ belt-and-suspenders |
+| raise/close an X11 window | `_valid_x_window_id`, then the user's own file agent (`xwindow`), which takes only a number that is in the window list | ✅ belt-and-suspenders |
 | Office file access (`/api/office/*`) | `_resolve_under_home` — `realpath` then prefix-check vs `realpath(HOME)`; **symlink escapes resolved**; regular-file only | ✅ traversal-safe; tested incl. `../` and symlink-style escapes |
 | Office View/Edit/download file type | `OFFICE_RE` (extension allowlist) | ✅ |
 | Office doc bytes + save callback (container → manager, **unauthenticated** path) | per-path HMAC-SHA256 `t=` (`_onlyoffice_sig`, `hmac.compare_digest`) **and** HS256 JWT on the callback | ✅ secret-gated; constant-time compare; SSRF in the save-back URL is gated behind the HMAC+JWT |

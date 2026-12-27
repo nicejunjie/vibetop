@@ -5,6 +5,7 @@ Run locally after an authenticated GET /browser/ has cold-started the unit.
 This inspects /proc and the X display; root is needed for another user's session.
 """
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,15 @@ import time
 
 def run(args, **kwargs):
     return subprocess.run(args, capture_output=True, text=True, timeout=3, **kwargs)
+
+
+def window_sizes(display, auth):
+    """{window: (pid, width, height)}, through the file agent's X11 client."""
+    path = Path(__file__).resolve().parents[1] / 'apps/everyday/files/fileagent.py'
+    spec = importlib.util.spec_from_file_location('vibetop_fileagent', path)
+    agent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(agent)
+    return agent.x_sizes(int(display.split('.')[0].lstrip(':')), auth)
 
 
 def probe(unit, proc=Path('/proc')):
@@ -78,22 +88,17 @@ def probe(unit, proc=Path('/proc')):
                 if name.endswith('/unix:' + display):
                     xenv['XAUTHLOCALHOSTNAME'] = name.rsplit('/unix:', 1)[0]
                     break
-        windows = run(['wmctrl', '-lpG'], env=xenv)
-        if windows.returncode:
-            return False, 'cannot inspect Browser X display (X authorization or wmctrl failed)'
-        for line in windows.stdout.splitlines():
-            fields = line.split(None, 8)
-            try:
-                # id, desktop, PID, x, y, width, height, host, title. Do not
-                # include WM_CLASS: snap adds the profile path, which has spaces.
-                if (len(fields) >= 8 and int(fields[2]) in browsers
-                        and int(fields[5]) > 0 and int(fields[6]) > 0):
-                    visible = run(['xdotool', 'search', '--onlyvisible', '--pid', fields[2]], env=xenv)
-                    if (visible.returncode == 0 and int(fields[0], 16) in
-                            {int(w) for w in visible.stdout.split()}):
-                        return True, f'Chromium window {fields[0]} on {env["DISPLAY"]} in {unit}'
-            except ValueError:
+        auth = env.get('XAUTHORITY') or env.get('SNAP_REAL_HOME', env['HOME']) + '/.Xauthority'
+        try:
+            windows = window_sizes(env['DISPLAY'], auth)
+        except Exception:
+            return False, 'cannot inspect Browser X display (not running, or X authorization failed)'
+        for wid, (pid, width, height) in windows.items():
+            if pid not in browsers or not width or not height:
                 continue
+            visible = run(['xdotool', 'search', '--onlyvisible', '--pid', str(pid)], env=xenv)
+            if visible.returncode == 0 and wid in {int(w) for w in visible.stdout.split()}:
+                return True, f'Chromium window {wid:#x} on {env["DISPLAY"]} in {unit}'
     return False, 'Chromium started but has no visible managed Browser window'
 
 

@@ -153,9 +153,9 @@ class Dispatch:
         if self.path == "/api/x/launch":
             return self._handle_x_launch()
         if self.path == "/api/x/activate":
-            return self._x_window_action("-a")
+            return self._x_window_action("raise")
         if self.path == "/api/x/close":
-            return self._x_window_action("-c")
+            return self._x_window_action("close")
         if self.path.startswith("/api/office/callback"):
             return self._handle_office_callback()
         if self.path == "/api/office/forcesave":

@@ -6,12 +6,12 @@
 //   2) closing the WHOLE X11 Launcher must close its GUI windows — so a terminal
 //      blocked on a foreground app returns instead of hanging forever.
 //
-// It uses the CORRECT "usable window" metric: /api/x/windows (= `wmctrl -l`, the
+// It uses the CORRECT "usable window" metric: /api/x/windows (the
 // WM-managed top-level list), NOT `xdotool --class`, which matches a premature
 // window at ~0.5s and hid the 40s hang from me twice this session (the measurement
 // trap now documented in docs/qa-charter.md, watchlist #1).
 //
-// Needs the live X11 stack (browser/install.sh: xpra + wmctrl + an X app); it
+// Needs the live X11 stack (browser/install.sh: xpra + an X app); it
 // self-skips where that isn't deployed (the lean --no-browser VM). Run it against a
 // full-stack instance (deploy without --no-browser) or the real host via
 // VIBETOP_BASE_URL.

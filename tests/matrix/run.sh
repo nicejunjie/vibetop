@@ -28,7 +28,7 @@
 #
 # NOTE: the RPM rows depend on third-party repos that move independently of this
 # project — xpra.org (we pin 6.4.x; Fedora already ships 6.5.x), EPEL (
-# wmctrl, xdotool on EL9), and the vagrant box images (rockylinux/9 has already
+# xdotool on EL9), and the vagrant box images (rockylinux/9 has already
 # 404'd once when Rocky pruned old images). Those can turn red without any
 # change here.
 #

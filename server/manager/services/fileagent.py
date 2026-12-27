@@ -236,6 +236,17 @@ def _ensure_fileagent(user):
     return False, "agent did not come up"
 
 
+def _replace_old_fileagent(user):
+    """The agent answered "unknown op": it was started before an update, and the desktop's own
+    polling keeps it from ever going idle. It serves one request at a time and has just answered,
+    so nothing is cut off. True once the new one is up."""
+    try:
+        subprocess.run(["systemctl", "stop", _fileagent_unit(user)], capture_output=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return _ensure_fileagent(user)[0]
+
+
 def _fs_connect(user, header):
     """Open a connection to `user`'s agent and send the JSON header line.
     Returns the socket (caller owns it) or None."""

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_608 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_609 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -631,6 +631,7 @@ _608 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Any local account could open another user's Browser (2026-12-27)](#any-local-account-could-open-another-users-browser-2026-12-27)
 - [The schedule form was behind the keyboard on a phone held sideways (2026-12-27)](#the-schedule-form-was-behind-the-keyboard-on-a-phone-held-sideways-2026-12-27)
 - [Restoring a backup put everything in one home and said "Restored." (2026-12-27)](#restoring-a-backup-put-everything-in-one-home-and-said-restored-2026-12-27)
+- [wmctrl is gone: the file agent raises and closes X11 windows itself (v1.38.280, 2026-12-27)](#wmctrl-is-gone-the-file-agent-raises-and-closes-x11-windows-itself-v138280-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23681,3 +23682,12 @@ when the producer may still be writing.
 **The drill.** `unshare -m`, bind empty directories over `/home`, `/opt/vibetop`, `/var/lib/vibetop`
 and `/etc/vibetop` (with a copy of `tools/` in place), restore, then compare with the live files from
 outside. It touches nothing real; repeat it after changing `backup.sh`.
+
+## wmctrl is gone: the file agent raises and closes X11 windows itself (v1.38.280, 2026-12-27)
+
+The list had long been read by our own X11 client in `fileagent.py`; only the click on a tab or its
+× still ran `wmctrl`. Both are one message to the window manager, so the agent now sends it (op
+`xwindow`), and only for a window that is in the list. `tools/browser-health.py` uses the same
+client. **Trap:** the desktop polls the window list, so an agent never goes idle and outlives an
+update; an agent that answers "unknown op" is replaced and asked again. **Kept:** `xdotool`, which
+types CJK and emoji into the Browser; that needs a keymap rewritten on the fly, not one message.

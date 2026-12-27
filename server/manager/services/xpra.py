@@ -515,10 +515,7 @@ _WIN_ID_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
 
 
 def _valid_x_window_id(wid):
-    """True if `wid` is a wmctrl window id (0x-prefixed hex). The id is passed
-    to `wmctrl -i -a/-c <id>` as a subprocess argv element (not a shell string),
-    but validating it keeps a malformed value from reaching wmctrl at all. Pure
-    function so it can be unit-tested in isolation."""
+    """True if `wid` is an X window id as the file agent lists them (0x-prefixed hex)."""
     return bool(wid and _WIN_ID_RE.match(wid))
 
 

@@ -2,7 +2,6 @@
 import json
 import os
 import pwd
-import shutil
 import subprocess
 import threading
 
@@ -11,7 +10,7 @@ from ..core.identity import _ctx_user
 from ..core.logs import log
 from ..core.user_files import _read_user_text
 from ..services.desktop import _signal_browser_focus
-from ..services.fileagent import _ensure_fileagent, _fs_call
+from ..services.fileagent import _ensure_fileagent, _fs_call, _replace_old_fileagent
 from ..services.fileview import _fileview_local_path, _fileview_ticket
 from ..services.xpra import (
     _CHROMIUM_CANDIDATES, _chromium_for_user, _ensure_user_x11_dbus, _is_snap_launch,
@@ -302,27 +301,6 @@ class BrowserRoutes:
             return self._json(400, {"error": msg})
         self._json(200, {"ok": True, "cmd": cmd})
 
-    def _run_wmctrl(self, args):
-        """Run wmctrl against THIS user's own X11 xpra display, as them. Returns the
-        CompletedProcess, or None if it couldn't run."""
-        user = _ctx_user()
-        try:
-            pw = pwd.getpwnam(user)
-        except KeyError:
-            return None
-        if not shutil.which("wmctrl"):
-            return None
-        env = {
-            "DISPLAY": f":{_user_xpra_display(user, 'x11')}",
-            "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{pw.pw_uid}/bus",
-            "HOME": pw.pw_dir, "PATH": "/usr/bin:/bin",
-        }
-        try:
-            return subprocess.run(["wmctrl"] + args, env=env, user=user,
-                                  capture_output=True, text=True, timeout=5)
-        except Exception:
-            return None
-
     def _handle_x_windows(self):
         """GET -> {"windows": [{"id", "title"}]} on THIS user's X11 display.
 
@@ -336,7 +314,7 @@ class BrowserRoutes:
         at all.
 
         An agent that will not start is not an error here: the row answers with
-        an empty list, which is what the forked wmctrl did by failing. This
+        an empty list. This
         endpoint is a poll, and a poll must not raise alarms for a display that
         simply is not up yet."""
         user = _ctx_user()
@@ -352,12 +330,8 @@ class BrowserRoutes:
                 wins.append({"id": wid, "title": str(w.get("title") or "")})
         self._json(200, {"windows": wins})
 
-    def _x_window_action(self, flag):
-        # Raise/close a window on THIS user's own X11 display (per-user).
-        # Still forks wmctrl, deliberately: this runs when someone CLICKS, a
-        # handful of times a session, so the fork cost that made the 4s poll
-        # untenable is irrelevant here. Moving it would mean teaching the agent
-        # to send ClientMessages for no measurable gain.
+    def _x_window_action(self, do):
+        # Raise/close a window on THIS user's own X11 display, through their own agent.
         body = self._read_body(4096)
         if body is None:
             return self._json(400, {"error": "invalid or too-large body"})
@@ -372,6 +346,11 @@ class BrowserRoutes:
         # APP_USER fallback for a cookieless direct-to-loopback tenant call).
         if not self._require_authed():
             return
-        p = self._run_wmctrl(["-i", flag, wid])
-        ok = bool(p and p.returncode == 0)
+        user = _ctx_user()
+        ok, _err = _ensure_fileagent(user)
+        req = {"op": "xwindow", "display": _user_xpra_display(user, "x11"), "id": wid, "do": do}
+        r = _fs_call(user, req, timeout=5) if ok else None
+        if r and r.get("error") == "unknown op" and _replace_old_fileagent(user):
+            r = _fs_call(user, req, timeout=5)
+        ok = isinstance(r, dict) and r.get("ok") is True
         self._json(200 if ok else 500, {"ok": ok})

@@ -3488,8 +3488,8 @@
     forgetShowDesktop();
     var i = openApps.indexOf(id);
     if (i === -1) return;
-    // Closing the X11 Launcher closes the GUI apps running in it (graceful
-    // wmctrl -c). Without this, an app launched from a terminal keeps running on
+    // Closing the X11 Launcher closes the GUI apps running in it (asked to close,
+    // not killed). Without this, an app launched from a terminal keeps running on
     // the X11 display after the launcher is closed, so that terminal (blocked on
     // the foreground app) never returns — the app's own tab × already does this,
     // but closing the whole launcher didn't. Only fires on an explicit close

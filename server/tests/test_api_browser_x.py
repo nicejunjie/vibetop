@@ -1,14 +1,10 @@
 from conftest import ANON
 """Endpoint contracts for the Browser open + X11 Launcher endpoints:
 POST /api/browser/open, /api/x/launch, /api/x/activate, /api/x/close,
-GET /api/x/windows. su/chromium/wmctrl are stubbed."""
+GET /api/x/windows. su/chromium are stubbed."""
 import types
 import os
 import subprocess
-
-
-def _wmctrl_result(returncode=0, stdout=""):
-    return types.SimpleNamespace(returncode=returncode, stdout=stdout, stderr="")
 
 
 # ---- /api/browser/open -----------------------------------------------------
@@ -214,7 +210,7 @@ def test_x_launch_reports_command_not_found(client, mgr, monkeypatch, op_cookie)
 # ---- /api/x/windows + activate/close --------------------------------------
 
 def test_x_windows_comes_from_the_users_own_agent(client, mgr, monkeypatch):
-    """Not from a forked wmctrl. Window titles are user data, so the read
+    """Not from a forked tool. Window titles are user data, so the read
     belongs to the process that IS the user — and the fork was 74ms a call on a
     4s poll (1.37% of a core) because `user=` rules out posix_spawn and forking
     the ~1GB manager copies its page tables."""
@@ -229,8 +225,6 @@ def test_x_windows_comes_from_the_users_own_agent(client, mgr, monkeypatch):
         ]}
     monkeypatch.setattr(mgr, "_ensure_fileagent", lambda u: (True, None))
     monkeypatch.setattr(mgr, "_fs_call", fake_agent)
-    monkeypatch.setattr(mgr.Handler, "_run_wmctrl", lambda self, args: (_ for _ in ()).throw(
-        AssertionError("the poll must not fork wmctrl any more")))
     status, body = client.get("/api/x/windows")
     assert status == 200
     assert seen.get("op") == "xwindows" and isinstance(seen.get("display"), int)
@@ -253,11 +247,31 @@ def test_x_windows_is_a_poll_so_a_dead_agent_is_not_an_error(client, mgr, monkey
     assert status == 200 and body["windows"] == []
 
 
-def test_x_activate_valid_id(client, mgr, monkeypatch, op_cookie):
-    monkeypatch.setattr(mgr.Handler, "_run_wmctrl",
-                        lambda self, args: _wmctrl_result(0))
+def test_raise_and_close_go_through_the_users_own_agent(client, mgr, monkeypatch, op_cookie):
+    seen = []
+    monkeypatch.setattr(mgr, "_ensure_fileagent", lambda u: (True, None))
+    monkeypatch.setattr(mgr, "_fs_call", lambda u, r, timeout=10.0: seen.append(r) or {"ok": len(seen) < 3})
+    for path, do in (("activate", "raise"), ("close", "close")):
+        status, body = client.post("/api/x/" + path, {"id": "0x01400003"}, cookie=op_cookie)
+        assert status == 200 and body["ok"] is True
+        assert (seen[-1]["op"], seen[-1]["id"], seen[-1]["do"]) == ("xwindow", "0x01400003", do)
+    status, body = client.post("/api/x/close", {"id": "0x01400003"}, cookie=op_cookie)
+    assert status == 500 and body["ok"] is False
+
+
+def test_an_agent_from_before_the_update_is_replaced(client, mgr, monkeypatch, op_cookie):
+    """The desktop's window poll keeps an old agent alive for good."""
+    state = {"old": True, "stopped": 0}
+
+    def run(args, **kw):
+        assert args[:2] == ["systemctl", "stop"] and "fileagent" in args[2]
+        state.update(old=False, stopped=state["stopped"] + 1)
+    monkeypatch.setattr(mgr, "_ensure_fileagent", lambda u: (True, None))
+    monkeypatch.setattr(mgr, "_fs_call", lambda u, r, timeout=10.0:
+                        {"ok": False, "error": "unknown op", "code": "einval"} if state["old"] else {"ok": True})
+    monkeypatch.setattr(mgr.subprocess, "run", run)
     status, body = client.post("/api/x/activate", {"id": "0x01400003"}, cookie=op_cookie)
-    assert status == 200 and body["ok"] is True
+    assert status == 200 and body["ok"] is True and state["stopped"] == 1
 
 
 def test_x_activate_rejects_bad_id(client):

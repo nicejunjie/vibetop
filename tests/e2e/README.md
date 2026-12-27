@@ -93,7 +93,7 @@ app silently 502ing, and X11 GUI-app launch behavior:
 - **`tests/x11-lifecycle.spec.js`** — a GUI app launched onto the X11 display must
   appear **fast** (the private-bus regression: on the wrong D-Bus bus a GNOME/GTK
   app hangs ~40s), and **closing the whole X11 Launcher must close its apps** (so a
-  foreground-blocked terminal returns). Uses `/api/x/windows` (= `wmctrl -l`, the
+  foreground-blocked terminal returns). Uses `/api/x/windows` (the
   correct "usable window" metric — **not** `xdotool --class`, which matches a
   premature window and hid the 40s hang twice; see `docs/qa-charter.md` watchlist
   #1). Needs the live X11 stack; self-skips where it isn't deployed.

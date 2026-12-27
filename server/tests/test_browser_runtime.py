@@ -210,8 +210,8 @@ def health():
 def health_host(tmp_path, health, monkeypatch):
     proc = tmp_path / 'proc'
     proc.mkdir()
-    state = {'group': '/system.slice/vibetop-ubrowser-alice.service', 'windows': '',
-             'window_rc': 0, 'visible': '291\n', 'auth': '', 'commands': []}
+    state = {'group': '/system.slice/vibetop-ubrowser-alice.service', 'windows': {},
+             'refused': False, 'visible': '291\n', 'auth': '', 'commands': []}
 
     def process(pid=100, group=None, binary='/usr/bin/chromium', display=':200', parent=1,
                 profile='/home/alice/.config/vibetop/chromium-profile', extra=()):
@@ -233,10 +233,16 @@ def health_host(tmp_path, health, monkeypatch):
         if args[0] == 'xdotool':
             assert args == ['xdotool', 'search', '--onlyvisible', '--pid', '100']
             return subprocess.CompletedProcess(args, 0, state['visible'], '')
-        assert args == ['wmctrl', '-lpG']
-        return subprocess.CompletedProcess(args, state['window_rc'], state['windows'], '')
+        raise AssertionError(args)
+
+    def window_sizes(display, auth):
+        assert (display, auth) == (':200', '/home/alice/.Xauthority')
+        if state['refused']:
+            raise OSError('refused')
+        return state['windows']
 
     monkeypatch.setattr(health, 'run', run)
+    monkeypatch.setattr(health, 'window_sizes', window_sizes)
     return proc, state, process
 
 
@@ -260,17 +266,17 @@ def test_health_cannot_pass_on_unrelated_or_unusable_chromium(health, health_hos
     if fault == 'no-display':
         kwargs['display'] = ''
     process(**kwargs)
-    state['windows'] = '0x123 0 100 0 0 1200 800 chromium.Chromium host New Tab\n'
+    state['windows'] = {0x123: (100, 1200, 800)}
     if fault == 'no-window':
-        state['windows'] = ''
+        state['windows'] = {}
     if fault == 'other-window':
-        state['windows'] = state['windows'].replace(' 100 ', ' 999 ')
+        state['windows'] = {0x123: (999, 1200, 800)}
     if fault == 'zero-size':
-        state['windows'] = state['windows'].replace('1200 800', '0 0')
+        state['windows'] = {0x123: (100, 0, 0)}
     if fault == 'hidden-window':
         state['visible'] = ''
     if fault == 'x-auth':
-        state['window_rc'] = 1
+        state['refused'] = True
     if fault == 'no-unit':
         state['group'] = ''
     assert not health.probe('vibetop-ubrowser-alice.service', proc)[0]
@@ -282,7 +288,7 @@ def test_health_accepts_own_managed_window_and_preserves_x_environment(health, h
     process(binary='/snap/chromium/3548/usr/lib/chromium-browser/chrome' if snap else '/usr/bin/chromium',
             profile='/home/alice/snap/chromium/common/xpra-profile' if snap else
                     '/home/alice/.config/vibetop/chromium-profile')
-    state['windows'] = '0x123 0 100 0 0 1200 800 chromium.Chromium host New Tab\n'
+    state['windows'] = {0x123: (100, 1200, 800)}
     state['auth'] = 'old-host/unix:200 MIT-MAGIC-COOKIE-1 cookie-never-log\n'
     ok, detail = health.probe('vibetop-ubrowser-alice.service', proc)
     assert ok and '0x123' in detail and 'cookie' not in detail
@@ -300,14 +306,14 @@ def test_health_handles_snap_scope_and_snap_rewritten_home(health, health_host):
             profile='/home/alice/snap/chromium/common/xpra-profile')
     (proc / '100/environ').write_bytes(b'HOME=/home/alice/snap/chromium/3548\0'
                                       b'SNAP_REAL_HOME=/home/alice\0DISPLAY=:200\0')
-    state['windows'] = '0x123 0 100 0 0 1200 800 host New Tab - Chromium\n'
+    state['windows'] = {0x123: (100, 1200, 800)}
     assert health.probe('vibetop-ubrowser-alice.service', proc)[0]
 
 
 def test_health_rejects_unrelated_snap_scope_and_parent_cycle(health, health_host):
     proc, state, process = health_host
     process(parent=100, group='/user.slice/snap.chromium.scope')
-    state['windows'] = '0x123 0 100 0 0 1200 800 host New Tab - Chromium\n'
+    state['windows'] = {0x123: (100, 1200, 800)}
     assert not health.probe('vibetop-ubrowser-alice.service', proc)[0]
 
 
@@ -442,11 +448,11 @@ def test_manager_skips_nonexecutable_candidate_even_if_it_exists(mgr, monkeypatc
         '/usr/bin/chromium', '/home/alice/.config/vibetop/chromium-profile')
 
 
-@pytest.mark.parametrize('missing', [None, 'xpra', 'Xorg', 'matchbox-window-manager', 'wmctrl',
+@pytest.mark.parametrize('missing', [None, 'xpra', 'Xorg', 'matchbox-window-manager',
                                      'xhost', 'xdotool', 'dbus-daemon', 'soffice', 'chromium'])
 def test_browser_prerequisite_gate_rejects_every_missing_runtime_tool(host, missing):
     _, bins, _, env = host
-    for name in ('xpra', 'Xorg', 'matchbox-window-manager', 'wmctrl', 'xhost',
+    for name in ('xpra', 'Xorg', 'matchbox-window-manager', 'xhost',
                  'xdotool', 'dbus-daemon', 'soffice', 'chromium'):
         if name != missing:
             executable(bins / name, 'exit 0')

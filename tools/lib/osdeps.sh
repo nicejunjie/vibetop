@@ -93,13 +93,13 @@ vt_pkg_refresh() {
     esac
 }
 
-# vt_enable_epel — EL (not Fedora) keeps wmctrl/xdotool/xpra in EPEL only,
+# vt_enable_epel — EL (not Fedora) keeps xdotool/xpra in EPEL only,
 # so without this three core packages are simply unresolvable. No-op elsewhere.
 vt_enable_epel() {
     [ "$VT_FAMILY" = rhel ] || return 0
     [ "$VT_OS_ID" = fedora ] && return 0
     rpm -q epel-release >/dev/null 2>&1 && return 0
-    echo "== enabling EPEL (wmctrl/xdotool live there on EL) =="
+    echo "== enabling EPEL (xdotool lives there on EL) =="
     vt_as_root dnf install -y epel-release
 }
 
