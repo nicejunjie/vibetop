@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Cut a release: raise VERSION by one and set shell/sw.js's build to today's date.
 
-    tools/bump.py            # 1.38.274 -> 1.38.275, v20261227.1 -> v20261227.2
+    tools/bump.py            # 1.38.274 -> 1.38.275, v261227.1 -> v261227.2
     tools/bump.py --build    # the build only
 
-The build is vYYYYMMDD.N, the day's Nth. Prints the commit subject's start and end.
+The build is vYYMMDD.N, the day's Nth. Prints the commit subject's start and end.
 """
 import datetime
 import pathlib
@@ -37,4 +37,4 @@ if __name__ == '__main__':
     if sys.argv[1:] not in ([], ['--build']):
         sys.exit(__doc__)
     print(bump(pathlib.Path(__file__).resolve().parents[1],
-               datetime.date.today().strftime('%Y%m%d'), release=not sys.argv[1:]))
+               datetime.date.today().strftime('%y%m%d'), release=not sys.argv[1:]))

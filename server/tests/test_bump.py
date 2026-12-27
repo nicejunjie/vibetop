@@ -1,11 +1,11 @@
-"""The build number carries its date: vYYYYMMDD.N, shown as "build 20261227.1"."""
+"""The build number carries its date: vYYMMDD.N, shown as "build 261227.1"."""
 import importlib.util
 import re
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BUILD = r"v20\d{6}\.[1-9]\d*"
+BUILD = r"v\d{6}\.[1-9]\d*"
 
 
 def _bump():
@@ -17,17 +17,17 @@ def _bump():
 
 def test_the_day_counts_up_and_a_new_day_starts_at_one(tmp_path):
     b = _bump()
-    assert b.next_build("v929", "20261227") == "v20261227.1"
-    assert b.next_build("v20261227.1", "20261227") == "v20261227.2"
-    assert b.next_build("v20261227.9", "20261227") == "v20261227.10"
-    assert b.next_build("v20261227.9", "20261228") == "v20261228.1"
+    assert b.next_build("v929", "261227") == "v261227.1"
+    assert b.next_build("v261227.1", "261227") == "v261227.2"
+    assert b.next_build("v261227.9", "261227") == "v261227.10"
+    assert b.next_build("v261227.9", "261228") == "v261228.1"
     (tmp_path / "shell").mkdir()
     (tmp_path / "VERSION").write_text("1.38.9\n")
     (tmp_path / "shell/sw.js").write_text("// x\nconst VERSION = 'v929';\nconst C = VERSION;\n")
-    assert b.bump(tmp_path, "20261227") == "v1.38.10: … (sw v929->v20261227.1)"
+    assert b.bump(tmp_path, "261227") == "v1.38.10: … (sw v929->v261227.1)"
     assert (tmp_path / "VERSION").read_text() == "1.38.10\n"
-    assert "const VERSION = 'v20261227.1';\nconst C" in (tmp_path / "shell/sw.js").read_text()
-    b.bump(tmp_path, "20261227", release=False)
+    assert "const VERSION = 'v261227.1';\nconst C" in (tmp_path / "shell/sw.js").read_text()
+    b.bump(tmp_path, "261227", release=False)
     assert (tmp_path / "VERSION").read_text() == "1.38.10\n"
 
 

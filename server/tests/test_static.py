@@ -338,7 +338,7 @@ def _resolve_precache(entry):
 
 def test_sw_version_parses():
     src = open(_web("sw.js")).read()
-    assert re.search(r"const VERSION\s*=\s*'v\d{8}\.\d+'", src), "sw.js VERSION malformed"
+    assert re.search(r"const VERSION\s*=\s*'v\d{6}\.\d+'", src), "sw.js VERSION malformed"
 
 
 def test_every_precache_entry_has_a_source_file():

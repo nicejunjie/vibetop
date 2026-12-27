@@ -4657,7 +4657,7 @@
   // VERSION file) so a VERSION bump — or a `git pull` that only touched VERSION —
   // shows up with NO shell redeploy or sw bump. The @VERSION@ stamped into this
   // page at deploy time is just the offline/initial fallback.
-  // The build number is its date and that day's count ("build 20261227.1"): drop the "v" of the
+  // The build number is its date and that day's count ("build 261227.1"): drop the "v" of the
   // stamped @SW_VERSION@ so it doesn't read as a second version alongside v1.13.x.
   var _bsw = document.getElementById('build-sw');
   if (_bsw) _bsw.textContent = _bsw.textContent.replace(/^v/i, '');

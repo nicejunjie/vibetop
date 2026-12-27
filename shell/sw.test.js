@@ -139,9 +139,9 @@ test("PRECACHE includes the shell root and the static app pages", () => {
   }
 });
 
-test("VERSION is a vYYYYMMDD.N string", () => {
-  const m = SRC.match(/const VERSION\s*=\s*['"](v\d{8}\.\d+)['"]/);
-  assert.ok(m, "sw.js VERSION must be a 'vYYYYMMDD.N' literal");
+test("VERSION is a vYYMMDD.N string", () => {
+  const m = SRC.match(/const VERSION\s*=\s*['"](v\d{6}\.\d+)['"]/);
+  assert.ok(m, "sw.js VERSION must be a 'vYYMMDD.N' literal");
 });
 
 // -- the shell's own script tags must survive an offline cold load ----------
