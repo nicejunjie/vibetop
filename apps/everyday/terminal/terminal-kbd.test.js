@@ -89,7 +89,7 @@ test("the terminal's own resize paths follow the live bottom", () => {
     'a late resize event must not yank an already-scrolled viewport to the bottom');
 });
 
-function interactionHarness(touch = false, nav = {}, store = {}) {
+function interactionHarness(touch = false, nav = {}) {
   let now = 5000;
   const listeners = {}, sent = [], input = [];
   const intervals = new Map(), timeouts = new Map(), later = [], made = [];
@@ -109,7 +109,7 @@ function interactionHarness(touch = false, nav = {}, store = {}) {
     document.createElement = () => made[made.push(Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {}, appendChild() {},
       focus() { document.activeElement = this; }, blur() { if (document.activeElement === this) document.activeElement = null; } })) - 1];
   }
-  const window = { term, WebSocket: Socket, localStorage: { getItem: (k) => store[k] || null }, matchMedia: () => ({ matches: touch }),
+  const window = { term, WebSocket: Socket, matchMedia: () => ({ matches: touch }),
     TerminalKbdInput: { create: send => KbdInput.create(send, {
       setTimeout(fn, ms) { const id = Symbol(); timeouts.set(id, { fn, ms }); return id; },
       clearTimeout(id) { timeouts.delete(id); },
@@ -583,8 +583,8 @@ test("the IME draft is shown while composing and is display-only", () => {
 });
 
 // Holding the space bar: iOS moves the caret of the focused field and tells nobody.
-function spaceHarness(on = '1', ua = 'iPhone') {
-  const h = interactionHarness(true, { userAgent: ua }, { 'vibetop:spacecursor': on }), o = h.overlay;
+function spaceHarness(ua = 'iPhone') {
+  const h = interactionHarness(true, { userAgent: ua }), o = h.overlay;
   Object.assign(h.term, { rows: 40, cols: 54 });
   h.term.element.querySelector = () => ({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 434, height: 680 }) });
   o.clientWidth = 440; o.clientHeight = 696; o.selectionStart = o.selectionEnd = 1;
@@ -655,7 +655,7 @@ test('typing, deleting and pinyin right after it send only what was typed', () =
 });
 
 test('a held space bar never leaves the caret before the placeholder, where typing is dead', () => {
-  const h = spaceHarness('0'), o = h.overlay, back = () => h.later.filter((x) => x.ms === 150).at(-1).fn();
+  const h = spaceHarness('Android'), o = h.overlay, back = () => h.later.filter((x) => x.ms === 150).at(-1).fn();
   h.caret(0); back();
   assert.equal(o.selectionStart, 1);
   h.caret(0); back();                                // the finger moved on: again
@@ -665,7 +665,7 @@ test('a held space bar never leaves the caret before the placeholder, where typi
 });
 
 test('the input caret stays below what the keyboard lift has pushed out of sight', () => {
-  const h = spaceHarness('0'), o = h.overlay;
+  const h = spaceHarness('Android'), o = h.overlay;
   h.term.element.getBoundingClientRect = () => ({ height: 680 });      // 40 rows of 17
   h.term.buffer = { active: { baseY: 0, viewportY: 0, cursorY: 0, getLine: () => null } };
   h.window.__termParkCaret(300);
@@ -678,11 +678,9 @@ test('the input caret stays below what the keyboard lift has pushed out of sight
   assert.equal(o.style.paddingTop, '0px');
 });
 
-test('switched off, or not on iOS, the field is exactly what it was', () => {
-  for (const h of [spaceHarness('0'), spaceHarness('1', 'Android')]) {
-    const v = h.overlay.value;
-    h.caret(0);
-    assert.equal(h.overlay.value, v); assert.deepEqual(h.input, []);
-    assert.equal(h.overlay.style.paddingLeft, '6px');
-  }
+test('elsewhere than on iOS the field is exactly what it was', () => {
+  const h = spaceHarness('Android'), v = h.overlay.value;
+  h.caret(0);
+  assert.equal(h.overlay.value, v); assert.deepEqual(h.input, []);
+  assert.equal(h.overlay.style.paddingLeft, '6px');
 });

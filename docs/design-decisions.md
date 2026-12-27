@@ -23573,3 +23573,6 @@ is taken as the new reference and not sent. Measured: a step every 17 ms, 14 to 
 (Notes: 14).
 
 **Left.** The visible cursor still waits for the server's echo, about 70 ms on the user's phone.
+
+**Since v1.38.271** it is no trial any more: the user tried it on the real phone and wanted it always on,
+without the switch. iOS and iPadOS only.

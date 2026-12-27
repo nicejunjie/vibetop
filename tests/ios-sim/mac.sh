@@ -14,6 +14,14 @@ fi
 # Or no soft keyboard shows: the simulator window plugs the Mac's own keyboard in.
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
 defaults write com.apple.dt.DeviceKit alwaysSimulateHardwareKeyboard -bool false
+# Xcode films every run, up to gigabytes, and keeps the films in the simulated phone.
+films() {
+  local id; id=$(xcrun simctl list devices | grep -F "    $device (" | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' | head -1)
+  [ -n "$id" ] || return 0
+  find "$HOME/Library/Developer/CoreSimulator/Devices/$id/data/Containers/Data/InternalDaemon" \
+    -path '*/tmp/Attachments/*' -type f -delete 2>/dev/null
+}
+films
 xcrun simctl bootstatus "$device" -b >/dev/null 2>&1
 # So it can be watched on the Mac (Xcode 27.3 replaced Simulator.app with DeviceHub).
 open -g -a Simulator 2>/dev/null || open -g "$(xcode-select -p)/../Applications/DeviceHub.app"
@@ -29,3 +37,4 @@ rmdir out/building
 TEST_RUNNER_PORT=$port xcodebuild test-without-building -project UI.xcodeproj -scheme UI \
   -destination "platform=iOS Simulator,name=$device" -derivedDataPath dd >"out/agent-$port.log" 2>&1
 grep -aE "error:|\*\* TEST" "out/agent-$port.log" | cut -c1-300 | tail -5
+films

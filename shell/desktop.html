@@ -717,7 +717,6 @@
   .sm-item[data-id="tokenstats"] .sm-icon { background: #99532e; }
   .sm-item[data-id="notify"] .sm-icon { background: #cd4147; }
   .sm-item[data-id="sysstats"] .sm-icon { background: #266574; }
-  .sm-item[data-id="spacecursor"] .sm-icon { background: #4a6a3c; }
   .sm-item[data-id="update"] .sm-icon { background: #3c6c99; }
   .sm-item[data-id="config"] .sm-icon { background: #536173; }
   .sm-item[data-id="minesweeper"] .sm-icon { background: #9e3744; }
@@ -3758,7 +3757,6 @@
     var id = item.dataset.id;
     if (APPS[id] && APPS[id].toggle) {   // a toggle row, not an app
       if (id === 'sysstats') { toggleSysStats(); }
-      else if (id === 'spacecursor') { showSpaceCursor(!spaceCursorOn()); }
       // Notifications opens its panel: this device's switch, a test, the contact address.
       else if (id === 'notify') { closeMenu(); if (window.vtNotify) window.vtNotify.open(); }
       // Plan Limits is not itself a switch: it opens the panel that holds them.
@@ -4453,15 +4451,6 @@
       if (ds) ds.textContent = on ? 'On — CPU/GPU in taskbar' : 'Off';
     }
   }
-  // Terminal: hold the space bar and slide (iOS, a trial). This device only; the terminal
-  // reads the same key each time its keyboard opens.
-  function spaceCursorOn() { try { return localStorage.getItem('vibetop:spacecursor') === '1'; } catch (e) { return false; } }
-  function showSpaceCursor(on) {
-    if (on !== undefined) try { localStorage.setItem('vibetop:spacecursor', on ? '1' : '0'); } catch (e) {}
-    var it = document.querySelector('.sm-item[data-id="spacecursor"]'), ds = it && it.querySelector('.sm-desc');
-    if (it) it.classList.toggle('cu-on', spaceCursorOn());
-    if (ds) ds.textContent = spaceCursorOn() ? 'On — hold space in Terminal' : 'Off';
-  }
   function setSysStatsLocal(on) {
     try { localStorage.setItem('vibetop:sysstats', on ? '1' : '0'); } catch (e) {}
     applySysStats();
@@ -4619,7 +4608,6 @@
     });
   }
 
-  showSpaceCursor();
   applySysStats();   // apply the saved show/hide preference before the first heartbeat
   applyWinModeMenu();   // reflect the window-mode on/off state in its Start-menu toggle
   // No standalone stats/terminal polls: both fold onto the 5s desktop heartbeat

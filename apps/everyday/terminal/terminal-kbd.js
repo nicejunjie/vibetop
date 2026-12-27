@@ -1011,7 +1011,7 @@
     }
     function clearOverlay() { if (pads) { padStyle(false); positionCaret(); } ov.value = emptyOverlay; hadOnlyPlaceholder = true; }
 
-    // --- holding the space bar (iOS) moves the cursor; a trial, off unless switched on -------
+    // --- holding the space bar (iOS) moves the cursor ---------------------------------------
     // A page is not told about that gesture, it only sees the caret of the focused field move,
     // to the character under the point iOS has in mind. In the terminal that point hits the
     // shield, so the caret jumps to the very start and stays: that jump is how it is noticed.
@@ -1023,16 +1023,13 @@
     var PAD = '\u00a0', PAD_ROW = 20, pads = 0, padAt = 0, padFrom = 0, padFirst = false, padTimer = null;
     var isPhoneOS = /iPhone|iPad|iPod/.test(navigator.userAgent || '') ||
       (/Macintosh/.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1);
-    function spaceMoves() {
-      try { return isPhoneOS && window.localStorage.getItem('vibetop:spacecursor') === '1'; } catch (e) { return false; }
-    }
     function padStyle(on, cell) {
       pads = on ? pads : 0;
       clearTimeout(padTimer); padTimer = null;
       ov.style.letterSpacing = on ? cell + 'px' : '';
       ov.style.whiteSpace = on ? 'pre' : '';
       ov.style.lineHeight = on ? PAD_ROW + 'px' : '';
-      ov.style.paddingLeft = on ? '0px' : spaceMoves() ? '50%' : '6px';
+      ov.style.paddingLeft = on ? '0px' : isPhoneOS ? '50%' : '6px';
       if (window.__termShield) window.__termShield.style.pointerEvents = on ? 'none' : '';
     }
     function padWidth() {                              // one blank in the field's own font
@@ -1079,7 +1076,7 @@
       if (!pads && ov.selectionStart === 0 && ov.selectionEnd === 0 && ov.value) {
         clearTimeout(caretTimer); caretTimer = setTimeout(caretBack, 150);
       }
-      if (!spaceMoves()) return;
+      if (!isPhoneOS) return;
       var at = ov.selectionStart, to = ov.selectionEnd;
       if (!pads) {
         if (at === 0 && to === 0 && ov.value && Date.now() - lastInputTs > 300) padOpen();
@@ -1103,7 +1100,6 @@
     padStyle(false); clearOverlay();
     // In front of the placeholder Backspace would have nothing to delete.
     ov.addEventListener('focus', function () {
-      if (!pads) padStyle(false);                      // the switch may have changed
       if (ov.value === emptyOverlay) try { ov.setSelectionRange(1, 1); } catch (e) {}
     });
     // resetBaseline: reset the value-diff mirror AND empty the overlay so the next

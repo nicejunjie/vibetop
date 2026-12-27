@@ -21,11 +21,6 @@
     return '<svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" ' +
       'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' + d + '"/></svg>';
   }
-  // Only iOS has the held space bar that moves the cursor.
-  function isPhoneOS() {
-    var n = typeof navigator === 'undefined' ? {} : navigator, ua = n.userAgent || '';
-    return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && n.maxTouchPoints > 1);
-  }
   var ICON = {
     home:        svgIcon('M3 4H21V10H3Z M3 14H21V20H3Z M7 7H8 M7 17H8'),
     terminal:    svgIcon('M3 5H21V19H3Z M7 9L10 12 7 15 M13 15H17'),
@@ -44,7 +39,6 @@
     planlimits:  svgIcon('M2 8H22V16H2Z M6 11V13 M10 11V13 M14 11V13'),
     tokenstats:  svgIcon('M3 7a9 4 0 1 0 18 0a9 4 0 1 0-18 0 M3 7V17C3 22 21 22 21 17V7 M3 12C3 17 21 17 21 12'),
     notify:      svgIcon('M4 17H20L18 14V10A6 6 0 0 0 6 10V14Z M10 20Q12 23 14 20 M12 2V4'),
-    spacecursor: svgIcon('M2 13V18H22V13 M9 4L5 8 9 12 M15 4L19 8 15 12'),
     sysstats:    svgIcon('M2 6H22V18H2Z M6 14V12 M10 14V9 M14 14V11 M18 14V10'),
     video:       svgIcon('M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0 M10 8L16 12 10 16Z'),
     imageview:   svgIcon('M2 4H22V20H2Z M2 18L9 11 14 16 17 13 22 18 M16 8H17'),
@@ -94,8 +88,6 @@
     // the taskbar, freeing that space for app tabs. Per-device (localStorage).
     // Per DEVICE, unlike its neighbours: a push subscription belongs to one browser (notify.js).
     notify:   { label: 'Notifications', icon: '🔔', desc: 'Off', section: 'utilities', toggle: true, hidden: true },   // see NOTIFICATIONS in services/notifications.py
-    // A trial, per device: hold the iOS space bar and slide to move the terminal's cursor (terminal-kbd.js).
-    spacecursor: { label: 'Space cursor', icon: '⌨', desc: 'Off', section: 'utilities', toggle: true, hidden: !isPhoneOS() },
     sysstats: { label: 'System Stats', icon: '🖥', desc: 'CPU/GPU in taskbar', section: 'utilities', toggle: true },
     // Client-side toggle (not an app): floating resizable windows vs the classic
     // full-screen desktop. Per-device (localStorage). Only takes visible effect
