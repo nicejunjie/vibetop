@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Files — Vibetop</title>
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; }
   body {
@@ -882,6 +883,8 @@
     .sbar { flex-wrap: nowrap; }
     .sbar input { flex: 1 1 auto; }
   }
+  /* A finger is wider than a mouse pointer. */
+  @media (pointer: coarse) { .crumb { min-width: 32px; min-height: 36px; justify-content: center; } }
 </style>
 </head>
 <body>

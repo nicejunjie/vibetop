@@ -254,6 +254,14 @@ def capture(root, stage):
         shutil.copy(os.path.join(keep, f), stage)
 
 
+def window(shown):
+    """The simulator's window on the Mac. While it is open the simulator and the Mac share one
+    clipboard, so a test that uses it would overwrite what someone there has copied."""
+    connect()
+    subprocess.run(SSH + [mac(), 'open -g "$(xcode-select -p)/../Applications/DeviceHub.app"' if shown else "pkill -x DeviceHub; sleep 1"],
+                   stdin=subprocess.DEVNULL)
+
+
 def start(a):
     connect()
     host, root = mac(), os.path.abspath(a.root)
@@ -285,7 +293,7 @@ def start(a):
         if said.returncode == 1:
             sys.exit("did not start:\n" + said.stdout)
         try:
-            phone.do("clipboard", text="", timeout=5)
+            phone.do("rotate", to=1, timeout=5)
             return print("ready: %s on port %d" % (a.model, a.port))
         except (OSError, TimeoutError):
             pass
@@ -310,4 +318,11 @@ if __name__ == "__main__":
     else:
         import checks
         os.makedirs(a.out, exist_ok=True)
-        sys.exit(getattr(checks, a.command)(Phone(a.port), a.out))
+        if a.command == "check":
+            window(False)
+        try:
+            bad = getattr(checks, a.command)(Phone(a.port), a.out)
+        finally:
+            if a.command == "check":
+                window(True)
+        sys.exit(bad)

@@ -59,3 +59,21 @@ test('on a phone only the app in front keeps its taskbar name, and stays in view
   assert.ok(x && +x[1] >= 28 && +x[2] >= 28, 'the close button on the app in front is at least 28px');
   assert.equal((shell.match(/revealActiveTask\(\);/g) || []).length, 2, 'both render paths reveal the active button');
 });
+
+// iOS enlarges some text on a phone on its side unless the page says no.
+test('every page keeps its text size when a phone is turned', () => {
+  const fs = require('node:fs'), path = require('node:path'), root = path.join(__dirname, '..');
+  const pages = fs.readdirSync(__dirname).filter((f) => f.endsWith('.html')).map((f) => path.join(__dirname, f));
+  for (const s of fs.readdirSync(path.join(root, 'apps'))) {
+    for (const a of fs.readdirSync(path.join(root, 'apps', s))) {
+      const d = path.join(root, 'apps', s, a);
+      if (!fs.statSync(d).isDirectory()) continue;
+      for (const f of fs.readdirSync(d)) if (f.endsWith('.html') && !/browser-lite-frame|proxy-launcher/.test(f)) pages.push(path.join(d, f));
+    }
+  }
+  assert.ok(pages.length > 20);
+  for (const p of pages) {
+    const src = fs.readFileSync(p, 'utf8');
+    if (src.includes('<style')) assert.match(src, /text-size-adjust: ?100%/, path.relative(root, p));
+  }
+});

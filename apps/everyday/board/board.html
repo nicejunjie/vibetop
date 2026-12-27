@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Work Board — Vibetop</title>
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -302,7 +303,7 @@
     var at = {};                             // where each excerpt was scrolled to
     listEl.querySelectorAll('.ask').forEach(function(c) {
       var s = c.querySelector('.said');
-      if (s) at[c.dataset.ask + c.dataset.screen] = s.scrollTop;
+      if (s && !atEnd(s)) at[c.dataset.ask + c.dataset.screen] = s.scrollTop;
     });
     listEl.innerHTML = h; listEl.__html = h;
     fit();
@@ -316,16 +317,19 @@
     listEl.style.setProperty('--lines', p.lines);
     listEl.classList.toggle('fit', p.fit);
   }
+  function atEnd(s) { return s.scrollTop + s.clientHeight >= s.scrollHeight - 8; }
   function fit() {
     var secs = Array.prototype.slice.call(listEl.querySelectorAll('.cards'));
     if (!secs.length || !listEl.clientHeight) return;
     var at = listEl.scrollTop, cs = getComputedStyle(listEl);
+    var ended = Array.prototype.filter.call(listEl.querySelectorAll('.said'), atEnd);
     var width = listEl.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     setPlan(plan(width, Math.max.apply(null, secs.map(function(s) { return s.children.length; })), function(c, n) {
       setPlan({ cols: c, lines: n, fit: true });
       return listEl.scrollHeight <= listEl.clientHeight;
     }));
     listEl.scrollTop = at;
+    ended.forEach(function(s) { s.scrollTop = s.scrollHeight; });    // a new size must not hide the question
   }
   // Not while a reply is being typed: the phone's keyboard is what changed the size.
   new ResizeObserver(function() { if (!typing()) fit(); }).observe(listEl);

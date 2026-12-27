@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Upload — Vibetop</title>
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body { min-height: 100%; }
   body {
@@ -169,6 +170,8 @@
   .status { font-size: 12px; color: #6b7785; min-height: 1.2em; text-align: center; }
   .status.error { color: #d27a7a; }
   .status.ok    { color: #7ad28a; }
+  /* A finger is wider than a mouse pointer. */
+  @media (pointer: coarse) { .section-h .link { min-height: 36px; padding-left: 10px; padding-right: 10px; } }
 </style>
   <script src="/vibe-modal.js"></script>
 </head>

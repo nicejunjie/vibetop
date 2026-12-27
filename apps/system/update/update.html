@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Update — Vibetop</title>
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; }
   body { display: flex; flex-direction: column; background: #0e1117; color: #d4d8de; font-family: system-ui, sans-serif; }
@@ -115,6 +116,8 @@
      width the score needs. Standalone (opened directly, not in the shell) it
      still shows, because then nothing else is naming the page. */
   html.embedded .bar .title { display: none; }
+  /* A finger is wider than a mouse pointer. */
+  @media (pointer: coarse) { .hist-clear { min-height: 34px; } }
 </style>
 <script>try{if(window.parent!==window)document.documentElement.classList.add('embedded');}catch(e){}</script>
 

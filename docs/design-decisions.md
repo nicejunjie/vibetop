@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_597 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_598 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -620,6 +620,7 @@ _597 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Long-press in the phone terminal, third time: no finger may land on the input (v1.38.262, 2026-12-26)](#long-press-in-the-phone-terminal-third-time-no-finger-may-land-on-the-input-v138262-2026-12-26)
 - [iPhone terminal: iOS's own Paste, one menu at a time (v1.38.263, 2026-12-26)](#iphone-terminal-ioss-own-paste-one-menu-at-a-time-v138263-2026-12-26)
 - [iOS's own Paste taken back: no candidates for Chinese on a real iPhone (v1.38.264, 2026-12-26)](#ioss-own-paste-taken-back-no-candidates-for-chinese-on-a-real-iphone-v138264-2026-12-26)
+- [Phone layout pass on real iOS: what only the simulator showed (v1.38.265, 2026-12-26)](#phone-layout-pass-on-real-ios-what-only-the-simulator-showed-v138265-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23452,12 +23453,27 @@ long-press then shows nothing at all. iOS's own Copy: terminal text is not DOM t
 **Symptom.** After v1.38.263, typing pinyin in the installed app on an iPhone 17 Pro Max showed
 the letters but an empty candidate bar.
 
-**Cause.** Not found. Over thirty runs in the simulator (same iOS, both modes, output running,
-random gestures, app switches) all had candidates. v1.38.263 was the change: it held the focus
-with `inputmode="none"` and switched it to `text` on a focused field.
+**Cause.** iOS's keyboard was stuck for that one app process: Notes in vibetop had no candidates
+either, going back to the old code and reloading changed nothing, and swiping the app away and
+opening it again cured it. What got it stuck is not proven. Suspected is v1.38.263, which held
+the focus with `inputmode="none"` and switched it to `text` on a focused field. Over thirty
+runs in the simulator never showed it.
 
 **Fix.** The overlay is as in v1.38.262 again: no `inputmode`, focus only from a tap, the shield
 never steps aside. Paste is our button plus iOS's question. The key bar's paste key stays gone.
 
 **Rejected.** Changing one part after another on the person's phone to find out which it was.
 Anyone trying the native menu again must first see the candidate bar on a real iPhone.
+
+**Next time** ask first whether another field in the app fails too, and whether swiping the app
+away helps. In the client log a `boot` at `/?vtbuild=` is a reload, not a restart.
+
+## Phone layout pass on real iOS: what only the simulator showed (v1.38.265, 2026-12-26)
+
+- **Large text on its side.** iOS enlarges some text in landscape, so every page sets
+  `text-size-adjust: 100%`; a test keeps new pages honest.
+- **The Work Board hid the question.** The excerpt was scrolled to its end, then the page chose a
+  smaller box and the last line fell outside. `fit()` now keeps an excerpt that was at its end there.
+- **Start gone.** The phone's taskbar scrolls as one, so with many apps open Start scrolled away.
+  It is `sticky` now.
+- **Tips over the taskbar.** They sat 60px up; the bar is taller on a phone with a home bar.

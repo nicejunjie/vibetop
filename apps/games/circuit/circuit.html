@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>Circuit Runner — Vibetop</title>
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; }
   body {
@@ -194,7 +195,7 @@
     padding: 20px 24px; text-align: center; min-width: 210px; max-width: min(360px, 92vw);
     box-shadow: 0 12px 40px rgba(0,0,0,.5);
   }
-  .card .big canvas { width: 48px; height: 48px; image-rendering: pixelated; }
+  .card .big canvas { display: block; margin: 0 auto; width: 48px; height: 48px; image-rendering: pixelated; }
   .card .big { font-size: 30px; margin-bottom: 6px; }
   .card h2 { font-size: 17px; margin-bottom: 4px; color: #e6edf3; }
   .card p { font-size: 13px; color: #aab4c5; margin-bottom: 12px; line-height: 1.5; }
@@ -224,6 +225,7 @@
   .card .primary:hover { background: #9a5ceb; }
   .card .ghost { background: #1f2733; border: 1px solid #2a3040; color: #cdd5e1; }
   .card .ghost:hover { color: #e6edf3; background: #253044; }
+  @media (max-height: 420px) { .card { padding: 12px 20px; } .card .big { display: none; } .card .pick { margin-top: 10px; } }
   @media (max-height: 320px) {
     .card { padding: 12px 16px; }
     .card .big { display: none; }
@@ -233,7 +235,7 @@
   /* Squatter still: the three buttons are the card. "or start at" is a
      convenience and the title is decoration — both go before a button is
      allowed to fall past the bottom edge. */
-  @media (max-height: 250px) {
+  @media (max-height: 300px) {
     .card { padding: 8px 12px; }
     .card h2 { font-size: 13px; margin-bottom: 4px; }
     .card p { font-size: 11.5px; margin-bottom: 6px; }

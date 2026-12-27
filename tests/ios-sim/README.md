@@ -32,6 +32,8 @@ does what it is told: fingers, screenshots, rotation. JavaScript runs in the pag
   and `tapLabel` would hang for a minute.
 - The simulator window plugs the Mac's own keyboard in and the soft one never shows;
   `mac.sh` turns that off. Quit the window once if it was open before.
+- With its window open the simulator shares the Mac's clipboard, both ways. `check` closes the
+  window for its minute; do the same (`ios.window(False)`) before `do("clipboard")`.
 - iOS's own text menu comes only for a field that got the focus in an *earlier* touch, and
   only if a real touch gave it. `document.activeElement` does not tell the difference.
 - ssh that hangs at `SSH2_MSG_KEX_ECDH_REPLY` while ping is fine: this host has two network

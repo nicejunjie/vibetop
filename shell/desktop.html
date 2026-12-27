@@ -143,6 +143,7 @@
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="/icons/icon-192.png">
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { margin: 0; padding: 0; box-sizing: border-box; }
   /* --tb = taskbar height incl. the phone's bottom safe-area (home indicator). */
   :root { --tb: calc(54px + env(safe-area-inset-bottom)); }
@@ -1319,6 +1320,10 @@
     .taskbar { overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
     .taskbar::-webkit-scrollbar { display: none; }
     .start-btn, .task-app, .tb-stats, .tb-logout { flex-shrink: 0; }
+    /* Start stays put while the rest scrolls under it: with many apps open it was gone. */
+    .start-btn { position: sticky; left: 8px; z-index: 2; box-shadow: -8px 0 0 #161b22, 6px 0 0 #161b22; }
+    .start-btn.open { box-shadow: -8px 0 0 #161b22, 6px 0 0 #161b22, 0 0 0 2px rgba(210,105,30,0.5) inset; }
+    .task-app { scroll-margin-left: 112px; }
     /* On phones the whole taskbar scrolls as one unit, so the tab strip should
        be its natural width (no grow, no nested scroll) and let the bar scroll. */
     .task-apps { flex: 0 0 auto; min-width: auto; overflow: visible; }
@@ -3375,13 +3380,14 @@
   // Desktop-driven coach tips (shared vibeCoach helper, coach.js). Shown over the
   // active app's iframe so we teach in-app tricks without editing each app. Placed
   // above the taskbar (bottom offset) to clear the top usage/warning strips.
+  function tipBottom() { return document.getElementById('taskbar').offsetHeight + 6; }   // taller on a phone with a home bar
   function coachForApp(id) {
     if (!window.vibeCoach) return;
     var ex = document.querySelector('.vibe-coach'); if (ex) { try { ex.remove(); } catch (e) {} }   // clear the previous surface's tip
     if (id === 'files') {
-      vibeCoach({ key: 'vibetop:tip:files-addr:v1', text: 'Tip: in Files, type any path in the address bar and press Enter to jump straight there' }, { bottom: 60 });
+      vibeCoach({ key: 'vibetop:tip:files-addr:v1', text: 'Tip: in Files, type any path in the address bar and press Enter to jump straight there' }, { bottom: tipBottom() });
     } else if (id === 'browser') {
-      vibeCoach({ key: 'vibetop:tip:browser-fit:v1', text: 'Tip: the Browser fits the screen you are using, and follows you to the next one · tap the ⌨ button to type' }, { bottom: 60 });
+      vibeCoach({ key: 'vibetop:tip:browser-fit:v1', text: 'Tip: the Browser fits the screen you are using, and follows you to the next one · tap the ⌨ button to type' }, { bottom: tipBottom() });
     }
     coachAutoHideInWindowMode();
   }
@@ -3420,7 +3426,7 @@
     // ▦ folded into the 🗔 toggle; :v4 wrongly said "top-left".)
     vibeCoach({ key: 'vibetop:tip:wm:v8',
                 text: 'Windows: drag the title bar to move · drag an edge or corner to resize · right-click the windows button in the taskbar to pick a layout' },
-              { bottom: 60 });
+              { bottom: tipBottom() });
     coachAutoHideInWindowMode();
   }
 
@@ -3503,7 +3509,7 @@
     // (that's the case where the ⏻ is the only way to reach/close it).
     try {
       if (window.vibeCoach && runningGlobal.some(function (a) { return openApps.indexOf(a) === -1; })) {
-        vibeCoach({ key: 'vibetop:tip:crossclose:v1', text: 'Tip: an app running on another device shows a ⏻ here — tap it to close that app on every device' }, { bottom: 60 });
+        vibeCoach({ key: 'vibetop:tip:crossclose:v1', text: 'Tip: an app running on another device shows a ⏻ here — tap it to close that app on every device' }, { bottom: tipBottom() });
       }
     } catch (e) {}
   }

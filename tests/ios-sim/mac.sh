@@ -14,12 +14,6 @@ fi
 # Or no soft keyboard shows: the simulator window plugs the Mac's own keyboard in.
 defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool false
 defaults write com.apple.dt.DeviceKit alwaysSimulateHardwareKeyboard -bool false
-# The simulator would share the clipboard of whoever is using the Mac, both ways.
-defaults write com.apple.iphonesimulator PasteboardAutomaticSync -bool false
-if [ "$(defaults read com.apple.dt.DeviceKit pasteboardSyncEnabled 2>/dev/null)" != 0 ]; then
-  defaults write com.apple.dt.DeviceKit pasteboardSyncEnabled -bool false
-  osascript -e 'quit app "DeviceHub"' >/dev/null 2>&1; sleep 1     # it reads this at its start
-fi
 xcrun simctl bootstatus "$device" -b >/dev/null 2>&1
 # So it can be watched on the Mac (Xcode 27.3 replaced Simulator.app with DeviceHub).
 open -g -a Simulator 2>/dev/null || open -g "$(xcode-select -p)/../Applications/DeviceHub.app"

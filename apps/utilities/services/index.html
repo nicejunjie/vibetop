@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Vibetop — services</title>
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   :root {
     --bg: #0f1115; --fg: #e6e8eb; --muted: #9aa4af;
     --card: #171a21; --border: #242934; --accent: #5ea1ff;
@@ -51,6 +52,8 @@
   .empty { color: var(--muted); text-align: center; padding: 2.5rem 1rem; font-size: 0.95rem; }
   footer { margin-top: 2.5rem; color: var(--muted); font-size: 0.82rem; text-align: center; max-width: 640px; }
   footer code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  /* A finger is wider than a mouse pointer. */
+  @media (pointer: coarse) { button.ext { min-height: 34px; padding-left: 12px; padding-right: 12px; } }
 </style>
 </head>
 <body>

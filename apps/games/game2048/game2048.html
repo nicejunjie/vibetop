@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>2048 — Vibetop</title>
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; }
   body {
@@ -22,7 +23,7 @@
   }
   .bar .title { font-size: 13px; font-weight: 600; white-space: nowrap; }
   .bar .title .ic { margin-right: 5px; }
-  @media (max-width: 380px) { .bar .title .txt { display: none; } }
+  @media (max-width: 380px) { .bar .txt { display: none; } }
   .stat {
     display: flex; flex-direction: column; align-items: center;
     background: #0e1117; border: 1px solid #2a3040; border-radius: 6px;
@@ -175,6 +176,8 @@
      width the score needs. Standalone (opened directly, not in the shell) it
      still shows, because then nothing else is naming the page. */
   html.embedded .bar .title { display: none; }
+  /* A finger is wider than a mouse pointer. */
+  @media (pointer: coarse) { #helpX, #lbX { min-width: 36px; min-height: 36px; } }
 </style>
 <script>try{if(window.parent!==window)document.documentElement.classList.add('embedded');}catch(e){}</script>
 
@@ -187,7 +190,7 @@
     <div class="stat"><span class="lbl">Best</span><span class="val" id="best">0</span></div>
     <button id="lbBtn" title="Leaderboard — best scores and stats">🏆</button>
     <button id="helpBtn" title="How to play">?</button>
-    <button id="undoBtn" title="Undo the last move" disabled>↶ Undo</button>
+    <button id="undoBtn" title="Undo the last move" disabled>↶<span class="txt"> Undo</span></button>
     <button id="newBtn">New</button>
   </div>
   <div class="wrap" id="wrap">

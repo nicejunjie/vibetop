@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>System Monitor — Vibetop</title>
 <style>
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* or a phone on its side enlarges some text */
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; background: #0e1117; color: #e0e0e0; font-family: system-ui, sans-serif; }
 
@@ -18,6 +19,9 @@
   .header .h-val { color: #9ab; }
   .header .h-host { color: #8ab4f8; font-weight: 600; font-size: 13px; }
   .header .h-up { color: #8ab4f8; }
+  .header { flex-wrap: wrap; row-gap: 6px; }
+  .header > span:not(:nth-child(2)) { white-space: nowrap; }   /* the addresses may be many */
+  @media (pointer: coarse) { .h-span button, #pause-btn { min-height: 32px; } }
   #pause-btn {
     cursor: pointer; margin-left: auto; font-size: 13px; padding: 4px 12px;
     border-radius: 6px; border: 1px solid #2a3040; background: rgba(255,255,255,0.05);
@@ -226,7 +230,10 @@
     }
     /* grid-column/grid-row on children are ignored in flex; order the stack. */
     .header { order: 0; flex-wrap: wrap; gap: 6px 12px; }
-    #pause-btn { margin-left: auto; }
+    /* The picker and Pause share a row of their own. */
+    .header .h-span { flex: 1 1 60%; }
+    .h-span button { flex: 1 1 0; }
+    .h-span + #pause-btn { margin-left: 0; }
     .cpu-card { order: 1; }
     .metrics { order: 2; }
     .proc-sidebar { order: 3; height: 320px; }
