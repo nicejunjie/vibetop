@@ -56,9 +56,7 @@ _VIDEO_PREP_TIMEOUT = _port_env("VIDEO_PREP_TIMEOUT", 1800)  # transcode ceiling
 # request rather than a 504 — no error, no log line, nothing to see. Subtitle
 # extraction shares it too, so a long transcode also stalled every subtitle fetch.
 #
-# Unlike _office_convert_lock — which is global on purpose, because LibreOffice
-# locks its user profile — ffmpeg has no shared state, so there was never a reason
-# for one lock. The dict is bounded: an entry is dropped when its last holder
+# ffmpeg has no shared state, so there was never a reason for one lock. The dict is bounded: an entry is dropped when its last holder
 # leaves.
 _video_locks = {}
 _video_locks_meta = threading.Lock()

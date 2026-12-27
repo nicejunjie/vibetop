@@ -9,7 +9,7 @@
 #
 # Env knobs:
 #   ONLYOFFICE_PORT   loopback port for the container         (default 8087)
-#   ONLYOFFICE_IMAGE  image to run               (default onlyoffice/documentserver)
+#   ONLYOFFICE_IMAGE  image to run               (default: the version vibetop is tested with)
 #   INSTALL_DEPS      install docker + pull the image         (default 1)
 #   INSTALL_CONTAINER (re)create the OnlyOffice container     (default 1)
 #   INSTALL_NGINX     render & reload the nginx snippet       (default 1)
@@ -41,7 +41,7 @@ ONLYOFFICE_PORT="${ONLYOFFICE_PORT:-8087}"
 # name — impossible non-interactively, so `podman pull onlyoffice/...` dies
 # with "short-name resolution enforced but cannot prompt without a TTY".
 # Docker silently assumes docker.io, which is why Ubuntu never hit this.
-ONLYOFFICE_IMAGE="${ONLYOFFICE_IMAGE:-docker.io/onlyoffice/documentserver:latest}"
+ONLYOFFICE_IMAGE="${ONLYOFFICE_IMAGE:-docker.io/onlyoffice/documentserver:9.4.0.1}"
 CONTAINER="vibetop-onlyoffice"
 SECRET_FILE="${SECRET_FILE:-$APP_HOME/.config/vibetop/onlyoffice.secret}"
 INSTALL_DEPS="${INSTALL_DEPS:-1}"

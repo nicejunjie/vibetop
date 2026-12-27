@@ -102,7 +102,7 @@ def csession():
 # Boots the manager's real ThreadingHTTPServer on an ephemeral loopback port and
 # drives it over HTTP, but with every APP_USER-derived state path redirected into
 # a throwaway tmp HOME and the external-process boundary (systemctl/su/git/
-# libreoffice/system-status) stubbed. So the endpoint tests exercise the actual
+# system-status) stubbed. So the endpoint tests exercise the actual
 # request parsing, CSRF gate, JSON contracts, and on-disk side effects — without
 # root, systemd, nginx, or touching the real ~. Nothing here is deployed; these
 # fixtures live only under tests/ (installers copy an explicit file allowlist to

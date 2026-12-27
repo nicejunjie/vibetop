@@ -449,11 +449,11 @@ def test_manager_skips_nonexecutable_candidate_even_if_it_exists(mgr, monkeypatc
 
 
 @pytest.mark.parametrize('missing', [None, 'xpra', 'Xorg', 'matchbox-window-manager',
-                                     'xhost', 'xdotool', 'dbus-daemon', 'soffice', 'chromium'])
+                                     'xhost', 'xdotool', 'dbus-daemon', 'chromium'])
 def test_browser_prerequisite_gate_rejects_every_missing_runtime_tool(host, missing):
     _, bins, _, env = host
     for name in ('xpra', 'Xorg', 'matchbox-window-manager', 'xhost',
-                 'xdotool', 'dbus-daemon', 'soffice', 'chromium'):
+                 'xdotool', 'dbus-daemon', 'chromium'):
         if name != missing:
             executable(bins / name, 'exit 0')
     dependencies = (ROOT / 'tools/lib/osdeps.sh').read_text()

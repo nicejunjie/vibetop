@@ -25,7 +25,7 @@ curl -fsSL .../bootstrap.sh | bash -s -- --no-office   # forward deploy.sh flags
 sub-installers in the right order + a health check), locally or to a remote host.
 Before staging the checkout or configuring the application, it runs a dependency
 phase for **every enabled component**: base tools (including `curl`, Python,
-OpenSSL, Git and CA certificates), terminal/nginx, Browser/X11/LibreOffice,
+OpenSSL, Git and CA certificates), terminal/nginx, Browser/X11,
 Files/ffmpeg, Office's container runtime and image, and cloudflared when requested.
 The component installers expose `--deps-only` so this phase uses the same package
 lists as standalone installs. Configuration then runs with `INSTALL_DEPS=0`.
@@ -64,7 +64,7 @@ Browser WebSockets; `nginx_write` returns the change as its pipe exit status):
 
 ```bash
 sudo ./server/install.sh   # 1. nginx site skeleton (extras include) + manager API + terminals
-sudo ./apps/everyday/browser/install.sh    # 2. xpra + Chromium (snap) + LibreOffice (office View) — extras snippet
+sudo ./apps/everyday/browser/install.sh    # 2. xpra + Chromium (snap) — extras snippet
 sudo ./apps/everyday/files/install.sh      # 3. Files app support: ffmpeg + /fileview/ extras snippet + per-user file agent
 sudo ./apps/everyday/office/install.sh     # 4. Docker + OnlyOffice Document Server at /onlyoffice/ (office Edit)
 ./shell/install.sh         # 5. desktop UI + static apps (no sudo — $HOME must resolve to the user's)
@@ -72,8 +72,7 @@ sudo ./tunnel/install.sh     # 6. cloudflared (tunnel setup is interactive — s
 ```
 
 Deps the installers handle automatically: `nginx`/`acl` (apt), `xpra` (xpra.org
-apt repo, suite derived from the OS codename) + `chromium` (snap) + `libreoffice`
-(apt), `ffmpeg` (Files app video player), and
+apt repo, suite derived from the OS codename) + `chromium` (snap), `ffmpeg` (Files app video player), and
 **Docker** (`docker.io`) running `onlyoffice/documentserver` (~2 GB pull, loopback
 `:8087`, generated JWT secret at `~/.config/vibetop/onlyoffice.secret`). Scoped to
 **Supported distros** (every one proven green by the full-stack matrix,

@@ -223,12 +223,7 @@ if (( INSTALL_DEPS )) && [ "$VT_FAMILY" = rhel ]; then
     # python3-cryptography: Browser Lite reads this Browser's cookies to share
     # site logins (server/browser_login_sync.py).
     run vt_pkg_install "$_xpra_pkg" xserver-xorg-video-dummy matchbox-window-manager \
-        x11-xserver-utils xdotool dbus-daemon python3-cryptography
-    if ! command -v soffice >/dev/null 2>&1; then
-        echo "== installing libreoffice (office view/edit) =="
-        run vt_pkg_install libreoffice-writer libreoffice-calc libreoffice-impress \
-            fonts-liberation
-    fi
+        x11-xserver-utils xdotool dbus-daemon python3-cryptography fonts-liberation
     INSTALL_DEPS=0      # the Debian block below is apt-only; we're done here
 fi
 
@@ -282,20 +277,11 @@ PIN_EOF
     # python3-cryptography: Browser Lite's login sharing reads this Browser's cookies.
     run sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
         -o Dpkg::Options::=--force-confold \
-        xpra xserver-xorg-video-dummy matchbox-window-manager x11-xserver-utils xdotool dbus python3-cryptography
-    # LibreOffice — powers the Files app's office support: "View" renders the
-    # doc to PDF headlessly, "Edit" opens it on this xpra desktop. Slim set
-    # (Writer/Calc/Impress) + Liberation fonts for faithful Arial/Times layout.
-    if ! command -v soffice >/dev/null 2>&1; then
-        echo "== installing libreoffice (office view/edit) =="
-        run sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            libreoffice-writer libreoffice-calc libreoffice-impress \
-            libreoffice-gtk3 fonts-liberation
-    fi
+        xpra xserver-xorg-video-dummy matchbox-window-manager x11-xserver-utils xdotool dbus python3-cryptography fonts-liberation
 fi
 
 if (( ! DRY_RUN )); then
-    vt_require_commands xpra Xorg matchbox-window-manager xhost xdotool dbus-daemon soffice
+    vt_require_commands xpra Xorg matchbox-window-manager xhost xdotool dbus-daemon
     vt_require_commands "${BROWSER_CMD%% *}"
 fi
 if (( DEPS_ONLY )); then exit 0; fi

@@ -22,7 +22,7 @@ fully self-installing, Docker and all (AMD or NVIDIA).
 - **Terminal** — persistent bash sessions; tabs survive disconnects via a custom `vibetop-session` daemon (2 MB replay ring buffer + 50k-line xterm.js scrollback). On touch, tapping the terminal raises the keyboard via an in-page overlay that makes **iOS dictation work** (no character pile-up); on Windows, Ctrl+V pastes cleanly. Queue a message to be typed into a terminal at a set time (⏱) — for the Claude Code session that stops at its token limit overnight
 - **Browser** — a real, persistent Chromium driven by xpra's HTML5 client; mobile gets tap-click, drag-scroll, two-finger pinch zoom, and a toggleable on-screen keyboard
 - **X11 Launcher** — run any GUI app (evince, eog, gnuplot, a snap Firefox) on its own X11 display, one tab per window. Apps started from a Terminal show up here automatically
-- **Files** — a native file manager rooted at `/` (your reach is your Unix permissions), every toolbar action visible inline, with a purpose-built mobile layout. Open a Word/Excel/PPT file (double-click on desktop, double-tap on touch) to **View** it — the server renders a read-only PDF via headless LibreOffice in an in-app viewer with **Download** (the original file, not the PDF) and **Edit** buttons; videos open in a built-in player, and any file or folder can be turned into a **public share link**
+- **Files** — a native file manager rooted at `/` (your reach is your Unix permissions), every toolbar action visible inline, with a purpose-built mobile layout. Open a Word/Excel/PPT file (double-click on desktop, double-tap on touch) to **View** it — the server renders a read-only PDF via OnlyOffice in an in-app viewer with **Download** (the original file, not the PDF) and **Edit** buttons; videos open in a built-in player, and any file or folder can be turned into a **public share link**
 - **Office** — full in-browser Word/Excel/PowerPoint editing via a self-hosted **OnlyOffice Document Server** (Docker), with autosave back to the file. Native browser rendering — fast, MS-compatible, no remote-desktop streaming. Open it empty to **create a new** Document / Spreadsheet / Presentation
 - **Notes** — tabbed Markdown scratchpad; auto-saves and syncs across your devices while you type
 - **Monitor** — live CPU/MEM/GPU charts, htop-style load average, top processes
@@ -109,7 +109,7 @@ its config actually changed — so a re-run won't blip live terminals):
 
 ```bash
 sudo ./server/install.sh   # nginx skeleton + manager API + terminals
-sudo ./apps/everyday/browser/install.sh    # xpra + Chromium (snap) + LibreOffice (office View)
+sudo ./apps/everyday/browser/install.sh    # xpra + Chromium (snap)
 sudo ./apps/everyday/files/install.sh      # Files app support (ffmpeg, /fileview/ snippet, per-user fileagent)
 sudo ./apps/everyday/office/install.sh     # Docker + OnlyOffice Document Server at /onlyoffice/
 ./shell/install.sh         # desktop UI + static apps (no sudo)
@@ -117,7 +117,7 @@ sudo ./tunnel/install.sh     # cloudflared (tunnel setup is interactive)
 ```
 
 The installers pull their own dependencies — `nginx`/`acl` (apt), `xpra`
-(xpra.org repo) + `chromium` (snap) + `libreoffice` (apt), `ffmpeg` (for the
+(xpra.org repo) + `chromium` (snap), `ffmpeg` (for the
 Files app's video player), and **Docker** (`docker.io`) for the OnlyOffice container
 (`onlyoffice/documentserver`, ~2 GB pull) — and set up the systemd units, nginx
 site, and the www-data home-dir ACL. Validated end-to-end on AMD+NVIDIA and

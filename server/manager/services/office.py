@@ -1,4 +1,4 @@
-"""OnlyOffice helpers and document conversion."""
+"""OnlyOffice: signing, sessions and the PDF preview."""
 import base64
 import hashlib
 import hmac
@@ -7,17 +7,19 @@ import os
 import pwd
 import re
 import shutil
-import subprocess
+import tempfile
 import threading
+import time
+import urllib.parse
+import urllib.request
 
-from ..core.files import _office_home
-from ..core.identity import APP_USER, _ctx_user
+from ..core.files import _office_home, _rm_quiet
+from ..core.identity import APP_USER
 from ..core.logs import log
-from ..core.user_files import _as_user, _make_user_dir, _user_creds
+from ..core.user_files import _as_user, _make_user_dir
 
 # ---- Office (Word/Excel/PPT) view & edit -----------------------------------
-# View: convert to PDF with headless LibreOffice (cached) and serve it inline.
-# Edit: open the file in the OnlyOffice web editor (Document Server, below).
+# Both by the OnlyOffice Document Server: the editor, and a PDF of the file for Quick Look.
 OFFICE_RE = re.compile(
     r"\.(docx?|docm|dotx?|dotm|xlsx?|xlsm|xlsb|xltx?|xltm|pptx?|pptm|ppsx?|ppsm"
     r"|potx?|potm|odt|ods|odp|ott|ots|otp|rtf|csv|tsv)$", re.I)
@@ -26,11 +28,6 @@ OFFICE_RE = re.compile(
 def _office_cache_dir(user=None):
     return os.path.join(_office_home(user), ".cache", "vibetop-office")
 
-
-# A LibreOffice user profile dedicated to headless conversion, kept separate
-# from the interactive instance so a "View" never collides with an open "Edit".
-def _office_convert_profile(user=None):
-    return os.path.join(_office_cache_dir(user), "lo-convert-profile")
 
 # OnlyOffice Document Server (web editor) — the fast in-browser Edit path.
 # Runs in Docker on loopback; nginx proxies /onlyoffice/. The container reaches
@@ -55,21 +52,6 @@ OFFICE_NEW = {"word": ("docx", "Document"),
 # from mtime, which changes every time we save back. Cleared on close.
 _office_sessions = {}
 _office_sessions_lock = threading.Lock()
-_office_convert_lock = threading.Lock()
-
-
-def _office_user_env(user):
-    """Environment for running headless LibreOffice as APP_USER (the View->PDF
-    converter) — HOME for the LO profile, plus PATH/LANG."""
-    try:
-        pw = pwd.getpwnam(user)
-    except KeyError:
-        return None
-    return {
-        "HOME": pw.pw_dir,
-        "PATH": "/usr/bin:/bin",
-        "LANG": os.environ.get("LANG", "en_US.UTF-8"),
-    }
 
 
 # ---- OnlyOffice Document Server helpers -------------------------------------
@@ -80,6 +62,14 @@ def _onlyoffice_secret():
             return f.read().strip()
     except OSError:
         return None
+
+
+def _onlyoffice_local(url):
+    """OnlyOffice names its files by its public address (.../onlyoffice/cache/...). Go to the
+    container itself, not out and back in through the tunnel and its login."""
+    u = urllib.parse.urlparse(url)
+    path = u.path[len("/onlyoffice"):] if u.path.startswith("/onlyoffice/") else u.path
+    return f"http://127.0.0.1:{ONLYOFFICE_PORT}{path}" + ("?" + u.query if u.query else "")
 
 
 def _onlyoffice_doctype(ext):
@@ -129,52 +119,64 @@ def _jwt_verify(token, secret):
         return None
 
 
-def _office_convert_to_pdf(src, user=None):
-    """Convert `src` to PDF via headless LibreOffice **as `user`** (default: the
-    current request's user), cached by realpath+mtime under that user's cache dir.
-    Returns the cached PDF path, or None on failure. Serialized: LibreOffice locks
-    its profile, so two conversions can't share one safely."""
-    user = user or _ctx_user()
-    soffice = shutil.which("soffice") or shutil.which("libreoffice")
-    if not soffice:
-        return None
+def _office_to_pdf(src, rel, user):
+    """The path of `src` as a PDF, made by OnlyOffice; None if it cannot be had. `rel` is the path
+    the request named: the container fetches the file with it, as `user`, like the editor does.
+    The PDF is kept in the user's own cache under the file's name, time and size."""
+    secret = _onlyoffice_secret()
     try:
         st = os.stat(src)
     except OSError:
         return None
-    cache_dir = _office_cache_dir(user)
-    key = hashlib.sha1(f"{src}:{int(st.st_mtime)}:{st.st_size}".encode()).hexdigest()
-    cached = os.path.join(cache_dir, key + ".pdf")
-    if os.path.isfile(cached):
-        return cached
-    with _office_convert_lock:
-        if os.path.isfile(cached):       # another thread just made it
-            return cached
-        try:
-            _make_user_dir(cache_dir, user)
-        except OSError as e:
-            log.warning("office cache %s: %s", cache_dir, e)
-            return None
-        env = _office_user_env(user)
-        if env is None:
-            return None
-        try:
-            p = subprocess.run(
-                [soffice, "--headless", "--nologo", "--norestore",
-                 "-env:UserInstallation=file://" + _office_convert_profile(user),
-                 "--convert-to", "pdf", "--outdir", cache_dir, src],
-                env=env, capture_output=True, text=True, timeout=120,
-                **(_user_creds(user) or {"user": user}))
-        except Exception:
-            return None
-        # LibreOffice writes <stem>.pdf into outdir; rename to the cache key.
-        produced = os.path.join(cache_dir,
-                                os.path.splitext(os.path.basename(src))[0] + ".pdf")
-        if not os.path.isfile(produced):
-            return None
-        try:
+    key = hashlib.sha1(f"{user}:{src}:{int(st.st_mtime)}:{st.st_size}".encode()).hexdigest()
+    cache = _office_cache_dir(user)
+    pdf = os.path.join(cache, key + ".pdf")
+    if os.path.isfile(pdf):
+        return pdf
+    if not secret:
+        return None
+    ext = os.path.splitext(src)[1].lstrip(".").lower()
+    q = urllib.parse.urlencode({"path": rel, "u": user, "t": _onlyoffice_sig(secret, user, rel)})
+    ask = {"async": True, "filetype": ext, "outputtype": "pdf", "title": "preview.pdf",
+           "key": key[:20], "url": f"{ONLYOFFICE_HOST}/api/office/doc?{q}"}
+    if ext in ("csv", "tsv"):
+        ask.update(codePage=65001, delimiter=4 if ext == "csv" else 1)
+    ask["token"] = _jwt_sign(ask, secret)
+    base = f"http://127.0.0.1:{ONLYOFFICE_PORT}"
+    req = urllib.request.Request(base + "/ConvertService.ashx", json.dumps(ask).encode(),
+                                 {"Content-Type": "application/json", "Accept": "application/json"})
+    # Ask again and again: told to wait, the server itself only looks once a second.
+    end, pause = time.monotonic() + 120, 0.08
+    try:
+        while True:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                got = json.loads(r.read(65536))
+            if got.get("error"):
+                log.warning("office: OnlyOffice could not convert a .%s (error %s)", ext, got["error"])
+                return None
+            if got.get("endConvert"):
+                break
+            if time.monotonic() > end:
+                log.warning("office: converting a .%s took too long", ext)
+                return None
+            time.sleep(pause)
+            pause = min(pause * 1.3, 1)
+        with urllib.request.urlopen(_onlyoffice_local(got["fileUrl"]), timeout=60) as r:
+            _make_user_dir(cache, user)
             with _as_user(user):
-                os.replace(produced, cached)
-        except OSError:
-            return None
-        return cached
+                fd, tmp = tempfile.mkstemp(dir=cache, prefix=".new-")
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                    if os.geteuid() == 0:
+                        pw = pwd.getpwnam(user)
+                        os.fchown(f.fileno(), pw.pw_uid, pw.pw_gid)
+                with _as_user(user):
+                    os.replace(tmp, pdf)
+            except BaseException:
+                _rm_quiet(tmp, user)
+                raise
+    except (OSError, ValueError, KeyError) as e:     # not running, or not an answer
+        log.warning("office: preview failed: %s: %s", type(e).__name__, e)
+        return None
+    return pdf

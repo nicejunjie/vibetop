@@ -17,8 +17,8 @@ from ..core.settings import REPO_DIR
 from ..core.user_files import _as_user, _make_user_dir, _open_user
 from ..services.office import (
     OFFICE_NEW, OFFICE_RE, ONLYOFFICE_HOST, ONLYOFFICE_PORT, _jwt_sign, _jwt_verify,
-    _office_convert_to_pdf, _office_new_dir, _office_sessions, _office_sessions_lock,
-    _onlyoffice_doctype, _onlyoffice_secret, _onlyoffice_sig,
+    _office_new_dir, _office_sessions, _office_sessions_lock,
+    _office_to_pdf, _onlyoffice_doctype, _onlyoffice_local, _onlyoffice_secret, _onlyoffice_sig,
 )
 from ..services.uploads import _unique_path
 
@@ -38,10 +38,9 @@ class OfficeRoutes:
         if not src or not OFFICE_RE.search(src):
             self._json(400, {"error": "not a viewable office file"})
             return
-        pdf = _office_convert_to_pdf(src)
+        pdf = _office_to_pdf(src, rel, _ctx_user())
         if not pdf:
-            self._json(500, {"error": "conversion failed (is LibreOffice installed?)"})
-            return
+            return self._office_no_preview()
         try:
             with _open_user(pdf) as f:
                 body = f.read()
@@ -60,6 +59,19 @@ class OfficeRoutes:
             self.wfile.write(body)
         except Exception:
             pass
+
+    def _office_no_preview(self):
+        """A page, not JSON: it is shown in the frame where the document would have been."""
+        body = (b"<!doctype html><meta charset=utf-8><style>body{margin:0;height:100vh;display:grid;"
+                b"place-items:center;background:#14161b;color:#9aa3b2;font:14px system-ui;text-align:center}"
+                b"</style><p>No preview of this document.<br>It may be damaged or have a password, "
+                b"or OnlyOffice is not running.")
+        self.send_response(502)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     # ---- OnlyOffice web editor: config / doc-fetch / save-callback ----------
 
@@ -311,17 +323,9 @@ class OfficeRoutes:
             log.warning("office: forcesave failed: %s", e)
 
     def _office_save_back(self, url, dst, user=None):
-        # The url OnlyOffice gives is its own public URL (…/onlyoffice/cache/…);
-        # rewrite it to the local container so we don't loop back through the
-        # tunnel/Access. Then download and atomically replace the file.
+        # Download the edited document and atomically replace the file.
         import urllib.request
-        u = urllib.parse.urlparse(url)
-        path = u.path
-        if path.startswith("/onlyoffice/"):
-            path = path[len("/onlyoffice"):]
-        local = f"http://127.0.0.1:{ONLYOFFICE_PORT}{path}"
-        if u.query:
-            local += "?" + u.query
+        local = _onlyoffice_local(url)
         try:
             with urllib.request.urlopen(local, timeout=60) as r:
                 body = r.read()

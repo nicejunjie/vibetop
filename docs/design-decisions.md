@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_609 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_610 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -632,6 +632,7 @@ _609 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The schedule form was behind the keyboard on a phone held sideways (2026-12-27)](#the-schedule-form-was-behind-the-keyboard-on-a-phone-held-sideways-2026-12-27)
 - [Restoring a backup put everything in one home and said "Restored." (2026-12-27)](#restoring-a-backup-put-everything-in-one-home-and-said-restored-2026-12-27)
 - [wmctrl is gone: the file agent raises and closes X11 windows itself (v1.38.280, 2026-12-27)](#wmctrl-is-gone-the-file-agent-raises-and-closes-x11-windows-itself-v138280-2026-12-27)
+- [Two office suites, and LibreOffice left (v1.38.281, 2026-12-27)](#two-office-suites-and-libreoffice-left-v138281-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23691,3 +23692,18 @@ The list had long been read by our own X11 client in `fileagent.py`; only the cl
 client. **Trap:** the desktop polls the window list, so an agent never goes idle and outlives an
 update; an agent that answers "unknown op" is replaced and asked again. **Kept:** `xdotool`, which
 types CJK and emoji into the Browser; that needs a keymap rewritten on the fly, not one message.
+
+## Two office suites, and LibreOffice left (v1.38.281, 2026-12-27)
+
+LibreOffice came first (June 2026: view as PDF, edit over xpra). OnlyOffice took over editing a day
+later and the PDF view stayed behind, 480 MB for one key press in Files. OnlyOffice's own
+`ConvertService` now makes that PDF, with the same signed `/api/office/doc` address the editor uses.
+
+**Measured** on Chinese text, tables, csv, xls, doc, odp: right in every case, 0.3 to 0.4 s the first
+time (LibreOffice 0.2 s), then cached. **Trap:** with `async: false` the service checks for its own
+result once a second, so everything takes 1 to 2 s; `async: true` and asking again quickly is what
+makes it fast. **Price:** a host without OnlyOffice has no preview of office files, and says so.
+
+The image is pinned (`9.4.0.1`) instead of `latest`: a reinstall must not bring a different editor.
+**Rejected:** a lighter suite. The container idles at 236 MB of memory; Collabora is LibreOffice
+again, and CryptPad does not work on the files where they are.

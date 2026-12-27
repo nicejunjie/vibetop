@@ -1,10 +1,14 @@
-"""Endpoint contracts for the Office (OnlyOffice/LibreOffice) endpoints:
+"""Endpoint contracts for the Office (OnlyOffice) endpoints:
 config (JWT), doc + callback (HMAC t= auth), forcesave, new-from-template,
 download original, preview path guard. Files live in the tmp HOME; the
 OnlyOffice secret is written into the sandbox."""
+import http.server
 import json
 import os
 import shutil
+import threading
+
+import pytest
 
 
 def _setup(mgr, home, ext="docx"):
@@ -130,17 +134,77 @@ def test_new_document_unknown_type(client, mgr, home):
     assert status == 400
 
 
-def test_preview_serves_pdf(client, mgr, home, monkeypatch):
+@pytest.fixture
+def onlyoffice(mgr, monkeypatch):
+    """A stand-in for the container's conversion service: busy twice, then done."""
+    seen = {"asked": [], "error": None}
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def answer(self, body):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            seen["asked"].append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            if seen["error"]:
+                return self.answer(json.dumps({"error": seen["error"]}).encode())
+            done = len(seen["asked"]) % 3 == 0
+            self.answer(json.dumps({"endConvert": done, "fileUrl":
+                                    "https://desk.example/onlyoffice/cache/x.pdf?md5=1" if done else ""}).encode())
+
+        def do_GET(self):
+            seen["fetched"] = self.path
+            self.answer(b"%PDF-1.4 made")
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(mgr, "ONLYOFFICE_PORT", str(srv.server_port))
+    yield seen
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_preview_is_onlyoffices_pdf_and_is_kept(client, mgr, home, onlyoffice):
+    rel, secret = _setup(mgr, home)
+    for _ in range(2):
+        status, headers, body = client.get_raw("/api/office/preview?path=" + rel)
+        assert status == 200 and headers.get("Content-Type") == "application/pdf"
+        assert body == b"%PDF-1.4 made"
+    assert len(onlyoffice["asked"]) == 3, "the second time it comes from the cache"
+    assert onlyoffice["fetched"] == "/cache/x.pdf?md5=1", "from the container, not the public address"
+    ask = onlyoffice["asked"][0]
+    signed = mgr._jwt_verify(ask.pop("token"), secret)
+    assert signed == ask and ask["filetype"] == "docx" and ask["outputtype"] == "pdf"
+    # The address in it lets the container have this file, as this user.
+    q = ask["url"].split("/api/office/doc", 1)[1]
+    assert client.get_raw("/api/office/doc" + q)[0] == 200
+
+    path = os.path.join(str(home), rel)
+    os.utime(path, (1, 1))
+    client.get_raw("/api/office/preview?path=" + rel)
+    assert len(onlyoffice["asked"]) == 6 and onlyoffice["asked"][-1]["key"] != ask["key"], "a changed file is made anew"
+
+
+def test_preview_of_a_csv_says_how_to_read_it(client, mgr, home, onlyoffice):
+    _setup(mgr, home)
+    with open(os.path.join(str(home), "Documents", "t.csv"), "w") as f:
+        f.write("a,b\n")
+    assert client.get_raw("/api/office/preview?path=Documents/t.csv")[0] == 200
+    assert (onlyoffice["asked"][0]["codePage"], onlyoffice["asked"][0]["delimiter"]) == (65001, 4)
+
+
+def test_no_preview_is_a_page_not_json(client, mgr, home, onlyoffice, monkeypatch):
+    """It is shown in the frame where the document would have been."""
     rel, _ = _setup(mgr, home)
-    # Stub the LibreOffice conversion with a canned PDF on disk.
-    pdf = os.path.join(str(home), "rendition.pdf")
-    with open(pdf, "wb") as f:
-        f.write(b"%PDF-1.4 fake")
-    monkeypatch.setattr(mgr, "_office_convert_to_pdf", lambda src: pdf)
+    onlyoffice["error"] = -5                       # it has a password
     status, headers, body = client.get_raw("/api/office/preview?path=" + rel)
-    assert status == 200
-    assert headers.get("Content-Type") == "application/pdf"
-    assert body == b"%PDF-1.4 fake"
+    assert status == 502 and headers["Content-Type"].startswith("text/html") and b"No preview" in body
+    monkeypatch.setattr(mgr, "ONLYOFFICE_PORT", "1")          # nothing is listening
+    status, _, body = client.get_raw("/api/office/preview?path=" + rel)
+    assert status == 502 and b"No preview" in body
 
 
 def test_preview_rejects_non_office(client, mgr, home):

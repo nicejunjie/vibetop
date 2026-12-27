@@ -5,7 +5,6 @@
  *   /api/*        manager API (status, notes, desktop state, uploads…)
  *   /browser/*    xpra HTML5 client + WebSocket (Browser app, Chromium)
  *   /x11-display/* xpra HTML5 client + WebSocket (X11 desktop)
- *   /office/*     xpra HTML5 client + WebSocket (Office app / LibreOffice)
  *   /tN/*         terminals + WebSocket
  *   /terminals/   tabbed terminal UI (tied to live /tN/ iframes)
  *   /fileview/*   raw file passthrough
@@ -16,7 +15,7 @@
  * caches. sw.js itself is served no-store (nginx `location /`), so the browser
  * re-checks it on navigation and picks up the new VERSION.
  */
-const VERSION = 'v261227.5';
+const VERSION = 'v261227.6';
 const CACHE = 'shell-' + VERSION;
 // A ring of the last navigations this worker answered (path, how it was
 // served, status, elapsed). It outlives VERSION so the shell can read it after

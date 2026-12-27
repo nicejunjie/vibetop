@@ -73,13 +73,12 @@ printf '%svibetop doctor%s — user=%s home=%s %s\n' "$(c b)" "$(c 0)" "$APP_USE
 
 # ---------------------------------------------------------------------------
 head_ "Required tools"
-# name:hint pairs. chromium/soffice/docker/cloudflared are feature-optional.
+# name:hint pairs. chromium/docker/cloudflared are feature-optional.
 for tool in nginx xpra git setfacl; do
     if have "$tool"; then ok "$tool present"; else bad "$tool MISSING — core dependency (re-run the installer)"; fi
 done
 if have chromium || [ -x /snap/bin/chromium ]; then ok "chromium present"; else adv "chromium not found — the Browser app needs snap chromium (apps/everyday/browser/install.sh)"; fi
-if have soffice || have libreoffice; then ok "libreoffice present (Office View)"; else adv "libreoffice not found — Office 'View' (PDF preview) disabled"; fi
-have docker && ok "docker present (Office Edit / OnlyOffice)" || adv "docker not found — OnlyOffice (Office Edit) disabled"
+have docker && ok "docker present (Office Edit / OnlyOffice)" || adv "docker not found — OnlyOffice (Office editing and preview) disabled"
 have cloudflared && ok "cloudflared present (tunnel)" || info "cloudflared not found — tunnel not installed (LAN-only is fine)"
 
 # ---------------------------------------------------------------------------

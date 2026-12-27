@@ -49,7 +49,7 @@ fedora-43          cloud-image/fedora-43       supported
 '
 
 # Per-row hard deadline. A FULL row legitimately takes far longer (xpra +
-# Chromium + LibreOffice + a ~2GB OnlyOffice image), so it gets a bigger budget.
+# Chromium + a ~2GB OnlyOffice image), so it gets a bigger budget.
 # Override with VIBETOP_MATRIX_TIMEOUT (any `timeout` duration, e.g. 90m).
 if [ "${VIBETOP_MATRIX_FULL:-0}" = "1" ]; then
     ROW_TIMEOUT="${VIBETOP_MATRIX_TIMEOUT:-75m}"

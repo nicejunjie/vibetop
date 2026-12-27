@@ -70,7 +70,7 @@ sudo env PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider serv
 The tiers (each independently runnable, ~5s total):
 - **Endpoint contracts** (`server/tests/test_api_*.py`) — a hermetic in-process
   HTTP harness (`conftest.py`'s `client` fixture boots `mgr.Handler` on an
-  ephemeral socket with a tmp HOME + stubbed systemctl/su/git/libreoffice)
+  ephemeral socket with a tmp HOME + stubbed systemctl/su/git)
   asserts every `/api/*` endpoint's request→response **and** on-disk side effect:
   notes, files-tabs, desktop registry, upload, terminals, office (JWT/HMAC),
   browser/x11, claude usage+stats, update (all git branches), reset, CSRF, SSE.
