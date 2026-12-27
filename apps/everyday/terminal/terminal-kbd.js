@@ -936,7 +936,21 @@
     // then drops" transient came from that fight: a caret parked below the
     // incoming keyboard while the scroll figure was still in flight across
     // three frames). History: docs/design-decisions.md, the key-bar saga.
+    //
+    // `lifted` is how much of the top the desktop has lifted out of sight. The caret never
+    // goes up there with the cursor (vim on its first lines, a cleared screen before the lift
+    // follows): holding the space bar with an unseen caret leaves iOS's keyboard dead.
+    // Going back down is a short animation (applyLift): the caret waits for its end.
+    var lifted = 0, liftTo = 0;
+    function parkCaret(px) {
+      if (px === liftTo) return;
+      liftTo = px;
+      if (px > lifted) { lifted = px; positionCaret(); return; }
+      setTimeout(function () { if (liftTo === px) { lifted = px; positionCaret(); } }, 250);
+    }
+    window.__termParkCaret = parkCaret;
     function positionCaret() {
+      if (pads) return;                                // the space bar is held: padClose() does it
       var t = window.term;
       try {
         // If the user has scrolled UP into scrollback, do NOTHING: a TUI repaints
@@ -951,7 +965,7 @@
         // Clamp a bottom-row caret one row up from the box edge: a focused caret
         // iOS considers clipped triggers its reveal-scroll, which would fight
         // the desktop's lift.
-        var y = Math.max(0, Math.min(cy * rh, h - 2 * rh));
+        var y = Math.max(0, Math.min(Math.max(cy * rh, lifted ? lifted + rh / 2 : 0), h - 2 * rh));
         var p = Math.round(y) + 'px';
         // Only write when it actually changes. cursorY changes on a newline/wrap,
         // NOT on every character, so same-row typing never mutates paddingTop —
@@ -991,11 +1005,100 @@
     // space in the empty overlay so the keyboard still has something to delete.
     var emptyOverlay = '\u200b', hadOnlyPlaceholder = true, composing = false;
     // Wherever it ended up: a caret in front of it puts typed text before it.
-    function overlayText() { return ov.value.split(emptyOverlay).join(''); }
-    function clearOverlay() { ov.value = emptyOverlay; hadOnlyPlaceholder = true; }
-    clearOverlay();
+    function overlayText() {
+      var v = ov.value.split(emptyOverlay).join('');
+      return pads ? v.split(PAD).join('').split('\n').join('') : v;
+    }
+    function clearOverlay() { if (pads) { padStyle(false); positionCaret(); } ov.value = emptyOverlay; hadOnlyPlaceholder = true; }
+
+    // --- holding the space bar (iOS) moves the cursor; a trial, off unless switched on -------
+    // A page is not told about that gesture, it only sees the caret of the focused field move,
+    // to the character under the point iOS has in mind. In the terminal that point hits the
+    // shield, so the caret jumps to the very start and stays: that jump is how it is noticed.
+    // Only then is the field filled with blanks as wide as terminal cells and the shield let
+    // through (rows of them: with a single one a finger drifting up or down lands at its start).
+    // Every blank the caret passes sideways is one Ctrl+B / Ctrl+F, the same keys as
+    // sliding on an arrow. A moment after the last move all is as before. Nothing is different
+    // while typing, except that the invisible caret rests mid-row to have room on both sides.
+    var PAD = '\u00a0', PAD_ROW = 20, pads = 0, padAt = 0, padTimer = null;
+    var isPhoneOS = /iPhone|iPad|iPod/.test(navigator.userAgent || '') ||
+      (/Macintosh/.test(navigator.userAgent || '') && navigator.maxTouchPoints > 1);
+    function spaceMoves() {
+      try { return isPhoneOS && window.localStorage.getItem('vibetop:spacecursor') === '1'; } catch (e) { return false; }
+    }
+    function padStyle(on, cell) {
+      pads = on ? pads : 0;
+      clearTimeout(padTimer); padTimer = null;
+      ov.style.letterSpacing = on ? cell + 'px' : '';
+      ov.style.whiteSpace = on ? 'pre' : '';
+      ov.style.lineHeight = on ? PAD_ROW + 'px' : '';
+      ov.style.paddingLeft = on ? '0px' : spaceMoves() ? '50%' : '6px';
+      if (window.__termShield) window.__termShield.style.pointerEvents = on ? 'none' : '';
+    }
+    function padWidth() {                              // one blank in the field's own font
+      try {
+        var c = document.createElement('canvas').getContext('2d');
+        c.font = getComputedStyle(ov).font; return c.measureText(PAD).width || 4.5;
+      } catch (e) { return 4.5; }
+    }
+    function padOpen() {
+      var g = scrGeom(), w = ov.clientWidth, cell = (g && g.colW) || 8;
+      if (!(w > 0)) return;
+      resetBaseline();
+      pads = Math.max(3, Math.floor(w / cell) - 1);
+      padStyle(true, cell - padWidth());
+      var top = parseFloat(ov.style.paddingTop) || 0, above = Math.floor(top / PAD_ROW);
+      var all = Math.max(above + 1, Math.floor((ov.clientHeight || 0) / PAD_ROW) - 1);
+      ov.style.paddingTop = (top - above * PAD_ROW) + 'px';
+      ov.value = new Array(all + 1).join(new Array(pads + 1).join(PAD) + '\n');
+      padAt = Math.min(pads - 1, Math.round(w / 2 / cell));
+      var at = above * (pads + 1) + padAt;
+      ov.setSelectionRange(at, at);
+      padSoon();
+    }
+    function padSoon() { clearTimeout(padTimer); padTimer = setTimeout(padClose, 700); }
+    function padClose() {
+      if (!pads) return;
+      if (composing) { padSoon(); return; }            // never touch the field under a pinyin draft
+      var text = overlayText();
+      padStyle(false);
+      ov.value = emptyOverlay + text; hadOnlyPlaceholder = !text;
+      positionCaret();
+    }
+    // Holding the space bar leaves the caret before the placeholder, and from there iOS puts no
+    // key into the field any more, until the caret is set again: the keyboard looks dead.
+    var caretTimer = null;
+    function caretBack() {
+      caretTimer = null;
+      if (composing || pads || document.activeElement !== ov) return;
+      if (ov.selectionStart === 0 && ov.selectionEnd === 0 && ov.value) ov.setSelectionRange(ov.value.length, ov.value.length);
+    }
+    document.addEventListener('selectionchange', function () {
+      if (document.activeElement !== ov || composing) return;
+      if (!pads && ov.selectionStart === 0 && ov.selectionEnd === 0 && ov.value) {
+        clearTimeout(caretTimer); caretTimer = setTimeout(caretBack, 150);
+      }
+      if (!spaceMoves()) return;
+      var at = ov.selectionStart;
+      if (at !== ov.selectionEnd) return;
+      if (!pads) {
+        if (at === 0 && ov.value && Date.now() - lastInputTs > 300) padOpen();
+        return;
+      }
+      // Past the first or last row the caret is thrown to the very start or end; no finger does that.
+      var thrown = at === 0 || at >= ov.value.length - 1;
+      at %= pads + 1;                                  // which row does not matter
+      if (at === padAt) return;
+      if (thrown && Math.abs(at - padAt) > 3) { padSoon(); return; }
+      var n = at - padAt; padAt = at;
+      returnToTypingLine();
+      sendRaw(new Array(Math.abs(n) + 1).join(n < 0 ? KBD_KEY_BYTES.CtrlB : KBD_KEY_BYTES.CtrlF));
+      padSoon();
+    });
+    padStyle(false); clearOverlay();
     // In front of the placeholder Backspace would have nothing to delete.
     ov.addEventListener('focus', function () {
+      if (!pads) padStyle(false);                      // the switch may have changed
       if (ov.value === emptyOverlay) try { ov.setSelectionRange(1, 1); } catch (e) {}
     });
     // resetBaseline: reset the value-diff mirror AND empty the overlay so the next
@@ -1078,9 +1181,14 @@
       hadOnlyPlaceholder = ov.value === emptyOverlay;
     });
     ov.addEventListener('blur', hidePreedit);
+    ov.addEventListener('blur', padClose);
     ov.addEventListener('input', function (e) {
       lastInputTs = Date.now();
       var text = overlayText(), inComposition = composing || e.isComposing;
+      if (pads && !inComposition) {                     // typed right after moving the cursor
+        padClose();
+        if (!text && /^delete/.test(e.inputType)) { fwd.backspaceEmpty(); return; }
+      }
       var deletedPlaceholder = !inComposition && hadOnlyPlaceholder && ov.value === '' &&
         /^delete(?:Content|Word|SoftLine|HardLine)Backward$/.test(e.inputType);
       if (!inComposition && ov.value === '') clearOverlay();

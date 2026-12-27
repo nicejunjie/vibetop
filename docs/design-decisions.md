@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_601 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_602 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -624,6 +624,7 @@ _601 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Hands-on pass on iPhone 17 Pro Max and SE (v1.38.266, 2026-12-26)](#hands-on-pass-on-iphone-17-pro-max-and-se-v138266-2026-12-26)
 - [A phone's keyboard hides the end of a text, and all of a sideways terminal (v1.38.267, 2026-12-26)](#a-phones-keyboard-hides-the-end-of-a-text-and-all-of-a-sideways-terminal-v138267-2026-12-26)
 - [Turning the phone while typing lost the key bar (v1.38.268, 2026-12-26)](#turning-the-phone-while-typing-lost-the-key-bar-v138268-2026-12-26)
+- [iOS's held space bar moves the terminal's cursor: a trial, off by default (v1.38.269, 2026-12-26)](#ioss-held-space-bar-moves-the-terminals-cursor-a-trial-off-by-default-v138269-2026-12-26)
 
 <!-- END TOC -->
 
@@ -23525,3 +23526,34 @@ first reading, already shortened by the keyboard (154 of 402), became the rememb
 
 **Fix.** Save it at launch, and start a new width from `documentElement.clientHeight`, which the
 keyboard does not shorten. A wrong value already stored is overruled the same way.
+
+## iOS's held space bar moves the terminal's cursor: a trial, off by default (v1.38.269, 2026-12-26)
+
+**Symptom.** Holding the space bar and sliding moves the caret in any iOS text field, not in the
+terminal.
+
+**Cause.** A page is not told about that gesture; it only sees the caret of the focused field move
+to the character under a point iOS keeps. In the terminal that point hits the shield (v1.38.262),
+so the caret jumped to 0 and stayed, and the field holds nothing to move through anyway.
+
+**Fix.** That jump to 0 is the signal. Only then the field is filled with rows of blanks one
+terminal cell wide and the shield let through; each blank passed sideways sends Ctrl+B or Ctrl+F,
+as sliding on an arrow key does. 700 ms after the last move everything is restored, never under a
+pinyin draft. Measured on the simulated 17 Pro Max: 90pt is 13 cells. Switch: Start, Utilities,
+Space cursor (this device only, iOS only).
+
+**Found on the way, and fixed for everybody.** Since the shield, holding the space bar in the
+terminal, even without sliding, killed the keyboard: it stayed up but no key arrived, and tapping
+the terminal did not help. iOS had left the caret before the placeholder. Setting the caret to the
+end again revives it (`caretBack`), whatever the switch says. The same happened whenever the caret was out of sight above the lifted terminal: for
+a second and a half after a cleared screen, and for as long as vim edits its first lines. There
+only closing and opening the keyboard helped, so the caret is now kept below the lifted part
+(`__termParkCaret`, told by the desktop's `applyLift`). It is not proven to be what cost a
+real iPhone its Chinese candidates (v1.38.264): there Notes had failed too.
+
+**Rejected.** Blanks in the field all the time: they are context for the keyboard on every key,
+and a real iPhone lost its Chinese candidates once already (v1.38.263) without the simulator ever
+showing it. Hence the switch too. One row of blanks: a finger drifting up lands at its start.
+
+**Known.** With it on, iOS's own small underline under a pinyin draft shows mid-row, because the
+invisible caret rests there to have room on both sides.

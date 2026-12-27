@@ -89,7 +89,7 @@ test("the terminal's own resize paths follow the live bottom", () => {
     'a late resize event must not yank an already-scrolled viewport to the bottom');
 });
 
-function interactionHarness(touch = false) {
+function interactionHarness(touch = false, nav = {}, store = {}) {
   let now = 5000;
   const listeners = {}, sent = [], input = [];
   const intervals = new Map(), timeouts = new Map(), later = [], made = [];
@@ -104,17 +104,18 @@ function interactionHarness(touch = false) {
   Object.assign(Socket, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
   const document = { hidden: false, addEventListener() {}, getElementById: () => null, querySelector: () => null, hasFocus: () => true };
   if (touch) {
+    document.addEventListener = (n, f) => (listeners['doc:' + n] ||= []).push(f);
     document.body = { appendChild() {} };
     document.createElement = () => made[made.push(Object.assign(new EventTarget(), { value: '', style: {}, setAttribute() {}, appendChild() {},
       focus() { document.activeElement = this; }, blur() { if (document.activeElement === this) document.activeElement = null; } })) - 1];
   }
-  const window = { term, WebSocket: Socket, matchMedia: () => ({ matches: touch }),
+  const window = { term, WebSocket: Socket, localStorage: { getItem: (k) => store[k] || null }, matchMedia: () => ({ matches: touch }),
     TerminalKbdInput: { create: send => KbdInput.create(send, {
       setTimeout(fn, ms) { const id = Symbol(); timeouts.set(id, { fn, ms }); return id; },
       clearTimeout(id) { timeouts.delete(id); },
     }) },
     addEventListener: (name, fn) => (listeners[name] ||= []).push(fn) };
-  vm.runInNewContext(SRC, { window, document, navigator: {}, location: { pathname: '/t1/', origin: 'https://desk' }, Date: { now: () => now },
+  vm.runInNewContext(SRC, { window, document, navigator: nav, getComputedStyle: () => ({ font: '16px x' }), location: { pathname: '/t1/', origin: 'https://desk' }, Date: { now: () => now },
     TextEncoder, setTimeout: (fn, ms) => later.push({ fn, ms }), clearTimeout() {},
     setInterval(fn) { const id = Symbol(); intervals.set(id, fn); return id; },
     clearInterval(id) { intervals.delete(id); }, requestAnimationFrame() {} });
@@ -579,4 +580,90 @@ test("the IME draft is shown while composing and is display-only", () => {
   const m = SRC.match(/function showPreedit\(text\) \{[\s\S]*?\n    \}\n/);
   assert.ok(m, "showPreedit not found");
   assert.doesNotMatch(m[0], /ov\.value|sendRaw|fwd\./, "the preview must never touch input state or the PTY");
+});
+
+// Holding the space bar: iOS moves the caret of the focused field and tells nobody.
+function spaceHarness(on = '1', ua = 'iPhone') {
+  const h = interactionHarness(true, { userAgent: ua }, { 'vibetop:spacecursor': on }), o = h.overlay;
+  Object.assign(h.term, { rows: 40, cols: 54 });
+  h.term.element.querySelector = () => ({ getBoundingClientRect: () => ({ left: 0, top: 0, width: 434, height: 680 }) });
+  o.clientWidth = 440; o.clientHeight = 696; o.selectionStart = o.selectionEnd = 1;
+  o.setSelectionRange = (a, b) => { o.selectionStart = a; o.selectionEnd = b; };
+  editEvent(o, 'focus'); h.document.activeElement = o; h.advance(1000);
+  h.caret = (at) => { o.selectionStart = o.selectionEnd = at; h.emit('doc:selectionchange'); };
+  h.settle = () => { const t = h.later.filter((x) => x.ms === 700).at(-1); t.fn(); };
+  return h;
+}
+
+test('a held space bar moves the cursor by what the caret passes, then all is as before', () => {
+  const h = spaceHarness(), o = h.overlay, before = o.value;
+  h.caret(0);                                        // the jump to the start: the gesture began
+  assert.equal(h.shield.style.pointerEvents, 'none');
+  const mid = o.selectionStart;
+  const row = o.value.indexOf('\n') + 1, col = mid % row;
+  assert.ok(col > 20 && row - col > 20, 'room both ways');
+  assert.ok(o.value.length > 10 * row, 'and above and below');
+  h.caret(mid + row); h.caret(0); h.caret(o.value.length); h.caret(mid);    // a finger drifting up and down
+  assert.deepEqual(h.input, [], 'nothing is sent for the preparation');
+  h.caret(mid - 1); h.caret(mid - 4); h.caret(mid - 2);
+  assert.equal(h.input.join(''), '\x02\x02\x02\x02\x06\x06');
+  h.settle();
+  assert.equal(o.value, before);
+  assert.equal(h.shield.style.pointerEvents, '');
+  assert.equal(o.style.letterSpacing, '');
+});
+
+test('typing, deleting and pinyin right after it send only what was typed', () => {
+  let h = spaceHarness(), o = h.overlay;
+  h.caret(0); let mid = o.selectionStart; h.caret(mid - 1);
+  o.value = o.value.slice(0, mid - 1) + 'x' + o.value.slice(mid - 1);
+  editEvent(o, 'input', { inputType: 'insertText' });
+  assert.equal(h.input.join(''), '\x02x');
+  o.value += 'y'; editEvent(o, 'input', { inputType: 'insertText' });
+  assert.equal(h.input.join(''), '\x02xy', 'and the next one follows as ever');
+
+  h = spaceHarness(); o = h.overlay; h.caret(0);
+  o.value = o.value.slice(1); editEvent(o, 'input', { inputType: 'deleteContentBackward' });
+  assert.equal(h.input.join(''), '\x7f');
+
+  h = spaceHarness(); o = h.overlay; h.caret(0);
+  editEvent(o, 'compositionstart'); const drafting = o.value + 'ni';
+  o.value = drafting; editEvent(o, 'input', { inputType: 'insertCompositionText', isComposing: true });
+  h.settle();
+  assert.equal(o.value, drafting, 'the field is left alone under a draft');
+  o.value = drafting.slice(0, -2) + '你'; editEvent(o, 'compositionend'); h.flush(40);
+  assert.equal(h.input.join(''), '你');
+});
+
+test('a held space bar never leaves the caret before the placeholder, where typing is dead', () => {
+  const h = spaceHarness('0'), o = h.overlay, back = () => h.later.filter((x) => x.ms === 150).at(-1).fn();
+  h.caret(0); back();
+  assert.equal(o.selectionStart, 1);
+  h.caret(0); back();                                // the finger moved on: again
+  assert.equal(o.selectionStart, 1);
+  editEvent(o, 'compositionstart'); o.value += 'ni'; h.caret(0); back();
+  assert.equal(o.selectionStart, 0, 'a pinyin draft is left to iOS');
+});
+
+test('the input caret stays below what the keyboard lift has pushed out of sight', () => {
+  const h = spaceHarness('0'), o = h.overlay;
+  h.term.element.getBoundingClientRect = () => ({ height: 680 });      // 40 rows of 17
+  h.term.buffer = { active: { baseY: 0, viewportY: 0, cursorY: 0, getLine: () => null } };
+  h.window.__termParkCaret(300);
+  assert.equal(o.style.paddingTop, '309px', 'the cursor is on the first line, unseen');
+  h.term.buffer.active.cursorY = 30; h.window.__termParkCaret(301);
+  assert.equal(o.style.paddingTop, '510px', 'a cursor in sight is followed as ever');
+  h.term.buffer.active.cursorY = 0; h.window.__termParkCaret(0);
+  assert.equal(o.style.paddingTop, '510px', 'not before the text is back down');
+  h.later.filter((x) => x.ms === 250).at(-1).fn();
+  assert.equal(o.style.paddingTop, '0px');
+});
+
+test('switched off, or not on iOS, the field is exactly what it was', () => {
+  for (const h of [spaceHarness('0'), spaceHarness('1', 'Android')]) {
+    const v = h.overlay.value;
+    h.caret(0);
+    assert.equal(h.overlay.value, v); assert.deepEqual(h.input, []);
+    assert.equal(h.overlay.style.paddingLeft, '6px');
+  }
 });
