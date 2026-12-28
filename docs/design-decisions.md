@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_612 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_613 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -635,6 +635,7 @@ _612 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Two office suites, and LibreOffice left (v1.38.281, 2026-12-27)](#two-office-suites-and-libreoffice-left-v138281-2026-12-27)
 - [CSV files open in our own table, not in OnlyOffice (v1.38.282, 2026-12-27)](#csv-files-open-in-our-own-table-not-in-onlyoffice-v138282-2026-12-27)
 - [A message can wait for the usage limit to reset (v1.38.286, 2026-12-27)](#a-message-can-wait-for-the-usage-limit-to-reset-v138286-2026-12-27)
+- [A second click closes the scheduler's calendar (v1.38.287, 2026-12-27)](#a-second-click-closes-the-schedulers-calendar-v138287-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23739,3 +23740,11 @@ which is there anyway. **Rejected:** our own Word/Excel/PowerPoint: the layout i
 - **Found on the way:** with the keyboard up on a phone narrower than a Pro Max, Repeat and Schedule were
   scrolled out of the form, under the keyboard, and a tap there only closed it. The row now sticks to the
   bottom of what is visible, and the explanation leaves when there is little room.
+
+## A second click closes the scheduler's calendar (v1.38.287, 2026-12-27)
+
+Safari on the Mac opens a date field's calendar on a click and leaves it open on the next one. Chrome
+closes it by itself and the page never sees that click. So the page may not count clicks: it asks
+`:open` when the button goes down, and closes by taking the focus away, the only way there is.
+An iPhone's calendar lies over the field; there a tap beside it closes it, as everywhere on iOS.
+Measured in a WKWebView on the Mac with real mouse events, which needs no permission to drive Safari.

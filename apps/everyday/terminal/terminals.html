@@ -998,6 +998,20 @@
       LOOP_ROWS.forEach(function (r) { if (r.ctrl === a && r.key !== want) a.blur(); });
     });
   });
+  // A click on a date field whose calendar is open closes it. Safari leaves it open until
+  // something else is clicked. Losing the focus is what closes it: there is no call for that.
+  function clickCloses(field) {
+    var open = false;
+    field.addEventListener('mousedown', function () {
+      try { open = field.matches(':open'); } catch (e) { open = false; }   // an older browser
+    });
+    field.addEventListener('click', function (e) {
+      if (open) { e.preventDefault(); field.blur(); }
+      open = false;
+    });
+  }
+  clickCloses(spAt);
+  clickCloses(spUntil);
   // `keep` is for callers that set every field themselves (edit, reset) and only
   // want the chrome updated.
   function setLoop(on, keep) {

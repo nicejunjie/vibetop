@@ -39,3 +39,19 @@ test("a page iOS has scrolled up still shows the whole form", () => {
 test("a desktop window goes by the frame alone", () => {
   assert.deepEqual(place({ touch: false, visible: 100, height: 700 }), { top: 37, tight: false, bottom: 692 });
 });
+
+test("a second click on a date field closes its calendar", () => {
+  const fn = SRC.match(/  function clickCloses\(field\) \{[\s\S]*?\n  \}\n/)[0];
+  const on = {}, field = { open: false, matches: () => field.open, blur: () => { field.open = false; },
+    addEventListener: (n, f) => { on[n] = f; } };
+  vm.runInNewContext(fn + "clickCloses(field);", { field });
+  const click = () => {                 // Safari: a click opens it, and leaves an open one open
+    on.mousedown();
+    field.open = true;
+    on.click({ preventDefault() {} });
+    return field.open;
+  };
+  assert.deepEqual([click(), click(), click(), click()], [true, false, true, false]);
+  field.matches = () => { throw new Error("unknown selector"); };
+  assert.deepEqual([click(), click()], [true, true], "an older browser keeps its own way");
+});
