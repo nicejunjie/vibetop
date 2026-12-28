@@ -203,6 +203,10 @@ def test_footer_tracks_stream(proxy, tmp_path, monkeypatch):
     clock[0] += 1
     event(meter, type="content_block_start", content_block={"type": "thinking"})
     assert show() == "now: prefill ≈1,600 tok/s · decode waiting"
+    slow = tmp_path / "slow.x"
+    slow.write_text(json.dumps([99, 100, [[100, 0], [clock[0], 0.4]]]))
+    assert show("slow") == "now: decode waiting", "never 0 tok/s"
+    slow.unlink()
     for size, expected in [(40, 10), (120, 20)]:
         clock[0] += 1
         event(meter, type="content_block_delta", delta={"text": "x" * size})

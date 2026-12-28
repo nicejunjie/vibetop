@@ -44,6 +44,8 @@ def live_rate(session, directory):
         return "now: " + _waiting("prefill", prefill)
     elapsed = samples[-1][0] - samples[0][0]
     rate = (samples[-1][1] - samples[0][1]) / elapsed if elapsed >= 0.2 else 0
+    if rate < 1:
+        rate = 0                          # a first scrap of text, not a speed
     if not rate or time.monotonic() - samples[-1][0] > 3:
         last = _read(directory / (session + ".last")) or (None, None)
         decode = _waiting("decode", rate or last[1])
