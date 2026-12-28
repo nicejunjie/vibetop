@@ -19,6 +19,11 @@ def _rates(prefill, decode):
     return " · ".join(parts + [decode])
 
 
+def _waiting(what, before):
+    """Nothing to measure yet, or hidden thinking: say so, with the last speed known."""
+    return what + " waiting" + (" (before: ≈%s tok/s)" % format(before, ",.0f") if before else "")
+
+
 def live_rate(session, directory):
     active = []
     for path in directory.glob(session + ".*"):
@@ -36,11 +41,12 @@ def live_rate(session, directory):
     start, first, samples = max(active)
     measured, prefill = _read(directory / (session + ".prefill")) or (None, None)
     if not first:
-        return "now: prefill …" + (" (before: ≈%s tok/s)" % format(prefill, ",.0f") if prefill else "")
+        return "now: " + _waiting("prefill", prefill)
     elapsed = samples[-1][0] - samples[0][0]
     rate = (samples[-1][1] - samples[0][1]) / elapsed if elapsed >= 0.2 else 0
     if not rate or time.monotonic() - samples[-1][0] > 3:
-        decode = "decode …"
+        last = _read(directory / (session + ".last")) or (None, None)
+        decode = _waiting("decode", rate or last[1])
     else:
         decode = "decode ≈%.0f tok/s" % rate
     return "now: " + _rates(prefill if measured == start else None, decode)
@@ -63,7 +69,8 @@ def fit(name, text, width):
     short = short.replace("last reply:", "last:")
     bare = short.split(": ", 1)[-1]
     lines = [" · ".join(x for x in (name, t) if x) for t in (text, short)]
-    lines += [short, bare, bare.split(" (")[0], bare.replace(" tok/s", "").replace("≈", "")]
+    brief = bare.split(" (")[0]
+    lines += [short, bare, brief, brief.replace(" tok/s", "").replace("≈", "")]
     return next((line for line in lines if len(line) <= width), lines[-1]) if text else name
 
 

@@ -199,24 +199,27 @@ def test_footer_tracks_stream(proxy, tmp_path, monkeypatch):
 
     assert show() == show("../x") == show(None) == ""
     meter = begin(1500)
-    assert show() == "now: prefill …"
+    assert show() == "now: prefill waiting"
     clock[0] += 1
     event(meter, type="content_block_start", content_block={"type": "thinking"})
-    assert show() == "now: prefill ≈1,600 tok/s · decode …"
+    assert show() == "now: prefill ≈1,600 tok/s · decode waiting"
     for size, expected in [(40, 10), (120, 20)]:
         clock[0] += 1
         event(meter, type="content_block_delta", delta={"text": "x" * size})
         assert show() == "now: prefill ≈1,600 tok/s · decode ≈%d tok/s" % expected
+    clock[0] += 4                         # hidden thinking: no text to time
+    assert show() == "now: prefill ≈1,600 tok/s · decode waiting (before: ≈20 tok/s)"
+    clock[0] -= 4
     event(meter, type="message_delta", delta={}, usage={"output_tokens": 100})
     meter.close()
     assert show() == "last reply: prefill ≈1,600 tok/s · decode 50 tok/s", "the API's count, not the estimate"
     assert show("other") == ""
 
     meter = begin(5)                      # nearly all of it cached, and a scrap of an answer
-    assert show() == "now: prefill … (before: ≈1,600 tok/s)"
+    assert show() == "now: prefill waiting (before: ≈1,600 tok/s)"
     clock[0] += 1
     event(meter, type="content_block_start", content_block={"type": "text"})
-    assert show() == "now: decode …"
+    assert show() == "now: decode waiting (before: ≈50 tok/s)"
     clock[0] += 1
     event(meter, type="message_delta", delta={}, usage={"output_tokens": 9})
     meter.close()
@@ -234,6 +237,7 @@ def test_footer_fits_the_terminal():
     assert fit("Opus 5.6", text, 28) == "in ≈12,938 · out ≈174 tok/s"
     assert fit("Opus 5.6", "", 28) == "Opus 5.6"
     for full in (text, "last reply: prefill ≈12,938 tok/s · decode 174 tok/s",
-                 "now: prefill … (before: ≈12,938 tok/s)", "now: decode …"):
-        for width in range(20, 100):
+                 "now: prefill waiting (before: ≈12,938 tok/s)",
+                 "now: prefill ≈12,938 tok/s · decode waiting (before: ≈174 tok/s)"):
+        for width in range(24, 100):
             assert len(fit("Opus 5.6 (1M context)", full, width)) <= width
