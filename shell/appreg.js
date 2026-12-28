@@ -25,7 +25,7 @@
     home:        svgIcon('M3 4H21V10H3Z M3 14H21V20H3Z M7 7H8 M7 17H8'),
     terminal:    svgIcon('M3 5H21V19H3Z M7 9L10 12 7 15 M13 15H17'),
     browser:     svgIcon('M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0 M2 12H22 M12 2Q4 12 12 22Q20 12 12 2'),
-    browserlite: svgIcon('M2 10L22 3 15 22 11 13Z M11 13L22 3'),
+    browserlite: svgIcon('M12.2 21A9.5 9.5 0 1 1 21 11.5 M2 11.5H12.5 M11.5 2Q4 11.5 11.5 21 M11.5 2Q16 7 15.8 11 M19 12.5L14.5 18H18L16.5 23 22 17H18Z'),
     x11launcher: svgIcon('M8 16H2V4H16V8 M7 9H22V21H7Z M7 13H22'),
     files:       svgIcon('M2 19V5H9L12 8H22V19Z M2 10H22'),
     office:      svgIcon('M5 2H14L20 8V22H5Z M14 2V8H20 M9 12H16 M9 16H14'),
