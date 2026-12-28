@@ -221,3 +221,19 @@ def test_footer_tracks_stream(proxy, tmp_path, monkeypatch):
     event(meter, type="message_delta", delta={}, usage={"output_tokens": 9})
     meter.close()
     assert show() == "last reply: prefill ≈1,600 tok/s · decode 50 tok/s"
+
+
+def test_footer_fits_the_terminal():
+    import runpy
+    from pathlib import Path
+    fit = runpy.run_path(str(Path(__file__).resolve().parents[1] / "statusline.py"))["fit"]
+    text = "now: prefill ≈12,938 tok/s · decode ≈174 tok/s"
+    assert fit("Opus 5.6", text, 100) == "Opus 5.6 · " + text
+    assert fit("Opus 5.6", text, 45) == "Opus 5.6 · now: in ≈12,938 · out ≈174 tok/s"
+    assert fit("Opus 5.6", text, 36) == "now: in ≈12,938 · out ≈174 tok/s"
+    assert fit("Opus 5.6", text, 28) == "in ≈12,938 · out ≈174 tok/s"
+    assert fit("Opus 5.6", "", 28) == "Opus 5.6"
+    for full in (text, "last reply: prefill ≈12,938 tok/s · decode 174 tok/s",
+                 "now: prefill … (before: ≈12,938 tok/s)", "now: decode …"):
+        for width in range(20, 100):
+            assert len(fit("Opus 5.6 (1M context)", full, width)) <= width

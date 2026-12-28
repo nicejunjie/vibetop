@@ -1,6 +1,7 @@
 """Claude Code's status line: how fast the model reads the input (prefill) and writes (decode),
 now or in the last reply. The numbers come from vibetop-claude-proxy."""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -56,8 +57,22 @@ def status(session, directory=None):
     return "last reply: " + _rates(last[0], "decode %.0f tok/s" % last[1]) if last else ""
 
 
+def fit(name, text, width):
+    """The fullest wording that fits: Claude Code cuts a longer line off with "…"."""
+    short = text.replace("prefill", "in").replace("decode", "out").replace(" tok/s ·", " ·")
+    short = short.replace("last reply:", "last:")
+    bare = short.split(": ", 1)[-1]
+    lines = [" · ".join(x for x in (name, t) if x) for t in (text, short)]
+    lines += [short, bare, bare.split(" (")[0], bare.replace(" tok/s", "").replace("≈", "")]
+    return next((line for line in lines if len(line) <= width), lines[-1]) if text else name
+
+
 if __name__ == "__main__":
     data = json.load(sys.stdin)
     model = data.get("model") or {}
     name = model.get("display_name") or model.get("id") or ""
-    print(" · ".join(x for x in (name, status(data.get("session_id"))) if x))
+    try:
+        columns = int(os.environ["COLUMNS"])
+    except (KeyError, ValueError):
+        columns = 1000
+    print(fit(name, status(data.get("session_id")), columns - 4))   # 4: Claude Code's own margins
