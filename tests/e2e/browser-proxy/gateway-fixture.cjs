@@ -88,6 +88,16 @@ const source = http.createServer(async (req,res) => {
                     const timer=setTimeout(()=>finish({error:'timeout'}),10000);
                     try{
                         if(name==='blobsocketrelative'){worker=new Worker(URL.createObjectURL(new Blob([\`try{new WebSocket('/socket');postMessage('opened');}catch(e){postMessage(e.name);}\`],{type:'text/javascript'})));}
+                        else if(name.startsWith('inline')){
+                          const code={module:"import {message} from 'http://c.source-three.test/one/module.js';postMessage([message,typeof importScripts]);",
+                            lazy:"import('http://c.source-three.test/one/module.js').then(m=>postMessage(m.message));",
+                            sandbox:"await import('http://a.source-one.test/worker-lab-sandbox.js');",
+                            relative:"import './nowhere.js';postMessage('ran');"}[name.slice(10).toLowerCase()];
+                          const kind=name.slice(6,10).toLowerCase(),type=name.endsWith('Lazy')?'classic':'module';
+                          const url=kind==='blob'?URL.createObjectURL(new Blob([code],{type:'text/javascript'}))
+                            :kind==='b64d'?'data:text/javascript;base64,'+btoa(code):'data:text/javascript,'+encodeURIComponent(code);
+                          worker=new Worker(url,{type,credentials:'omit'});
+                        }
                         else if(name==='blobunicode'||name==='blobstring'){const source='postMessage("你好🌍")';worker=new Worker(URL.createObjectURL(new Blob([name==='blobunicode'?new TextEncoder().encode(source):source],{type:'application/javascript'})));}
                         else worker=name==='blobdynamic'?new Worker(URL.createObjectURL(new Blob([new TextEncoder().encode("import('http://c.source-three.test/one/module.js').then(m=>postMessage(m.message));")],{type:'application/javascript'}))):new Worker('/worker-lab-'+name+'.js',name.startsWith('module')?{type:'module',credentials:name==='modulecredentialsomit'?'omit':name==='modulecredentialsinclude'?'include':'same-origin'}:{});
                         worker.onerror=e=>{e.preventDefault();finish(name==='moduleentryredirect'?'blocked':{error:e.message||'Worker error'});};
@@ -186,6 +196,14 @@ const source = http.createServer(async (req,res) => {
       modulecontainmenttrusted:`self.__vtWorkerProxyUrl=u=>u;try{await import('https://ui.vt-proxy.example.com:18992/__test/trusted-module');postMessage('loaded');}catch(e){postMessage('blocked');}`,
       modulecontainmentwasm:`const module=await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,10,1,6,97,110,115,119,101,114,0,0,10,6,1,4,0,65,42,11]));postMessage((await WebAssembly.instantiate(module)).exports.answer());`,
       modulecontainmentblobfetch:`const url=URL.createObjectURL(new Blob(['worker blob']));try{postMessage(await (await fetch(url)).text());}finally{URL.revokeObjectURL(url);}`,
+      // Clears every global it does not know, then loads one more module and
+      // compiles code, as ChatGPT's answer worker does.
+      sandbox:`const keep=new Set(Object.getOwnPropertyNames(globalThis).filter(k=>/^[A-Z]/.test(k)&&typeof Object.getOwnPropertyDescriptor(globalThis,k).value==='function'&&!/^(XML|URL|Web|Work|DOM|Blob|Message|Event)/.test(k)));for(const k of ['globalThis','undefined','NaN','Infinity','JSON','Math','Reflect','Intl','Atomics','WebAssembly','console','encodeURIComponent','decodeURIComponent','encodeURI','decodeURI','parseInt','parseFloat','isNaN','isFinite','escape','unescape','TEMPORARY','PERSISTENT'])keep.add(k);
+        const say=postMessage.bind(globalThis),stuck=[];
+        try{
+        for(let o=globalThis;o&&o!==Object.prototype;o=Object.getPrototypeOf(o))for(const k of Reflect.ownKeys(o))if(typeof k==='string'&&!keep.has(k)){try{Reflect.set(o,k,undefined);}catch{}try{Reflect.deleteProperty(o,k);}catch{}const d=Object.getOwnPropertyDescriptor(o,k);if(d&&!('value' in d&&d.value===undefined))stuck.push(k);}
+        const late=await import('http://c.source-three.test/one/module.js');
+        say([late.message,new Function('a','return a+1')(41),stuck]);}catch(e){say(String(e&&e.stack||e));}`,
       modulecontainmentdatafetch:`postMessage(await (await fetch('data:text/plain,worker%20data')).text());`,
       modulecontainmentnested:`const url=self.location.href.replace('worker-lab-modulecontainmentnested.js','worker-lab-containmentchild.js').replace('!sm!utf-8/','!s/');const child=new Worker(url);child.onmessage=e=>{postMessage(e.data);child.terminate();};child.onerror=e=>{e.preventDefault();postMessage('child error');};`,
       containmentchild:`try{await new Function("return fetch('http://c.source-three.test/cors-allow')")();postMessage('loaded');}catch(e){postMessage('blocked');}`,

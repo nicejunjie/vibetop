@@ -7,17 +7,21 @@ function patchWorkerOrigins(engineRequire) {
  const bootstrap='WorkerHammerhead._overrideImportScripts();';
  if(source.split(bootstrap).length!==2)throw new Error('Worker importScripts bootstrap anchor changed');
  if(!source.includes('if (!self.__vtModuleEntry) '+bootstrap))source=source.replace(bootstrap,'if (!self.__vtModuleEntry) '+bootstrap);
+ // Saved location: a sandbox may delete the global one and still load modules.
  function replaceChecked(before,after) {
+  // The form a previous release left behind, when its patched engine is reused.
+  const earlier=after.replace('call(vtWorkerLocation)','call('+(before.includes('globalContextInfo')?'globalContextInfo.global.location':'self.location')+')');
   if(source.includes(after))return;
+  if(source.includes(earlier))before=earlier;
   if(source.split(before).length!==2)throw new Error('Worker physical location anchor changed');
   source=source.replace(before,()=>after);
  }
  replaceChecked('return globalContextInfo.global.location.toString();',
-  'return vtWorkerNativeHref ? vtWorkerNativeHref.call(globalContextInfo.global.location) : globalContextInfo.global.location.toString();');
+  'return vtWorkerNativeHref ? vtWorkerNativeHref.call(vtWorkerLocation) : globalContextInfo.global.location.toString();');
  replaceChecked("if (self.location.protocol !== 'blob:')",
-  "if ((vtWorkerNativeProtocol ? vtWorkerNativeProtocol.call(self.location) : self.location.protocol) !== 'blob:')");
+  "if ((vtWorkerNativeProtocol ? vtWorkerNativeProtocol.call(vtWorkerLocation) : self.location.protocol) !== 'blob:')");
  replaceChecked('parseUrl(self.location.origin)',
-  'parseUrl(vtWorkerNativeOrigin ? vtWorkerNativeOrigin.call(self.location) : self.location.origin)');
+  'parseUrl(vtWorkerNativeOrigin ? vtWorkerNativeOrigin.call(vtWorkerLocation) : self.location.origin)');
  const anchor='var index = new WorkerHammerhead();';
  if(source.split(anchor).length!==2)throw new Error('Worker origin patch anchor changed');
  const start='/* vt-worker-origin-start */',end='/* vt-worker-origin-end */';
@@ -25,6 +29,7 @@ function patchWorkerOrigins(engineRequire) {
  else if(source.includes(' var vtWorkerOrigins =')){source=source.slice(0,source.indexOf(' var vtWorkerOrigins ='))+source.slice(source.indexOf(anchor));}
  const patch=`${start}
 
+ var vtWorkerLocation=self.location;
  var vtWorkerPrototype=Object.getPrototypeOf(self.location);
  var vtWorkerNativeHref=Object.getOwnPropertyDescriptor(vtWorkerPrototype,'href').get;
  var vtWorkerNativeProtocol=Object.getOwnPropertyDescriptor(vtWorkerPrototype,'protocol').get;
@@ -49,8 +54,8 @@ function patchWorkerOrigins(engineRequire) {
    var result = vtOriginalWorkerProxyUrl(url,options);
    var parsed = parseProxyUrl(result);
    if (!parsed || !/^https?:/.test(parsed.destUrl)) return result;
-   var physical = vtMapWorkerOrigin(new URL(parsed.destUrl).origin);
-   var rewritten = new URL(result);
+   var physical = vtMapWorkerOrigin(new nativeMethods.URL(parsed.destUrl).origin);
+   var rewritten = new nativeMethods.URL(result);
    if(parseResourceType(parsed.resourceType).isWebSocket)physical=physical.replace(/^http/,'ws');
    return physical + rewritten.pathname + rewritten.search + rewritten.hash;
  };
@@ -63,7 +68,7 @@ function patchWorkerOrigins(engineRequire) {
      url=normalized;
      if(!/^(?:\\/|\\.\\/|\\.\\.\\/)/.test(url) && !/^https?:/.test(url))throw new TypeError('Browser Lite module scheme is not supported');
      var graph=String(settings.get().windowId||'').split('~').length===3;
-     return getProxyUrl(baseUrl?new URL(url,baseUrl).href:url,{resourceType:stringifyResourceType({isScript:true,isWorkerModule:graph}),charset:graph?'utf-8':undefined});
+     return getProxyUrl(baseUrl?new nativeMethods.URL(url,baseUrl).href:url,{resourceType:stringifyResourceType({isScript:true,isWorkerModule:graph}),charset:graph?'utf-8':undefined});
    }catch(error){return {[Symbol.toPrimitive]:function(){throw error;}};}
  };
  // Workers do not receive the window WebSocket sandbox. Route their native
@@ -91,9 +96,12 @@ function patchWorkerOrigins(engineRequire) {
  }
  ${end}
  `;
- const oldRouting="Object.defineProperty(self,'__vtWorkerRouting',{value:Object.freeze({sessionId:settings.get().sessionId,windowId:settings.get().windowId})}); self.__vtWorkerRuntimeReady=true; /* vt-worker-routing */";
- const routing="Object.defineProperty(self,'__vtWorkerRouting',{value:Object.freeze({sessionId:settings.get().sessionId,windowId:settings.get().windowId,physicalHref:vtWorkerPhysicalHref})}); self.__vtWorkerRuntimeReady=true; /* vt-worker-routing */";
- if(source.includes(oldRouting))source=source.replace(oldRouting,routing);
+ // Earlier forms, still in an engine patched by a previous release.
+ const oldRoutings=["Object.defineProperty(self,'__vtWorkerRouting',{value:Object.freeze({sessionId:settings.get().sessionId,windowId:settings.get().windowId})}); self.__vtWorkerRuntimeReady=true; /* vt-worker-routing */",
+  "Object.defineProperty(self,'__vtWorkerRouting',{value:Object.freeze({sessionId:settings.get().sessionId,windowId:settings.get().windowId,physicalHref:vtWorkerPhysicalHref})}); self.__vtWorkerRuntimeReady=true; /* vt-worker-routing */"];
+ // Configurable: a sandbox that clears its globals must not fail on ours.
+ const routing="Object.defineProperty(self,'__vtWorkerRouting',{value:Object.freeze({sessionId:settings.get().sessionId,windowId:settings.get().windowId,physicalHref:vtWorkerPhysicalHref}),configurable:true}); self.__vtWorkerRuntimeReady=true; /* vt-worker-routing */";
+ for(const old of oldRoutings)if(source.includes(old))source=source.replace(old,()=>routing);
  if(!source.includes('/* vt-worker-routing */'))source=source.replace(anchor,()=>anchor+'\n '+routing);
  const locationStart='/* vt-worker-location-start */',locationEnd='/* vt-worker-location-end */';
  if(source.includes(locationStart))source=source.slice(0,source.indexOf(locationStart))+source.slice(source.indexOf(locationEnd)+locationEnd.length);

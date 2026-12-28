@@ -20,7 +20,7 @@ function tabRoot() {
   if (window.vibetopTabRoot !== void 0) return window.vibetopTabRoot;
   var root = null;
   try {
-    var here = window["location"], ancestors = here.ancestorOrigins, m = /^(bl-u\d+-)[^.]+(\..+)$/.exec(here.hostname);
+    var here = window["location"], ancestors = here.ancestorOrigins, m = /^(bl-u\d+-)[^.]+(\..+)$/.exec(here.host || here.hostname);
     if (ancestors && m) {
       var w = window, i = 0;
       while (i < ancestors.length) {
@@ -98,6 +98,12 @@ function patchTopLevel(engineRequire) {
     code=edit(code,"var referrer = getDestinationUrl(nativeMethods.documentReferrerGetter.call(this));",
       "var vtNativeReferrer = nativeMethods.documentReferrerGetter.call(this); if (vtNativeReferrer && !parseProxyUrl(vtNativeReferrer)) return ''; var referrer = getDestinationUrl(vtNativeReferrer);",client);
     fs.writeFileSync(client,code);
+  }
+  // An engine reused from a previous release already carries an older tabRoot.
+  const root=/ var vtTabRoot = function tabRoot\(\) \{.*? return root; \};/,fresh=" var vtTabRoot = "+tabRoot.toString().replace(/\n\s*/g,' ')+";";
+  if(!code.includes(fresh)) {
+    if(!root.test(code))throw new Error('Top-level patch anchor changed: '+client+': tabRoot');
+    code=code.replace(root,()=>fresh);fs.writeFileSync(client,code);
   }
   if(!code.includes('vt-top-parent-get')) {
     const list=/forOfTransformer,(\r?\n\t    )transformer\$9,/;

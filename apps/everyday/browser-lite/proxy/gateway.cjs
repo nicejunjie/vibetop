@@ -111,6 +111,10 @@ function deny(res, code = 403) {
   else res.end(`HTTP/1.1 ${code} Forbidden\r\nConnection: close\r\n\r\n`);
   return true;
 }
+function uploadedModuleId(url,origin) {
+  const prefix=origin+'/.vibetop-worker/';
+  return String(url).startsWith(prefix)?String(url).slice(prefix.length):null;
+}
 class BrowserGateway {
   constructor({registry, authority, externalProxy, parentOrigin,cookieFile,engineSessionId,relayCapability,ingressIdentity,trustedAncestors=[]}) {
     if (installed) throw new Error('Only one browser profile per process');
@@ -287,10 +291,12 @@ class BrowserGateway {
         // Blob sources assembled from typed arrays, fetched responses or other
         // Blobs bypass the engine's string-only Blob hook. Rewrite every source
         // here as well, before it can make requests from the user's network.
-        const script=hammerhead('processing/script').processScript(body.toString('utf8'),true,false,
+        const target=req.headers['x-browser-worker-module'];
+        const script=target!==undefined?this.uploadedModule(body.toString('utf8'),target,clientId,req.vtRealm,originalUrl)
+          :hammerhead('processing/script').processScript(body.toString('utf8'),true,false,
           url=>this.url(new URL(url,req.vtRealm.origin).href,{resourceType:'s'}),undefined,false,
           {sessionId:this.session.id,windowId:registry.map(req.vtRealm.origin).windowId,origin:req.vtRealm.origin,originalUrl});
-        if(!script.includes('/*hammerhead|script|start*/'))throw new Error('Worker syntax could not be rewritten');
+        if(target===undefined && !script.includes('/*hammerhead|script|start*/'))throw new Error('Worker syntax could not be rewritten');
         const id=this.workers.put(req.vtRealm.physical,Buffer.from(script),{originalUrl},clientId);
         res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');
         res.end(JSON.stringify({url:req.vtRealm.physical+'/__vt/worker?id='+id}));
@@ -299,20 +305,34 @@ class BrowserGateway {
         deny(res,400);
       }
     });
-    this.proxy.GET('/__vt/worker',async(req,res)=>{
-      const id=new URL(req.url,'http://internal').searchParams.get('id');
-      // The page starts the worker before its upload finishes: wait for it.
-      const source=await this.workers.wait(req.vtRealm.physical,id);
-      if(!source)return deny(res,404);
-      res.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin','Content-Security-Policy':this.workerPolicy()});
-      res.end(source);
-    });
+    this.proxy.GET('/__vt/worker',(req,res)=>this.serveWorker(req,res,new URL(req.url,'http://internal').searchParams.get('id')));
+  }
+  async serveWorker(req,res,id) {
+    // The page starts the worker before its upload finishes: wait for it.
+    const source=await this.workers.wait(req.vtRealm.physical,id);
+    if(!source)return deny(res,404);
+    res.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'strict-origin-when-cross-origin','Content-Security-Policy':this.workerPolicy()});
+    res.end(source);
+  }
+  // A blob: or data: module worker runs under the address the page named for
+  // it, one no site can serve: this realm's origin plus the upload's own id.
+  uploadedModule(source,target,id,realm,base) {
+    const parsed=urls.parseProxyUrl(target),kind=urls.getResourceTypeString({isScript:true,isWorkerModule:true});
+    if(!parsed || parsed.sessionId!==this.session.id || parsed.resourceType!==kind || new URL(target).origin!==realm.physical
+      || uploadedModuleId(parsed.destUrl,realm.origin)!==id)throw new Error('Invalid worker module target');
+    const {windowId}=parsed,owner=this.registry.map(realm.context.documentOrigin,{resourceType:kind,windowId});
+    // The engine's Blob hook has already rewritten a source made of strings, as
+    // a classic script: drop that header, which a module worker cannot run.
+    return workerModule.processModule(hammerhead('processing/script/header').remove(source),url=>this.url(new URL(url,base).href,{resourceType:kind,windowId,charset:'utf-8'}),
+      workerModule.runtimeUrl(owner.physical,parsed.sessionId,windowId),base);
   }
   workerPolicy() {
     const host='*.'+this.registry.domain+(this.registry.port?':'+this.registry.port:'');
     const source=this.registry.protocol+'//'+host;
     const socket=(this.registry.protocol==='https:'?'wss:':'ws:')+'//'+host;
-    return 'default-src '+source+'; script-src '+source+" 'wasm-unsafe-eval'; connect-src "+source+' '+socket+' blob: data:'+'; worker-src '+source+"; object-src 'none'; base-uri 'none'";
+    // Eval is allowed as it is in pages: ChatGPT draws every answer with code
+    // compiled in a worker. Generated code still reaches only these hosts.
+    return 'default-src '+source+'; script-src '+source+" 'unsafe-eval' 'wasm-unsafe-eval'; connect-src "+source+' '+socket+' blob: data:'+'; worker-src '+source+"; object-src 'none'; base-uri 'none'";
   }
   url(destination,options={}) { return urls.getProxyUrl(destination,{sessionId:this.session.id,...options}); }
   // A page names a new cross-origin iframe on its own host (no synchronous
@@ -809,6 +829,11 @@ class BrowserGateway {
        try {
         if(req.headers['sec-fetch-mode']==='navigate')return deny(res);
         req.vtWorkerCsp=this.workerPolicy();
+        const uploaded=uploadedModuleId(parsed.destUrl,req.vtRealm.origin);
+        if(uploaded) {
+          if(req.method!=='GET' || req.headers['sec-fetch-dest']!=='worker')return deny(res);
+          this.serveWorker(req,res,uploaded).catch(()=>res.destroy());return true;
+        }
         const kind=urls.getResourceTypeString({isScript:true,isWorkerModule:true});
         const owner=this.registry.map(req.vtRealm.context.documentOrigin,{resourceType:kind,windowId:parsed.windowId});
         const runtime=workerModule.runtimeUrl(owner.physical,parsed.sessionId,parsed.windowId);

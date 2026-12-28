@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_614 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_615 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -637,6 +637,7 @@ _614 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A message can wait for the usage limit to reset (v1.38.286, 2026-12-27)](#a-message-can-wait-for-the-usage-limit-to-reset-v138286-2026-12-27)
 - [A second click closes the scheduler's calendar (v1.38.287, 2026-12-27)](#a-second-click-closes-the-schedulers-calendar-v138287-2026-12-27)
 - [The scheduler's date and time are two fields, with our own time panel (v1.38.288, 2026-12-27)](#the-schedulers-date-and-time-are-two-fields-with-our-own-time-panel-v138288-2026-12-27)
+- [Browser Lite: ChatGPT froze on every answer (its answers are drawn in a data: worker)](#browser-lite-chatgpt-froze-on-every-answer-its-answers-are-drawn-in-a-data-worker)
 
 <!-- END TOC -->
 
@@ -21792,6 +21793,8 @@ fixtures and do not provision external infrastructure.
   its resources), and real browsers were not being challenged. It widened the
   worker policy for no working site. Revisit only with a site that a real
   user's browser is challenged on and that then passes.
+- **Reversed on 2026-12-27:** ChatGPT compiles every answer in a worker, so
+  eval is now allowed there; see "Browser Lite: ChatGPT froze on every answer".
 
 ## Browser Lite popups: window.open returns a real window
 
@@ -23759,3 +23762,42 @@ where the system uses 24 hours). It never takes the focus, so the time can still
 it closes it: the three can be picked in any order. A phone keeps its own calendar and wheel.
 iOS hands the tap beside its open calendar to the page too, which closed the form and raised the terminal's
 keyboard; `#sp-shield` lies over the terminal while a picker is open and takes that tap.
+
+## Browser Lite: ChatGPT froze on every answer (its answers are drawn in a data: worker)
+
+- **Symptom:** In Lite, a message to ChatGPT was sent, the server answered in
+  seconds, and nothing appeared. In Safari the whole tab froze at 100% CPU with
+  its memory growing; Chromium only showed no answer. Signed in or not.
+- **Cause:** ChatGPT now draws each answer from code compiled in a sandbox: a
+  hidden iframe starts `new Worker('data:text/javascript,…',{type:'module'})`,
+  which imports a module, deletes every global it does not know, and uses
+  `Function`. Lite rewrote only network and classic `blob:` workers, so the
+  `data:` one never started. After 10 s ChatGPT records an error, redraws,
+  fails again, and in Safari that loop never yields.
+- **Fix:** `vibetopCreateWorker` (`client-bridge.js`) reads `data:` sources and
+  uploads them like `blob:` ones. A **module** worker cannot use
+  `/__vt/worker?id=`: its runtime reads the session and window from its own
+  address. It gets the module address `<document origin>/.vibetop-worker/<id>`,
+  which the gateway answers from the upload, and only for a worker request from
+  that realm. A `blob:` source was already rewritten as a classic script by the
+  engine's Blob hook, so that header is removed first.
+  The module runtime keeps its own references (`kept`, `vtWorkerLocation`, the
+  bundle's parameters) because a sandbox deletes the globals. `__vtWorkerRouting`
+  is configurable, since a sandbox gives up when it cannot delete a global.
+  Workers may now eval.
+- **Why eval in workers is acceptable:** pages always could. What generated
+  code asks for still meets the worker CSP, which names only Lite's hosts.
+  `check-workers.py --containment-only` proves it in both engines: every import
+  from eval, `Function` or a string timer is refused.
+- **Rejected:** Answering ChatGPT's frame with a stub that reports an error at
+  once: no freeze, but no answers either, and it breaks with their next build.
+- **Finding a freeze like this:** `evaluate` hangs too, but `console.log` still
+  gets out. Wrap common natives from an init script, log a stack when the last
+  timer beat is more than 1.5 s old, then log each state change in the function
+  that the stacks have in common.
+- **Test trap:** the harness's realms carry a port, and `tabRoot` compared
+  hosts without it, so every page there took itself for the top window and a
+  frame's `event.source !== parent` was always true. It now compares `host`.
+  A release reuses the previous release's patched engine: a patch that only
+  checks its marker silently keeps its old text there (`top-level-patch.cjs`
+  and `worker-origin-patch.cjs` now replace it).

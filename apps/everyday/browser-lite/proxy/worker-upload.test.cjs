@@ -36,6 +36,25 @@ test('a worker started before its upload receives the rewritten source',{timeout
     assert.equal(response.status,200);
     assert.match(response.text,/hammerhead\|script\|start/,'the source was rewritten before it ran');
     assert.notEqual((await upload(id,'postMessage(2)')).status,200,'an id cannot be reused');
+    // A blob: or data: module worker runs at an address of this site that only
+    // the upload answers, so its imports and its runtime keep the session.
+    const {hammerhead}=require('./engine.cjs'),urls=hammerhead('utils/url'),kind=urls.getResourceTypeString({isScript:true,isWorkerModule:true});
+    const own=urls.parseProxyUrl(page.href),windowId=own.windowId.split('~')[0]+'~tab~test.relay';
+    const address=(name,origin='http://shop.example')=>registry.scope.run({authorization},()=>gateway.url(origin+'/.vibetop-worker/'+name,{resourceType:kind,windowId,charset:'utf-8'}));
+    const uploadModule=(name,body,target,from='data:')=>call('POST','/__vt/worker',{Origin:page.origin,'Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'same-origin',
+      'X-Browser-Worker-URL':from,'X-Browser-Worker-Id':name,'X-Browser-Worker-Module':target,'Content-Type':'text/plain'},body);
+    const load=(target,dest='worker')=>{const u=new URL(target);return call('GET',u.pathname+u.search,{'Sec-Fetch-Dest':dest,'Sec-Fetch-Mode':'same-origin','Sec-Fetch-Site':'same-origin'});};
+    const module='m'.repeat(43),loading=load(address(module));
+    await new Promise(r=>setTimeout(r,50));
+    assert.equal((await uploadModule(module,'import "http://cdn.example/a.js";await import("http://cdn.example/b.js");',address(module))).status,200);
+    const served=await loading;
+    assert.equal(served.status,200);
+    assert.match(served.text,/vt-worker-module-start/);
+    assert.match(served.text,/import "https:[^"]*!sm!utf-8\/http:\/\/cdn\.example\/a\.js"/,'static imports stay in the module graph');
+    assert.equal((await load(address(module),'script')).status,403,'only a worker may load it');
+    for(const [name,target] of [['n'.repeat(43),address('o'.repeat(43))],['p'.repeat(43),address('p'.repeat(43)).replace('!sm!','!s!')],['q'.repeat(43),'nonsense']])
+      assert.notEqual((await uploadModule(name,'postMessage(1)',target)).status,200,'the address must be the upload\'s own');
+    assert.notEqual((await uploadModule('r'.repeat(43),'import "./x.js"',address('r'.repeat(43)))).status,200,'a data: module has no folder to import from');
     // A source that cannot be rewritten fails the waiting worker at once.
     const broken='x'.repeat(43),failing=start(broken),began=Date.now();
     await new Promise(r=>setTimeout(r,50));

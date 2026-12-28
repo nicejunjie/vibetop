@@ -156,13 +156,25 @@
     for(const byte of bytes)text+=String.fromCharCode(byte);
     return workerBase64(text).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
   }
-  function uploadWorker(id,blobUrl,source) {
+  // The script text inside a data: URL, as a browser would read it.
+  const workerDecoder=new window.TextDecoder('utf-8'), workerBase64Decode=window.atob.bind(window);
+  function dataWorkerSource(href) {
+    const text=href.slice(5).split('#')[0],comma=text.indexOf(',');
+    if(comma<0)throw new Error('Worker source unavailable');
+    const body=text.slice(comma+1);
+    const binary=/;\s*base64\s*$/i.test(text.slice(0,comma))?workerBase64Decode(decodeURIComponent(body)):body.replace(/%([0-9a-f]{2})/gi,(_match,hex)=>String.fromCharCode(parseInt(hex,16)));
+    const bytes=new Uint8Array(binary.length);
+    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+    return workerDecoder.decode(bytes);
+  }
+  function uploadWorker(id,blobUrl,source,moduleTarget) {
     const upload=new native.XMLHttpRequest();
     native.xhrOpen.call(upload,'POST',physicalOrigin+'/__vt/worker',true);
     native.xhrSetRequestHeader.call(upload,'X-Browser-Worker-URL',blobUrl);
     native.xhrSetRequestHeader.call(upload,'X-Browser-Worker-Id',id);
+    if(moduleTarget)native.xhrSetRequestHeader.call(upload,'X-Browser-Worker-Module',moduleTarget);
     native.addEventListener.call(upload,'loadend',()=>{
-      if(upload.status!==200)workerDiagnostic('Browser Lite worker preparation failed','uploading','blob:',config.documentOrigin);
+      if(upload.status!==200)workerDiagnostic('Browser Lite worker preparation failed','uploading',blobUrl.split(':')[0]+':',config.documentOrigin);
     });
     native.xhrSend.call(upload,source);
   }
@@ -181,14 +193,20 @@
     try{destination=new WorkerURL(original,base);}catch{throw new WorkerException('Invalid Worker URL','SyntaxError');}
     let url,stage='mapping';
     try {
-      url=map(original,config.realmMode && destination.protocol!=='blob:'?normalized.type:'classic');
-      if(config.realmMode && destination.protocol==='blob:') {
+      const inData=destination.protocol==='data:',inline=inData || destination.protocol==='blob:';
+      url=map(original,config.realmMode && !inline?normalized.type:'classic');
+      if(config.realmMode && inline) {
         stage='reading';
-        const read=new native.XMLHttpRequest();
-        native.xhrOpen.call(read,'GET',destination.href,false);
-        native.xhrOverrideMimeType.call(read,'text/javascript; charset=utf-8');
-        native.xhrSend.call(read);
-        if(read.status!==200)throw new Error('Worker source unavailable');
+        let source;
+        if(inData)source=dataWorkerSource(destination.href);
+        else {
+          const read=new native.XMLHttpRequest();
+          native.xhrOpen.call(read,'GET',destination.href,false);
+          native.xhrOverrideMimeType.call(read,'text/javascript; charset=utf-8');
+          native.xhrSend.call(read);
+          if(read.status!==200)throw new Error('Worker source unavailable');
+          source=read.responseText;
+        }
         // Upload asynchronously: a synchronous upload held Yahoo Finance's
         // thread for 10 s while the server rewrote the source. The worker
         // starts now, and the server holds its script request until the
@@ -196,8 +214,12 @@
         // pages often revoke the blob URL right after new Worker().
         stage='uploading';
         const id=workerId();
-        uploadWorker(id,destination.href,read.responseText);
-        url=physicalOrigin+'/__vt/worker?id='+id;
+        // A module worker needs the address of a module of this site: its
+        // runtime reads the session and window from there, and the server
+        // answers that address with the uploaded source.
+        const module=normalized.type==='module';
+        url=module?map(config.documentOrigin+'/.vibetop-worker/'+id,'module'):physicalOrigin+'/__vt/worker?id='+id;
+        uploadWorker(id,inData?'data:':destination.href,source,module?url:'');
       }
     } catch {
       workerDiagnostic('Browser Lite worker preparation failed',stage,destination.protocol,config.documentOrigin);

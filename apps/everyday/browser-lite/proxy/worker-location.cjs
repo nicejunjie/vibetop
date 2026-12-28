@@ -14,6 +14,8 @@ function installWorkerLocation(originalUrl,URLConstructor) {
  Object.defineProperty(prototype,'toString',{...descriptor,value:function(){method.call(this);return url.href;}});
 }
 function validatedBlobIdentity(value,physical) {
+ // The page sends only the scheme of a data: worker; its source is the upload.
+ if(value==='data:')return 'data:text/javascript,';
  if(typeof value!=='string' || value.length>4096)throw new TypeError('Invalid worker Blob identity');
  const url=new URL(value);
  if(url.protocol!=='blob:' || url.origin!==physical || url.search || url.hash

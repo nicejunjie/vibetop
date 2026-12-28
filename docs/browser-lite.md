@@ -9,8 +9,8 @@ domain; website code never runs on the main Vibetop origin.
 site tests cover Wikipedia, GitHub and CodeMirror. Google search currently hits a
 network CAPTCHA also reproduced by direct Chromium. Popup login, full native
 history and broader worker/window relationships remain release gates. Network module workers now pass controlled startup and graph checks.
-Eval/Function-created imports and virtual worker URLs still fail; generated imports can attempt direct client requests.
-Data-URL workers also remain unrewritten; cross-realm Blob error timing and
+`data:` and `blob:` workers, classic and module, are rewritten too. Code made with eval or `Function` runs in workers, but its own
+imports are refused by the worker CSP. Cross-realm Blob error timing and
 workers created in unbridged blank/srcdoc documents need dedicated fixes.
 Do not rely on complete backend routing yet. Mobile
 WebKit testing uses emulation, not a physical iOS device.
@@ -43,8 +43,7 @@ live deployment): Wikipedia, Hacker News, GitHub, BBC, Google search, X
 Cross-site link, Back and Forward work (Back to another document reopens it).
 claude.ai and chatgpt.com load signed in (desktop Chrome UA and iPhone
 emulation) with their sidebars. A headless Chromium UA gets Cloudflare's
-managed challenge on both, which does not complete under Lite (see
-design-decisions: worker CSP keeps eval off);
+managed challenge on both, which did not complete under Lite then;
 the toolbar then offers the full Browser. Reddit answers "blocked by network
 security" to a desktop Chromium UA and renders normally with an iPhone UA.
 Fixed in that pass: saved tabs never reached the server (nginx 413), a site

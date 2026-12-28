@@ -60,7 +60,7 @@ test('through the real gateway an image is cacheable and a page is not; workers 
     assert.equal(transforms.requestTransforms['accept-encoding']('gzip, deflate, br, zstd'),zstd?'gzip, deflate, br, zstd':'gzip, deflate, br',"the browser's own list goes out when the engine can decode zstd");
     assert.equal(transforms.requestTransforms['accept-encoding']('zstd'),zstd?'zstd':'identity');
     assert.equal(transforms.requestTransforms['accept-encoding'](undefined),undefined);
-    assert.match(gateway.workerPolicy(),/script-src https:\/\/\*\.realms\.proxy\.example\.com 'wasm-unsafe-eval';/,"workers do not get eval (design-decisions)");
+    assert.match(gateway.workerPolicy(),/script-src https:\/\/\*\.realms\.proxy\.example\.com 'unsafe-eval' 'wasm-unsafe-eval'; connect-src https:\/\/\*\.realms\.proxy\.example\.com wss:/,'workers may eval, and reach only these hosts (design-decisions)');
     assert.match(gateway.workerPolicy(),/connect-src https:\/\/\*\.realms\.proxy\.example\.com wss:\/\/\*\.realms\.proxy\.example\.com blob: data:;/,'hosts stay restricted');
   } finally {
     await gateway.close();await egress.close();await new Promise(r=>source.close(r));fs.rmSync(temporary,{recursive:true,force:true});
