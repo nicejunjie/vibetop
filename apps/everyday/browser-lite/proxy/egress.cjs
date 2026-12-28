@@ -30,6 +30,12 @@ function publicAddress(value) {
 // A refusal by policy (not a network failure) names its kind in X-VT-Blocked,
 // so the tab can say why instead of "the site could not be reached".
 function blocked(kind) { return Object.assign(new Error('Destination not allowed'), {blocked: kind}); }
+// Why a site could not be reached, for the error page: every refusal of the
+// tunnel looked like "address not found" there.
+function failedKind(error) {
+  const text = String(error?.code || '') + ' ' + String(error?.message || '');
+  return /EAI_AGAIN|ENOTFOUND|DNS/.test(text) ? 'dns' : /ECONNREFUSED/.test(text) ? 'refused' : /timeout|ETIMEDOUT/i.test(text) ? 'timeout' : 'unreachable';
+}
 function blockedHeader(error) { return ['local', 'port'].includes(error?.blocked) ? error.blocked : ''; }
 class EgressProxy {
   constructor({resolve = dns.lookup, connect = net.createConnection,
@@ -81,7 +87,8 @@ class EgressProxy {
       }
     }
   }
-  async destination(hostname, port) {
+  async destination(hostname, port) { return (await this.destinations(hostname, port))[0]; }
+  async destinations(hostname, port) {
     if (![80, 443].includes(Number(port))) throw blocked('port');
     hostname = hostname.replace(/^\[|\]$/g, '');
     if (!hostname || hostname.includes('%')) throw new Error('Invalid destination');
@@ -101,7 +108,7 @@ class EgressProxy {
       throw blocked('local');
     }
     // Prefer IPv4 where both exist; IPv6-only destinations remain supported.
-    return answers.find(x => x.family === 4) || answers[0];
+    return [...answers.filter(x => x.family === 4), ...answers.filter(x => x.family !== 4)];
   }
   track(socket) {
     this.sockets.add(socket);
@@ -124,19 +131,30 @@ class EgressProxy {
       });
     }
   }
-  async open(hostname, port) {
-    await this.slot();
-    this.pending++;
-    try {
-      const destination = await this.destination(hostname, Number(port));
-      return await new Promise((resolve, reject) => {
-      const socket = this.track(this.connect({host: destination.address, port: Number(port), family: destination.family}));
+  connectTo(destination, port) {
+    return new Promise((resolve, reject) => {
+      const socket = this.track(this.connect({host: destination.address, port, family: destination.family}));
       const timer = setTimeout(() => socket.destroy(new Error('Connect timeout')), 15000);
       timer.unref();
       socket.once('close', () => clearTimeout(timer));
       socket.once('error', reject);
       socket.once('connect', () => { clearTimeout(timer); resolve(socket); });
-      });
+    });
+  }
+  async open(hostname, port) {
+    await this.slot();
+    this.pending++;
+    try {
+      // One address may be down, and a home router refuses for a moment when many
+      // connections start at once. Browsers go on to the next address; so do we.
+      const all = (await this.destinations(hostname, Number(port))).slice(0, 4), started = Date.now();
+      for (let i = 0; ; i++) {
+        try { return await this.connectTo(all[i % all.length], Number(port)); }
+        catch (error) {
+          if (i + 1 >= Math.max(all.length, 2) || Date.now() - started > 8000) throw error;
+          if (i + 1 >= all.length) await new Promise(r => setTimeout(r, 400));
+        }
+      }
     } finally { this.pending--; }
   }
   headers(req, target, upgrade = false) {
@@ -194,7 +212,7 @@ class EgressProxy {
       if(process.env.VT_BROWSER_DIAGNOSTICS==='1')console.error('CONNECT failed',error.code||error.message);
       remote?.destroy();
       const kind = blockedHeader(error);
-      client.end('HTTP/1.1 403 Forbidden\r\n' + (kind ? 'X-VT-Blocked: ' + kind + '\r\n' : '') + '\r\n');
+      client.end('HTTP/1.1 403 Forbidden\r\n' + (kind ? 'X-VT-Blocked: ' + kind : 'X-VT-Failed: ' + failedKind(error)) + '\r\n' + '\r\n');
     }
   }
   async upgrade(req, client, head) {

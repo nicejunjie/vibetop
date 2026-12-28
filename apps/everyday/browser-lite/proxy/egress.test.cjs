@@ -97,3 +97,26 @@ test('a policy refusal names its kind, so the tab can say why',async()=>{
   assert.equal(plain.statusCode,403);assert.equal(plain.headers['x-vt-blocked'],'port');
  } finally {await p.close();}
 });
+test('an address that does not answer is passed over for the next; a single one is tried twice',async()=>{
+ const {EventEmitter}=require('node:events');
+ const run=async(addresses,down)=>{const tried=[];
+  const p=new EgressProxy({interfaces:()=>({}),resolve:async()=>addresses.map(address=>({address,family:address.includes(':')?6:4})),
+   connect:o=>{tried.push(o.host);const s=new EventEmitter();s.setTimeout=()=>{};s.destroy=()=>{};const fails=down(o.host,tried.length);
+    queueMicrotask(()=>fails?s.emit('error',Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'})):s.emit('connect'));return s;}});
+  return [await p.open('public.example',443).then(()=>'open',e=>e.code),...tried];};
+ assert.deepEqual(await run(['2606:4700::1','8.8.8.8','8.8.4.4'],host=>host==='8.8.8.8'),['open','8.8.8.8','8.8.4.4']);
+ assert.deepEqual(await run(['8.8.8.8'],(_h,n)=>n===1),['open','8.8.8.8','8.8.8.8']);
+ assert.deepEqual(await run(['8.8.8.8'],()=>true),['ECONNREFUSED','8.8.8.8','8.8.8.8']);
+});
+test('a site that cannot be reached is reported by what happened',async()=>{
+ const http=require('node:http'),{EventEmitter}=require('node:events'),{pageErrorReason}=require('./page-error.cjs');
+ const {engineRequire}=require('./engine.cjs');
+ const {vtTunnelAgentFor}=engineRequire('testcafe-hammerhead/lib/request-pipeline/destination-request/agent.js');
+ const reason=async options=>{const p=new EgressProxy({interfaces:()=>({}),...options}),url=new URL(await p.listen());
+  const proxy={hostname:url.hostname,port:url.port,authHeader:'Basic '+Buffer.from(url.username+':'+url.password).toString('base64')};
+  try {return pageErrorReason(await new Promise((resolve,reject)=>require('node:https').request({host:'public.example',port:443,agent:vtTunnelAgentFor(proxy,'public.example:443')},reject).on('error',resolve).end()));}
+  finally {await p.close();}};
+ const refuse=()=>{const s=new EventEmitter();s.setTimeout=()=>{};s.destroy=()=>{};queueMicrotask(()=>s.emit('error',Object.assign(new Error('x'),{code:'ECONNREFUSED'})));return s;};
+ assert.equal(await reason({resolve:async()=>[{address:'8.8.8.8',family:4}],connect:refuse}),'The site refused the connection.');
+ assert.equal(await reason({resolve:async()=>{throw Object.assign(new Error('getaddrinfo'),{code:'ENODATA'});}}),'The site could not be reached.');
+});

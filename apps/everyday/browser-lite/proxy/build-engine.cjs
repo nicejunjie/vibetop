@@ -212,6 +212,8 @@ for (const file of ['request-pipeline/request-options.js', 'request-pipeline/des
   if (!code.includes(to)) fs.writeFileSync(target, replaceOne(code, from, to));
 }
 require('./tunnel-pool-patch.cjs').patchTunnelPool(engineRequire);
+// Last: the version is taken from the finished worker engine.
+require('./worker-engine-version-patch.cjs').patchWorkerEngineVersion(engineRequire);
 // Resolve dependencies using Node, rather than assuming a nested npm layout.
 build = build.replace(/path\.join\(__dirname, '\.\.\/node_modules\/testcafe-hammerhead\/([^']+)'\)/g,
   (_match, file) => 'require.resolve(' + JSON.stringify('testcafe-hammerhead/' + file) + ')');

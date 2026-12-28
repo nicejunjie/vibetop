@@ -59,7 +59,9 @@ function createTunnelPool(browserTls) {
             var denied = new Error('Destination blocked (VT-BLOCKED:' + kind + ')'); denied.code = 'EVTBLOCKED';
             return finish(denied);
           }
-          var refused = new Error('Tunnel refused with ' + res.statusCode); refused.code = 'ECONNRESET';
+          // The egress says why it could not connect; ECONNRESET reads as DNS.
+          var why = {refused: 'ECONNREFUSED', timeout: 'Connect timeout', unreachable: 'Destination unreachable'}[res.headers['x-vt-failed']];
+          var refused = new Error(why || 'Tunnel refused with ' + res.statusCode); refused.code = why ? 'EVTFAILED' : 'ECONNRESET';
           return finish(refused);
         }
         finish(null, tls.connect(Object.assign({}, browserTls, {socket: socket, servername: options.servername || (net.isIP(host) ? undefined : host),
@@ -180,12 +182,12 @@ function patchTunnelPool(engineRequire) {
     if(code.split(FROM).length!==2)throw new Error('Tunnel pool patch anchor changed: '+file);
     code=code.replace(FROM,()=>"        reqOpts.agent = vtTunnelAgentFor(proxy, reqOpts.hostname + ':' + (reqOpts.port || 443));\n        return;");
   }
-  if(!code.includes('/* vt-tunnel-pool-v3 */')) {
+  if(!code.includes('/* vt-tunnel-pool-v4 */')) {
     // A reused engine tree may carry earlier pool versions: replace them.
     const prior=code.indexOf('\n/* vt-tunnel-pool');
     if(prior>=0)code=code.slice(0,prior);
     const tlsLook=JSON.stringify(BROWSER_TLS);
-    code+='\n/* vt-tunnel-pool-v3 */ var vtTunnelAgentFor = ('+createTunnelPool.toString()+')('+tlsLook+');\nexports.vtTunnelAgentFor = vtTunnelAgentFor;\n';
+    code+='\n/* vt-tunnel-pool-v4 */ var vtTunnelAgentFor = ('+createTunnelPool.toString()+')('+tlsLook+');\nexports.vtTunnelAgentFor = vtTunnelAgentFor;\n';
     code+='/* vt-http2-pool-v4 */ var vtHttp2SessionFor = ('+createHttp2Pool.toString()+')('+tlsLook+');\nexports.vtHttp2SessionFor = vtHttp2SessionFor;\n';
   }
   fs.writeFileSync(file,code);

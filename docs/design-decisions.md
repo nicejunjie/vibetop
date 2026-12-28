@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_633 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_635 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -656,6 +656,8 @@ _633 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a site that replaces `Function.prototype.apply`](#browser-lite-a-site-that-replaces-functionprototypeapply)
 - [Browser Lite: `CookieStore.prototype` and `document.title`](#browser-lite-cookiestoreprototype-and-documenttitle)
 - [Browser Lite: "The site's address could not be found" for a site that is there](#browser-lite-the-sites-address-could-not-be-found-for-a-site-that-is-there)
+- [Browser Lite: a new worker engine that never arrived](#browser-lite-a-new-worker-engine-that-never-arrived)
+- [Browser Lite: "address could not be found" for a connection that was refused](#browser-lite-address-could-not-be-found-for-a-connection-that-was-refused)
 
 <!-- END TOC -->
 
@@ -24058,3 +24060,23 @@ In a run over 128 sites about one page in twenty failed this way and opened on t
 next try: the resolver was busy and said so at once. Browsers ask again;
 `egress.cjs` does too now, for a temporary failure (twice) and for "no such name"
 (once).
+
+## Browser Lite: a new worker engine that never arrived
+
+- **Symptom:** v1.38.291 fixed workers on the test bed, and on production ordinary
+  workers behaved as before (2026-12-28).
+- **Cause:** `/hammerhead.js` is addressed with `?v=<hash>` and kept for a year.
+  `/worker-hammerhead.js` had the same year and no version, so phones and the CDN
+  kept the first one they saw, through every release.
+- **Fix:** `worker-engine-version-patch.cjs` puts the hash of the finished file in
+  the address, as the last step of the build.
+- **How to check:** repeat the check on production after the release, not only on the
+  test bed, and look at `cf-cache-status` and `age` of what it loads.
+
+## Browser Lite: "address could not be found" for a connection that was refused
+
+The run over 128 sites opened so many connections that the home router refused new
+ones for a while, to every site. Any failure of the tunnel read as a DNS failure.
+The egress now says why (`X-VT-Failed`), and goes on to the site's next address, or
+tries a single one once more after 0.4 s, as browsers do. Keep sweeps to two or
+three sites at a time: the whole house shares that router.
