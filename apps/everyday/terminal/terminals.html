@@ -189,6 +189,11 @@
   .sp-when .sp-lab::before { content: "\25B8"; visibility: hidden; margin-right: 4px; }
   .sched-panel.looping .sp-when .sp-lab::before { visibility: visible; }
   .sched-panel.looping .sp-when.armed .sp-lab::before { color: #4ec36a; }
+  /* Above a phone's keyboard the form is taller than what is left: it scrolls, but its
+     buttons stay in sight, or a tap on them would land on the keyboard. */
+  .sched-panel > .sp-actions { position: sticky; bottom: -12px; margin-bottom: -12px; padding: 4px 0 12px; background: #21213a; }
+  .sched-panel { scroll-padding-bottom: 56px; }
+  .sched-panel.tight .hint { display: none; }
   .sp-quick button:disabled { opacity: .35; cursor: default; }
   .sp-quick button:disabled:hover { background: #2c2c4a; }
   .sp-when input[type=datetime-local] { flex: 1 1 auto; min-width: 0; width: auto; margin-bottom: 0; }
@@ -211,6 +216,21 @@
      panel is only 304px. So: nowrap, and let the buttons SHRINK. The labels are
      two or three characters, so there is nothing to truncate; they simply sit
      closer together as the panel narrows. */
+  /* "When the limit resets" takes the place of the time: a line of its own, only while the
+     terminal runs an agent with a limit. */
+  .sp-limit {
+    display: flex; align-items: center; gap: 8px; width: 100%; flex-shrink: 0;
+    margin-bottom: 6px; padding: 7px 8px; font: inherit; font-size: 12.5px; text-align: left;
+    color: #cbd6cd; background: #2c2c4a; border: 1px solid #3a3a5a; border-radius: 5px; cursor: pointer;
+  }
+  .sp-limit[hidden], .sp-quick[hidden] { display: none; }
+  .sp-limit::before {
+    content: ""; flex: 0 0 auto; width: 12px; height: 12px; border: 1px solid #8b93a6; border-radius: 50%;
+  }
+  .sp-limit[aria-pressed=true] { color: #fff; border-color: #4ec36a; }
+  .sp-limit[aria-pressed=true]::before { border-color: #4ec36a; background: #4ec36a; box-shadow: inset 0 0 0 2px #2c2c4a; }
+  .sp-limit span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sp-limit b { flex-shrink: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
   .sp-quick { display: flex; flex-wrap: nowrap; gap: 5px; margin-bottom: 8px; }
   .sp-quick button, .sp-go {
     font: inherit; font-size: 12px; cursor: pointer; border-radius: 5px;
@@ -292,9 +312,9 @@
     /* The lit tab right above already says which terminal. */
     .sched-panel .hint, .sched-panel h3 { display: none; }
     .sp-list { margin-bottom: 6px; }
-    /* The submit row stays in view while the rest scrolls, and never over the field in use. */
+    /* The submit row is never over the field in use. */
     .sched-panel textarea, .sched-panel input, .sched-panel select { scroll-margin: 8px 0 46px; }
-    .sched-panel .sp-actions { position: sticky; bottom: -8px; padding-bottom: 8px; margin-bottom: -8px; background: inherit; }
+    .sched-panel .sp-actions { bottom: -8px; padding-bottom: 8px; margin-bottom: -8px; }
   }
 </style>
 </head>
@@ -313,6 +333,7 @@
       time; the quick buttons move the highlighted row.</div>
     <ul class="sp-list" id="sp-list"></ul>
     <textarea id="sp-text" rows="1" maxlength="2000" placeholder="Message to send, e.g. continue"></textarea>
+    <button type="button" class="sp-limit" id="sp-limit" aria-pressed="false" hidden><span></span><b></b></button>
     <div class="sp-when" id="sp-row-at">
       <label class="sp-lab" id="sp-lab" for="sp-at">at</label>
       <input type="datetime-local" id="sp-at">
@@ -685,6 +706,40 @@
   ];
   LOOP_ROWS[0].ctrl = spAt;
 
+  // ---- "When the limit resets" instead of a time ----------------------------
+  // `limit` is what the server says of the agent in the terminal the form is for:
+  // {plan, name, reset, at}. With Repeat it goes out after every reset until the end
+  // time; there is no interval to pick, a window only starts with its first message.
+  var spLimit = document.getElementById('sp-limit');
+  var LIMIT_NAMES = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
+  var limit = null, limitOn = false, limitAsk = 0;
+  function setLimit(on, keep) {
+    limitOn = !!(on && limit);
+    if (!keep && limitOn && !spText.value) { spText.value = 'continue'; autoGrowText(); }
+    if (!keep && !limitOn && spText.value === 'continue') { spText.value = ''; autoGrowText(); }
+    if (limitOn && loopOn) seedLimitEnd();
+    renderLoop();
+  }
+  // An end before the first reset would never send: start from that reset instead.
+  function seedLimitEnd() {
+    if (!(new Date(spUntil.value).getTime() >= limit.at * 1000)) {
+      spUntil.value = toLocalInput(new Date((limit.at + 60) * 1000));
+    }
+  }
+  function loadLimit(term, was) {
+    var ask = ++limitAsk, tries = 0;
+    limit = was || null;
+    setLimit(!!was, true);
+    (function get() {
+      api('GET', '/limit?term=' + term).then(function (d) {
+        if (ask !== limitAsk || schedPanel.hidden) return;
+        if (d.limit) { limit = d.limit; setLimit(limitOn, true); replaceSched(); }
+        else if (d.plan && ++tries < 5) setTimeout(get, 1500);   // the first reading is on its way
+      }).catch(function () {});
+    })();
+  }
+  spLimit.addEventListener('click', function () { setLimit(!limitOn); replaceSched(); });
+
   function esc(s) {
     return String(s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -754,12 +809,15 @@
       var note = '';
       if (e.status === 'sent') note = e.every ? 'done — ' + runs + ' sent' : 'sent';
       else if (e.status === 'stopped') note = 'stopped — ' + runs + ' sent';
+      else if (e.limit && e.status === 'missed') note = 'not sent: ' + (e.error || 'missed');
       else if (e.status === 'missed') note = 'missed — the host was down';
       else if (e.status === 'failed') note = e.error || 'failed';
-      else if (e.every) note = 'until ' + fmtClock(e.until) + (runs ? ' · ' + runs + ' sent' : '');
+      else if (e.every) note = 'until ' + fmtClock(e.until) + (runs ? ' · ' + runs + ' sent' : '') +
+        (e.limit && e.error ? ' · last not sent: ' + e.error : '');
       // The repeat marker reuses the same .tag pill the other-terminal name uses,
       // so a loop is scannable in the list without a row of its own.
-      var tag = (e.every ? '<span class="tag">every ' + esc(fmtDur(e.every)) + '</span>' : '') +
+      var tag = (e.limit ? '<span class="tag">' + (e.every ? 'each ' : '') +
+                 esc(LIMIT_NAMES[e.limit] || e.limit) + ' reset</span>' : e.every ? '<span class="tag">every ' + esc(fmtDur(e.every)) + '</span>' : '') +
                 ((+e.term === +active) ? '' :
                  '<span class="tag">' + esc(tabLabel(+e.term)) + '</span>');
       // Pending rows get an ✎ (edit) next to the ×: it loads the entry back
@@ -818,6 +876,7 @@
       // A phone on its side: with the keyboard up there is no room to spare for the tabs.
       if (end - top < 150) top = Math.max(2, Math.round(vv.offsetTop - at) + 2);
     }
+    schedPanel.classList.toggle('tight', end - top < 380);
     schedPanel.style.top = top + 'px';
     schedPanel.style.maxHeight = Math.max(80, end - top) + 'px';
     var el = document.activeElement;
@@ -849,6 +908,7 @@
     }
     setQuickSign(1);   // always reopen adding, never a stale "-" from last visit
     resetLoop();       // ...and never a stale Repeat, for the same reason
+    loadLimit(active);
     autoGrowText();    // reset the box to one line (and seed spTextBase)
     renderSchedules();
     if (!isTouch) setTimeout(function () { spText.focus(); }, 20);
@@ -886,7 +946,16 @@
   function renderLoop() {
     spLoop.setAttribute('aria-pressed', loopOn ? 'true' : 'false');
     schedPanel.classList.toggle('looping', loopOn);   // reveals the row carets
-    spEveryRow.hidden = !loopOn;
+    spLimit.hidden = !limit;
+    spLimit.setAttribute('aria-pressed', limitOn ? 'true' : 'false');
+    if (limit) {
+      spLimit.firstChild.textContent = (limitOn && loopOn ? 'Each time ' : 'When ') + limit.name + '’s limit resets';
+      spLimit.lastChild.textContent = fmtClock(limit.reset);
+    }
+    spAtRow.hidden = limitOn;
+    schedPanel.querySelector('.sp-quick').hidden = limitOn && !loopOn;   // no time to move
+    if (limitOn) quickTarget = 'until';
+    spEveryRow.hidden = !loopOn || limitOn;
     spUntilRow.hidden = !loopOn;
     // The date field never changes meaning any more: it is when the message
     // fires, called "at" for a one-shot and "start" for the first run of a loop.
@@ -950,6 +1019,7 @@
       // read beats a clever one, and "start later" is one tap on this row.
     }
     loopOn = on;
+    if (on && limitOn) seedLimitEnd();
     renderLoop();
   }
   // Select an interval, adding an option for it when the list has none. Entries
@@ -977,6 +1047,7 @@
     Array.prototype.forEach.call(spEvery.querySelectorAll('option.adhoc'),
                                  function (o) { o.remove(); });
     spEvery.value = LOOP_DEFAULT_EVERY;
+    limitOn = false;
     setLoop(false, true);
   }
   function startEdit(e) {
@@ -990,6 +1061,7 @@
     spAt.value = toLocalInput(new Date(e.at * 1000));   // the NEXT run, either way
     quickTarget = 'at';
     setLoop(!!e.every, true);
+    loadLimit(+e.term, e.limit && { plan: e.limit, name: LIMIT_NAMES[e.limit] || e.limit, at: e.at, reset: e.at - 60 });
     goBtn.textContent = 'Save';
     spErr.className = 'sp-err ok';
     spErr.textContent = 'Editing the queued message' +
@@ -1026,8 +1098,8 @@
       .join('; ');
     function fail(msg) { spErr.className = 'sp-err'; spErr.textContent = msg; }
     if (!text) { fail('Type a message first.'); return; }
-    if (!spAt.value) { fail(loopOn ? 'Pick a start time.' : 'Pick a time.'); return; }
-    var at = new Date(spAt.value).getTime() / 1000;
+    if (!limitOn && !spAt.value) { fail(loopOn ? 'Pick a start time.' : 'Pick a time.'); return; }
+    var at = limitOn ? limit.at : new Date(spAt.value).getTime() / 1000, byLimit = limitOn;
     if (!isFinite(at)) { fail('That start time is not valid.'); return; }
     var every = null, until = null;
     if (loopOn) {
@@ -1035,7 +1107,7 @@
       until = new Date(spUntil.value).getTime() / 1000;
       if (!isFinite(until)) { fail('That end time is not valid.'); return; }
       every = +spEvery.value;
-      if (until < at) { fail('It ends before it starts — it would never fire.'); return; }
+      if (until < at) { fail(byLimit ? 'It ends before the limit resets.' : 'It ends before it starts — it would never fire.'); return; }
     }
     spErr.className = 'sp-err'; spErr.textContent = '';
     var ed = editing;
@@ -1045,7 +1117,7 @@
     var pre = ed ? api('POST', '/schedules/cancel', { id: ed.id }) : Promise.resolve();
     pre.then(function () {
       return api('POST', '/schedules', { term: ed ? ed.term : active, text: text,
-                                         at: at, every: every, until: until });
+                                         at: at, every: every, until: until, limit: byLimit });
     }).then(function (d) {
       if (d && d.error) { spErr.textContent = d.error; return; }
       spText.value = '';
@@ -1057,13 +1129,15 @@
       // for the same reason, and a stickier one: inheriting a LOOP would turn the
       // next quick one-off into a repeating one without anyone asking.
       resetLoop();
+      if (edited) loadLimit(active);
       spAt.value = toLocalInput(new Date());
       spUntil.value = '';
       var edited = !!ed;
       stopEdit();
       spErr.className = 'sp-err ok';
+      if (byLimit) at = d.schedule.at;
       spErr.textContent = (edited ? 'Updated — ' : 'Scheduled — ') +
-        (every ? 'every ' + fmtDur(every) + ', starting ' : 'fires ') + fmtIn(at) + '.';
+        (byLimit && every ? 'after every reset, starting ' : every ? 'every ' + fmtDur(every) + ', starting ' : 'fires ') + fmtIn(at) + '.';
       refreshSchedules();
     }).catch(function () { spErr.textContent = 'Could not reach the server.'; });
   }
@@ -1157,7 +1231,7 @@
       return;
     }
     if (!e.target.closest('.x')) return;
-    if (editing && editing.id === li.dataset.id) stopEdit();   // cancelling what's being edited
+    if (editing && editing.id === li.dataset.id) { stopEdit(); loadLimit(active); }   // cancelling what's being edited
     api('POST', '/schedules/cancel', { id: li.dataset.id })
       .then(refreshSchedules).catch(function () {});
   });

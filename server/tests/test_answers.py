@@ -235,3 +235,114 @@ def test_the_endpoint_checks_what_it_is_given(client, mgr, monkeypatch):
     assert post(n=4, screen="x", key="esc") == 409
     assert post(n=3, screen="x", option=0) == 200
     assert calls == [(3, "x", {"option": 0})]
+
+
+# ---- schedules that wait for a usage limit (services/limits.py) ---------------
+
+@pytest.fixture
+def lim(mgr, home, monkeypatch):
+    """One Claude in terminal 1, with a usage reading and a screen the test sets."""
+    class S:
+        now = 1_000_000.0
+        session, weekly = (0.5, 1_003_600), (0.2, 1_500_000)
+        plan, screen, sent, keys = "claude", {"kind": "input", "options": [], "draft": ""}, [], []
+
+    s = S()
+    s.sent, s.keys = [], []
+    win = lambda w: w and {"pct": w[0], "reset": w[1]}
+    monkeypatch.setattr(mgr, "_limit_reading",
+                        lambda u, p: {"session": win(s.session), "weekly": win(s.weekly)})
+    monkeypatch.setattr(mgr, "_terminal_plan", lambda u, n: s.plan)
+    monkeypatch.setattr(mgr, "_fresh_view", lambda u, n: ("claude", 0, s.screen))
+    monkeypatch.setattr(mgr, "_inject_terminal", lambda u, n, t: s.sent.append(t) or (True, None))
+    monkeypatch.setattr(mgr, "_term_socket", lambda u, n: "sock")
+    monkeypatch.setattr(mgr, "_send_terminal_bytes", lambda sock, b, **k: s.keys.append(b))
+    monkeypatch.setattr(mgr.time, "sleep", lambda t: None)
+
+    def put(**kw):
+        mgr._write_schedules({"u": [dict({
+            "id": "a", "term": 1, "text": "go on with part 2", "at": 1_003_660, "created": s.now, "limit": "claude",
+            "status": "pending", "fired": None, "error": None, "every": None, "until": None, "runs": 0}, **kw)]})
+
+    def tick(now):
+        mgr._follow_limits(now)
+        mgr._run_due_schedules(now)
+        return mgr._read_schedules()["u"][0]
+
+    s.put, s.tick = put, tick
+    return s
+
+
+def test_a_message_goes_out_one_minute_after_the_reset(lim):
+    lim.put()
+    assert lim.tick(1_003_650)["status"] == "pending" and not lim.sent
+    lim.session = (0.01, 1_021_600)              # another terminal opened the next window
+    assert lim.tick(1_003_655)["at"] == 1_003_660, "the next window must not carry it off"
+    assert lim.tick(1_003_661)["status"] == "sent"
+    assert lim.sent == ["go on with part 2"]
+
+
+def test_it_follows_the_window_that_blocks(lim):
+    lim.put()
+    lim.weekly = (1.0, 1_500_000)
+    assert lim.tick(1_000_100)["at"] == 1_500_060, "the weekly limit is used up"
+    lim.weekly = (0.2, 1_500_000)
+    assert lim.tick(1_000_200)["at"] == 1_003_660
+    lim.weekly = (1.0, 1_500_000)
+    e = lim.tick(1_003_661)                      # seen only when it was due
+    assert e["at"] == 1_500_060 and e["status"] == "pending" and not lim.sent
+
+
+def test_a_loop_sends_after_every_reset_until_its_end(lim):
+    lim.put(every=18000, until=1_040_000)
+    assert lim.tick(1_003_661)["runs"] == 1
+    lim.session = None                           # nothing read yet: no second message
+    assert lim.tick(1_003_676)["status"] == "pending" and len(lim.sent) == 1
+    lim.session = (0.1, 1_022_000)               # not five hours after the last one
+    assert lim.tick(1_003_800)["at"] == 1_022_060
+    lim.tick(1_022_059)
+    assert len(lim.sent) == 1
+    assert lim.tick(1_022_061)["runs"] == 2
+    lim.session = (0.1, 1_040_100)               # some minutes late: still included
+    assert lim.tick(1_022_200)["status"] == "pending"
+    e = lim.tick(1_040_161)
+    assert (e["status"], e["runs"], len(lim.sent)) == ("sent", 3, 3)
+
+
+def test_a_loop_ends_when_the_next_reset_is_after_its_end(lim):
+    lim.put(every=18000, until=1_010_000, runs=1, at=1_021_000)
+    lim.session = (0.1, 1_021_600)
+    e = lim.tick(1_003_800)
+    assert (e["status"], e["error"]) == ("sent", "the limit resets after the end time")
+
+
+def test_it_is_typed_only_into_that_agent_and_never_into_a_question(lim):
+    lim.put()
+    lim.plan = None                              # a shell: "continue" would be a command
+    assert lim.tick(1_003_661)["status"] == "pending"
+    assert lim.tick(1_004_300)["status"] == "failed" and not lim.sent
+    lim.put()
+    lim.plan, lim.screen = "claude", {"kind": "menu", "options": ["1. Yes", "2. No"], "draft": ""}
+    e = lim.tick(1_003_661)
+    assert (e["status"], e["error"]) == ("failed", "it was asking a question") and not lim.sent
+    lim.put()
+    lim.screen = {"kind": "menu", "options": ["1. Stop and wait for limit to reset", "2. Upgrade"], "draft": ""}
+    assert lim.tick(1_003_661)["status"] == "sent"
+    assert lim.keys == [b"\x1b"] and len(lim.sent) == 1
+
+
+def test_the_form_asks_for_the_reset_and_queues_by_it(lim, mgr, client, op_cookie):
+    now = time.time()
+    lim.session = (0.9, now + 3600)
+    st, d = client.get("/api/terminals/limit?term=1", cookie=op_cookie)
+    assert st == 200 and d["limit"]["name"] == "Claude" and abs(d["limit"]["at"] - now - 3660) < 1
+    st, d = client.post("/api/terminals/schedules", {"term": 1, "text": "x", "limit": True, "at": 5}, cookie=op_cookie)
+    assert st == 200 and d["schedule"]["limit"] == "claude" and abs(d["schedule"]["at"] - now - 3660) < 1
+    st, d = client.post("/api/terminals/schedules",
+                        {"term": 1, "text": "x", "limit": True, "until": now + 60}, cookie=op_cookie)
+    assert st == 400
+    lim.session = None
+    assert client.get("/api/terminals/limit?term=1", cookie=op_cookie)[1] == {"limit": None, "plan": "claude"}
+    lim.plan = None
+    assert client.post("/api/terminals/schedules", {"term": 1, "text": "x", "limit": True},
+                       cookie=op_cookie)[0] == 400

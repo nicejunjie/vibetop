@@ -40,6 +40,7 @@ FIXED = {
     "/api/terminals/status": {"running": [1, 2, 3, 4, 5], "unprotected": [], "order": [1, 2, 3, 4, 5], "schedules": [
         {"id": "s1", "term": 1, "text": "continue with the next step please and run all the tests", "at": NOW + 3600, "status": "pending", "created": NOW},
         {"id": "s2", "term": 1, "text": "/compact", "at": NOW + 7200, "status": "pending", "created": NOW, "loop": {"every": 3600, "until": NOW + 90000}}]},
+    "/api/terminals/limit": {"limit": {"plan": "claude", "name": "Claude", "pct": .97, "reset": NOW + 5400, "at": NOW + 5460}},
     "/api/work": {"now": NOW, "quietSec": 60, "items": [
         work(1, "claude", "waiting", "Do you want to proceed? (y/n)"), work(2, "a-very-long-descriptive-terminal-name", "working", "Thinking..."),
         work(3, "\u6784\u5efa\u670d\u52a1\u5668", "done", "All 1204 tests passed"), work(4, "deploy", "idle", "$ ")]},
@@ -72,6 +73,8 @@ def table():
 
 
 def answer(path, q):
+    if path == "/api/terminals/schedules":
+        return {"ok": True, "id": "s3", "schedule": {"at": NOW + 5460}, "schedules": FIXED["/api/terminals/status"]["schedules"]}
     if path == "/api/fs/download":
         return table()
     if path == "/api/fs/list":

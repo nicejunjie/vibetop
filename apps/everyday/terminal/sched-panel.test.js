@@ -15,14 +15,16 @@ function place({ touch = true, visible, offset = 0, frameTop = 25, height = 375 
     top: { visualViewport: { height: visible, offsetTop: offset } } };
   vm.runInNewContext(FN + "placeSched();", { window, isTouch: touch, Math,
     document: { body, activeElement: body }, schedBtn: { getBoundingClientRect: () => ({ bottom: 33 }) },
-    schedPanel: { style, contains: () => false } });
+    schedPanel: { style, contains: () => false, classList: { toggle: (c, on) => { style.tight = on; } } } });
   const top = parseInt(style.top, 10);
-  return { top, bottom: top + parseInt(style.maxHeight, 10) };
+  return { top, tight: style.tight, bottom: top + parseInt(style.maxHeight, 10) };
 }
 
 test("the form ends above the keyboard, and keeps clear of the tabs when it can", () => {
   const up = place({ visible: 478, height: 750 });
   assert.equal(up.top, 37);
+  assert.equal(up.tight, false);
+  assert.equal(place({ visible: 384, height: 700 }).tight, true, "the explanation makes room");
   assert.ok(up.bottom <= 478 - 25, String(up.bottom));
   const sideways = place({ visible: 148 });
   assert.ok(sideways.top < 33, "no room to spare for the tabs");
@@ -35,5 +37,5 @@ test("a page iOS has scrolled up still shows the whole form", () => {
 });
 
 test("a desktop window goes by the frame alone", () => {
-  assert.deepEqual(place({ touch: false, visible: 100, height: 700 }), { top: 37, bottom: 692 });
+  assert.deepEqual(place({ touch: false, visible: 100, height: 700 }), { top: 37, tight: false, bottom: 692 });
 });

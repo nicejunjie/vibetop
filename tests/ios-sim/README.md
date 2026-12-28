@@ -7,6 +7,7 @@ installed on the Home Screen. Playwright's WebKit has none of these; two release
     tests/ios-sim/ios.py start --model "iPhone 17 Pro Max"    # boots it, half a minute
     tests/ios-sim/ios.py check                                # keyboard, long-press, paste
     tests/ios-sim/ios.py table                                # a .csv in Files: scroll, sort, search
+    tests/ios-sim/ios.py limit                                # ⏱: "when the limit resets", once and repeated
     tests/ios-sim/ios.py sweep --out DIR                      # every app: screenshots, audit.json
     tests/ios-sim/ios.py stop
 

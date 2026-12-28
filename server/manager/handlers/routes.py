@@ -393,6 +393,8 @@ class Dispatch:
             self._json(200, _cached("work:" + user, 3.0,
                                     lambda: _attach_screens(user, _work_snapshot(user, running))))
             return
+        if self.path.startswith("/api/terminals/limit?"):
+            return self._handle_terminal_limit()
         if self.path == "/api/terminals/schedules":
             self._json(200, {"schedules": self._schedules_payload()})
             return

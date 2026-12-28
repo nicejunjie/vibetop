@@ -3,12 +3,16 @@ import json
 import math
 import secrets
 import time
+import urllib.parse
 
 from ..core.background import _cache, _cache_lock, _cached, _metric_inc
 from ..core.identity import _ctx_user
 from ..core.logs import log
 from ..core.settings import MAX_INSTANCE
 from ..services.answers import _answer_terminal
+from ..services.limits import (
+    LIMIT_GRACE, LIMIT_PLANS, LIMIT_WINDOW, _next_reset, _terminal_plan,
+)
 from ..services.schedules import (
     SCHED_MAX_HORIZON, SCHED_MAX_PER_USER, SCHED_MAX_RUNS, SCHED_MIN_INTERVAL,
     SCHED_PAST_TOLERANCE, SCHED_TEXT_MAX, _prune_schedules, _read_schedules,
@@ -197,6 +201,27 @@ class TerminalsRoutes:
         with _cache_lock:
             _cache.pop("schedules:" + user, None)
 
+    @staticmethod
+    def _limit_of(n):
+        """(plan, its next reset) of the agent in this user's terminal N; None for unknown."""
+        user = _ctx_user()
+        plan = _terminal_plan(user, n)
+        return plan, (_next_reset(user, plan) if plan else None)
+
+    def _handle_terminal_limit(self):
+        """GET /api/terminals/limit?term=N: when the usage limit of the agent running there
+        resets, for the schedule form."""
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        try:
+            n = int(q["term"][0])
+        except (KeyError, ValueError):
+            return self._json(400, {"error": "term must be a number"})
+        plan, got = self._limit_of(n) if 1 <= n <= MAX_INSTANCE else (None, None)
+        if not got:
+            return self._json(200, {"limit": None, "plan": plan})     # a plan: its reading is on the way
+        return self._json(200, {"limit": {"plan": plan, "name": LIMIT_PLANS[plan], "pct": got["pct"],
+                                          "reset": got["reset"], "at": got["reset"] + LIMIT_GRACE}})
+
     def _handle_schedule_create(self):
         """POST /api/terminals/schedules {term, text, at[, every, until]} — queue a
         message to be typed into one of THIS user's terminals at an absolute time.
@@ -228,6 +253,18 @@ class TerminalsRoutes:
             return self._json(400, {
                 "error": "text must be a single non-empty line "
                          f"(max {SCHED_TEXT_MAX} chars, no line breaks)"})
+        limit = None
+        if data.get("limit"):
+            # Not a time but the next reset of the plan its agent uses; `until` makes it a loop
+            # over the resets. The sweeper keeps `at` on the reading (services/limits.py).
+            limit, got = self._limit_of(n)
+            if limit is None:
+                return self._json(400, {"error": "no Claude, Codex or Antigravity is running in that terminal"})
+            if got is None:
+                return self._json(400, {"error": f"{LIMIT_PLANS[limit]}'s next reset is not known yet, "
+                                                 "try again in a minute"})
+            data["at"] = got["reset"] + LIMIT_GRACE
+            data["every"] = LIMIT_WINDOW if data.get("until") else None
         try:
             at = float(data.get("at"))
             if not math.isfinite(at):     # NaN passes every range check below
@@ -287,6 +324,8 @@ class TerminalsRoutes:
                "at": at, "created": now, "status": "pending",
                "fired": None, "error": None,
                "every": every, "until": until, "runs": 0}
+        if limit:
+            ent["limit"] = limit
         with _schedules_lock:
             reg = _read_schedules()
             lst = reg.setdefault(user, [])

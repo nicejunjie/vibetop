@@ -196,6 +196,78 @@ def table(p, out):
     return bool(bad)
 
 
+LIMIT = """(function () {
+  var f = document.querySelector('iframe[src*="terminals"]'), T = f && f.contentWindow;
+  function $(s) { return T.document.querySelector(s); }
+  function seen(s) { var e = $(s), r = e && e.getBoundingClientRect(); return !!r && r.width > 0 && r.left >= 0 && r.right <= T.innerWidth; }
+  function at(s) { var r = $(s).getBoundingClientRect(), o = f.getBoundingClientRect(); return [o.left + r.left + r.width / 2, o.top + r.top + r.height / 2]; }
+  return %s; })()"""
+
+
+def limit(p, out):
+    """The terminal's \u23f1 form with "when the limit resets", by finger: once, repeated, both ways up."""
+    bad = []
+
+    def want(ok, what):
+        print(("ok    " if ok else "FAIL  ") + what, flush=True)
+        if not ok:
+            bad.append(what)
+            p.shot(os.path.join(out, "limit-fail-%d.png" % len(bad)))
+
+    def t(code):
+        return p.js(LIMIT % code)
+
+    def tap(css):
+        x, y = t("at('%s')" % css)
+        p.tap(x, y + inset)
+        time.sleep(.7)
+
+    p.install()
+    for mode, start in (("safari", p.open), ("installed", p.open_installed)):
+        name = mode + ": "
+        start(None)
+        p.app("terminal")
+        p.until(LIMIT % "!!T && !!$('.tab.active')")
+        time.sleep(1)
+        inset = 62 if p.js("screen.height") > 736 else 20
+        t("(T.__sent = [], T.__f = T.fetch, T.fetch = function (u, o) { if (o && o.method === 'POST') T.__sent.push(o.body); return T.__f.apply(T, arguments); }, 1)")
+        tap("#sched-btn")
+        want(p.until(LIMIT % "seen('#sp-limit') && /Claude.s limit resets/.test($('#sp-limit').textContent)"), name + "the form offers the reset")
+        tap("#sp-limit")
+        want(t("$('#sp-text').value") == "continue", name + "a tap fills in a message")
+        want(not t("seen('#sp-at')") and not t("seen('.sp-quick')"), name + "and the time goes")
+        want(p.keyboard(False), name + "without the keyboard")
+        p.shot(os.path.join(out, "limit-%s-once.png" % mode))
+        tap("#sp-text")
+        want(p.keyboard(True), name + "the message can be changed")
+        want(p.js("visualViewport.scale") == 1 and p.js("pageYOffset") == 0, name + "without zooming or moving the page")
+        want(t("at('#sp-limit')")[1] < p.js("visualViewport.height"), name + "with the line above the keyboard")
+        want(t("(at('#sp-go')[1] + 14)") < p.js("visualViewport.height") and t("(at('#sp-loop')[1] + 14)") < p.js("visualViewport.height"), name + "and the buttons too")
+        p.type(" part")                    # as from a hardware keyboard: the soft one leaves, and comes back
+        time.sleep(1.5)
+        p.keyboard(True)
+        time.sleep(.5)
+        p.shot(os.path.join(out, "limit-%s-typing.png" % mode))
+        tap("#sp-loop")
+        want(t("seen('#sp-until') && !seen('#sp-every') && /^Each time/.test($('#sp-limit').textContent)"), name + "Repeat asks for an end only")
+        for _ in range(2):
+            tap('.sp-quick [data-min="300"]')
+        want(t("(new Date($('#sp-until').value) - Date.now()) / 3600e3 > 11"), name + "the quick buttons move the end")
+        p.shot(os.path.join(out, "limit-%s-loop.png" % mode))
+        tap("#sp-go")
+        want(p.until(LIMIT % "/after every reset/.test($('#sp-err').textContent)"), name + "it is queued")
+        sent = t("T.__sent.filter(function (b) { return /limit/.test(b); }).pop()") or ""
+        want('"limit":true' in sent and "continue" in sent and "part" in sent, name + "with what was typed (%s)" % sent[:60])
+        p.rotate(True)
+        time.sleep(1.2)
+        want(t("$('#sched-panel').getBoundingClientRect().bottom <= T.innerHeight && $('#sched-panel').scrollWidth <= $('#sched-panel').clientWidth"), name + "on its side the form fits or scrolls")
+        p.shot(os.path.join(out, "limit-%s-landscape.png" % mode))
+        p.rotate(False)
+        want(not [x for x in p.log() if x[2] == "error"], name + "no script errors")
+    print("%d failed" % len(bad))
+    return bool(bad)
+
+
 def sweep(p, out):
     """Every app, both ways of running, both orientations: a screenshot each, and the audit."""
     report = {}

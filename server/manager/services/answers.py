@@ -94,6 +94,13 @@ def _terminal_screen(user, n):
     return view[2] if view and view[0] and view[1] >= ANSWER_LOOK_SEC else None
 
 
+def _fresh_view(user, n):
+    """_terminal_view without what is remembered: the pty's clock is coarse."""
+    with _screens_lock:
+        _screens.pop((user, int(n)), None)
+    return _terminal_view(user, n)
+
+
 def _attach_screens(user, snapshot):
     """Add what each running terminal shows: `screen`, which can be answered, to an agent
     that waits for its user, and `tail`, only to look at, to every other one. A menu on

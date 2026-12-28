@@ -232,9 +232,70 @@ def _run_due_schedules(now=None):
             _sched_claimed.difference_update(claimed - _sched_unsaved)
 
 
+def _follow_limits(now=None):
+    """Move the entries that wait for a usage limit to where its reset now is (limits.py)."""
+    from . import limits                 # it types through answers.py, which imports this file
+    now = time.time() if now is None else now
+    waiting = [(u, e) for u, lst in _read_schedules().items() for e in lst
+               if e.get("limit") and e.get("status") == "pending"]
+    moves = limits._limit_moves(waiting, now) if waiting else {}
+    if not moves:
+        return 0
+    with _schedules_lock:
+        reg = _read_schedules()
+        for lst in reg.values():
+            for e in lst:
+                if e.get("status") == "pending" and e.get("id") in moves:
+                    e.update(moves[e["id"]])
+        try:
+            _write_schedules(reg)
+        except OSError as e:
+            log.warning("schedule write failed: %s", e)
+            return 0
+    return len(moves)
+
+
+def _fire_limit(user, ent, now):
+    """One due entry that waits for a usage limit: what to record, or None to look again."""
+    from . import limits
+    eid, until = ent.get("id"), ent.get("until")
+    if until and now > until + limits.LIMIT_SLACK:
+        return {"status": "sent" if ent.get("runs") else "missed", "fired": now,
+                "error": "the limit resets after the end time"}
+    if not until and now - (ent.get("at") or 0) > SCHED_LATE_GRACE:
+        return {"status": "missed", "fired": now, "error": "missed: the host was down"}
+    try:
+        verdict, why = limits._limit_send(user, ent, now)
+    except _TerminalRestorePending:
+        return None
+    except Exception as e:                          # never let one bad entry kill the pass
+        verdict, why = "failed", str(e)
+    if verdict == "wait":
+        return None
+    log.info("schedule %s after the %s limit: %s term %s -> %s%s", eid, ent["limit"], user,
+             ent.get("term"), verdict, ": %s" % why if why else "")
+    if verdict == "later":
+        return {"status": "pending", "at": why}
+    upd = {"error": why, "fired": now, "status": verdict}
+    if until:
+        if verdict == "sent":
+            upd["runs"] = 1
+        if now + 60 < until:
+            # When the next window ends is not known before it has begun: _follow_limits will say.
+            upd["status"], upd["at"] = "pending", now + limits.LIMIT_WINDOW + limits.LIMIT_GRACE
+        elif ent.get("runs"):
+            upd["status"] = "sent"
+    return upd
+
+
 def _fire_schedules(due, results, now):
     """Inject each due entry, then record the outcomes. See _run_due_schedules."""
     for user, ent in due:
+        if ent.get("limit"):
+            upd = _fire_limit(user, ent, now)
+            if upd:
+                results[ent.get("id")] = upd
+            continue
         eid, n, text = ent.get("id"), ent.get("term"), ent.get("text") or ""
         at, every = ent.get("at") or 0, _sched_every(ent)
         # Too late to be what the user meant: the host was down or asleep. A
@@ -344,6 +405,7 @@ def _schedule_loop():
     while True:
         time.sleep(SCHED_TICK)
         try:
+            _follow_limits()
             _run_due_schedules()
         except Exception as e:
             log.warning("schedule loop error: %s", e)

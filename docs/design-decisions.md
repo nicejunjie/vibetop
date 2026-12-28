@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_611 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_612 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -634,6 +634,7 @@ _611 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [wmctrl is gone: the file agent raises and closes X11 windows itself (v1.38.280, 2026-12-27)](#wmctrl-is-gone-the-file-agent-raises-and-closes-x11-windows-itself-v138280-2026-12-27)
 - [Two office suites, and LibreOffice left (v1.38.281, 2026-12-27)](#two-office-suites-and-libreoffice-left-v138281-2026-12-27)
 - [CSV files open in our own table, not in OnlyOffice (v1.38.282, 2026-12-27)](#csv-files-open-in-our-own-table-not-in-onlyoffice-v138282-2026-12-27)
+- [A message can wait for the usage limit to reset (v1.38.286, 2026-12-27)](#a-message-can-wait-for-the-usage-limit-to-reset-v138286-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23724,3 +23725,17 @@ are decoded. An array of strings per cell would be several times the file and ki
 
 **Rejected:** editing cells here. Saving someone's file is a different promise; Edit opens OnlyOffice,
 which is there anyway. **Rejected:** our own Word/Excel/PowerPoint: the layout is the hard part.
+
+## A message can wait for the usage limit to reset (v1.38.286, 2026-12-27)
+
+`+5h` was a guess. A five-hour window starts with the first message after a reset, so a fixed "every
+5 hours" drifts away from the resets and loses a round. The entry follows the measured reset instead.
+
+- **Claude Code continues by itself since 2.1.234, but not always:** it stops after about three times in
+  a row, does not start by itself when the reset is over 24 hours away, and does not in every kind of session.
+- **Rejected:** waiting some minutes and sending only if it did not continue. The operator's word: a
+  second message is harmless, a missing one is not.
+- **Rejected:** recognising the "limit reached" text on the screen. It changes with every release.
+- **Found on the way:** with the keyboard up on a phone narrower than a Pro Max, Repeat and Schedule were
+  scrolled out of the form, under the keyboard, and a tap there only closed it. The row now sticks to the
+  bottom of what is visible, and the explanation leaves when there is little room.
