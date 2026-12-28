@@ -22,6 +22,11 @@ function patchWorkerOrigins(engineRequire) {
   "if ((vtWorkerNativeProtocol ? vtWorkerNativeProtocol.call(vtWorkerLocation) : self.location.protocol) !== 'blob:')");
  replaceChecked('parseUrl(self.location.origin)',
   'parseUrl(vtWorkerNativeOrigin ? vtWorkerNativeOrigin.call(vtWorkerLocation) : self.location.origin)');
+ // On the default port there is no port to read: every module worker stopped
+ // here. Rammerhead's build mends its own copy with the same text.
+ const port='proxyLocation.port.toString()';
+ if(source.includes(port))source=source.replace(port,()=>'proxyLocation.port?.toString() || (proxyLocation.protocol === "https:" ? 443 : 80)');
+ else if(!source.includes('proxyLocation.port?.toString()'))throw new Error('Worker port anchor changed');
  const anchor='var index = new WorkerHammerhead();';
  if(source.split(anchor).length!==2)throw new Error('Worker origin patch anchor changed');
  const start='/* vt-worker-origin-start */',end='/* vt-worker-origin-end */';
@@ -94,6 +99,8 @@ function patchWorkerOrigins(engineRequire) {
    Object.defineProperty(vtNativeSocket.prototype,'constructor',{value:vtSocketWrapper,writable:true,configurable:true});
    self.WebSocket=vtSocketWrapper;
  }
+ (${require('./worker-font.cjs').installWorkerFontFace.toString()})(self,nativeMethods.FontFace,getProxyUrl,function(url){var entry=parseProxyUrl(vtWorkerPhysicalHref);return new nativeMethods.URL(url,entry?entry.destUrl:undefined).href;});
+ (${require('./worker-globals.cjs').hideWorkerGlobals.toString()})(self,Object.keys(INSTRUCTION).map(function(key){return INSTRUCTION[key];}));
  ${end}
  `;
  // Earlier forms, still in an engine patched by a previous release.
@@ -106,7 +113,7 @@ function patchWorkerOrigins(engineRequire) {
  const locationStart='/* vt-worker-location-start */',locationEnd='/* vt-worker-location-end */';
  if(source.includes(locationStart))source=source.slice(0,source.indexOf(locationStart))+source.slice(source.indexOf(locationEnd)+locationEnd.length);
  const install=require('./worker-location.cjs').installWorkerLocation.toString();
- source=source.replace(routing,()=>routing+"\n "+locationStart+" var vtWorkerEntry=parseProxyUrl(vtWorkerPhysicalHref); var vtWorkerOriginal=vtWorkerEntry?vtWorkerEntry.destUrl:(typeof self[INSTRUCTION.getWorkerSettings]==='function'?self[INSTRUCTION.getWorkerSettings]().originalUrl:null); if(vtWorkerOriginal)("+install+")(vtWorkerOriginal,nativeMethods.URL); "+locationEnd);
+ source=source.replace(routing,()=>routing+"\n "+locationStart+" var vtWorkerEntry=parseProxyUrl(vtWorkerPhysicalHref); var vtWorkerOriginal=vtWorkerEntry?vtWorkerEntry.destUrl:(typeof self[INSTRUCTION.getWorkerSettings]==='function'?self[INSTRUCTION.getWorkerSettings]().originalUrl:null); if(vtWorkerOriginal)("+install+")(vtWorkerOriginal,nativeMethods.URL,!vtWorkerEntry&&self[INSTRUCTION.getWorkerSettings]().origin); "+locationEnd);
  fs.writeFileSync(file,source.replace(anchor,()=>patch+anchor));
  // Each imported module has its own lexical helper declarations. Delegate to
  // the worker bootstrap instead of leaving its dynamic-import helper a no-op.

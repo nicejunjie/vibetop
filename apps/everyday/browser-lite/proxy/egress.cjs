@@ -70,6 +70,17 @@ class EgressProxy {
     const want = Buffer.from(this.authorization);
     return got.length === want.length && crypto.timingSafeEqual(got, want);
   }
+  // A resolver that is busy for a moment fails at once, and the tab showed "The
+  // site's address could not be found". Ask again, as browsers do.
+  async lookup(hostname) {
+    for (const wait of [300, 900, 0]) {
+      try {return await this.resolve(hostname, {all: true, verbatim: true});}
+      catch(error) {
+        if (!wait || !['EAI_AGAIN', 'ENOTFOUND'].includes(error?.code) || (error.code==='ENOTFOUND' && wait>300)) throw error;
+        await new Promise(r => setTimeout(r, wait));
+      }
+    }
+  }
   async destination(hostname, port) {
     if (![80, 443].includes(Number(port))) throw blocked('port');
     hostname = hostname.replace(/^\[|\]$/g, '');
@@ -78,7 +89,7 @@ class EgressProxy {
     if (this.deniedDomains.some(domain=>canonical===domain || canonical.endsWith('.'+domain))) throw blocked('local');
     const answers = net.isIP(hostname)
       ? [{address: hostname, family: net.isIP(hostname)}]
-      : await Promise.race([this.resolve(hostname, {all: true, verbatim: true}),
+      : await Promise.race([this.lookup(hostname),
           new Promise((_, reject) => { const t = setTimeout(() => reject(new Error('DNS timeout')), 10000); t.unref(); })]);
     const local = Object.values(this.interfaces()).flat().filter(Boolean);
     const networks = [...this.deniedCIDRs,...local.filter(x=>x.cidr).map(x=>ipaddr.parseCIDR(x.cidr))];

@@ -2,6 +2,7 @@
 const fs=require('node:fs'),crypto=require('node:crypto');
 const {engineRequire,hammerhead}=require('./engine.cjs');
 const {createChainRuntime}=require('./optional-chain.cjs');
+const {REST,FROM}=require('./destructuring-patch.cjs');
 const {normalizeModuleSpecifier}=require('./module-specifier.cjs');
 const instructions=hammerhead('processing/script/instruction');
 const hhRequire=require('node:module').createRequire(engineRequire.resolve('testcafe-hammerhead/package.json'));
@@ -18,9 +19,7 @@ function installModuleHelpers() {
   '__get$Eval':e=>e,'__proc$Script':s=>s,'__proc$Html':s=>s,
   '__get$PostMessage':function(w,p){return arguments.length===1?w.postMessage:p;},
   '__get$ProxyUrl':(u,b)=>proxyUrl(u,b),
-  '__rest$Array':(a,i)=>Array.prototype.slice.call(a,i),
-  '__rest$Object':(o,p)=>{const n={};for(const k of Object.keys(o))if(!p.includes(k))n[k]=o[k];return n;},
-  '__arrayFrom$':r=>r && !Array.isArray(r) && typeof r[Symbol.iterator]==='function'?Array.from(r):r
+  '__rest$Array':(a,i)=>Array.prototype.slice.call(a,i),'__rest$Object':VT_REST,'__arrayFrom$':VT_FROM
  });
 }
 const worker=fs.readFileSync(engineRequire.resolve('testcafe-hammerhead/lib/client/worker-hammerhead.js'),'utf8');
@@ -32,7 +31,7 @@ if(config.origin!==physical.origin || tuple!==config.searchParams.get('session')
 // The bundle holds on to these names: a sandbox may delete them later.
 if(!self.__vtWorkerRuntimeReady){self.__vtModuleEntry=true;((self,location,URL,setTimeout)=>{${worker}
 })(self,self.location,URL,setTimeout);}
-if(self.__vtModuleEntry)(${installModuleHelpers.toString()})();
+if(self.__vtModuleEntry)(${installModuleHelpers.toString().replace('VT_REST',()=>REST).replace('VT_FROM',()=>FROM)})();
 // A sandbox may delete every global it does not know (ChatGPT's answer worker
 // does), and modules it loads later still need the helpers: keep our own.
 const kept=Object.create(null);

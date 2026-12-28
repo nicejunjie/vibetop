@@ -16,5 +16,13 @@ function patchRealmRootUrls(engineRequire) {
     if(code.split(FROM).length!==2)throw new Error('Realm root URL patch anchor changed: '+file);
     fs.writeFileSync(file,code.replace(FROM,()=>TO));
   }
+  // A frame without an address starts the engine alone. With no port to read it
+  // made "https://host:/...", which it could not take apart again. Rammerhead
+  // gives pages their port; the worker's is in worker-origin-patch.cjs.
+  const file=engineRequire.resolve('testcafe-hammerhead/lib/client/hammerhead.js'),code=fs.readFileSync(file,'utf8');
+  if(code.includes('/* vt-default-port */'))return;
+  const port='port: proxyLocation.port.toString(),';
+  if(code.split(port).length!==2)throw new Error('Default port patch anchor changed');
+  fs.writeFileSync(file,code.replace(port,()=>"port: proxyLocation.port.toString() || (proxyLocation.protocol === 'https:' ? '443' : '80'), /* vt-default-port */"));
 }
 module.exports={patchRealmRootUrls};

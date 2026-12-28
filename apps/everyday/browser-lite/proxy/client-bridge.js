@@ -1,11 +1,17 @@
 (function () {
   'use strict';
   const config = window.__vtBrowserConfig;
-  // The Cookie Store API is not virtualized by the engine: page scripts wrote
-  // real cookies onto the realm host (40+ on weather.com) that never reached
-  // the site's cookie jar. Without it, sites fall back to document.cookie.
+  // The browser's Cookie Store writes real cookies onto the realm host (40+ on
+  // weather.com) that never reach the site's jar: replace it with one over
+  // document.cookie (cookie-store-page.js). An http: site has none.
   try { delete Window.prototype.cookieStore; } catch {}
-  try { if ('cookieStore' in window) Object.defineProperty(window, 'cookieStore', {configurable: true, value: undefined}); } catch {}
+  try { delete window.cookieStore; } catch {}
+  const createCookieStore = window.vibetopCreateCookieStore;
+  delete window.vibetopCreateCookieStore;
+  if (window.CookieStore && /^https:/.test(config.documentOrigin)) try {
+    const store = createCookieStore({document, EventTarget: window.EventTarget, Event: window.Event, prototype: window.CookieStore.prototype});
+    Object.defineProperty(window, 'cookieStore', {configurable: true, enumerable: true, get: () => store});
+  } catch {}
   delete window.__vtBrowserConfig;
   const engine = window['%hammerhead%'];
   const native = engine.nativeMethods;
@@ -285,9 +291,21 @@
     const rewrite = value => url.getProxyUrl(url.resolveUrlAsDest(String(value).trim()));
     const rewriteSet = value => url.handleUrlsSet ? url.handleUrlsSet(rewrite, String(value)) : String(value).split(',').map(part => {
       const [first, ...rest] = part.trim().split(/\s+/); return [first && rewrite(first), ...rest].filter(Boolean).join(' '); }).join(', ');
+    const createBlobFrames = window.vibetopCreateBlobFrames;
+    delete window.vibetopCreateBlobFrames;
+    const blobFrames = createBlobFrames({
+      read(address) {
+        const xhr = new native.XMLHttpRequest();
+        native.xhrOpen.call(xhr, 'GET', address, false);
+        native.xhrSend.call(xhr);
+        return xhr.status === 200 ? {type: xhr.getResponseHeader('content-type'), text: xhr.responseText} : null;
+      },
+      remove(el) { el.removeAttribute('srcdoc'); }
+    });
     if (extra && engine.processors && engine.processors.domProcessor) {
       const processor = engine.processors.domProcessor, processElement = processor.processElement;
       processor.processElement = function (el, replacer) {
+        try { blobFrames.element(this.adapter, el); } catch {}
         const result = processElement.apply(this, arguments);
         try { extra.processExtraUrlAttrs(this.adapter, el, {rewrite, rewriteSet, isProxied: proxied}); } catch {}
         return result;
@@ -308,6 +326,7 @@
     window.vibetopAttributeValue = function (el, name, value) {
       const attr = String(name).toLowerCase(), tag = String(el && el.tagName || '').toLowerCase();
       if ((tag === 'a' || tag === 'area') && attr === 'ping') return '';
+      if (tag === 'iframe') blobFrames.attribute(el, attr, value);
       if (tag === 'link' && attr === 'imagesrcset' && value) return rewriteSet(value);
       // Captions: <track src> is not a URL attribute to the engine.
       if (tag === 'track' && attr === 'src' && value && !/^\s*(data|blob|about|javascript):/i.test(value) && !proxied(value)) return rewrite(value);
@@ -388,6 +407,8 @@
   }
   const installHistory=window.vibetopInstallHistory;
   delete window.vibetopInstallHistory;
+  const installLinkTargets=window.vibetopInstallLinkTargets;
+  delete window.vibetopInstallLinkTargets;
   // Popups this document opened (real WindowProxy objects of UI-owned sibling
   // frames) and the ones it named.
   const popups=new Set(),namedPopups=new Map();
@@ -419,7 +440,7 @@
         if(target)window.location.assign(engine.utils.url.getProxyUrl(target));
         return window;
       }
-      if(!tabTop){if(target)send({action:'open',url:target});return null;}
+      if(!tabTop){if(target && navigator.userActivation?.isActive)ask('tab',target);return null;}
       if(name && name!=='_blank' && namedPopups.has(name)) {
         const existing=namedPopups.get(name);
         if(!existing.closed){if(target)navigatePopup(existing,target);return existing;}
@@ -437,6 +458,9 @@
     window.open = open;
     // w.close()/w.focus() and w.location on a popup: the engine routes method
     // calls and location access through these helpers.
+    // Every property a page reads passes here, also while a script (Taobao's bot
+    // check) has put a function of its own in Function.prototype.apply.
+    const pass=Reflect.apply;
     const hook=(name,replacement)=>{
       const original=window[name];
       if(typeof original!=='function')return;
@@ -447,13 +471,13 @@
         if(method==='close'){const index=popupIndex(owner);if(index>=0)send({action:'close',popup:{index}});return undefined;}
         if(method==='focus'||method==='blur')return undefined;
       }
-      return original.apply(this,arguments);
+      return pass(original,this,arguments);
     });
-    hook('__get$Loc',original=>function(owner){return popups.has(owner)?popupLocation(owner):original.apply(this,arguments);});
+    hook('__get$Loc',original=>function(owner){return popups.has(owner)?popupLocation(owner):pass(original,this,arguments);});
     // w.location.href = url arrives as __set$(__get$(w,"location"),"href",url).
-    hook('__get$',original=>function(owner,property){return property==='location' && popups.has(owner)?popupLocation(owner):original.apply(this,arguments);});
-    hook('__set$',original=>function(owner,property,value){if(property==='location' && popups.has(owner)){navigatePopup(owner,value);return value;}return original.apply(this,arguments);});
-    hook('__set$Loc',original=>function(owner,value){if(popups.has(owner)){navigatePopup(owner,value);return value;}return original.apply(this,arguments);});
+    hook('__get$',original=>function(owner,property){return property==='location' && popups.has(owner)?popupLocation(owner):pass(original,this,arguments);});
+    hook('__set$',original=>function(owner,property,value){if(property==='location' && popups.has(owner)){navigatePopup(owner,value);return value;}return pass(original,this,arguments);});
+    hook('__set$Loc',original=>function(owner,value){if(popups.has(owner)){navigatePopup(owner,value);return value;}return pass(original,this,arguments);});
     // This document is a popup tab: the UI sent the opener's frame number with
     // the open command and it arrives in this config. Give the page a real
     // opener and a close() that closes the tab.
@@ -462,12 +486,34 @@
       if(Number.isInteger(index)){try{const opener=window.parent[index];if(opener && opener!==window){Object.defineProperty(window,'opener',{configurable:true,writable:true,value:opener});prefetchTarget('top',config.documentOrigin);}}catch{}}
       window.close=function(){send({action:'close'});};
     }
-    native.addEventListener.call(document,'click',function (event) {
-      const link = event.target.closest && event.target.closest('a[href]');
-      if (link && (link.target === '_blank' || event.ctrlKey || event.metaKey)) {
-        event.preventDefault(); if(link.href)send({action:'open',url:resolve(link.href)});
-      }
-    },true);
+    // An embedded frame has no line to the app. Its request goes up the frame
+    // chain to the bridge that has one, or to the direct parent for _parent.
+    // A click in a frame also activates the frames around it, so a frame cannot
+    // open tabs or move the page by itself, as in a browser.
+    const ask=(kind,url)=>{
+      for(let w=window;;){let up;try{up=w.parent;}catch{return;}if(!up||up===w)return;w=up;
+        try{native.postMessage.call(w,{type:'vibetop-frame-link',kind,url},'*');}catch{}
+        if(kind==='parent')return;}
+    };
+    native.addEventListener.call(window,'message',event=>{
+      const data=event.data;
+      if(!data||data.type!=='vibetop-frame-link'||event.source===window)return;
+      event.stopImmediatePropagation();
+      if(data.kind!=='parent' && !tabTop || !navigator.userActivation?.isActive)return;
+      let url;try{url=new URL(String(data.url));}catch{return;}
+      if(!/^https?:$/.test(url.protocol))return;
+      if(data.kind==='tab')send({action:'open',url:url.href});
+      else if(data.kind==='top'||data.kind==='parent')go(url.href);
+    });
+    const go=url=>window.location.assign(engine.utils.url.getProxyUrl(url));
+    const linkActions=tabTop?{tab:url=>send({action:'open',url}),named:(url,name)=>open(url,name)}
+      :{tab:url=>ask('tab',url),named:url=>ask('tab',url),top:url=>ask('top',url),parent:url=>ask('parent',url)};
+    const watchLinks=(win,actions)=>installLinkTargets({window:win,document:win.document,resolve,FormData:win.FormData,actions,
+      listen:(target,type,handler,options)=>native.addEventListener.call(target,type,handler,options),
+      timeout:run=>native.setTimeout.call(window,run,0)});
+    watchLinks(window,linkActions);
+    // Frames without an address have the engine but no bridge (blank-frame.cjs).
+    engine.vtChildFrame=child=>watchLinks(child,{...linkActions,named:linkActions.tab,top:tabTop?go:linkActions.top,parent:go});
     let previous='',nonce=null,journal=null,lastKind='sync',queuedHistory=[];
     // Bot walls (Cloudflare, DataDome, PerimeterX, Imperva) refuse a rewriting
     // proxy by design. Report one so the UI can offer the full Browser instead

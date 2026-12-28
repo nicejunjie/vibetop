@@ -25,6 +25,13 @@ test('socket connects to checked IP, never repeats hostname lookup',async()=>{
   connect:options=>{target=options;const s=new EventEmitter();s.setTimeout=()=>{};queueMicrotask(()=>s.emit('connect'));return s}});
  await p.open('public.example',443);assert.equal(checks,1);assert.equal(target.host,'8.8.8.8');
 });
+test('a lookup that fails for a moment is tried again, one that keeps failing is reported',async()=>{
+ const fail=code=>Object.assign(new Error('getaddrinfo '+code),{code}),run=async codes=>{let n=0;
+  const p=new EgressProxy({resolve:async()=>{const code=codes[n++];if(code)throw fail(code);return [{address:'8.8.8.8',family:4}];}});
+  return p.destination('public.example',443).then(a=>a.address+' '+n,e=>e.code+' '+n);};
+ assert.deepEqual(await Promise.all([run(['EAI_AGAIN']),run(['EAI_AGAIN','EAI_AGAIN']),run(['ENOTFOUND']),run(Array(9).fill('EAI_AGAIN')),run(Array(9).fill('ENOTFOUND')),run(['EPERM'])]),
+  ['8.8.8.8 2','8.8.8.8 3','8.8.8.8 2','EAI_AGAIN 3','ENOTFOUND 2','EPERM 1']);
+});
 test('nonweb ports and local aliases are denied',async()=>{
  const p=new EgressProxy({resolve:async()=>[{address:'127.0.0.1',family:4}]});
  await assert.rejects(p.destination('localhost.example',443));

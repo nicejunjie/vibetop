@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
+const {inheritAddresses} = require('./blank-frame.cjs');
 const root = path.dirname(require.resolve('rammerhead/package.json'));
 const source = path.join(root, 'src/build.js');
 let build = fs.readFileSync(source, 'utf8');
@@ -39,7 +40,7 @@ build = replaceOne(build,
         .replace('this.storageSandbox.dispose();', 'if (!window.vibetopNativeOriginStorage) this.storageSandbox.dispose();')
         // about:blank/srcdoc children are initialized from a task template and
         // never request our bridge script; inherit the parent's native storage.
-        .replace('contentWindow.eval.call(contentWindow, taskScript);', 'if (this.window.vibetopNativeOriginStorage) {contentWindow.vibetopNativeOriginStorage = true; contentWindow.vibetopMessageOrigin = this.window.vibetopMessageOrigin;} contentWindow.eval.call(contentWindow, taskScript);')
+        .replace('contentWindow.eval.call(contentWindow, taskScript);', ${JSON.stringify('if (this.window.vibetopNativeOriginStorage) {contentWindow.vibetopNativeOriginStorage = true; contentWindow.vibetopMessageOrigin = this.window.vibetopMessageOrigin; ('+inheritAddresses.toString()+')(this.window, contentWindow);} contentWindow.eval.call(contentWindow, taskScript);')})
         // TestCafe's upload emulation serializes files over a control RPC. Real
         // browser file inputs and FormData already stream the original bytes.
         .replace('this.upload.attach(window);', 'if (!window.vibetopNativeOriginStorage) this.upload.attach(window);')
@@ -151,6 +152,17 @@ require('./youtube-adblock.cjs').patchYoutubeAds(engineRequire);
 require('./template-patch.cjs').patchTemplates(engineRequire);
 require('./srcset-patch.cjs').patchSrcset(engineRequire);
 require('./svg-href-patch.cjs').patchSvgHref(engineRequire);
+require('./constructed-style-patch.cjs').patchConstructedStyle(engineRequire);
+require('./destructuring-patch.cjs').patchDestructuring(engineRequire);
+require('./inert-document-patch.cjs').patchInertDocument(engineRequire);
+require('./focus-options-patch.cjs').patchFocusOptions(engineRequire);
+require('./style-url-patch.cjs').patchStyleUrls(engineRequire);
+require('./link-target-patch.cjs').patchLinkTargets(engineRequire);
+require('./html-sinks-patch.cjs').patchHtmlSinks(engineRequire);
+require('./adblock-wall-patch.cjs').patchAdblockWall(engineRequire);
+require('./document-title-patch.cjs').patchDocumentTitle(engineRequire);
+require('./srcdoc-patch.cjs').patchSrcdoc(engineRequire);
+require('./generator-patch.cjs').patchGenerator(engineRequire);
 require('./realm-root-url-patch.cjs').patchRealmRootUrls(engineRequire);
 require('./top-level-patch.cjs').patchTopLevel(engineRequire);
 require('./popup-patch.cjs').patchPopupMethods(engineRequire);
@@ -192,6 +204,12 @@ for (const file of ['request-pipeline/request-options.js', 'request-pipeline/des
   const from = file.endsWith('request-options.js') ? 'this.rejectUnauthorized = false;' : 'rejectUnauthorized: false,';
   const to = from.replace('false', 'true');
   if (!code.includes(to)) { code = replaceOne(code, from, to); fs.writeFileSync(target, code); }
+}
+{ // Calling what is no function is a TypeError; scripts that probe for features check.
+  const target = engineRequire.resolve('testcafe-hammerhead/lib/client/hammerhead.js');
+  const from = 'MethodCallInstrumentation._error = function (msg) {', code = fs.readFileSync(target, 'utf8');
+  const to = from + ' /* vt-type-error */ throw new TypeError(msg);';
+  if (!code.includes(to)) fs.writeFileSync(target, replaceOne(code, from, to));
 }
 require('./tunnel-pool-patch.cjs').patchTunnelPool(engineRequire);
 // Resolve dependencies using Node, rather than assuming a nested npm layout.

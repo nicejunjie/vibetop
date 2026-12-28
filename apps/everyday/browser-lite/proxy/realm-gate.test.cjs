@@ -20,10 +20,16 @@ test('valid stylesheet chains retain document cookies but a foreign frame cannot
  assert.equal(authorizeRequest(headers(b,'style'),css,r).allowed,false);
  assert.equal(authorizeRequest(headers(b),a,r).allowed,false);
 });
-test('an unknown initiator cannot prime contextual CSS, including a copied signed target URL',()=>{
- const {r,css}=fixture();
- for(const dest of ['style','script','image'])assert.equal(authorizeRequest(headers(css,dest,{referer:undefined}),css,r).allowed,false);
- assert.equal(authorizeRequest(headers(css,'style',{origin:'null'}),css,r).allowed,false);
+test('an unknown initiator is served anonymously at most, also with a copied signed target URL',()=>{
+ const {r,a,css}=fixture();
+ // about:blank documents send no source; the gateway withholds cookies and caching.
+ for(const dest of ['style','script','image'])for(const target of [css,a])
+  assert.deepEqual(authorizeRequest(headers(css,dest,{referer:undefined}),target,r),{allowed:true,source:null,navigation:false,anonymous:true},dest);
+ assert.equal(authorizeRequest(headers(a,'image'),css,r).anonymous,undefined);
+ const none={referer:undefined};
+ for(const more of [{origin:'null'},{referer:'https://unknown.example/'},{'sec-fetch-mode':'cors'},{'sec-fetch-site':'cross-site'}])
+  assert.equal(authorizeRequest(headers(css,'style',{...none,...more}),css,r).allowed,false,JSON.stringify(more));
+ for(const dest of ['iframe','worker','font','empty','manifest'])assert.equal(authorizeRequest(headers(css,dest,none),a,r).allowed,false,dest);
 });
 test('only a validated main transaction upgrades a nested frame context',()=>{
  const {r,a,b}=fixture();

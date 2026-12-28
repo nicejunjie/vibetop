@@ -13,9 +13,9 @@ const proxyRoot=path.resolve(__dirname,'../../../apps/everyday/browser-lite/prox
 const {EgressProxy}=require(path.join(proxyRoot,'egress.cjs'));
 const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'vt-public-browser-'));
 const unit='vibetop-browser-proxy-e2e-'+process.pid;
-const parentOrigin='https://ui.vt-proxy.example.com:18994';
+const parentOrigin='https://ui.vt-proxy.example.com';
 const config={uid:process.getuid(),profile:crypto.randomBytes(16).toString('hex'),secret:crypto.randomBytes(32).toString('hex'),
-  epoch:1,domain:'vt-proxy.example.com',protocol:'https:',port:18995,parentOrigin,
+  epoch:1,domain:'vt-proxy.example.com',protocol:'https:',parentOrigin,
   proxySocket:path.join(temporary,'proxy.sock'),controlSocket:path.join(temporary,'control.sock'),
   stateFile:path.join(temporary,'realms.jsonl'),
   cookieFile:path.join(temporary,'cookies.json'),
@@ -94,9 +94,10 @@ async function main() {
   browserProxy=http.createServer((_req,res)=>{res.writeHead(403);res.end()});
   browserProxy.on('connect',(req,socket,head)=>{
     const target=new URL('https://'+req.url);
-    if(!((target.hostname==='ui.vt-proxy.example.com' && target.port==='18994') ||
-      (/^bl-u\d+-[a-f0-9]{32}\.vt-proxy\.example\.com$/.test(target.hostname) && target.port==='18995'))){socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');return;}
-    const upstream=net.createConnection({host:'127.0.0.1',port:Number(target.port)},()=>{
+    // As in production, the addresses carry no port: one here hid a worker bug.
+    const local=target.port!==''?0:target.hostname==='ui.vt-proxy.example.com'?18994:/^bl-u\d+-[a-f0-9]{32}\.vt-proxy\.example\.com$/.test(target.hostname)?18995:0;
+    if(!local){socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');return;}
+    const upstream=net.createConnection({host:'127.0.0.1',port:local},()=>{
       socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)upstream.write(head);socket.pipe(upstream).pipe(socket);
     });upstream.on('error',()=>socket.destroy());socket.on('error',()=>upstream.destroy());socket.on('close',()=>upstream.destroy());
   });

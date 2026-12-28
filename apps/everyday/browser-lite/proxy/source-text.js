@@ -109,6 +109,14 @@
       optional=false;i=close;
     }
   }
+  // An assignment used as an operand needs parentheses; as a call to __set$ it
+  // did not, and the engine drops them when it writes nested code. lottie-web's
+  // worker is built from such text and did not parse.
+  function operand(before,after) {
+    const left=/(\S?\S)([^\S\n]*)$/.exec(before.slice(-40)),right=/^[^\S\n]*(\S)/.exec(after.slice(0,40));
+    return !!(left&&(/[&|+\-*/%^<!~]$/.test(left[1])||/[=!<>]=$/.test(left[1])||/(?:^|[^=])>$/.test(left[1]))
+      || right&&/[&|+\-*/%^<>=!?.[(`]/.test(right[1])&&!/^\s*\/[/*]/.test(after.slice(0,40)));
+  }
   function reverse(text) {
     let out='',last=0;WRAPPER.lastIndex=0;let match;
     while((match=WRAPPER.exec(text))) {
@@ -128,7 +136,8 @@
       if(replaced===null){continue;}
       // The engine pads each replacement with one space on both sides.
       const padded=text[start-1]===' '&&text[end]===' '&&start-1>=last;
-      out+=text.slice(last,padded?start-1:start)+replaced;last=padded?end+1:end;WRAPPER.lastIndex=last;
+      out+=text.slice(last,padded?start-1:start);last=padded?end+1:end;WRAPPER.lastIndex=last;
+      out+=match[0]==='__set$('&&operand(out,text.slice(last,last+40))?'('+replaced+')':replaced;
     }
     return out+text.slice(last);
   }

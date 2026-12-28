@@ -1,5 +1,6 @@
 'use strict';
 const {authorizeResource,authorizeChild}=require('./realm-policy.cjs');
+const ANONYMOUS=new Set(['script','style','image','audio','video','track']);
 function samePhysical(value,record) {
  try{return new URL(value).origin===record.physical;}catch{return false;}
 }
@@ -38,6 +39,13 @@ function authorizeRequest(headers,target,registry,{approvedMain=false,websocket=
  const moduleDependency=workerModule && dest==='worker' && mode==='cors';
  if(['worker','sharedworker'].includes(dest) && !moduleDependency
     && (target.resourceOnly || !source || source.origin!==target.origin))return {allowed:false};
+ // A document without an address (about:blank, document.write in WebKit) sends
+ // neither Origin nor Referer with its scripts and pictures, and so does a page
+ // that asks for no-referrer. Someone inside Lite asked, but not provably this
+ // context: the gateway serves it without SameSite cookies and never lets a
+ // cache keep it, so a copied address gains nothing and primes nothing.
+ if(!source && !headers.origin && !headers.referer && mode==='no-cors' && headers['sec-fetch-site']==='same-site' && ANONYMOUS.has(dest))
+  return {allowed:true,source:null,navigation:false,anonymous:true};
  return {allowed:authorizeResource(source,target),source,navigation:false};
 }
 module.exports={sourceRecord,authorizeRequest};

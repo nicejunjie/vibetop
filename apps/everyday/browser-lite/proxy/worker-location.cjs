@@ -1,13 +1,16 @@
 'use strict';
 // Serialized into the worker bootstrap. Keep the native object and native brand
 // checks; only its observable URL values change. Engine code keeps saved getters.
-function installWorkerLocation(originalUrl,URLConstructor) {
+// A Blob worker's origin is the site's, as in a browser: map libraries (MapLibre,
+// Mapbox) drop every message whose origin is not their own, and drew empty maps.
+// Its href keeps the address the browser can still open.
+function installWorkerLocation(originalUrl,URLConstructor,siteOrigin) {
  const location=self.location,prototype=Object.getPrototypeOf(location);
  const url=new URLConstructor(originalUrl);
  for(const name of ['href','origin','protocol','host','hostname','port','pathname','search','hash']) {
   const descriptor=Object.getOwnPropertyDescriptor(prototype,name);
   if(!descriptor?.get || !descriptor.configurable)throw new Error('WorkerLocation descriptor unavailable');
-  const get=descriptor.get,value=url[name];
+  const get=descriptor.get,value=name==='origin' && url.protocol==='blob:' && siteOrigin?siteOrigin:url[name];
   Object.defineProperty(prototype,name,{...descriptor,get:function(){get.call(this);return value;}});
  }
  const descriptor=Object.getOwnPropertyDescriptor(prototype,'toString'),method=descriptor.value;

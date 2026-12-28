@@ -11,7 +11,7 @@ network CAPTCHA also reproduced by direct Chromium. Popup login, full native
 history and broader worker/window relationships remain release gates. Network module workers now pass controlled startup and graph checks.
 `data:` and `blob:` workers, classic and module, are rewritten too. Code made with eval or `Function` runs in workers, but its own
 imports are refused by the worker CSP. Cross-realm Blob error timing and
-workers created in unbridged blank/srcdoc documents need dedicated fixes.
+workers created in unbridged blank/srcdoc documents need dedicated fixes. Test on addresses without a port, as production has: `docs/design-decisions.md`, "workers that failed only in production".
 Do not rely on complete backend routing yet. Mobile
 WebKit testing uses emulation, not a physical iOS device.
 

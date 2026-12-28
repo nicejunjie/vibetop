@@ -29,6 +29,20 @@ test('rewritten functions read back as their original source',()=>{
     assert.equal(unprocessSource(out),fn);
   }
 });
+test('an assignment used as an operand keeps its parentheses',()=>{
+  for(const fn of [
+    // lottie-web's random generator, run in a worker made from its text
+    'function(t){for(var e,i=0,a=s.i,n=s.j,h=s.S;t--;)e=h[a=o&a+1],i=i*r+h[o&(h[a]=h[n=o&n+e])+(h[n]=e)];return i}',
+    'function(a,b){return x[(a[b]=1)==2?(a[b]=c[d])?1:2:3]}',
+    'function(a,b){return x[1+(a[b]=c)*2],y[!(a[b]=c)]}',
+    'function(a,b){return x[a[b]=c],a[b]=c?d[e]=1:d[e]=2}',
+    'function(a,b){if(a)a[b]=1;else a[b]=2;return a=>a[b]=c[d]}',
+  ]) {
+    const out=unprocessSource(rewritten(fn));
+    assert.doesNotThrow(()=>new Function('return '+out),out);
+    assert.equal(out,fn);
+  }
+});
 test('Yahoo\'s identifier base64 survives the round trip',()=>{
   const fn='function(){c3(Vi=c3),Fd=mV=udEx=pc3[R],lb=mVyb=W9[1],xl=bW=Vu=dHNC=eVRh=Z05[h],lb=nRDb=Gljaw}';
   const strip=text=>text.replace(/[[({})=>,;'< \n\s\]]/g,'');

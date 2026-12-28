@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_615 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_633 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -638,6 +638,24 @@ _615 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A second click closes the scheduler's calendar (v1.38.287, 2026-12-27)](#a-second-click-closes-the-schedulers-calendar-v138287-2026-12-27)
 - [The scheduler's date and time are two fields, with our own time panel (v1.38.288, 2026-12-27)](#the-schedulers-date-and-time-are-two-fields-with-our-own-time-panel-v138288-2026-12-27)
 - [Browser Lite: ChatGPT froze on every answer (its answers are drawn in a data: worker)](#browser-lite-chatgpt-froze-on-every-answer-its-answers-are-drawn-in-a-data-worker)
+- [Browser Lite: component-library icons were missing (constructed stylesheets)](#browser-lite-component-library-icons-were-missing-constructed-stylesheets)
+- [Browser Lite: `{a, ...rest}` lost symbol keys, and `[a] = endless()` froze](#browser-lite-a-rest-lost-symbol-keys-and-a-endless-froze)
+- [Browser Lite: a picture, a film, JSON or a .txt address gets a page of ours](#browser-lite-a-picture-a-film-json-or-a-txt-address-gets-a-page-of-ours)
+- [Browser Lite: frames without an address had no working addresses at all](#browser-lite-frames-without-an-address-had-no-working-addresses-at-all)
+- [Browser Lite: small API gaps that broke whole sites](#browser-lite-small-api-gaps-that-broke-whole-sites)
+- [Browser Lite: the engine's code generator changed what code means](#browser-lite-the-engines-code-generator-changed-what-code-means)
+- [Browser Lite: links that wanted another tab did nothing](#browser-lite-links-that-wanted-another-tab-did-nothing)
+- [Browser Lite: fonts loaded inside a worker](#browser-lite-fonts-loaded-inside-a-worker)
+- [Browser Lite: code and markup the engine did not see](#browser-lite-code-and-markup-the-engine-did-not-see)
+- [Browser Lite: pictures with several sizes in inserted markup](#browser-lite-pictures-with-several-sizes-in-inserted-markup)
+- [Browser Lite: copy buttons, full screen and picture-in-picture](#browser-lite-copy-buttons-full-screen-and-picture-in-picture)
+- [Browser Lite: workers that failed only in production](#browser-lite-workers-that-failed-only-in-production)
+- [Browser Lite: a frame without an address made addresses it could not read](#browser-lite-a-frame-without-an-address-made-addresses-it-could-not-read)
+- [Browser Lite: a page in a `blob:` frame](#browser-lite-a-page-in-a-blob-frame)
+- [Browser Lite: Ad-Shield's wall is left out](#browser-lite-ad-shields-wall-is-left-out)
+- [Browser Lite: a site that replaces `Function.prototype.apply`](#browser-lite-a-site-that-replaces-functionprototypeapply)
+- [Browser Lite: `CookieStore.prototype` and `document.title`](#browser-lite-cookiestoreprototype-and-documenttitle)
+- [Browser Lite: "The site's address could not be found" for a site that is there](#browser-lite-the-sites-address-could-not-be-found-for-a-site-that-is-there)
 
 <!-- END TOC -->
 
@@ -23801,3 +23819,242 @@ keyboard; `#sp-shield` lies over the terminal while a picker is open and takes t
   A release reuses the previous release's patched engine: a patch that only
   checks its marker silently keeps its old text there (`top-level-patch.cjs`
   and `worker-origin-patch.cjs` now replace it).
+
+## Browser Lite: component-library icons were missing (constructed stylesheets)
+
+- **Symptom:** On MDN, and any site built with Lit or a similar library, icons
+  drawn with CSS masks were blank. The console showed 403 for paths such as
+  `/static/client/search.svg` on the realm's own host.
+- **Cause:** These components keep their CSS in `new CSSStyleSheet()` filled by
+  `replaceSync()`. Hammerhead rewrites `<style>`, linked sheets and
+  `insertRule()`, but not `replace()`/`replaceSync()`, so the site path resolved
+  against the realm.
+- **Fix:** `constructed-style-patch.cjs` rewrites the URLs in both methods. It
+  leaves `:hover` alone: the engine's hover emulation does not reach into
+  shadow roots, where these sheets are used.
+- **How it was found:** a local model used 128 sites in Lite and in a normal
+  browser side by side. It reported the 403; "page loaded" checks had not.
+
+## Browser Lite: `{a, ...rest}` lost symbol keys, and `[a] = endless()` froze
+
+- **Symptom:** GitHub's issue lists said "Failed to load issues" in every
+  engine, with no failed request and nothing in the console.
+- **Cause:** Hammerhead rewrites destructuring into helper calls. Its object
+  rest copied `Object.keys()`, so symbol-keyed properties vanished. GitHub
+  keeps the decoder of its embedded data under a symbol and loses it in one
+  `{schema, ...rest}`; the list then read undecoded data. Its array helper read
+  an iterator to the end, so an endless generator would freeze the page.
+- **Fix:** `destructuring-patch.cjs` replaces both helpers in all three places
+  they exist (window, script header, module worker runtime) and passes the
+  pattern's length, so the iterator is closed as the language says.
+- **How to find one like it:** sites swallow their own errors. Attach a CDP
+  session, `Debugger.setPauseOnExceptions({state:'all'})`, list each exception
+  with its top frames in Lite and in a normal browser, and compare. Then
+  `evaluateOnCallFrame` shows the data. It took minutes; reading requests had
+  shown nothing.
+
+## Browser Lite: a picture, a film, JSON or a .txt address gets a page of ours
+
+- **Symptom:** Opening an image, a video or a JSON address downloaded it and
+  left a blank tab. A `.txt` lost all its line breaks. An empty refusal without
+  a content type (x.com) showed Lite's own injected HTML as text.
+- **Cause:** The engine marks every main document that is not HTML or
+  `text/plain` as an attachment, and parses `text/plain` as HTML.
+- **Fix:** `viewer.cjs` answers such a navigation with a small page. Text is
+  escaped into a `<pre>` (one-line JSON is indented, token by token, since
+  parsing would round large numbers). Media is an ordinary element with the
+  same address, so a film is not read into memory. The file's own CSP is
+  dropped: it belongs to the bare file and would stop our page.
+- **Still a download:** PDF. Browsers refuse their PDF viewer in a sandboxed
+  frame, and the sandbox is not negotiable.
+
+## Browser Lite: frames without an address had no working addresses at all
+
+- **Symptom:** TED's player stayed black; advert and embed frames were empty.
+  Every request from them was a 403.
+- **Cause:** Two things. A frame made with `about:blank`, `srcdoc` or
+  `document.write` runs its own engine, whose settings name no tab, so every
+  address it built was refused (`blank-frame.cjs` now lets the child use its
+  parent's address functions). And such a document sends neither `Origin` nor
+  `Referer` with plain `<script>`/`<img>` requests, so the realm gate could not
+  tell who asked.
+- **Fix for the gate:** a `no-cors` script, style, picture or media request from
+  the same site without either header is served *anonymously*: no SameSite
+  cookies are sent, and the answer is `no-store`. A copied address therefore
+  gains nothing and primes no cache.
+- **Rejected:** trusting the signed address itself as proof of the source. It
+  can be copied.
+
+## Browser Lite: small API gaps that broke whole sites
+
+A model used 128 sites side by side in Lite and in a normal browser. Most
+failures came down to one wrong detail each:
+
+- **Maps without labels** (windy.com, everything built on MapLibre/Mapbox): a
+  blob worker's `location.origin` was the proxy's. These libraries drop every
+  message whose origin is not their own (`worker-location.cjs`; `href` keeps the
+  address that the browser can open).
+- **Pictures inside `<template>`** (windy.com, Svelte sites): the engine resolved
+  addresses with the inert document, which has none (`inert-document-patch.cjs`).
+- **Airbnb threw at start:** `cookieStore` was defined as `undefined`, so
+  `'cookieStore' in window` was true. It is now a real implementation over
+  `document.cookie` (`cookie-store-page.js`).
+- **Pages opened at their footer** (LA Times), and menus jumped: the engine
+  dropped the options of `focus({preventScroll:true})`
+  (`focus-options-patch.cjs`).
+- **Masks set by script** (tldraw's icons): the engine's list of style properties
+  that hold addresses had no `mask` (`style-url-patch.cjs`).
+- **Animations that build a worker from their own text** (lottie-web): undoing
+  the engine's rewriting lost the parentheses of an assignment used as an operand
+  (`source-text.js`, `operand()`).
+
+## Browser Lite: the engine's code generator changed what code means
+
+- **Symptom:** tldraw said "Unable to connect… authentication service".
+- **Cause:** Where the engine rewrites a statement, it writes all of it again
+  from the syntax tree. `static type="x"` came out as `statictype="x"`,
+  `({a=1})=>a` lost the default, `(a**b)**c` its parentheses, and
+  `class A extends (b=c){}` no longer parsed.
+- **Fix:** `generator-patch.cjs`, in the server's and the page's copy.
+- **How to check the generator:** parse a script, generate it, parse the result
+  and compare the two trees. `generator.test.cjs` does that for a list of
+  shapes; the same comparison over about 300 real scripts from GitHub, tldraw
+  and windy found the last two. Import and export statements are not generated
+  by the engine, so its gaps there do not matter.
+
+## Browser Lite: links that wanted another tab did nothing
+
+- **Symptom:** On 163.com no article opened. The same was true wherever a page
+  uses `<base target="_blank">`, a window name (`target="news"`), a link in an
+  embedded frame with `_blank` or `_top`, the middle mouse button, or
+  `a.click()` on a link that is not in the document. A site that cancelled a
+  `_blank` click still got a tab.
+- **Cause:** The tab's sandbox refuses popups and leaving the tab, silently. Our
+  bridge handled only a literal `target=_blank`, from the top document, before
+  the page's own handlers. Behind it the engine also cancelled `_blank` clicks
+  to open a window itself, which the sandbox refuses too.
+- **Fix:** `link-target.js` decides after the event is over
+  (`event.defaultPrevented` then also covers `return false`), and the engine's
+  handler is off (`link-target-patch.cjs`). A frame has no line to the app, so
+  it asks the frames above it (`vibetop-frame-link`). They act only while the
+  user's click still activates them, the browser's own rule.
+- **Test:** put one link of each kind in a page, click it in Lite and in a real
+  browser, and compare the list of open tabs. Reading the code had missed the
+  engine's handler.
+- A POST form with `target=_blank` answers in the same tab: a new one cannot be
+  handed a body.
+
+## Browser Lite: fonts loaded inside a worker
+
+`new FontFace(name, "url(/x.woff2)")` was rewritten in pages only. Games that
+draw in a worker (play2048.co) got a 403 for each font. `worker-font.cjs`.
+
+## Browser Lite: code and markup the engine did not see
+
+- **Symptom:** faq.usps.com (Salesforce) said "File or Page Requested Not Found";
+  parts of sites built from web components had no pictures or fonts.
+- **Cause:** The engine is from 2024 and browsers have since grown other ways in.
+  What goes through them reached the page unrewritten, so `location` was the
+  realm's own address:
+  - a `<script>` element has `textContent` and `innerText` of its own since
+    Trusted Types (Chrome, Safari 26). They hide the ones the engine replaces on
+    `Node` and `HTMLElement`, so `script.textContent = code` was never rewritten;
+  - Trusted Types objects: the engine rewrites strings and a `TrustedScript` is
+    an object. `eval`, `Function`, `setTimeout`, `DOMParser` and
+    `createContextualFragment` all let it by;
+  - `shadowRoot.innerHTML`, `setHTMLUnsafe`, `setHTML`, `getHTML`,
+    `parseHTMLUnsafe`, `parseHTML`, and declarative shadow roots.
+- **Fix:** `html-sinks-patch.cjs`. A script's text also reads back as the page
+  wrote it now.
+- **How to check:** give every one of these the same code or link, as a string
+  and as a Trusted Types object, in Lite and in a real browser, and compare what
+  `location.href` and `a.href` say. When a browser gets a new sink, list the
+  prototypes' own members that match `html|parse|textContent|innerText`.
+- **Rejected:** hiding `window.trustedTypes` from pages. It closes only the
+  second of the three, and pages can tell.
+
+## Browser Lite: pictures with several sizes in inserted markup
+
+`srcset="a 1x, b 2x"` in markup a page puts in with `innerHTML`, `DOMParser` or a
+template came out as one address, so lazy pictures (apple.com) were broken. The
+rewriting for the page's first HTML was right already; `srcset-patch.cjs` now
+does the same for the page's own copy.
+
+## Browser Lite: copy buttons, full screen and picture-in-picture
+
+A frame from another site has these only if every frame around it allows them, and
+Lite has two of its own (`browser-lite.html`, `wrapper.js`). Both list the same
+permissions, for any site: full screen, writing the clipboard, autoplay,
+picture-in-picture, protected media, wake lock and share. Reading the clipboard,
+the camera, the microphone and the location stay off, since the question would
+name Browser Lite's own address and not the site.
+
+## Browser Lite: workers that failed only in production
+
+- **Symptom:** ChatGPT found pictures and none appeared (2026-12-28): the text
+  came, and nothing where the pictures belong. Any site's module worker stopped
+  at its first line. Every test passed.
+- **Cause:** Two, both in how a worker starts.
+  - The engine reads `proxyLocation.port.toString()`. On the default port there is
+    no port, so it threw. Rammerhead's build mends its own copy of the file, which
+    classic workers load; the module runtime is made from the unmended one. The
+    test beds all had a port in their addresses, so they could not see it.
+  - ChatGPT lays out its picture groups in a worker that first deletes every global
+    it does not know, and our helpers (`__call$`, `__get$` …) went with the rest.
+    v1.38.290 kept a copy of them for module workers only; this is a `blob:` one.
+- **Fix:** the port, in `worker-origin-patch.cjs`. `worker-globals.cjs` leaves our
+  names out of `Reflect.ownKeys`, `Object.keys` and the like for the worker's
+  global object, so a site neither sees nor deletes them, in any kind of worker.
+  `public-harness.cjs` now uses addresses without a port, as production does.
+- **How to check:** `cdn.platform.openai.com/deployments/dil/v15/runner.html#dil-diagnostics=1`
+  in a frame with `sandbox="allow-scripts"` posts what it is doing. It needs no
+  login. `harden_worker` must say `returned`.
+- **Rejected:** making the helpers undeletable. That sandbox checks each name
+  after deleting it and stops when one is left.
+
+## Browser Lite: a frame without an address made addresses it could not read
+
+On the default port the engine in an `about:blank`, `srcdoc` or `document.write`
+frame made `https://host:/…`. That does not parse, so its scripts did not load and
+its links showed the proxy's address. Rammerhead gives pages their port, but these
+frames start the engine alone: `realm-root-url-patch.cjs` gives the engine the port
+and `blank-frame.cjs` reads an address without one as having it. Found only once
+the test bed had no port in its addresses (see the entry above).
+
+## Browser Lite: a page in a `blob:` frame
+
+`<iframe src="blob:…">` (previews, code playgrounds, reports) stayed blank: the
+browser takes the page from memory, so nothing rewrote it and its messages were
+dropped. `blob-frame.js` gives the frame the same page as `srcdoc`, which wins over
+`src`; `src` still reads back as the page wrote it. The engine went by `src` even
+when a `srcdoc` was showing, so such a page had the origin "about:"
+(`srcdoc-patch.cjs`). Inside, `location.href` is the outer page's address, not the
+blob's.
+
+## Browser Lite: Ad-Shield's wall is left out
+
+Once inserted code was rewritten properly, yahoo.com's Ad-Shield loader ran, met
+our ad blocking and replaced the page with a warning. `adblock-wall-patch.cjs`
+leaves that one inline loader out, known by its unescaped `report.error-report.com`
+address, on the server and in the page.
+
+## Browser Lite: a site that replaces `Function.prototype.apply`
+
+taobao.com froze. Its bot check swaps `Function.prototype.apply` for a function of
+its own for a moment, and our hooks called the engine with `original.apply(…)`.
+`client-bridge.js` and `link-target.js` keep `Reflect.apply` from before the page
+runs. Never call a method of a shared prototype on a path the page can reach.
+
+## Browser Lite: `CookieStore.prototype` and `document.title`
+
+Notion calls `CookieStore.prototype.getAll.call(cookieStore)`; ours had its methods
+on the object only (`cookie-store-page.js`). `document.title` gave the text of
+`<title>` as written; browsers strip and collapse the white space
+(`document-title-patch.cjs`).
+
+## Browser Lite: "The site's address could not be found" for a site that is there
+
+In a run over 128 sites about one page in twenty failed this way and opened on the
+next try: the resolver was busy and said so at once. Browsers ask again;
+`egress.cjs` does too now, for a temporary failure (twice) and for "no such name"
+(once).

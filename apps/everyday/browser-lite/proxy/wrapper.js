@@ -207,7 +207,12 @@
   // and frameOrder mirrors the browser's numbering. The popup is told its
   // opener's number with each open command (it reaches its page config).
   let spare=null;const frameOrder=[];
-  function pageFrame(){const frame=document.createElement('iframe');frame.title='Webpage';frame.setAttribute('referrerpolicy','origin');frame.setAttribute('allow','fullscreen *');frame.setAttribute('allowfullscreen','');frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-pointer-lock');return frame;}
+  // A page in a tab may do what it may in a browser tab without asking. Never
+  // what needs a prompt (clipboard-read, geolocation, camera): the answer given
+  // to Vibetop once would then count for every site. browser-lite.html has to
+  // list the same features, or they stop there.
+  const ALLOW=['fullscreen','clipboard-write','autoplay','picture-in-picture','encrypted-media','screen-wake-lock','web-share'].map(name=>name+' *').join('; ');
+  function pageFrame(){const frame=document.createElement('iframe');frame.title='Webpage';frame.setAttribute('referrerpolicy','origin');frame.setAttribute('allow',ALLOW);frame.setAttribute('allowfullscreen','');frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-pointer-lock');return frame;}
   function attachFrame(frame){$('stage').append(frame);frameOrder.push(frame);}
   function detachFrame(frame){const at=frameOrder.indexOf(frame);if(at>=0)frameOrder.splice(at,1);}
   function ensureSpare(){if(spare){detachFrame(spare);spare.remove();}spare=pageFrame();spare.hidden=true;attachFrame(spare);}

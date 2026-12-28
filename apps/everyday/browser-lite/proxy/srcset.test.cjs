@@ -35,3 +35,8 @@ test('the client engine treats setAttribute("srcSet") as a srcset',()=>{
   assert.ok(client.includes("var isUrlsSet = loweredAttr === 'srcset';"));
   assert.ok(!client.includes("var isUrlsSet = attr === 'srcset';"));
 });
+test('markup a script writes: a list with several pictures stays a list',()=>{
+  const fs=require('node:fs'),{engineRequire}=require('./engine.cjs');
+  const client=fs.readFileSync(engineRequire.resolve('testcafe-hammerhead/lib/client/hammerhead.js'),'utf8');
+  assert.match(client,/vt-srcset-markup \*\/isUrlsSet \? handleUrlsSet\(urlReplacer, resourceUrl, /);
+});

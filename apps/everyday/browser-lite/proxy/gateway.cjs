@@ -57,13 +57,16 @@ const clientSource = fs.readFileSync(path.join(__dirname, 'client-bridge.js'), '
 const documentHistorySource=fs.readFileSync(path.join(__dirname,'document-history.js'),'utf8');
 const messageTargetSource=fs.readFileSync(path.join(__dirname,'message-target.js'),'utf8');
 const messageGateSource=fs.readFileSync(path.join(__dirname,'message-gate.js'),'utf8');
+const cookieStoreSource=fs.readFileSync(path.join(__dirname,'cookie-store-page.js'),'utf8');
+const linkTargetSource=fs.readFileSync(path.join(__dirname,'link-target.js'),'utf8');
+const blobFrameSource=fs.readFileSync(path.join(__dirname,'blob-frame.js'),'utf8');
 const sourceTextSource=fs.readFileSync(path.join(__dirname,'source-text.js'),'utf8');
 const realmHostSource=fs.readFileSync(path.join(__dirname,'realm-host.js'),'utf8');
 const extraUrlAttrsSource=fs.readFileSync(path.join(__dirname,'extra-url-attrs.js'),'utf8');
 // The bridge (54 KB) is the same for every document; only its config line
 // differs. It is a static, etag-versioned asset the browser keeps, instead
 // of a no-store download per page and per iframe.
-const bridgeSource=[messageTargetSource,messageGateSource,sourceTextSource,documentHistorySource,realmHostSource,extraUrlAttrsSource,clientSource].join('\n');
+const bridgeSource=[messageTargetSource,messageGateSource,cookieStoreSource,linkTargetSource,blobFrameSource,sourceTextSource,documentHistorySource,realmHostSource,extraUrlAttrsSource,clientSource].join('\n');
 // Server page pass: URL attributes the engine's table misses (extra-url-attrs.js).
 {
   const DomProcessor=hammerhead('processing/dom');
@@ -522,6 +525,7 @@ class BrowserGateway {
       }
       return processScriptElement.call(this,script,replacer);
     };
+    require('./viewer.cjs').installViewer(Context);
     const contentInfo=Context.prototype.buildContentInfo;
     Context.prototype.buildContentInfo=function() {
       const result=contentInfo.call(this);
@@ -654,7 +658,7 @@ class BrowserGateway {
       ctx.req.vtWorkerCsp || framePolicies(ctx.destRes.headers,ctx.dest.url,this.registry,this.parentOrigin,this.trustedAncestors)
         .map(policy=>policy+'; sandbox allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-pointer-lock');
     transforms.forcedResponseTransforms['cache-control'] = (value,ctx) => {
-      if(ctx.req.vtRole === 'relay')return 'no-store';
+      if(ctx.req.vtRole === 'relay' || ctx.req.vtAnonymous)return 'no-store';
       if(!this.registry.isRealm)return 'private, no-cache';
       return realmCacheControl(value,{document:!!(ctx.isPage || ctx.isIframe || ctx.isWebSocket || ctx.dest.isEventSource)});
     };
@@ -820,6 +824,7 @@ class BrowserGateway {
           }
         }
         req.vtCookieContext=cookieContext(req.vtRealm);
+        if(decision.anonymous){req.vtAnonymous=true;req.vtCookieContext='none';}
         if(req.vtNavigation && (req.vtNavigation.crossSiteRedirect || (req.vtNavigation.sourceOrigin && !sameSite(req.vtNavigation.sourceOrigin,parsed.destUrl))))
           req.vtCookieContext=['GET','HEAD'].includes(req.method)?'lax':'none';
       }

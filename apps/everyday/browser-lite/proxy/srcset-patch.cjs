@@ -59,5 +59,14 @@ function patchSrcset(engineRequire) {
     if(code.split(caseFrom).length!==2)throw new Error('srcset case anchor changed: '+client);
     fs.writeFileSync(client,code.replace(caseFrom,()=>"/* vt-srcset-case */var isUrlsSet = loweredAttr === 'srcset';"));
   }
+  // Markup written by a script (innerHTML, DOMParser, templates): the page's
+  // copy of the replacer takes no "this is a list" argument, so a list became
+  // one address, and lazy-loaded pictures (Apple, news sites) were all broken.
+  const listFrom=': urlReplacer(resourceUrl, resourceType, charsetAttrValue, isCrossDomainSrc, isUrlsSet);';
+  code=fs.readFileSync(client,'utf8');
+  if(!code.includes('/* vt-srcset-markup */')) {
+    if(code.split(listFrom).length!==2)throw new Error('srcset markup anchor changed: '+client);
+    fs.writeFileSync(client,code.replace(listFrom,()=>': /* vt-srcset-markup */isUrlsSet ? handleUrlsSet(urlReplacer, resourceUrl, resourceType, charsetAttrValue, isCrossDomainSrc) '+listFrom));
+  }
 }
 module.exports={patchSrcset,parseSrcset,handleUrlsSet:new Function('return '+source())()};
