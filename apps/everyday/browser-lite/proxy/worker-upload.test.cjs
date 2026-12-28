@@ -50,7 +50,7 @@ test('a worker started before its upload receives the rewritten source',{timeout
     const served=await loading;
     assert.equal(served.status,200);
     assert.match(served.text,/vt-worker-module-start/);
-    assert.match(served.text,/import "https:[^"]*!sm!utf-8\/http:\/\/cdn\.example\/a\.js"/,'static imports stay in the module graph');
+    assert.match(served.text,/import\s+"https:[^"]*!sm!utf-8\/http:\/\/cdn\.example\/a\.js"/,'static imports stay in the module graph');
     assert.equal((await load(address(module),'script')).status,403,'only a worker may load it');
     for(const [name,target] of [['n'.repeat(43),address('o'.repeat(43))],['p'.repeat(43),address('p'.repeat(43)).replace('!sm!','!s!')],['q'.repeat(43),'nonsense']])
       assert.notEqual((await uploadModule(name,'postMessage(1)',target)).status,200,'the address must be the upload\'s own');
