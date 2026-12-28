@@ -55,3 +55,18 @@ test("a second click on a date field closes its calendar", () => {
   field.matches = () => { throw new Error("unknown selector"); };
   assert.deepEqual([click(), click()], [true, true], "an older browser keeps its own way");
 });
+
+test("the time panel changes the hour, the minute or the half day, and nothing else", () => {
+  const fn = SRC.match(/  function pickTime\([\s\S]*?\n  \}\n/)[0] + SRC.match(/  function pad2\(.*\n/)[0];
+  const pick = vm.runInNewContext("(function () {" + fn + "return pickTime; })()");
+  const _ = undefined;
+  assert.equal(pick("18:48", "7", _, _, true), "19:48");
+  assert.equal(pick("06:48", "7", _, _, true), "07:48");
+  assert.equal(pick("18:48", "12", _, _, true), "12:48");
+  assert.equal(pick("06:48", "12", _, _, true), "00:48");
+  assert.equal(pick("18:48", _, "05", _, true), "18:05");
+  assert.deepEqual(["00:10", "12:10", "18:10", "06:10"].map((v) => pick(v, _, _, "AM", true)), ["00:10", "00:10", "06:10", "06:10"]);
+  assert.deepEqual(["00:10", "12:10", "18:10", "06:10"].map((v) => pick(v, _, _, "PM", true)), ["12:10", "12:10", "18:10", "18:10"]);
+  assert.equal(pick("18:48", "07", _, _, false), "07:48");
+  assert.equal(pick("", _, _, "PM", true), "12:00");
+});

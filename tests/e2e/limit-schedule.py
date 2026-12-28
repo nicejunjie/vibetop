@@ -122,6 +122,31 @@ def check(browser, size):
     assert not posts[-1]['limit'] and posts[-1]['every'] is None
     shot('list')
 
+    # The time has a panel of its own; the date does not open it, and typing goes on working.
+    panel, clock = page.locator('#sp-time'), page.locator('#sp-at-time')
+    pick = lambda what: panel.get_by_role('button', name=what, exact=True).click()
+    page.evaluate("document.getElementById('sp-at-time').value = '18:48'")
+    clock.click()
+    assert panel.is_visible() and panel.locator('.on').all_inner_texts() == ['6', 'PM'], panel.inner_text()
+    r = panel.bounding_box()
+    assert r['x'] >= 0 and r['x'] + r['width'] <= size[0] and r['y'] + r['height'] <= size[1], r
+    pick('7'); pick(':05'); pick('AM')
+    assert clock.input_value() == '07:05' and panel.is_visible()
+    pick('PM'); pick('12')
+    assert clock.input_value() == '12:05'
+    shot('time')
+    clock.click()
+    assert panel.is_hidden()
+    clock.click()
+    page.keyboard.press('Escape')
+    assert panel.is_hidden() and page.locator('#sched-panel').is_visible()
+    clock.click()
+    page.locator('#sched-panel h3').click()
+    assert panel.is_hidden()
+    page.locator('#sp-at').click()
+    assert panel.is_hidden()
+    fits()
+
     # A terminal without an agent offers nothing.
     page.keyboard.press('Escape')
     page.locator('.tab[data-n="2"]').click()

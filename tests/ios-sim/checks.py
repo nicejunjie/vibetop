@@ -233,6 +233,16 @@ def limit(p, out):
         t("(T.__sent = [], T.__f = T.fetch, T.fetch = function (u, o) { if (o && o.method === 'POST') T.__sent.push(o.body); return T.__f.apply(T, arguments); }, 1)")
         tap("#sched-btn")
         want(p.until(LIMIT % "seen('#sp-limit') && /Claude.s limit resets/.test($('#sp-limit').textContent)"), name + "the form offers the reset")
+        want(t("['#sp-at', '#sp-at-time'].every(function (s) { return seen(s) && $(s).scrollWidth <= $(s).clientWidth + 1; })"), name + "date and time fit side by side")
+        for field in ("sp-at", "sp-at-time"):          # iOS's own calendar and wheel: see the screenshots
+            tap("#" + field)
+            time.sleep(1.5)
+            want(t("T.document.activeElement.id") == field and t("$('#sp-time').hidden"), name + "a tap on %s is iOS's own to answer" % field)
+            p.shot(os.path.join(out, "limit-%s-%s.png" % (mode, field)))
+            p.tap(5, p.js("innerHeight") * .6)         # beside it, even on the narrowest: closes it
+            time.sleep(1.2)
+            want(t("!$('#sched-panel').hidden"), name + "and closing it leaves the form")
+            want(p.keyboard(False) and t("!$('#sp-shield').offsetWidth && !$('#sched-panel').contains(T.document.activeElement)"), name + "and nothing else")
         tap("#sp-limit")
         want(t("$('#sp-text').value") == "continue", name + "a tap fills in a message")
         want(not t("seen('#sp-at')") and not t("seen('.sp-quick')"), name + "and the time goes")
@@ -252,7 +262,7 @@ def limit(p, out):
         want(t("seen('#sp-until') && !seen('#sp-every') && /^Each time/.test($('#sp-limit').textContent)"), name + "Repeat asks for an end only")
         for _ in range(2):
             tap('.sp-quick [data-min="300"]')
-        want(t("(new Date($('#sp-until').value) - Date.now()) / 3600e3 > 11"), name + "the quick buttons move the end")
+        want(t("(new Date($('#sp-until').value + 'T' + $('#sp-until-time').value) - Date.now()) / 3600e3 > 11"), name + "the quick buttons move the end")
         p.shot(os.path.join(out, "limit-%s-loop.png" % mode))
         tap("#sp-go")
         want(p.until(LIMIT % "/after every reset/.test($('#sp-err').textContent)"), name + "it is queued")

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_613 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_614 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -636,6 +636,7 @@ _613 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [CSV files open in our own table, not in OnlyOffice (v1.38.282, 2026-12-27)](#csv-files-open-in-our-own-table-not-in-onlyoffice-v138282-2026-12-27)
 - [A message can wait for the usage limit to reset (v1.38.286, 2026-12-27)](#a-message-can-wait-for-the-usage-limit-to-reset-v138286-2026-12-27)
 - [A second click closes the scheduler's calendar (v1.38.287, 2026-12-27)](#a-second-click-closes-the-schedulers-calendar-v138287-2026-12-27)
+- [The scheduler's date and time are two fields, with our own time panel (v1.38.288, 2026-12-27)](#the-schedulers-date-and-time-are-two-fields-with-our-own-time-panel-v138288-2026-12-27)
 
 <!-- END TOC -->
 
@@ -23748,3 +23749,13 @@ closes it by itself and the page never sees that click. So the page may not coun
 `:open` when the button goes down, and closes by taking the focus away, the only way there is.
 An iPhone's calendar lies over the field; there a tap beside it closes it, as everywhere on iOS.
 Measured in a WKWebView on the Mac with real mouse events, which needs no permission to drive Safari.
+
+## The scheduler's date and time are two fields, with our own time panel (v1.38.288, 2026-12-27)
+
+In one `datetime-local` field Safari on the Mac shows its calendar wherever it is clicked, and it has no
+panel for a time at all, not even for `type=time`. So: a date field and a time field that read and write
+as one value (`dateTime()`), and where there is a mouse a small panel for hour, minute and AM/PM (0 to 23
+where the system uses 24 hours). It never takes the focus, so the time can still be typed, and nothing in
+it closes it: the three can be picked in any order. A phone keeps its own calendar and wheel.
+iOS hands the tap beside its open calendar to the page too, which closed the form and raised the terminal's
+keyboard; `#sp-shield` lies over the terminal while a picker is open and takes that tap.

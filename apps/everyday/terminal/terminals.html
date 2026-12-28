@@ -152,7 +152,7 @@
     color: #6f7a86; font-size: 12px; line-height: 1.2;
   }
   .sp-list li .ed:hover { color: #fff; background: #3a5a86; }
-  .sched-panel input[type=datetime-local], .sched-panel textarea {
+  .sched-panel input, .sched-panel textarea {
     width: 100%; padding: 7px 8px; margin-bottom: 6px;
     font: inherit; font-size: 13px; color: #eee;
     background: #17172c; border: 1px solid #3a3a5a; border-radius: 5px;
@@ -196,7 +196,29 @@
   .sched-panel.tight .hint { display: none; }
   .sp-quick button:disabled { opacity: .35; cursor: default; }
   .sp-quick button:disabled:hover { background: #2c2c4a; }
-  .sp-when input[type=datetime-local] { flex: 1 1 auto; min-width: 0; width: auto; margin-bottom: 0; }
+  .sp-when input { flex: 1 1 0; min-width: 0; width: 0; margin-bottom: 0; }
+  .sp-when input[type=date] { flex-grow: 1.35; }
+  .sp-when input + input { margin-left: -2px; }
+  /* With a mouse the time has our own panel: Safari on the Mac has none at all. */
+  @media (pointer: fine) {
+    .sp-when input[type=time]::-webkit-calendar-picker-indicator { display: none; }
+  }
+  .sp-time {
+    position: fixed; z-index: 1; width: 264px; padding: 8px; border-radius: 8px;
+    background: #2a2a48; border: 1px solid #4a4a70; box-shadow: 0 8px 24px rgba(0,0,0,.55);
+  }
+  .sp-time[hidden] { display: none; }
+  .sp-shield { position: fixed; inset: 0; z-index: 19; }
+  .sp-shield[hidden] { display: none; }
+  .sp-time div { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; }
+  .sp-time .p { grid-template-columns: repeat(2, 1fr); }
+  .sp-time div + div { margin-top: 7px; padding-top: 7px; border-top: 1px solid #44446a; }
+  .sp-time button {
+    padding: 5px 0; font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap;
+    color: #dfe7e0; background: transparent; border: 0; border-radius: 4px; cursor: pointer;
+  }
+  .sp-time button:hover { background: #3d3d62; }
+  .sp-time button.on { color: #10240f; background: #4ec36a; font-weight: 600; }
   /* The interval gets its OWN control rather than borrowing the quick row.
      Letting those buttons mean "offset" in one mode and "interval" in the other
      made them feel unreliable — you could not tell what a tap would move without
@@ -326,6 +348,7 @@
   </div>
   <!-- Anchored under the ⏱ button in JS. Outside .tabs on purpose: that strip is
        overflow-x:auto, which would clip an absolutely-positioned child. -->
+  <div class="sp-shield" id="sp-shield" hidden></div>
   <div class="sched-panel" id="sched-panel" hidden>
     <h3>Scheduled for <span id="sp-term">this terminal</span></h3>
     <div class="hint">Typed into the terminal at the time you pick, even with this
@@ -336,7 +359,7 @@
     <button type="button" class="sp-limit" id="sp-limit" aria-pressed="false" hidden><span></span><b></b></button>
     <div class="sp-when" id="sp-row-at">
       <label class="sp-lab" id="sp-lab" for="sp-at">at</label>
-      <input type="datetime-local" id="sp-at">
+      <input type="date" id="sp-at" aria-label="Date"><input type="time" id="sp-at-time" aria-label="Time">
     </div>
     <div class="sp-when" id="sp-row-every" hidden>
       <label class="sp-lab" for="sp-every">every</label>
@@ -344,7 +367,7 @@
     </div>
     <div class="sp-when" id="sp-row-until" hidden>
       <label class="sp-lab" for="sp-until">until</label>
-      <input type="datetime-local" id="sp-until">
+      <input type="date" id="sp-until" aria-label="Date"><input type="time" id="sp-until-time" aria-label="Time">
     </div>
     <div class="sp-quick">
       <div class="sp-sign" role="group" aria-label="Adjust direction">
@@ -365,6 +388,7 @@
               title="Repeat until an end time"><svg class="sp-ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="17 2 21 6 17 10"/><path d="M3 12V10a4 4 0 0 1 4-4h14"/><polyline points="7 22 3 18 7 14"/><path d="M21 12v2a4 4 0 0 1-4 4H3"/></svg>Repeat</button>
       <button type="button" class="sp-go" id="sp-go">Schedule</button>
     </div>
+    <div class="sp-time" id="sp-time" role="dialog" aria-label="Pick a time" hidden></div>
   </div>
   <div class="frames" id="frames"></div>
 <!-- Pure tab-set reconciliation (unit-tested in terminal/lib/tab-sync.test.js).
@@ -665,7 +689,17 @@
   var schedPanel = document.getElementById('sched-panel');
   var spList = document.getElementById('sp-list');
   var spText = document.getElementById('sp-text');
-  var spAt = document.getElementById('sp-at');
+  // A date field and a time field that read and write as one "2026-12-27T18:00", so that a
+  // click on the time is about the time.
+  function dateTime(id) {
+    var date = document.getElementById(id), time = document.getElementById(id + '-time');
+    return {
+      date: date, time: time,
+      get value() { return date.value && time.value ? date.value + 'T' + time.value : ''; },
+      set value(v) { v = v ? v.split('T') : ['', '']; date.value = v[0]; time.value = v[1]; }
+    };
+  }
+  var spAt = dateTime('sp-at');
   var spErr = document.getElementById('sp-err');
   var schedules = [];
 
@@ -692,7 +726,7 @@
   var LOOP_DEFAULT_EVERY = '3600';             // 1h
   var spAtRow = document.getElementById('sp-row-at');
   var spUntilRow = document.getElementById('sp-row-until');
-  var spUntil = document.getElementById('sp-until');
+  var spUntil = dateTime('sp-until');
   var loopOn = false;
   // Which row the quick buttons move: 'at' | 'every' | 'until'.
   var quickTarget = 'at';
@@ -700,11 +734,10 @@
   // painting and the quick row, so a fourth row would be one entry, not four
   // parallel edits.
   var LOOP_ROWS = [
-    { key: 'at',    row: spAtRow,    ctrl: null },     // ctrl set below (spAt)
-    { key: 'every', row: spEveryRow, ctrl: spEvery },
-    { key: 'until', row: spUntilRow, ctrl: spUntil }
+    { key: 'at',    row: spAtRow },
+    { key: 'every', row: spEveryRow },
+    { key: 'until', row: spUntilRow }
   ];
-  LOOP_ROWS[0].ctrl = spAt;
 
   // ---- "When the limit resets" instead of a time ----------------------------
   // `limit` is what the server says of the agent in the terminal the form is for:
@@ -914,6 +947,7 @@
     if (!isTouch) setTimeout(function () { spText.focus(); }, 20);
   }
   function closeSched() {
+    closeTime();
     schedPanel.hidden = true;
     schedBtn.classList.remove('open');
     // Drop the picked time on close (⏱ again, outside click, or Escape) so the
@@ -995,7 +1029,7 @@
       // If a DIFFERENT row's control still holds focus, drop it — otherwise the
       // lit label and the control the keyboard would edit disagree.
       var a = document.activeElement;
-      LOOP_ROWS.forEach(function (r) { if (r.ctrl === a && r.key !== want) a.blur(); });
+      LOOP_ROWS.forEach(function (r) { if (r.key !== want && r.row.contains(a)) a.blur(); });
     });
   });
   // A click on a date field whose calendar is open closes it. Safari leaves it open until
@@ -1010,8 +1044,59 @@
       open = false;
     });
   }
-  clickCloses(spAt);
-  clickCloses(spUntil);
+  clickCloses(spAt.date);
+  clickCloses(spUntil.date);
+
+  // The panel for a time, where there is a mouse; a phone has its own. Hour, minute and AM/PM
+  // in any order, so nothing in it closes it: a click on the field or elsewhere does. The
+  // field keeps the focus, so typing the time works all along.
+  var spTime = document.getElementById('sp-time'), timeFor = null;
+  var HOUR12 = !!new Intl.DateTimeFormat([], { hour: 'numeric' }).resolvedOptions().hour12;
+  // `value` after a click on one button: an hour as shown (h), a minute (m) or a half day (p).
+  function pickTime(value, h, m, p, hour12) {
+    var now = (value || '00:00').split(':'), hour = +now[0];
+    if (h !== undefined) hour = hour12 ? +h % 12 + (hour >= 12 ? 12 : 0) : +h;
+    if (p !== undefined) hour = hour % 12 + (p === 'PM' ? 12 : 0);
+    return pad2(hour) + ':' + (m === undefined ? now[1] : m);
+  }
+  function paintTime() {
+    var v = timeFor.value, hour = v ? +v.split(':')[0] : -1, min = v ? v.split(':')[1] : '';
+    function grid(kind, items, on, name) {
+      return '<div class="' + kind + '">' + items.map(function (x) {
+        return '<button type="button" tabindex="-1" data-' + kind + '="' + x + '"' + (x === on ? ' class="on"' : '') + '>' + name + x + '</button>';
+      }).join('') + '</div>';
+    }
+    var hours = [], mins = [];
+    for (var i = 0; i < (HOUR12 ? 12 : 24); i++) hours.push(HOUR12 ? String(i || 12) : pad2(i));
+    for (i = 0; i < 60; i += 5) mins.push(pad2(i));
+    spTime.innerHTML = grid('h', hours, hour < 0 ? '' : HOUR12 ? String(hour % 12 || 12) : pad2(hour), '') +
+      grid('m', mins, min, ':') + (HOUR12 ? grid('p', ['AM', 'PM'], hour < 0 ? '' : hour < 12 ? 'AM' : 'PM', '') : '');
+  }
+  function openTime(field) {
+    timeFor = field;
+    paintTime();
+    spTime.hidden = false;
+    var f = field.getBoundingClientRect(), h = spTime.offsetHeight, w = spTime.offsetWidth;
+    var top = f.bottom + 4;
+    if (top + h > window.innerHeight - 4) top = Math.max(4, f.top - h - 4);
+    spTime.style.top = top + 'px';
+    spTime.style.left = Math.max(4, Math.min(f.right - w, window.innerWidth - w - 4)) + 'px';
+  }
+  function closeTime() { spTime.hidden = true; timeFor = null; }
+  [spAt.time, spUntil.time].forEach(function (field) {
+    field.addEventListener('click', function () { if (isTouch) return; timeFor === field ? closeTime() : openTime(field); });
+    field.addEventListener('input', function () { if (timeFor === field) paintTime(); });
+    field.addEventListener('blur', closeTime);
+  });
+  spTime.addEventListener('mousedown', function (e) { e.preventDefault(); });
+  spTime.addEventListener('click', function (e) {
+    var b = e.target.closest('button');
+    if (!b || !timeFor) return;
+    timeFor.value = pickTime(timeFor.value, b.dataset.h, b.dataset.m, b.dataset.p, HOUR12);
+    paintTime();
+  });
+  schedPanel.addEventListener('scroll', closeTime);
+  window.addEventListener('resize', closeTime);
   // `keep` is for callers that set every field themselves (edit, reset) and only
   // want the chrome updated.
   function setLoop(on, keep) {
@@ -1249,10 +1334,26 @@
     api('POST', '/schedules/cancel', { id: li.dataset.id })
       .then(refreshSchedules).catch(function () {});
   });
+  // On an iPhone the tap that puts the calendar or the wheel away reaches the page as well:
+  // it closed the form and raised the terminal's keyboard. While one is open that tap ends here.
+  var spShield = document.getElementById('sp-shield'), shieldOff = 0;
+  if (isTouchNow()) [spAt, spUntil].forEach(function (f) {
+    [f.date, f.time].forEach(function (field) {
+      field.addEventListener('focus', function () { clearTimeout(shieldOff); spShield.hidden = false; });
+      field.addEventListener('blur', function () {
+        clearTimeout(shieldOff);
+        shieldOff = setTimeout(function () { spShield.hidden = true; }, 400);   // after the tap's click
+      });
+    });
+  });
+  function isTouchNow() { return !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches); }
+  spShield.addEventListener('click', function () {
+    if (schedPanel.contains(document.activeElement)) document.activeElement.blur();
+  });
   // Close on outside click / Escape, like the desktop's Start menu.
   document.addEventListener('pointerdown', function (e) {
     if (schedPanel.hidden) return;
-    if (schedPanel.contains(e.target) || schedBtn.contains(e.target)) return;
+    if (schedPanel.contains(e.target) || schedBtn.contains(e.target) || e.target === spShield) return;
     closeSched();
   }, true);
   // ...and a tap in the TERMINAL counts as outside. A listener on this document
@@ -1272,6 +1373,7 @@
     } catch (_) {}          // not ready, or not ours to touch
   }
   document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && timeFor) return closeTime();
     if (e.key === 'Escape' && !schedPanel.hidden) closeSched();
   });
   // Relative times ("in 4h") go stale while the panel sits open.
