@@ -1,6 +1,6 @@
 # Window mode: the four "desktop-viewport gap" e2e tests — investigation + fix plan
 
-*Status: investigation complete, nothing implemented. Written 2026-09-04 against `main`
+*Status: **implemented.** The fix and its coverage landed shortly after writing — `tests/e2e/tests/window-mode.spec.js` header records this plan's finding verbatim (v1.19.201/.202's seam overlap and hover→right-click "failed on every viewport with nobody watching") and the spec now runs on every TABLET **and DESKTOP** lane — closing the plan's core complaint that these regressions shipped on desktop viewports with no lane watching them. Written 2026-09-04 against `main`
 @ `8b94407` (clean tree), measured on the live host at `http://127.0.0.1` (prod build
 v1.19.270, sw v533). Every number below was taken from a real page; the scratch
 scripts that produced them are described in the appendix and were never committed.*
