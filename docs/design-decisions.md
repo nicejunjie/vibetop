@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_636 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_637 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -659,6 +659,7 @@ _636 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a new worker engine that never arrived](#browser-lite-a-new-worker-engine-that-never-arrived)
 - [Browser Lite: "address could not be found" for a connection that was refused](#browser-lite-address-could-not-be-found-for-a-connection-that-was-refused)
 - [Browser Lite: chatgpt.com answered every visit with "Verify you are human"](#browser-lite-chatgptcom-answered-every-visit-with-verify-you-are-human)
+- [Browser Lite: pdf.js answered every load with a 500 on its worker](#browser-lite-pdfjs-answered-every-load-with-a-500-on-its-worker)
 
 <!-- END TOC -->
 
@@ -24152,3 +24153,41 @@ rejection is fingerprint-level, not header-level) — a site-side bot score on
 the splice's request, not a Lite bug. Lesson for the next egress-fingerprint
 change: re-run a multi-site sweep, and judge a site that still fails by
 *before vs after*, not by whether it loads.
+
+## Browser Lite: pdf.js answered every load with a 500 on its worker
+
+**Symptom.** On the hardest-site pass (canvas/worker/WebGL apps, not content
+pages), pdf.js's viewer rendered at first but only because its module worker
+`pdf.worker.mjs` failed and it fell back to main-thread parsing; probing the
+worker request directly returned `500` with body
+`SyntaxError: Invalid regular expression flag (54213:21)`.
+
+**Cause.** The vendored parser `acorn-hammerhead` 0.6.2 (acorn 8.7.0) predates
+the ES2024 `v` (unicodeSets) regex flag. `regexp.js` builds `validFlags` as
+`gim…d` with no `v`, so it rejects the flag outright, and its pattern validator
+implements only the `u` grammar, so it also rejects `v` set-notation
+(`[a--b]`, `[[a]&&[b]]`) — which pdf.js's `SIMPLE_TEXT`/`CURSIVE_REGEXP` use.
+The strict-module path (both `processModule`'s own parse and Hammerhead's
+`processScript` under `vtStrictModule`) parses with this acorn, so the worker
+could not be processed and the gateway answered 500.
+
+**Fix.** `regex-v-flag-patch.cjs` (wired in `build-engine.cjs` beside the other
+acorn patches) accepts `v` wherever `d` is accepted and skips the `u`-only
+pattern validation for `v` regexes. The proxy treats a regex as an opaque token
+to rewrite URLs around; it does not validate regexes (a genuinely bad one throws
+at compile time in the browser, as natively). Tokenizing the literal is
+unaffected. With the worker loading, a second gap surfaced: the server-side
+top/parent transform rewrites a bare `top`/`parent` read into
+`__vt$top(top)`/`__vt$parent(parent)` in every processed script — a worker
+included — but those helpers are defined only on the page `window`, which a
+dedicated worker lacks. `worker-module-runtime.cjs` now defines identity
+helpers in the worker scope (no tab-root traversal to reconcile there). pdf.js
+then renders through its real module worker.
+
+**Rejected.** Upgrading the vendored acorn (a transitive fork of a vendored
+engine — wide blast radius on every parse, and the codebase's idiom is narrow
+compat patches: optional-chain, modern-script). Stripping `v` from the source
+before parsing (wrong: `v` changes runtime semantics, and the proxy must emit
+it). Skipping the transform for workers (the transform's `condition` gets only
+node/parent, not the resolver, so it cannot see "this is a worker"). Classic
+workers still lack the helpers — pre-existing and rarer; see the plan follow-up.
