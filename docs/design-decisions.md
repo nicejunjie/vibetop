@@ -24133,3 +24133,14 @@ engine sent HTTP text. The helper builds the preset and rewrites the
 `ALPNExtension` to what the engine offered. The fixture that "asserted" this
 was a pure-h1 server, which picks http/1.1 either way — the h1 ALPN test only
 catches the bug against an h2-preferring site (`allowHTTP1: true`).
+
+**Postscript 3, the regression sweep.** 25 public sites through the deployed
+splice: 20 load fully; zero got worse. The Stack family (stackoverflow,
+stackexchange, medium) shows CF's challenge interstitial where the Node hello
+got a bare 403 — an improvement, and medium loads fully from a fresh profile,
+so its prod wall is profile-specific, not the TLS path. discord.com answers
+Lite's request shape with its own 403 "Temporary Network Error" page (same
+before and after the splice; a direct curl from the host gets 200) — a
+site-side rejection of the proxy's request, not a Lite bug. Lesson for the
+next egress-fingerprint change: re-run a multi-site sweep, and judge a site
+that still fails by *before vs after*, not by whether it loads.
