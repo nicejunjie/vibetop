@@ -203,7 +203,10 @@ for (const file of ['request-pipeline/request-options.js', 'request-pipeline/des
   let code = fs.readFileSync(target, 'utf8');
   const from = file.endsWith('request-options.js') ? 'this.rejectUnauthorized = false;' : 'rejectUnauthorized: false,';
   const to = from.replace('false', 'true');
-  if (!code.includes(to)) { code = replaceOne(code, from, to); fs.writeFileSync(target, code); }
+  // A reuse build starts from an already-patched engine, and the tunnel-pool
+  // patch replaces agent.js's rejectUnauthorized lines with env-driven ones —
+  // once neither literal exists, this flip has nothing left to do.
+  if (!code.includes(to) && code.includes(from)) { code = replaceOne(code, from, to); fs.writeFileSync(target, code); }
 }
 { // Calling what is no function is a TypeError; scripts that probe for features check.
   const target = engineRequire.resolve('testcafe-hammerhead/lib/client/hammerhead.js');
