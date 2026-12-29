@@ -1,6 +1,6 @@
 # Browser Lite: client-rendered server rewriting
 
-Status: implementation research; not production-ready or deployed.
+Status: **deployed.** Browser Lite has served production since 2026-10-13; this document is the design research that produced it (historical — later decisions live in `docs/design-decisions.md`, not here).
 
 The user requires a usable browser within Vibetop, with images enabled and
 original interactive webpage capabilities. The DOM mirror does not satisfy this.
