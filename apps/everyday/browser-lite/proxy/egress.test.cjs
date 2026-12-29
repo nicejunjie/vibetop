@@ -199,7 +199,7 @@ test('policy runs before the helper: a denied domain never reaches it',{timeout:
 // a loopback address the egress would have pinned. Skipped when the checkout
 // carries no build for this platform.
 test('the real vt-chrometls splices TLS with the engine\'s ALPN',{timeout:30000},async()=>{
- const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net'),tls=require('node:tls'),http2=require('node:http2'),https=require('node:https');
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net'),tls=require('node:tls'),http2=require('node:http2');
  const {execFileSync}=require('node:child_process');
  const binary=[path.join(__dirname,'vt-chrometls'),path.join(__dirname,'..','chrometls','vt-chrometls')].find(p=>fs.existsSync(p));
  if(!binary){console.log('skip: no vt-chrometls build');return;}
@@ -212,7 +212,10 @@ test('the real vt-chrometls splices TLS with the engine\'s ALPN',{timeout:30000}
  };
  const {key,cert}=certificate();
  const h2site=http2.createSecureServer({key,cert},(req,res)=>res.end('over h2'));
- const h1site=https.createServer({key,cert},(req,res)=>res.end('over h1'));
+ // h1-capable but h2-preferring, like Cloudflare: an http/1.1 offer must
+ // actually reach it as http/1.1, or the engine's h1 agent speaks HTTP text
+ // into an h2 session. A pure-h1 fixture cannot tell (it never picks h2).
+ const h1site=http2.createSecureServer({key,cert,allowHTTP1:true},(req,res)=>res.end('over h1'));
  await new Promise(r=>h2site.listen(0,'127.0.0.1',r));
  await new Promise(r=>h1site.listen(0,'127.0.0.1',r));
  const {spawn}=require('node:child_process');

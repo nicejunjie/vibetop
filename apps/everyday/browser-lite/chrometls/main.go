@@ -123,6 +123,19 @@ func serve(client net.Conn, cert tls.Certificate, roots *x509.CertPool) {
 				NextProtos: alpn,
 				RootCAs:    roots,
 			}, utls.HelloChrome_133)
+			// The Chrome preset bakes its own ALPN list (h2, http/1.1) into the
+			// hello and ignores Config.NextProtos: an HTTP/1.1-agent tunnel to an
+			// h2-capable site would open as h2 upstream while the engine sends
+			// HTTP/1.1 text. Build the preset first, then rewrite the extension
+			// to what the engine actually offered (the documented utls way).
+			if err := secure.BuildHandshakeState(); err != nil {
+				return nil, err
+			}
+			for _, ext := range secure.Extensions {
+				if a, ok := ext.(*utls.ALPNExtension); ok {
+					a.AlpnProtocols = alpn
+				}
+			}
 			secure.SetDeadline(time.Now().Add(handshakeTimeout))
 			if err := secure.Handshake(); err != nil {
 				return nil, err

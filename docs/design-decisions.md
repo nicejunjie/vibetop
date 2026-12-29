@@ -24114,3 +24114,22 @@ flow control — and SETTINGS were measured *not* to be the trigger); faking the
 hello in Node (no GREASE, no ML-KEM). The helper is prebuilt and committed
 (`chrometls/vt-chrometls`, the repo's first committed binary) because prod
 hosts have no Go toolchain.
+
+**Postscript, the same day.** The wall survived the deploy for the *user's*
+profile while a fresh profile passed. `cf_clearance` is bound to the TLS
+fingerprint that earned it: clearances stored during the Node-hello era
+mismatch the new one, and CF challenges every **navigation** carrying a stale
+one (same request: 403 `cf-mitigated: challenge` with the cookie, 200 without
+it; the check hides from XHR-shaped requests, which is why single-request
+probes kept passing). `runtime.cjs` now drops stored `cf_clearance` once when
+the splice is on (marker `chrometls-clearance-v1` beside the jar). Lesson:
+after changing the egress's ClientHello, expect every stored CF clearance to
+be poison until dropped.
+
+**Postscript 2.** utls' Chrome presets bake their own ALPN list
+(h2, http/1.1) into the hello and ignore `Config.NextProtos` — the
+HTTP/1.1-agent tunnel to an h2-capable site opened as h2 upstream while the
+engine sent HTTP text. The helper builds the preset and rewrites the
+`ALPNExtension` to what the engine offered. The fixture that "asserted" this
+was a pure-h1 server, which picks http/1.1 either way — the h1 ALPN test only
+catches the bug against an h2-preferring site (`allowHTTP1: true`).

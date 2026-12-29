@@ -12,6 +12,10 @@ const {execFileSync}=require('node:child_process');
 const proxyRoot=path.resolve(__dirname,'../../../apps/everyday/browser-lite/proxy');
 const {EgressProxy}=require(path.join(proxyRoot,'egress.cjs'));
 const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'vt-public-browser-'));
+// Start from a real jar (a copy of a profile's cookies.json) instead of empty,
+// to test whether stored cookies change what a site answers. The unit mounts
+// everything but `temporary` read-only, so the seed must live inside it.
+if(process.env.VT_LITE_COOKIE_SEED)fs.copyFileSync(process.env.VT_LITE_COOKIE_SEED,path.join(temporary,'cookies.json'));
 const unit='vibetop-browser-proxy-e2e-'+process.pid;
 const parentOrigin='https://ui.vt-proxy.example.com';
 // As on a real host, HTTPS tunnels get a Chrome ClientHello through the
