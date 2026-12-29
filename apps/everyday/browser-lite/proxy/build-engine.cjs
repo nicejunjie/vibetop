@@ -149,6 +149,10 @@ require('./optional-chain-patch.cjs').patchOptionalChains(engineRequire);
 // flag and skip the `u`-only pattern validation so a `v`-flag module worker
 // (pdf.js) processes instead of answering 500.
 require('./regex-v-flag-patch.cjs').patchRegexVFlag(engineRequire);
+// Hammerhead wraps every untyped Blob as if it were a script; a browsing proxy
+// must leave untyped text alone (p5's preview, Blob downloads) — the gateway
+// rewrites worker sources anyway.
+require('./blob-type-patch.cjs').patchBlobTypeAssumption(engineRequire);
 require('./worker-origin-patch.cjs').patchWorkerOrigins(engineRequire);
 require('./youtube-adblock.cjs').unpatchLegacyYoutubeAds(engineRequire);
 require('./hls-patch.cjs').patchHlsPlaylists(engineRequire);

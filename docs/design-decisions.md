@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_639 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_640 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -662,6 +662,7 @@ _639 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: pdf.js answered every load with a 500 on its worker](#browser-lite-pdfjs-answered-every-load-with-a-500-on-its-worker)
 - [Browser Lite: every site that registers a service worker shows one 403 and one uncaught TypeError](#browser-lite-every-site-that-registers-a-service-worker-shows-one-403-and-one-uncaught-typeerror)
 - [Browser Lite: a Cloudflare challenge that never clears — Lite, or the host's IP?](#browser-lite-a-cloudflare-challenge-that-never-clears-lite-or-the-hosts-ip)
+- [Browser Lite: p5.js answered Run with "undefined is not a constructor" — every untyped Blob was stored as a script](#browser-lite-p5js-answered-run-with-undefined-is-not-a-constructor-every-untyped-blob-was-stored-as-a-script)
 
 <!-- END TOC -->
 
@@ -24235,3 +24236,38 @@ real Chromium, no `proxy` option), and A/B the egress with
 `VT_LITE_NO_CHROMETLS=1` — the harness flag exists for exactly this. A wall
 that survives both is the IP's, and the honest verdict is "not a Lite bug",
 recorded rather than worked around.
+
+## Browser Lite: p5.js answered Run with "undefined is not a constructor" — every untyped Blob was stored as a script
+
+**Symptom.** In the p5 web editor on a phone, tapping Run rendered nothing: the
+`preview.p5js.org` realm threw `TypeError: undefined is not a constructor
+(evaluating 'new i(e,t)')` and no canvas ever appeared (the same click without
+Lite renders a 1200×1200 canvas). The failing expression is the `blob`
+polyfill's `new Blob(...)` wrapper, and its capability probe is
+`2 === new Blob(['hi']).size` — which under Lite answered **2930**.
+
+**Cause.** Hammerhead's `WindowSandbox.isProcessableBlob` treats a Blob or File
+with **no type** as a script (`(!type || JAVASCRIPT_MIME_TYPES…)` — its own
+comment admits the proxy cannot tell a script blob from a download, GH-231) and
+stores `processScript(array.join(''))` in place of the parts. So under Lite
+every untyped text Blob carries the `/*hammerhead|script|start*/…end*/` wrapper
+as *content*: the polyfill's size probe failed, it fell back to the BlobBuilder
+WebKit never had, and the module exported `undefined`. The same wrapper ships
+inside every untyped `new Blob([csv])` download — the probe lesson is that
+`await new Blob(['x']).text()` inside the realm names this culprit instantly.
+
+**Fix.** `blob-type-patch.cjs` (wired in `build-engine.cjs` before the client
+build) drops the `!type` branch: a Blob is processed only when the page said
+JavaScript. Worker startup is unaffected because Lite rewrites every uploaded
+worker source in the gateway — page-side rewriting was already rejected once
+(see "Browser Lite starts blob workers before their source is uploaded") — and
+`blobverify` through the harness starts both a `{type:'text/javascript'}` and
+an untyped `new Blob([js])` worker on the patched engine. Sizes return to
+native semantics (1/2/4/0), and the p5 preview renders.
+
+**Rejected.** Sniffing "looks like JS" from the text (minified code and JSON
+both fool any regex, and the proxy still cannot know); stripping the wrapper
+in the bridge before upload (saves only the worker path, downloads stay
+corrupted); deferring the rewrite to `new Worker()` time (pages read the blob
+synchronously and revoke it right away, which is why the upload design reads
+it eagerly).
