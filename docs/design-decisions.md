@@ -24136,11 +24136,17 @@ catches the bug against an h2-preferring site (`allowHTTP1: true`).
 
 **Postscript 3, the regression sweep.** 25 public sites through the deployed
 splice: 20 load fully; zero got worse. The Stack family (stackoverflow,
-stackexchange, medium) shows CF's challenge interstitial where the Node hello
-got a bare 403 — an improvement, and medium loads fully from a fresh profile,
-so its prod wall is profile-specific, not the TLS path. discord.com answers
-Lite's request shape with its own 403 "Temporary Network Error" page (same
-before and after the splice; a direct curl from the host gets 200) — a
-site-side rejection of the proxy's request, not a Lite bug. Lesson for the
-next egress-fingerprint change: re-run a multi-site sweep, and judge a site
-that still fails by *before vs after*, not by whether it loads.
+stackexchange) and medium showed CF's challenge interstitial on the user's
+prod profile where the Node hello had got a bare 403 — already an
+improvement, and from a fresh profile stackoverflow auto-clears the challenge
+in ~4 s and loads the real home page, so the prod walls are profile-cookie
+specific, not the TLS path (probe lesson: a 22 s sweep window reads a
+self-clearing challenge as a miss; and the frame's `<title>` element keeps
+Lite's token after a challenge reload while `document.title` — what the UI
+and the bot-wall detector read — is correct, so a probe that reads the frame
+title sees a token, not the page name). discord.com answers Lite's request
+shape with its own 403 "Temporary Network Error" page (same before and after
+the splice; a direct curl from the host gets 200) — a site-side rejection of
+the proxy's request, not a Lite bug. Lesson for the next egress-fingerprint
+change: re-run a multi-site sweep, and judge a site that still fails by
+*before vs after*, not by whether it loads.
