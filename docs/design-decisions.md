@@ -24146,7 +24146,9 @@ the *phone's* UA, not the driver's; and read `document.title`, not
 Playwright's `frame.title()`, which still shows Lite's token right after a
 challenge reload — the UI and the bot-wall detector read the former). discord.com answers Lite's request shape
 with its own 403 "Temporary Network Error" page (same before and after the
-splice; a direct curl from the host gets 200) — a site-side rejection of the
-proxy's request, not a Lite bug. Lesson for the next egress-fingerprint
+splice; a direct curl from the host gets 200, and curl replaying every header
+shape Lite sends — proxy referer, sec-fetch-*, br — also gets 200, so the
+rejection is fingerprint-level, not header-level) — a site-side bot score on
+the splice's request, not a Lite bug. Lesson for the next egress-fingerprint
 change: re-run a multi-site sweep, and judge a site that still fails by
 *before vs after*, not by whether it loads.
