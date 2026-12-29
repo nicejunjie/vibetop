@@ -32,6 +32,12 @@ if(config.origin!==physical.origin || tuple!==config.searchParams.get('session')
 if(!self.__vtWorkerRuntimeReady){self.__vtModuleEntry=true;((self,location,URL,setTimeout)=>{${worker}
 })(self,self.location,URL,setTimeout);}
 if(self.__vtModuleEntry)(${installModuleHelpers.toString().replace('VT_REST',()=>REST).replace('VT_FROM',()=>FROM)})();
+// The server-side top/parent transform rewrites a bare top/parent read into
+// __vt$top(top)/__vt$parent(parent) in every processed script — a worker included
+// (pdf.js's worker reads parent). Those helpers are defined on the page's
+// window; a dedicated worker has no window, so give it identity helpers: there
+// is no tab-root traversal to reconcile here, the value is already correct.
+self.__vt$top=self.__vt$top||function(v){return v;};self.__vt$parent=self.__vt$parent||function(v){return v;};
 // A sandbox may delete every global it does not know (ChatGPT's answer worker
 // does), and modules it loads later still need the helpers: keep our own.
 const kept=Object.create(null);
@@ -46,6 +52,7 @@ export {chain,dispatch};
 // fix must invalidate graph source cached by an older processor.
 const revision=crypto.createHash('sha256').update(source).update(fs.readFileSync(__filename))
  .update(fs.readFileSync(require.resolve('./modern-script-patch.cjs')))
+ .update(fs.readFileSync(require.resolve('./regex-v-flag-patch.cjs')))
  .update(fs.readFileSync(require.resolve('./module-specifier.cjs'))).digest('hex');
 const runtimePath='/__vt/worker-module-runtime/'+revision+'.mjs';
 function runtimeUrl(physical,sessionId,windowId) {

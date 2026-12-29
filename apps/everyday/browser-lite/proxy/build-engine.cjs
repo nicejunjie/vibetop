@@ -145,6 +145,10 @@ if(!cacheSource.includes('globalThis.vtProcessScriptAsync')) {
 require('./worker-module-patch.cjs').patchWorkerModuleKind(engineRequire);
 require('./modern-script-patch.cjs').patchModernScripts(engineRequire);
 require('./optional-chain-patch.cjs').patchOptionalChains(engineRequire);
+// The vendored acorn predates the ES2024 `v` regex flag; teach it to accept the
+// flag and skip the `u`-only pattern validation so a `v`-flag module worker
+// (pdf.js) processes instead of answering 500.
+require('./regex-v-flag-patch.cjs').patchRegexVFlag(engineRequire);
 require('./worker-origin-patch.cjs').patchWorkerOrigins(engineRequire);
 require('./youtube-adblock.cjs').unpatchLegacyYoutubeAds(engineRequire);
 require('./hls-patch.cjs').patchHlsPlaylists(engineRequire);

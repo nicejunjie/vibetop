@@ -156,7 +156,10 @@ test('module hashbang stripping accepts every JavaScript line terminator',()=>{
 });
 test('unsupported modern module syntax cannot fall through as raw source',()=>{
  const {processModule}=require('./worker-module-runtime.cjs');
- for(const source of ['import x from "./x.json" with {type:"json"};','import("./x.json",{with:{type:"json"}});','const r=/x/v;','@decorator class X {}','using resource = open();'])
+ // (`/x/v` was once in this list: the vendored acorn has since learned the
+ // ES2024 `v` flag via regex-v-flag-patch.cjs, so it now processes — see
+ // regex-v-flag.test.cjs.)
+ for(const source of ['import x from "./x.json" with {type:"json"};','import("./x.json",{with:{type:"json"}});','@decorator class X {}','using resource = open();'])
   assert.throws(()=>processModule(source,u=>u,'https://proxy.example/runtime.mjs'),SyntaxError,source);
 });
 
