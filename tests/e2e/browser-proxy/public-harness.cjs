@@ -14,12 +14,18 @@ const {EgressProxy}=require(path.join(proxyRoot,'egress.cjs'));
 const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'vt-public-browser-'));
 const unit='vibetop-browser-proxy-e2e-'+process.pid;
 const parentOrigin='https://ui.vt-proxy.example.com';
+// As on a real host, HTTPS tunnels get a Chrome ClientHello through the
+// prebuilt helper when this checkout has one (VT_LITE_NO_CHROMETLS=1 keeps
+// Node's own TLS, for A/B runs against the same site). The engine trusts that
+// local hop only when the same flag says the guard will terminate TLS.
+const helper=path.resolve(proxyRoot,'..','chrometls','vt-chrometls');
+const tlsHelper=fs.existsSync(helper)&&!process.env.VT_LITE_NO_CHROMETLS?helper:null;
 const config={uid:process.getuid(),profile:crypto.randomBytes(16).toString('hex'),secret:crypto.randomBytes(32).toString('hex'),
   epoch:1,domain:'vt-proxy.example.com',protocol:'https:',parentOrigin,
   proxySocket:path.join(temporary,'proxy.sock'),controlSocket:path.join(temporary,'control.sock'),
   stateFile:path.join(temporary,'realms.jsonl'),
   cookieFile:path.join(temporary,'cookies.json'),
-  egressSocket:path.join(temporary,'egress.sock'),egressSecret:crypto.randomBytes(32).toString('hex')};
+  egressSocket:path.join(temporary,'egress.sock'),egressSecret:crypto.randomBytes(32).toString('hex'),egressMitm:!!tlsHelper};
 let guard, ingress, parent, browserProxy;
 let closing=false;
 async function close() {
@@ -42,7 +48,7 @@ async function main() {
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=vt-proxy.example.com',
     '-keyout',path.join(temporary,'key.pem'),'-out',path.join(temporary,'cert.pem')],{stdio:'ignore'});
   const tls={key:fs.readFileSync(path.join(temporary,'key.pem')),cert:fs.readFileSync(path.join(temporary,'cert.pem'))};
-  guard=new EgressProxy({secret:config.egressSecret,deniedDomains:['nicejunjie.com','vt-proxy.example.com']});await guard.listen(config.egressSocket);
+  guard=new EgressProxy({secret:config.egressSecret,deniedDomains:['nicejunjie.com','vt-proxy.example.com'],tlsHelper});await guard.listen(config.egressSocket);
   execFileSync('sudo',['-n','systemd-run','--quiet','--collect','--unit='+unit,'--uid='+process.getuid(),'--gid='+process.getgid(),
     '-p','PrivateNetwork=yes','-p','NoNewPrivileges=yes','-p','ProtectSystem=strict','-p','ProtectHome=tmpfs',
     '-p','BindReadOnlyPaths='+proxyRoot,'-p','ReadWritePaths='+temporary,'-p','CapabilityBoundingSet=',

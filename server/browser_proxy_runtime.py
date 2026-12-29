@@ -91,15 +91,21 @@ class Runtime:
         directory(child / "control", uid, pw.pw_gid, 0o700)
         directory(profile, uid, pw.pw_gid, 0o700)
         egress_secret = secrets.token_hex(32)
+        # The egress spawns this helper to give every HTTPS tunnel a real
+        # Chrome ClientHello (chrometls/); the engine trusts the local hop
+        # only when the release actually carries the binary.
+        helper = (self.code if self.revision else Path("/opt/vibetop/browser-proxy")) / "vt-chrometls"
+        mitm = helper.is_file() and os.access(helper, os.X_OK)
         rewrite = {**record, "parentOrigin": self.auth.ui_origin, "revision": self.revision, "codePath": str(self.code),
                    "trustedAncestors": sorted(self.auth.main_origins),
                    "ingressIdentity": {key: record[key] for key in ("uid", "profile", "epoch")},
                    "stateFile": str(profile / "realms.jsonl"), "cookieFile": str(profile / "cookies.json"),
                    "controlSocket": str(child / "control/control.sock"),
-                   "egressSocket": str(child / "egress.sock"), "egressSecret": egress_secret}
+                   "egressSocket": str(child / "egress.sock"), "egressSecret": egress_secret, "egressMitm": mitm}
         guard = {"socket": str(child / "egress.sock"), "inheritedSocket": True,
                  "secret": egress_secret, "deniedDomains": sorted({self.auth.domain, urlsplit(self.auth.ui_origin).hostname,
-                                          *(urlsplit(origin).hostname for origin in self.auth.main_origins)})}
+                                          *(urlsplit(origin).hostname for origin in self.auth.main_origins)}),
+                 "tlsHelper": str(helper) if mitm else None}
         # rewrite.json is the commit marker: a failed unit write/reload must
         # leave a mismatched marker so the next authenticated UI retries setup.
         root_write(child / "egress.json", json.dumps(guard).encode())

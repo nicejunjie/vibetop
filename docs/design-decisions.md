@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_635 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_636 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -658,6 +658,7 @@ _635 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: "The site's address could not be found" for a site that is there](#browser-lite-the-sites-address-could-not-be-found-for-a-site-that-is-there)
 - [Browser Lite: a new worker engine that never arrived](#browser-lite-a-new-worker-engine-that-never-arrived)
 - [Browser Lite: "address could not be found" for a connection that was refused](#browser-lite-address-could-not-be-found-for-a-connection-that-was-refused)
+- [Browser Lite: chatgpt.com answered every visit with "Verify you are human"](#browser-lite-chatgptcom-answered-every-visit-with-verify-you-are-human)
 
 <!-- END TOC -->
 
@@ -24080,3 +24081,36 @@ ones for a while, to every site. Any failure of the tunnel read as a DNS failure
 The egress now says why (`X-VT-Failed`), and goes on to the site's next address, or
 tries a single one once more after 0.4 s, as browsers do. Keep sweeps to two or
 three sites at a time: the whole house shares that router.
+
+## Browser Lite: chatgpt.com answered every visit with "Verify you are human"
+
+**Symptom.** Every Lite visit to chatgpt.com got Cloudflare's managed challenge
+("Just a moment..."), while one plain `curl`/Node request from the same host and IP
+returned 200. A full-Browser tab on the same desktop worked, so users were told to
+"pass it in the full Browser" — which Lite never kept.
+
+**Cause.** Cloudflare's bot score reads the TLS ClientHello. Lite's egress spoke
+Node's TLS: no GREASE, three supported groups, no X25519MLKEM768, no key_share of
+Chrome's shape. Node cannot build those pieces, so no header/HTTP-level change
+moved the score; the challenge reappeared on every new connection.
+
+**Fix.** `chrometls/` — a small Go helper (`vt-chrometls`, utls
+`HelloChrome_133`) that the egress spawns and talks to over a private unix
+socket. It is a **byte-level TLS splice, not an L7 proxy**: the engine's
+decrypted bytes (h1, h2, WebSocket) pass straight through, so both hops stay
+transparent; only the handshakes move. Downstream it terminates TLS with a
+throwaway cert (the engine sets `rejectUnauthorized:false` on that hop only,
+gated by `VT_EGRESS_MITM`, which the rewrite and guard read from the same
+`egressMitm` flag); upstream it validates with the system roots. ALPN is
+mirrored (engine's offered list → site, site's choice → engine) so the HTTP/2
+pool's fallback to HTTP/1.1 still works. Failure kinds (`refused`, `timeout`)
+come back on the status line so the tab still says *why*. Absent binary →
+`tlsHelper:null` → plain Node TLS, so old releases and any host without Go keep
+working.
+
+**Rejected.** Evading inside the engine (a page-rewriter cannot change its own
+ClientHello); an L7 MITM (would have to re-implement h2 SETTINGS, WS upgrade,
+flow control — and SETTINGS were measured *not* to be the trigger); faking the
+hello in Node (no GREASE, no ML-KEM). The helper is prebuilt and committed
+(`chrometls/vt-chrometls`, the repo's first committed binary) because prod
+hosts have no Go toolchain.

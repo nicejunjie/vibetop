@@ -143,6 +143,8 @@ def main():
             for item in Path(__file__).with_name('proxy').iterdir():
                 if item.is_file() and (item.suffix in ('.cjs', '.js', '.css', '.html') or item.name in ('package.json', 'pnpm-lock.yaml')):
                     shutil.copyfile(item, app / 'proxy' / item.name)
+            (app / 'chrometls').mkdir(mode=0o755)
+            shutil.copyfile(Path(__file__).with_name('chrometls') / 'vt-chrometls', app / 'chrometls' / 'vt-chrometls')
             build = stage / 'build'
             build.mkdir(mode=0o755)
             os.chown(build, account.pw_uid, account.pw_gid)

@@ -14,6 +14,10 @@ const fs=require('node:fs');
 // got 200. Offer Chrome's cipher suites, signature algorithms and curves, in
 // Chrome's order. The pools are serialized into the engine, so they take these
 // as an argument rather than closing over them.
+// With the chrometls helper the tunnel's TLS terminates in that local process,
+// which validates the site's real certificate; the engine's client then trusts
+// the private local hop (VT_EGRESS_MITM) instead of the certificate it can no
+// longer see. Without the helper this stays false and Node validates as before.
 const BROWSER_TLS={
   ciphers:['TLS_AES_128_GCM_SHA256','TLS_AES_256_GCM_SHA384','TLS_CHACHA20_POLY1305_SHA256',
     'ECDHE-ECDSA-AES128-GCM-SHA256','ECDHE-RSA-AES128-GCM-SHA256','ECDHE-ECDSA-AES256-GCM-SHA384','ECDHE-RSA-AES256-GCM-SHA384',
@@ -65,7 +69,7 @@ function createTunnelPool(browserTls) {
           return finish(refused);
         }
         finish(null, tls.connect(Object.assign({}, browserTls, {socket: socket, servername: options.servername || (net.isIP(host) ? undefined : host),
-          rejectUnauthorized: true, ca: options.ca, session: options.session, ALPNProtocols: ['http/1.1']})));
+          rejectUnauthorized: !process.env.VT_EGRESS_MITM, ca: options.ca, session: options.session, ALPNProtocols: ['http/1.1']})));
       });
       req.once('error', function (error) { finish(error); });
       req.setTimeout(20000, function () { req.destroy(new Error('Tunnel timeout')); });
@@ -103,7 +107,7 @@ function createHttp2Pool(browserTls) {
     req.once('error', function () { finish(null); });
     req.once('connect', function (res, socket) {
       if (res.statusCode !== 200) { socket.destroy(); return finish(null); }
-      var secure = tls.connect(Object.assign({}, browserTls, {socket: socket, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: true, ALPNProtocols: ['h2', 'http/1.1']}));
+      var secure = tls.connect(Object.assign({}, browserTls, {socket: socket, servername: net.isIP(host) ? undefined : host, rejectUnauthorized: !process.env.VT_EGRESS_MITM, ALPNProtocols: ['h2', 'http/1.1']}));
       secure.once('error', function () { secure.destroy(); finish(null); });
       secure.once('secureConnect', function () {
         if (secure.alpnProtocol !== 'h2') { h1Only.set(host + ':' + port, Date.now()); secure.destroy(); return finish(null); }
@@ -182,13 +186,13 @@ function patchTunnelPool(engineRequire) {
     if(code.split(FROM).length!==2)throw new Error('Tunnel pool patch anchor changed: '+file);
     code=code.replace(FROM,()=>"        reqOpts.agent = vtTunnelAgentFor(proxy, reqOpts.hostname + ':' + (reqOpts.port || 443));\n        return;");
   }
-  if(!code.includes('/* vt-tunnel-pool-v4 */')) {
+  if(!code.includes('/* vt-tunnel-pool-v5 */')) {
     // A reused engine tree may carry earlier pool versions: replace them.
     const prior=code.indexOf('\n/* vt-tunnel-pool');
     if(prior>=0)code=code.slice(0,prior);
     const tlsLook=JSON.stringify(BROWSER_TLS);
-    code+='\n/* vt-tunnel-pool-v4 */ var vtTunnelAgentFor = ('+createTunnelPool.toString()+')('+tlsLook+');\nexports.vtTunnelAgentFor = vtTunnelAgentFor;\n';
-    code+='/* vt-http2-pool-v4 */ var vtHttp2SessionFor = ('+createHttp2Pool.toString()+')('+tlsLook+');\nexports.vtHttp2SessionFor = vtHttp2SessionFor;\n';
+    code+='\n/* vt-tunnel-pool-v5 */ var vtTunnelAgentFor = ('+createTunnelPool.toString()+')('+tlsLook+');\nexports.vtTunnelAgentFor = vtTunnelAgentFor;\n';
+    code+='/* vt-http2-pool-v5 */ var vtHttp2SessionFor = ('+createHttp2Pool.toString()+')('+tlsLook+');\nexports.vtHttp2SessionFor = vtHttp2SessionFor;\n';
   }
   fs.writeFileSync(file,code);
   const sender=engineRequire.resolve('testcafe-hammerhead/lib/request-pipeline/destination-request/index.js');

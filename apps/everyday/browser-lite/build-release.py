@@ -58,6 +58,13 @@ def main():
         for item in source.iterdir():
             if item.is_file() and (item.suffix in (".cjs", ".js", ".css", ".html") or item.name in ("package.json", "pnpm-lock.yaml")):
                 shutil.copyfile(item, stage / item.name)
+        # The egress spawns this prebuilt helper to give HTTPS tunnels a real
+        # Chrome ClientHello; it ships beside egress.cjs, which finds it by name.
+        helper = Path(__file__).with_name("chrometls") / "vt-chrometls"
+        if not helper.is_file():
+            parser.error("chrometls/vt-chrometls is missing; build the Go helper first")
+        shutil.copyfile(helper, stage / "vt-chrometls")
+        os.chmod(stage / "vt-chrometls", 0o755)
         if args.download:
             subprocess.run([node, str(args.pnpm_js.resolve()), "install", "--frozen-lockfile", "--ignore-scripts",
                             "--package-import-method=copy", "--store-dir=" + str(Path(temporary) / "store")], cwd=stage, check=True)

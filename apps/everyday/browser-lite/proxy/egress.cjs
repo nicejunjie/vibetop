@@ -8,6 +8,8 @@ const dns = require('node:dns/promises');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
+const path = require('node:path');
+const {spawn} = require('node:child_process');
 const ipaddr = require('ipaddr.js');
 
 function publicAddress(value) {
@@ -33,6 +35,7 @@ function blocked(kind) { return Object.assign(new Error('Destination not allowed
 // Why a site could not be reached, for the error page: every refusal of the
 // tunnel looked like "address not found" there.
 function failedKind(error) {
+  if (error?.vtFailed) return error.vtFailed;
   const text = String(error?.code || '') + ' ' + String(error?.message || '');
   return /EAI_AGAIN|ENOTFOUND|DNS/.test(text) ? 'dns' : /ECONNREFUSED/.test(text) ? 'refused' : /timeout|ETIMEDOUT/i.test(text) ? 'timeout' : 'unreachable';
 }
@@ -40,7 +43,8 @@ function blockedHeader(error) { return ['local', 'port'].includes(error?.blocked
 class EgressProxy {
   constructor({resolve = dns.lookup, connect = net.createConnection,
                maxConnections = 384, slotWait = 15000, deniedAddresses = [], deniedCIDRs = [], deniedDomains = [],
-               interfaces = os.networkInterfaces, secret} = {}) {
+               interfaces = os.networkInterfaces, secret,
+               tlsHelper, tlsHelperSocket, spawnHelper = spawn} = {}) {
     this.resolve = resolve;
     this.connect = connect;
     this.maxConnections = maxConnections;
@@ -51,6 +55,14 @@ class EgressProxy {
     this.deniedCIDRs = deniedCIDRs.map(value=>ipaddr.parseCIDR(value));
     this.interfaces = interfaces;
     this.secret = secret || crypto.randomBytes(32).toString('hex');
+    // Node's TLS ClientHello is not a browser's, and Cloudflare scores it low
+    // enough to keep re-challenging chatgpt.com (see chrometls/). When the
+    // helper runs, HTTPS tunnels terminate in it and re-originate with a real
+    // Chrome hello; its unix socket is private to this unit's namespace.
+    this.tlsHelper = tlsHelper || null;
+    this.tlsHelperSocket = tlsHelperSocket || null;
+    this.spawnHelper = spawnHelper;
+    this.helper = null;
     this.pending = 0;
     this.authorization = 'Basic ' + Buffer.from('browser:' + this.secret).toString('base64');
     this.sockets = new Set();
@@ -62,6 +74,7 @@ class EgressProxy {
     this.server.headersTimeout = 15000;
   }
   async listen(socketPath) {
+    await this.startHelper();
     await new Promise((resolve, reject) => {
       this.server.once('error', reject);
       if (socketPath) this.server.listen(socketPath, resolve);
@@ -75,6 +88,28 @@ class EgressProxy {
     const got = Buffer.from(req.headers['proxy-authorization'] || '');
     const want = Buffer.from(this.authorization);
     return got.length === want.length && crypto.timingSafeEqual(got, want);
+  }
+  // Start vt-chrometls and wait for its socket. A helper that will not come up
+  // is not fatal: tunnels keep Node's own TLS, exactly as before the helper.
+  async startHelper() {
+    if (this.tlsHelperSocket) { this.helper = this.tlsHelperSocket; return; }
+    if (!this.tlsHelper) return;
+    const socket = path.join(os.tmpdir(), 'vt-chrometls-' + process.pid + '.sock');
+    try { fs.unlinkSync(socket); } catch {}
+    let child;
+    try { child = this.spawnHelper(this.tlsHelper, ['--socket', socket], {stdio: ['ignore', 'inherit', 'inherit']}); }
+    catch { return; }
+    this.helperChild = child;
+    child.once('error', () => { this.helper = null; });
+    child.once('exit', code => {
+      if (this.helper) { console.error('chrometls exited (' + code + '); HTTPS egress falls back to Node TLS'); this.helper = null; }
+    });
+    for (let i = 0; i < 60 && this.helper === null; i++) {
+      if (fs.existsSync(socket)) { this.helper = socket; return; }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    child.kill();
+    this.helper = null;
   }
   // A resolver that is busy for a moment fails at once, and the tab showed "The
   // site's address could not be found". Ask again, as browsers do.
@@ -157,6 +192,58 @@ class EgressProxy {
       }
     } finally { this.pending--; }
   }
+  // One HTTPS tunnel through the helper: hand it the checked, pinned address
+  // and wait for its status line ("200", or how the dial failed) before the
+  // tab's CONNECT succeeds. The status can arrive glued to the first TLS
+  // bytes, so the remainder is carried along and flushed after the 200.
+  spliceTo(destination, hostname) {
+    return new Promise((resolve, reject) => {
+      const socket = this.track(net.connect({path: this.helper}));
+      const timer = setTimeout(() => socket.destroy(new Error('Connect timeout')), 15000);
+      timer.unref();
+      const chunks = [];
+      let got = 0, settled = false;
+      function fail(error) {
+        if (settled) return;
+        settled = true;
+        socket.removeListener('data', onData);
+        socket.destroy();
+        reject(error);
+      }
+      socket.once('error', fail);
+      socket.once('close', () => fail(new Error('TLS helper closed')));
+      function onData(chunk) {
+        chunks.push(chunk); got += chunk.length;
+        const buffer = Buffer.concat(chunks);
+        const at = buffer.indexOf(0x0a);
+        if (at < 0) { if (got > 64) fail(new Error('TLS helper status')); return; }
+        const line = buffer.subarray(0, at).toString('latin1').trim();
+        settled = true;
+        clearTimeout(timer);
+        socket.removeListener('data', onData);
+        socket.pause();
+        if (line !== '200') { const error = new Error('TLS helper: ' + line); error.vtFailed = line; socket.destroy(); return reject(error); }
+        socket.vtRest = buffer.subarray(at + 1);
+        resolve(socket);
+      }
+      socket.on('data', onData);
+      socket.once('connect', () => socket.write(hostname + ' ' + destination.address + ' 443\n'));
+    });
+  }
+  async openSplice(hostname) {
+    await this.slot();
+    this.pending++;
+    try {
+      const all = (await this.destinations(hostname, 443)).slice(0, 4), started = Date.now();
+      for (let i = 0; ; i++) {
+        try { return await this.spliceTo(all[i % all.length], hostname); }
+        catch (error) {
+          if (error.blocked || i + 1 >= Math.max(all.length, 2) || Date.now() - started > 8000) throw error;
+          if (i + 1 >= all.length) await new Promise(r => setTimeout(r, 400));
+        }
+      }
+    } finally { this.pending--; }
+  }
   headers(req, target, upgrade = false) {
     const result = {...req.headers, host: target.host};
     for (const name of String(result.connection || '').split(',')) delete result[name.trim().toLowerCase()];
@@ -199,10 +286,12 @@ class EgressProxy {
     try {
       const target = new URL('https://' + req.url);
       if (target.username || target.password || target.pathname !== '/' || target.search || target.hash) throw new Error('Invalid CONNECT target');
-      remote = await this.open(target.hostname, target.port || 443);
+      const spliced = this.helper && Number(target.port || 443) === 443;
+      remote = spliced ? await this.openSplice(target.hostname) : await this.open(target.hostname, target.port || 443);
       if (client.destroyed) { remote.destroy(); return; }
       client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
       if (head.length) remote.write(head);
+      if (remote.vtRest && remote.vtRest.length) client.write(remote.vtRest);
       client.pipe(remote).pipe(client);
       client.on('error', () => remote.destroy());
       remote.on('error', () => client.destroy());
@@ -237,6 +326,7 @@ class EgressProxy {
   async close() {
     for (const socket of this.sockets) socket.destroy();
     this.server.closeAllConnections();
+    this.helperChild?.kill();
     await new Promise(resolve => this.server.close(resolve));
   }
 }
@@ -244,7 +334,8 @@ module.exports = {EgressProxy, publicAddress};
 if (require.main === module) {
   const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   if (!config.socket || !/^[a-f0-9]{64}$/.test(config.secret)) throw new Error('Invalid egress configuration');
-  const proxy = new EgressProxy({secret: config.secret, deniedAddresses: config.deniedAddresses || [],deniedCIDRs:config.deniedCIDRs || [],deniedDomains:config.deniedDomains || []});
+  const proxy = new EgressProxy({secret: config.secret, deniedAddresses: config.deniedAddresses || [],deniedCIDRs:config.deniedCIDRs || [],deniedDomains:config.deniedDomains || [],
+    tlsHelper: config.tlsHelper || null, tlsHelperSocket: config.tlsHelperSocket || null});
   const inherited=process.env.LISTEN_FDS==='1'&&Number(process.env.LISTEN_PID)===process.pid;
   if(config.inheritedSocket&&!inherited)throw new Error('Root-owned egress socket is required');
   proxy.listen(config.inheritedSocket?{fd:3}:config.socket).catch(error => { console.error(error.message); process.exit(1); });

@@ -108,6 +108,157 @@ test('an address that does not answer is passed over for the next; a single one 
  assert.deepEqual(await run(['8.8.8.8'],(_h,n)=>n===1),['open','8.8.8.8','8.8.8.8']);
  assert.deepEqual(await run(['8.8.8.8'],()=>true),['ECONNREFUSED','8.8.8.8','8.8.8.8']);
 });
+// The Chrome-fingerprint helper (chrometls/) sits between the egress and the
+// site for HTTPS tunnels: the egress hands it the pinned address and waits for
+// a status line before the tab's CONNECT succeeds.
+async function withHelper(handler,body){
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),net=require('node:net');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-helper-'));
+ const socketPath=path.join(dir,'helper.sock');
+ const helper=net.createServer(handler);
+ await new Promise(r=>helper.listen(socketPath,r));
+ const p=new EgressProxy({interfaces:()=>({}),resolve:async()=>[{address:'1.1.1.1',family:4}],
+  connect:()=>{throw new Error('a spliced tunnel must not dial the site')},tlsHelperSocket:socketPath});
+ const url=new URL(await p.listen());
+ const auth='Basic '+Buffer.from(url.username+':'+url.password).toString('base64');
+ try {return await body({proxy:p,url,auth});}
+ finally {await p.close();helper.close();fs.rmSync(dir,{recursive:true,force:true});}
+}
+test('an HTTPS tunnel hands the pinned address to the TLS helper and pipes through it',{timeout:10000},async()=>{
+ const lines=[];
+ await withHelper(client=>{
+  let buffer='';
+  client.once('data',chunk=>{
+   buffer+=chunk;
+   const at=buffer.indexOf('\n');
+   lines.push(buffer.slice(0,at));
+   // "200" plus one byte glued after the newline: the egress must flush that
+   // byte to the tab after its CONNECT 200, not lose it.
+   client.write(Buffer.from('200\nS'));
+   client.on('data',data=>client.write(data));
+  });
+ },async({url,auth})=>{
+  const net=require('node:net');
+  // A raw CONNECT client: Node's http client consumes bytes coalesced into the
+  // 200 response itself, and in the real sequence the first TLS record arrives
+  // at least one round trip after that 200, never glued to it.
+  const {status,headers,echo}=await new Promise((resolve,reject)=>{
+   const socket=net.connect(url.port,url.hostname,()=>{
+    socket.write('CONNECT public.example:443 HTTP/1.1\r\nhost: public.example:443\r\nproxy-authorization: '+auth+'\r\n\r\n');
+    socket.write('hello');
+   });
+   let seen=Buffer.alloc(0);
+   socket.on('data',d=>{
+    seen=Buffer.concat([seen,d]);
+    if(seen.length>='HTTP/1.1 200 Connection Established\r\n\r\n'.length+6){
+     const text=String(seen);
+     socket.destroy();
+     resolve({status:Number(text.split(' ')[1]),headers:text.slice(0,text.indexOf('\r\n\r\n')),echo:text.slice(text.indexOf('\r\n\r\n')+4)});
+    }
+   });
+   socket.on('error',reject);
+  });
+  assert.equal(status,200);
+  assert.deepEqual(lines,['public.example 1.1.1.1 443']);
+  assert.equal(echo,'Shello'); // the bytes glued after "200\n" reached the tab, then the echoed write
+ });
+});
+test('a helper that cannot reach the site names the failure like the egress does',{timeout:10000},async()=>{
+ await withHelper(client=>client.once('data',()=>client.write('refused\n')),async({url,auth})=>{
+  const http=require('node:http');
+  const res=await new Promise((resolve,reject)=>{
+   http.request({host:url.hostname,port:url.port,method:'CONNECT',path:'public.example:443',headers:{'proxy-authorization':auth}})
+    .on('connect',(_r,socket)=>{socket.destroy();resolve(_r);}).on('error',reject).end();
+  });
+  assert.equal(res.statusCode,403);
+  assert.equal(res.headers['x-vt-failed'],'refused');
+ });
+});
+test('policy runs before the helper: a denied domain never reaches it',{timeout:10000},async()=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),net=require('node:net');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-helper-'));
+ const socketPath=path.join(dir,'helper.sock');
+ let reached=0;
+ const helper=net.createServer(client=>{reached++;client.destroy();});
+ await new Promise(r=>helper.listen(socketPath,r));
+ const p=new EgressProxy({interfaces:()=>({}),deniedDomains:['private.example'],resolve:async()=>[{address:'1.1.1.1',family:4}],
+  connect:()=>{throw new Error('must not dial')},tlsHelperSocket:socketPath});
+ const url=new URL(await p.listen());
+ const auth='Basic '+Buffer.from(url.username+':'+url.password).toString('base64');
+ try {
+  const res=await new Promise((resolve,reject)=>{
+   http.request({host:url.hostname,port:url.port,method:'CONNECT',path:'private.example:443',headers:{'proxy-authorization':auth}})
+    .on('connect',(_r,socket)=>{socket.destroy();resolve(_r);}).on('error',reject).end();
+  });
+  assert.equal(res.statusCode,403);
+  assert.equal(res.headers['x-vt-blocked'],'local');
+  assert.equal(reached,0);
+ } finally {await p.close();helper.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
+// The committed binary, spoken to directly: hermetic because the helper dials
+// a loopback address the egress would have pinned. Skipped when the checkout
+// carries no build for this platform.
+test('the real vt-chrometls splices TLS with the engine\'s ALPN',{timeout:30000},async()=>{
+ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=require('node:net'),tls=require('node:tls'),http2=require('node:http2'),https=require('node:https');
+ const {execFileSync}=require('node:child_process');
+ const binary=[path.join(__dirname,'vt-chrometls'),path.join(__dirname,'..','chrometls','vt-chrometls')].find(p=>fs.existsSync(p));
+ if(!binary){console.log('skip: no vt-chrometls build');return;}
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-chrometls-'));
+ const socketPath=path.join(dir,'h.sock');
+ const certificate=()=>{
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=h2.example',
+   '-addext','subjectAltName=DNS:h2.example','-keyout',path.join(dir,'key.pem'),'-out',path.join(dir,'cert.pem')],{stdio:'ignore'});
+  return {key:fs.readFileSync(path.join(dir,'key.pem')),cert:fs.readFileSync(path.join(dir,'cert.pem'))};
+ };
+ const {key,cert}=certificate();
+ const h2site=http2.createSecureServer({key,cert},(req,res)=>res.end('over h2'));
+ const h1site=https.createServer({key,cert},(req,res)=>res.end('over h1'));
+ await new Promise(r=>h2site.listen(0,'127.0.0.1',r));
+ await new Promise(r=>h1site.listen(0,'127.0.0.1',r));
+ const {spawn}=require('node:child_process');
+ const child=spawn(binary,['--socket',socketPath,'--ca',path.join(dir,'cert.pem')],{stdio:'ignore'});
+ for(let i=0;i<60&&!fs.existsSync(socketPath);i++)await new Promise(r=>setTimeout(r,50));
+ const hop=(port,alpn)=>new Promise((resolve,reject)=>{
+  const sock=net.connect(socketPath);
+  let buffer='';
+  sock.on('data',function onData(chunk){
+   buffer+=chunk;
+   const at=buffer.indexOf('\n');
+   if(at<0)return;
+   const status=buffer.slice(0,at);
+   if(status!=='200')return reject(new Error('helper: '+status));
+   sock.removeListener('data',onData);
+   const rest=buffer.slice(at+1);
+   if(rest.length)sock.unshift(Buffer.from(rest,'latin1'));
+   const secure=tls.connect({socket:sock,servername:'h2.example',rejectUnauthorized:false,ALPNProtocols:alpn},()=>resolve(secure));
+   secure.on('error',reject);
+  });
+  sock.on('error',reject);
+  sock.write('h2.example 127.0.0.1 '+port+'\n');
+ });
+ try {
+  const secure=await hop(h2site.address().port,['h2','http/1.1']);
+  assert.equal(secure.alpnProtocol,'h2');
+  const session=http2.connect('https://h2.example',{createConnection:()=>secure});
+  const body=await new Promise((resolve,reject)=>{const req=session.request({':method':'GET',':path':'/'});let b='';req.setEncoding('utf8');
+   req.on('data',d=>b+=d);req.on('end',()=>resolve(b));req.on('error',reject);});
+  assert.equal(body,'over h2');
+  session.destroy();
+  const plain=await hop(h1site.address().port,['http/1.1']);
+  assert.equal(plain.alpnProtocol,'http/1.1');
+  // The socket is already the TLS session: write HTTP directly into it (an
+  // https.request with a socket option would wrap it in TLS a second time).
+  const text=await new Promise((resolve,reject)=>{
+   let b='';
+   plain.on('data',d=>{b+=d;if(b.includes('over h1')){plain.destroy();resolve(b);}});
+   plain.on('error',reject);
+   plain.write('GET / HTTP/1.1\r\nhost: h2.example\r\nconnection: close\r\n\r\n');
+  });
+  assert.match(text,/200 OK[\s\S]*over h1/);
+  // A destination that answers nothing comes back as the kind the tab reports.
+  await assert.rejects(hop(1,['http/1.1']),/refused/);
+ } finally {child.kill();h2site.close();h1site.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
 test('a site that cannot be reached is reported by what happened',async()=>{
  const http=require('node:http'),{EventEmitter}=require('node:events'),{pageErrorReason}=require('./page-error.cjs');
  const {engineRequire}=require('./engine.cjs');

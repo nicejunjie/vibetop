@@ -8,6 +8,9 @@ const {Capabilities} = require('./capability.cjs');
 const {createEgressRelay} = require('./egress-relay.cjs');
 const {controlError}=require('./control-errors.cjs');
 async function main(config) {
+  // Set before any upstream request: the pooled TLS clients read it per
+  // connection to decide whether the egress terminates TLS for them.
+  if (config.egressMitm) process.env.VT_EGRESS_MITM = '1';
   const registry = config.legacyOrigins?new OriginRegistry(config):new RealmOrigins(config);
   if (config.origins && config.legacyOrigins) registry.restore(config.origins);
   const authority = new Capabilities(config);
