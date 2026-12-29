@@ -1,6 +1,6 @@
 # Browser Lite: managed popups and login windows
 
-Status: proposed implementation plan; requires actual Claude Code review before implementation. This document authorizes no deployment. The first implementation covers popups opened by the main document of a Browser Lite tab. Nested third-party iframe openers require a later, separately verified binding path.
+Status: **superseded by the shipped implementation.** v1.38.122 ("Browser Lite popups: window.open returns a real window; sign-in popups work") landed the outcome by a shorter route than this plan: `client-bridge.js` implements `window.open` against UI-owned iframes and `popup-patch.cjs` patches the engine, without this document's server-side reservation state machine (`RESERVING→…→CLOSED`), its new control commands, or the `managed-popups.js`/`popup-bridge.js`/`popup-state.cjs`/`session-storage.js` modules. Still-open scope from here: popups opened by nested third-party iframe openers, and logical-tab `sessionStorage` semantics. Kept as the reference for what full managed-window equivalence would take.
 
 ## Outcome and constraints
 
