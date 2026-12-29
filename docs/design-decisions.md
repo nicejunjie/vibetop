@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_637 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_639 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -660,6 +660,8 @@ _637 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: "address could not be found" for a connection that was refused](#browser-lite-address-could-not-be-found-for-a-connection-that-was-refused)
 - [Browser Lite: chatgpt.com answered every visit with "Verify you are human"](#browser-lite-chatgptcom-answered-every-visit-with-verify-you-are-human)
 - [Browser Lite: pdf.js answered every load with a 500 on its worker](#browser-lite-pdfjs-answered-every-load-with-a-500-on-its-worker)
+- [Browser Lite: every site that registers a service worker shows one 403 and one uncaught TypeError](#browser-lite-every-site-that-registers-a-service-worker-shows-one-403-and-one-uncaught-typeerror)
+- [Browser Lite: a Cloudflare challenge that never clears — Lite, or the host's IP?](#browser-lite-a-cloudflare-challenge-that-never-clears-lite-or-the-hosts-ip)
 
 <!-- END TOC -->
 
@@ -24191,3 +24193,45 @@ before parsing (wrong: `v` changes runtime semantics, and the proxy must emit
 it). Skipping the transform for workers (the transform's `condition` gets only
 node/parent, not the resolver, so it cannot see "this is a worker"). Classic
 workers still lack the helpers — pre-existing and rarer; see the plan follow-up.
+
+## Browser Lite: every site that registers a service worker shows one 403 and one uncaught TypeError
+
+**Symptom.** On the hard-site pass, squoosh.app and geogebra.org both loaded
+and worked, yet each logged a ≥400: `403` on `serviceworker.js` / `sworker.js`,
+plus an uncaught `TypeError: Script …` (WebKit's wording for the failed
+registration; the message truncates inside the long proxy URL, so the tail that
+names the cause is invisible in a probe that prints the head).
+
+**Cause.** `realm-gate.cjs` denies `sec-fetch-dest: serviceworker` outright
+(tested in `realm-gate.test.cjs`): a real service worker would scope to the
+realm's *physical* proxy origin and intercept the whole realm with URLs nobody
+rewrote, so Lite declines them and the site runs without offline caching. The
+403 is the gate, not the origin — and the TypeError is the site's own
+unhandled rejection of `navigator.serviceWorker.register()`.
+
+**Fix.** None needed; recorded so the next sweep does not re-open it. Judge
+such a site by what renders, and read the *tail* of a page error (or the failed
+URL) before deciding it is new. If a site ever gates start-up on the
+registration promise resolving, the lever is a client-side stub that makes
+`navigator.serviceWorker.register()` resolve immediately instead of a gate
+change — the fence itself is what tested.
+
+## Browser Lite: a Cloudflare challenge that never clears — Lite, or the host's IP?
+
+**Symptom.** shadertoy.com and chess.com sat on CF's "Just a moment…" under
+Lite forever (document 403, `challenges.cloudflare.com` PAT endpoint 401),
+where the rest of the hard-site pass loaded.
+
+**Cause.** Neither. Two controls: the harness re-run with
+`VT_LITE_NO_CHROMETLS=1` (Node's own TLS hello) fails identically, so the
+Chrome splice is not what CF objects to; and the same URL in real Chromium
+from the same host with *no proxy at all* also sits at "Just a moment…" with a
+403. CF scores this host's egress IP low enough that its managed challenge
+never completes for any client — the same family as the host's Google block.
+
+**Fix.** Method, not code: before blaming Lite for a bot wall, load the site
+once without the proxy from the same host (`/tmp/nolite.py`-style control:
+real Chromium, no `proxy` option), and A/B the egress with
+`VT_LITE_NO_CHROMETLS=1` — the harness flag exists for exactly this. A wall
+that survives both is the IP's, and the honest verdict is "not a Lite bug",
+recorded rather than worked around.
