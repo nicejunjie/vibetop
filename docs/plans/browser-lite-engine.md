@@ -362,9 +362,13 @@ config is read and threaded into the gateway constructor — the same shape as
 One global value; both paths coexist and nothing is deleted in this step.
 
 Landed: the value is read in `proxy/engine-choice.cjs`, which answers the door's codec
-names from either engine. Threading it into the gateway constructor — so a request can be
-served by `native-serve.cjs` instead of `proxy._onRequest` — is the next step, and
-`engine-choice.test.cjs` records what still stands in the way.
+names and its cookie library from either engine, **and `gateway.cjs` now forks on it**:
+`receive()` sends an admitted GET/HEAD to `serveNative()` — the native pipeline, with the
+old engine's header decisions made in `proxy/native-request.cjs` — instead of
+`proxy._onRequest`. A request can therefore be served by either engine in one process, and
+`gateway-native.test.cjs` proves it against a real egress and a real site. What is *not*
+landed is the point of the switch: `gateway.cjs` still requires the old engine at module
+scope, so a native-only host cannot start yet (the remaining gaps below).
 
 ## First milestone (deliberately tiny)
 
@@ -390,16 +394,27 @@ says which it is.
   not, so no page can run unaided yet. `engine/client/bootstrap.js` installs what does
   exist, and the gateway serves it — `proxy/native-client.cjs` concatenates `CLIENT_BUNDLE`
   at boot and registers it at `/__vt/engine/client.js`, one script with an etag, the way
-  `/__vt/bridge.js` is served. What is still missing is a document that asks for it:
-  `native-serve.cjs` takes the bundle as its `inject` list, and the gateway does not yet
-  pass it, so the bundle is exercised in a `vm` context and by no browser.
-- **The switch exists, and the gateway does not yet read it.** `proxy/engine-choice.cjs`
-  is where `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by
-  name) and it answers the door's five codec names from either engine — so
-  `origin-policy.cjs` and `realm-origins.cjs` already load in a process where
-  testcafe-hammerhead cannot be resolved. `gateway.cjs` itself still requires the old
-  engine at module scope (eight modules before any request exists) and still hands every
-  authorized request to `proxy._onRequest`, so a native-only host cannot start yet.
+  `/__vt/bridge.js` is served. A native page now asks for it: `serveNative()` passes
+  `gateway.nativeInject` (that path, plus `?v=<etag>`, exactly as `resolveInjectableUrl`
+  versions the bridge) and `native-serve.cjs` splices it into every document of kind `page`
+  — `gateway-native.test.cjs` asserts it is there once and that `hammerhead.js` is not. What
+  is still missing is everything the *bridge* does today: Lite's own page shims
+  (`client-bridge.js` and the eight beside it) are not injected on the native path, because
+  they read `window['%hammerhead%']`, so a native page has its realm shim and nothing else.
+- **A native page has no cookies, and no POST.** The path sends no `Cookie` and drops every
+  `Set-Cookie` (`native-request.cjs`'s `DROPPED`), because the jar is the door's and is fed
+  from the old engine's pipeline; a form POST is answered 501 rather than forwarded with a
+  body nobody read; and a WebSocket upgrade is still answered by the old engine, which is
+  harmless because it carries no body to rewrite. Three named gaps, each with a test.
+- **The switch is read, and the gateway forks on it.** `proxy/engine-choice.cjs` is where
+  `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by name, and a
+  gateway constructor that refuses one too), and it answers the door's codec names from
+  either engine — so `origin-policy.cjs` and `realm-origins.cjs` already load in a process
+  where testcafe-hammerhead cannot be resolved, and so does the whole native request path
+  (`engine/url-codec.cjs`, `native-upstream.cjs`, `native-serve.cjs`, `native-request.cjs`,
+  `engine/adapter.cjs` — pinned by `engine-choice.test.cjs`). `gateway.cjs` itself still
+  requires the old engine at module scope (eight modules before any request exists), which is
+  the last thing between a native-mode process and a native-only host.
 - **What the door still needs the old engine for is its cookie jar.** The dependency
   question is closed: `tough-cookie` is declared in `proxy/package.json` (at the version
   the old engine already used, so the public-suffix list and the parser are the same

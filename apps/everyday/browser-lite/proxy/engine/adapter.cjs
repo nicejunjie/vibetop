@@ -8,10 +8,13 @@
 //   rewrite({kind, text, baseUrl})       — the body, with its URLs rewritten
 //   injectables() / fetch(request)       — the client bundle, and the upstream call
 //
-// The first three are wired. The last two are the parts that do not exist yet — the
-// client realm shim that replaces the old engine's 590 KB in-page bundle, and the
-// upstream call through Lite's egress — and they fail by name rather than by
-// pretending, so a gateway that asks for them too early says so in its log.
+// All four have a real answer now: `gateway.cjs`'s `serveNative()` binds the URL builder,
+// hands the engine `native-upstream.cjs` for `fetch`, and takes `clientBundle()` as the
+// script to splice into a document. What is thin rather than missing is the *content* of
+// two of them: `rewrite` leaves a script body alone until `rewrite-js.cjs` lands, and the
+// bundle virtualises `location`, the DOM URL properties and `fetch`, not cookies, history or
+// workers. A caller that supplies no `fetch` still gets a failure by name rather than a
+// silent empty body.
 //
 // WHAT THIS FILE OWNS
 //

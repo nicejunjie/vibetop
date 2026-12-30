@@ -60,14 +60,19 @@ function asUtf8(contentType) {
 /**
  * `createNativeServe({engine, inject})` — one pipeline for one gateway.
  *
- * `serve({url, method, headers, ajax, requested})` resolves to `{statusCode, headers,
- * body, res, kind, destination, charset, rewritten}`. For a body worth reading, `body`
- * is a Buffer and `res` is the drained response; for `kind === 'raw'` the response is
- * still live on `res` and `body` is null, which is how a video reaches the tab without
- * ever being held here. `headers` are the upstream's with the three this pipeline owns
- * corrected: `content-type` (when the body was re-encoded), `content-length` (whenever
- * the bytes changed) and `location` (a redirect has to be a proxy URL for the browser to
- * follow it through us).
+ * `serve({url, method, headers, ajax, requested, redirectContext})` resolves to
+ * `{statusCode, headers, body, res, kind, destination, charset, rewritten}`. For a body
+ * worth reading, `body` is a Buffer and `res` is the drained response; for
+ * `kind === 'raw'` the response is still live on `res` and `body` is null, which is how a
+ * video reaches the tab without ever being held here. `headers` are the upstream's with
+ * the three this pipeline owns corrected: `content-type` (when the body was re-encoded),
+ * `content-length` (whenever the bytes changed) and `location` (a redirect has to be a
+ * proxy URL for the browser to follow it through us).
+ *
+ * `redirectContext` is what this request's own descriptor says a redirect should carry
+ * (its type, and for an ajax request its credential mode) — the pipeline cannot derive it,
+ * because a body's URLs are typed by their construct and not by the request, while a
+ * `Location` is the request again. `native-request.cjs`'s `redirectContext()` builds it.
  */
 function createNativeServe({engine, inject = [], fetch} = {}) {
   if (!engine || typeof engine.rewrite !== 'function') throw new Error('the native pipeline needs an engine');
@@ -75,7 +80,7 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
   if (typeof send !== 'function') throw new Error('the native pipeline needs a way out (proxy/native-upstream.cjs)');
   const bundle = inject.filter(Boolean);
 
-  async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null} = {}) {
+  async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null, redirectContext = null} = {}) {
     const destination = typeof url === 'string' ? url : url.href;
     // Headers first, bytes second: the type is what decides whether reading the body is
     // worth doing, and a 40 MB video is not.
@@ -125,7 +130,10 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
       // relative `Location: /moved` means.
       let target;
       try { target = new URL(upstream.headers.location, destination).href; } catch { target = null; }
-      if (target) { result.headers.location = engine.url(target, {where: {redirect: true}}); result.redirectTo = target; }
+      if (target) {
+        result.headers.location = engine.url(target, {where: {redirect: true}, ...(redirectContext || {})});
+        result.redirectTo = target;
+      }
       // A 3xx may still carry the entity a browser shows when it ignores the redirect,
       // and the response has been read by now either way — so hand it back, not nothing.
       result.body = Buffer.from(text, 'utf8');

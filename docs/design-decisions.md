@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_655 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_656 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -678,6 +678,7 @@ _655 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the client bundle is served as one file, and its shape is checked at boot](#browser-lite-the-client-bundle-is-served-as-one-file-and-its-shape-is-checked-at-boot)
 - [Browser Lite: the door's cookie library is Lite's dependency, not the engine's](#browser-lite-the-doors-cookie-library-is-lites-dependency-not-the-engines)
 - [Browser Lite: what a rewritten URL's type segment says, measured off the old engine's server pass](#browser-lite-what-a-rewritten-urls-type-segment-says-measured-off-the-old-engines-server-pass)
+- [Browser Lite: forking the door onto the native engine, and the header policy that came with it](#browser-lite-forking-the-door-onto-the-native-engine-and-the-header-policy-that-came-with-it)
 
 <!-- END TOC -->
 
@@ -24839,3 +24840,57 @@ matching every divergence (the old engine skips `<a target="_parent">` server-si
 cannot know whether the parent is a frame, which leaves the tab a site-relative URL to resolve
 inside the realm — the native engine proxies it as a document, and the parity test names that
 as the one place the two engines differ).
+
+## Browser Lite: forking the door onto the native engine, and the header policy that came with it
+
+**Symptom.** Choosing `native` changed nothing on the wire. The switch decided the codec and
+the cookie library, but `receive()` still ended in `this.proxy._onRequest(req,res)` — and that
+call *is* the old engine's request pipeline, so a native-mode process had one way to answer a
+request. Making the fork looked like three lines, and a page served by them loaded. It loaded
+with the wrong headers.
+
+**Cause.** Behind `_onRequest` sits a pipeline that owns about ten response-header decisions,
+and Lite's own security policy is *inside* it rather than above it: the transforms patched in
+`gateway.cjs`'s `installCors()` drop `x-frame-options`, answer CORS with the proxy's own
+origin, force the frame-ancestors CSP plus a sandbox, force `cache-control` by role and realm,
+feed the cookie jar out of `Set-Cookie`, and on the way out rewrite `range`, `origin`,
+`cookie` and `accept-encoding`. Bypassing the pipeline does not skip those decisions, it skips
+the code that makes them — so a native tab would have taken the site's `X-Frame-Options: DENY`
+(a realm that refuses to be framed inside Lite) and the site's own `Cache-Control` (a rewritten
+document served back from a year-old cache, with a year-old set of rewritten URLs in it).
+
+**Fix.** `proxy/native-request.cjs` is that policy with the mechanism taken out:
+`upstreamHeaders` (what leaves the door), `responseHeaders` (what the tab is given),
+`requestedKind`/`redirectContext`/`requestDescriptor` (what the door read off the request's own
+URL, and what a redirect inherits from it). Every rule quotes the transform it is matching,
+because it is a copy of a *policy* and not of a mechanism: when the old engine goes, the
+mechanism goes with it and the policy stays. `gateway.cjs` forks on `this.native` inside
+`receive()` and `serveNative()` builds the pipeline per request — per request, because the
+engine it wraps is bound to the request's window and realm host. Three tests hold it up:
+`native-request.test.cjs` pins the policy *values* (not that a header appeared),
+`gateway-native.test.cjs` drives the real door — real egress, real site, one gateway per
+process, and the rewritten URLs read back with the shared codec rather than matched as strings
+— and `engine-choice.test.cjs` now pins that the whole native path (codec, upstream, pipeline,
+policy, engine object) loads in a process where hammerhead cannot be resolved, while
+`gateway.cjs` itself is still the file that loads it. The gaps are named, not hidden: no
+`Cookie` upstream and no `Set-Cookie` to the tab until the jar is fed from this path, a POST
+answered 501 rather than with an empty body, and a WebSocket still answered by the old engine
+because it carries no body to rewrite.
+
+**Rejected.** Running the old engine's transform table over the native answer — its functions
+take a `ctx` (`dest`, `destRes`, `contentInfo`, `session`), which is the pipeline's own shape,
+so Lite would keep hammerhead alive for a table of ten functions and an object built to
+satisfy it; leaving the headers to the tab, since CSP and the sandbox are the isolation fence
+and not cosmetics; serving a POST with a body nobody had read, which fails as a form submitted
+twice rather than as a name; and inheriting the request's type into every rewritten URL, which
+is the trap this unit nearly set: the two directions are *not* one rule. A body's URLs carry
+only what their own construct said (`patchAsyncResourceProcessor.js` passes the DomProcessor's
+argument and nothing else), while a `Location` carries the request's own flags
+(`transforms.js`'s `resolveAndGetProxyUrl`, whose type is `contentInfo.contentTypeUrlToken`),
+plus `credentials` and `reqOrigin` for an ajax request and `charset=utf-8` for a module worker.
+Inherit everywhere and every image inside an iframe is fetched as a frame document; inherit
+never and an iframe's redirect lands as a top-level document, in another context's cookies. A
+second trap was caught by the first run of the new tests: a copy-then-override cannot *remove*
+— the tab's `Range` was copied before the playlist rule could say "no range for a `.m3u8`", so
+the site was sent a byte range for a body whose length the rewrite had just changed, and
+`range` now joins `cookie` and `host` as a header the copy leaves for the decision to make.

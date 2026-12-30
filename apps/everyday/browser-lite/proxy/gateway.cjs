@@ -59,6 +59,15 @@ const {realmCacheControl} = require('./cache-policy.cjs');
 const {renderPageError} = require('./page-error.cjs');
 const {clientBundleSource, clientBundlePath} = require('./native-client.cjs');
 const nativeClientSource = clientBundleSource();
+// The second engine, and the door's half of what it needs (`VT_BROWSER_ENGINE`,
+// engine-choice.cjs). Requiring these at boot is not the same as asking for them: the
+// native path is only walked when the choice says so, and the old engine is still loaded
+// either way until gateway.cjs stops needing it at all.
+const {engineChoice, CHOICES} = require('./engine-choice.cjs');
+const {createNativeEngine, clientBundle} = require('./engine/adapter.cjs');
+const {createNativeServe} = require('./native-serve.cjs');
+const {createNativeUpstream} = require('./native-upstream.cjs');
+const {upstreamHeaders, responseHeaders, requestDescriptor} = require('./native-request.cjs');
 const clientSource = fs.readFileSync(path.join(__dirname, 'client-bridge.js'), 'utf8');
 const documentHistorySource=fs.readFileSync(path.join(__dirname,'document-history.js'),'utf8');
 const messageTargetSource=fs.readFileSync(path.join(__dirname,'message-target.js'),'utf8');
@@ -125,10 +134,16 @@ function uploadedModuleId(url,origin) {
   return String(url).startsWith(prefix)?String(url).slice(prefix.length):null;
 }
 class BrowserGateway {
-  constructor({registry, authority, externalProxy, parentOrigin,cookieFile,engineSessionId,relayCapability,ingressIdentity,trustedAncestors=[]}) {
+  constructor({registry, authority, externalProxy, parentOrigin,cookieFile,engineSessionId,relayCapability,ingressIdentity,trustedAncestors=[],
+    // `VT_BROWSER_ENGINE`, unless a caller names one: a test says which engine it is testing
+    // instead of inheriting whatever the host it runs on happens to have set.
+    engine = engineChoice(), nativeUpstream = null, nativeServe = null} = {}) {
     if (installed) throw new Error('Only one browser profile per process');
     if (!externalProxy) throw new Error('A guarded egress proxy is required');
     if (registry.protocol !== 'https:') throw new Error('Browser content requires HTTPS origins');
+    // Refused before any of it is built: an engine name nobody knows is a typo in a caller,
+    // and silently serving with the default would hide it in whichever path the host runs.
+    if (!CHOICES.includes(engine)) throw new Error('Unknown browser engine ' + JSON.stringify(engine));
     installed = true;
     this.registry = registry; this.authority = authority; this.parentOrigin = new URL(parentOrigin).origin;
     this.ingressIdentity=ingressIdentity;
@@ -320,6 +335,23 @@ class BrowserGateway {
       }
     });
     this.routes.GET('/__vt/worker',(req,res)=>this.serveWorker(req,res,new URL(req.url,'http://internal').searchParams.get('id')));
+    // Which engine answers a request the door has admitted. Both are loaded either way at
+    // this milestone — the fork decides *who serves*, not what is in the process — and a tab
+    // must not be able to tell: the gate, Lite's own routes and `server-headers.cjs` are
+    // shared, and `native-request.cjs` is the native path making the header decisions the
+    // old engine used to make inside its own pipeline. After the routes, because the client
+    // bundle is addressed by the etag one of them hashes it to.
+    this.engine = engine;
+    this.native = this.engine === 'native';
+    if (this.native) {
+      this.nativeUpstream = nativeUpstream || createNativeUpstream({proxy: externalProxy});
+      const bundleVersion = this.routes.etagFor(clientBundlePath);
+      this.nativeInject = clientBundle().map(source => bundleVersion ? source + '?v=' + bundleVersion : source);
+      // A test's own pipeline, for a fork test that means to watch the door rather than a
+      // site. Production leaves it null and `serveNative` builds the real one per request,
+      // because the engine it wraps is bound to the request's window.
+      this.nativeServe = nativeServe;
+    }
   }
   // One door, for a request and for a protocol upgrade alike. The header policy
   // is applied first, so a refusal at the gate carries it too; the gate then
@@ -339,7 +371,10 @@ class BrowserGateway {
       // for itself, on the other side of admission. An upgrade is a website's
       // WebSocket, so it is never one of these.
       if (!upgrade && this.routes.route(req,res)) return;
+      // An upgrade is a website's WebSocket and stays with the old engine for now: it
+      // carries no body to rewrite, so nothing about the fork changes how it is answered.
       if (upgrade) this.proxy._onUpgradeRequest(req,res,head);
+      else if (this.native) await this.serveNative(req,res);
       else this.proxy._onRequest(req,res);
     } catch (error) {
       // A door that throws must not take the runtime down with it: say so, and
@@ -349,6 +384,64 @@ class BrowserGateway {
       else if (res.headersSent) res.end();
       else deny(res,500);
     }
+  }
+  // One admitted request, answered by the native pipeline instead of the engine's request
+  // path. Nothing the door had already decided is decided again: `gate()` has admitted it,
+  // read its realm and hung the request's context on it, and `server-headers.cjs` has run.
+  // What is left is the part between the door and the wire (`native-serve.cjs`) and the two
+  // header decisions that used to live inside the old engine's pipeline
+  // (`native-request.cjs`).
+  async serveNative(req,res) {
+    // A POST is the pipeline's `body` argument, which nothing fills yet, and a form Lite has
+    // not rewritten would reach the site with no body at all. Refuse it by name: the
+    // alternative is a site that answers a request nobody made.
+    if (req.method !== 'GET' && req.method !== 'HEAD') return deny(res,501);
+    const physical = this.registry.protocol+'//'+req.headers.host;
+    const parsed = urls.parseProxyUrl(physical+req.url);
+    if (!parsed?.destUrl) return deny(res,400);
+    const windowId = req.vtWindowId;
+    const descriptor = requestDescriptor(parsed,{dest:req.headers['sec-fetch-dest']});
+    // Bound for a rewriting pass, which has no business deriving any of this: this session,
+    // this window. No `proxy*` options, because that is how the door builds its own URLs
+    // (`open()`, `bindChildFrame`) — the realm's address and port come from the codec's
+    // defaults, which is what keeps a rewritten URL spelled exactly like the one the tab was
+    // sent to. It is the door's `getProxyUrl` rather than the codec's directly, because that
+    // is the builder the URL the tab already holds was written with — Lite's patch for an
+    // already-proxied URL included. A URL a body carries says its own type and inherits
+    // nothing; only a redirect does, and that is `descriptor.redirectContext`.
+    const url = (destination,options = {}) => this.url(destination,{windowId,...options});
+    const pipeline = this.nativeServe || (options => createNativeServe({
+      engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
+      inject:this.nativeInject,
+    }).serve(options));
+    const result = await pipeline({
+      url:parsed.destUrl,
+      method:req.method,
+      headers:upstreamHeaders({headers:req.headers,destination:parsed.destUrl}),
+      ajax:descriptor.ajax,
+      requested:descriptor.requested,
+      redirectContext:descriptor.redirectContext,
+    });
+    const headers = responseHeaders(result,{
+      registry:this.registry,parentOrigin:this.parentOrigin,trustedAncestors:this.trustedAncestors,
+      realmOrigin:physical,role:req.vtRole,anonymous:!!req.vtAnonymous,workerCsp:req.vtWorkerCsp||null,
+      // The old engine's rule, whose `ctx.isPage` is what this pipeline calls kind `page`.
+      document:result.kind === 'page' || descriptor.iframe || descriptor.eventSource,
+    });
+    if (result.kind === 'raw') {
+      // Bytes the door does not read: a video keeps its `206`, its `Content-Range` and its
+      // `Content-Encoding`, and it is never buffered here. Either end hanging up ends the
+      // other — a tab that navigates away must not leave a site's stream open — and a
+      // response that ran to its end keeps its tunnel for the next request, which is what
+      // `readableEnded` says the difference between is.
+      res.writeHead(result.statusCode,headers);
+      result.res.pipe(res);
+      result.res.on('error',() => res.destroy());
+      res.on('close',() => { if(!result.res.readableEnded) result.res.destroy(); });
+      return;
+    }
+    res.writeHead(result.statusCode,headers);
+    res.end(result.body);
   }
   async serveWorker(req,res,id) {
     // The page starts the worker before its upload finishes: wait for it.
@@ -950,6 +1043,9 @@ class BrowserGateway {
     clearInterval(this.collectionTimer);
     this.server.closeAllConnections();
     await new Promise(resolve => this.server.close(resolve));
+    // The native path's own sockets are keep-alive tunnels to the egress: nothing else
+    // destroys them, and a process that is trying to exit should not wait for an idle one.
+    if (this.nativeUpstream) await this.nativeUpstream.close();
   }
 }
 module.exports = {BrowserGateway};

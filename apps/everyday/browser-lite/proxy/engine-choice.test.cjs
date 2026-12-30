@@ -133,6 +133,19 @@ test('what the door still needs the old engine for is its cookie jar',()=>{
   assert.match(jar.why,/vt-no-old-engine/,'and for the engine, not for some package missing from the store');
 });
 
+test('the whole native request path loads with the old engine absent',()=>{
+  // The seam is only worth having if this is true of the *path* and not just of the
+  // modules nearest to it: the codec, the upstream call, the pipeline, the door's policy
+  // for one request, and the engine object that ties them together. `gateway.cjs` is the
+  // one file still on the old engine's name at module scope, which is why a request can be
+  // served natively in a process that could not resolve hammerhead while the *door* still
+  // loads it (docs/plans/browser-lite-engine.md, the remaining gap).
+  const wanted='engine/url-codec.cjs,native-upstream.cjs,native-serve.cjs,native-request.cjs,engine/adapter.cjs';
+  const result=loadWithoutTheOldEngine(wanted,{VT_BROWSER_ENGINE:'native'});
+  assert.equal(result.ok,true,'it failed for: '+result.why);
+  assert.equal(result.out,'loaded native: '+wanted.split(',').join(' + '));
+});
+
 test('the guard refuses both spellings, so a bare require cannot slip past it',()=>{
   // The milestone's assertion is only as good as the thing that enforces it: a
   // guard that caught `rammerhead/package.json` but not `rammerhead` would let the
