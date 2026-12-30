@@ -22,9 +22,10 @@ test('every file the bundle names is on disk', () => {
 
 test('every file in engine/client/ is named by the bundle', () => {
   // The other direction, and the one that bites: a new shim that nobody added to the
-  // list is tested on every host and shipped to no page.
+  // list is tested on every host and shipped to no page. There is no exception list here
+  // on purpose — a file may be excluded only by not being in `client/`.
   const onDisk = fs.readdirSync(CLIENT).filter(name => name.endsWith('.js') && !name.endsWith('.test.js')).sort();
-  assert.deepEqual([...CLIENT_BUNDLE].sort(), onDisk,
+  assert.deepEqual(onDisk, [...CLIENT_BUNDLE].sort(),
     'a file in `client/` that the bundle does not name is a shim no page ever loads');
 });
 
@@ -36,7 +37,8 @@ test('each file publishes the global the next one looks for', () => {
     return [name, match[1]];
   }));
   assert.deepEqual([...published.values()],
-    ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopJsHelpers', 'vibetopClient'],
+    ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopJsHelpers',
+      'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
 
   // The installer's own dependency list, read off its source: every global it looks for
@@ -64,6 +66,11 @@ function asAPage() {
   // are handed in — which is also the honest statement of what the client depends on.
   const sandbox = { URL, location: { href: codec.proxyUrl('https://site.example/a/b', {
     sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 }) } };
+  // A page has a `window`, and one file in the bundle installs itself only when it sees one
+  // (`engine-api.js`, which is the seam Lite's own page code asks of an engine). Handing the
+  // sandbox its own `window` is what lets this test prove that self-install rather than prove
+  // only that the file concatenates.
+  sandbox.window = sandbox;
   // One source, joined in bundle order — because that is what the gateway serves and
   // what the page runs. Running the files one at a time would let a top-level leak
   // between them pass here and fail in a browser.
@@ -75,8 +82,15 @@ test('the bundle loads in a page, and installs itself', () => {
   const page = asAPage();
   for (const [namespace, factoryName] of [['vibetopRealm','createRealm'],['vibetopDomUrls','createDomUrls'],
     ['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],
-    ['vibetopJsHelpers','createJsHelpers'],['vibetopClient','createClientBundle']])
+    ['vibetopJsHelpers','createJsHelpers'],['vibetopEngineApi','createEngineApi'],
+    ['vibetopClient','createClientBundle']])
     assert.equal(typeof (page[namespace] || {})[factoryName], 'function', namespace + '.' + factoryName + ' did not reach the global object');
+  // The seam is not a namespace a caller has to ask: a page that loads the bundle has
+  // `__vtEngine` on it before its first script runs, which is the whole claim a bridge
+  // written against either engine rests on.
+  assert.ok(page.__vtEngine, 'the engine seam installed itself, unprompted, on a page');
+  for (const part of ['nativeMethods', 'utils', 'processors'])
+    assert.ok(page.__vtEngine[part], 'and carries the surface the bridge reads: no ' + part);
   const attrs = {}, calls = [];
   page.fetch = (input, init) => { calls.push(input); return Promise.resolve('answered'); };
   page.XMLHttpRequest = function () {};

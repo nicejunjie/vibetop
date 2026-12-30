@@ -28,3 +28,13 @@
   }
   return {processExtraUrlAttrs,SINGLE};
 });
+// `window.__vtEngine` — the engine seam Lite's own page code reads (client-bridge.js,
+// the file that follows this one in the bridge bundle). The old engine's client predates
+// the seam and already answers everything the page asks through its engine object, so on
+// this path the seam *is* that object: same identity, same properties, and a
+// `vtChildFrame` written through the seam is still read through `%hammerhead%`
+// (blank-frame.cjs, which is inlined into the engine's own build and runs only here).
+// The native client bundle defines its own seam (engine/client/engine-api.js) and the
+// guard keeps it. Written after the UMD wrapper, so requiring this file in Node — the
+// gateway's server page pass — defines nothing.
+if(typeof window==='object'&&window['%hammerhead%']&&!window.__vtEngine)window.__vtEngine=window['%hammerhead%'];

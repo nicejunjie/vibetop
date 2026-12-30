@@ -13,7 +13,12 @@
     Object.defineProperty(window, 'cookieStore', {configurable: true, enumerable: true, get: () => store});
   } catch {}
   delete window.__vtBrowserConfig;
-  const engine = window['%hammerhead%'];
+  // The engine seam (docs/plans/browser-lite-engine.md, "Decoupling the page code"):
+  // the hammerhead path aliases it to the engine object (extra-url-attrs.js, the file
+  // just before this one in the bridge bundle), the native client bundle defines its
+  // own (engine/client/engine-api.js). The surface is exactly what this file reads —
+  // pinned against both engines by engine-seam.test.cjs.
+  const engine = window.__vtEngine;
   const native = engine.nativeMethods;
   const origins = config.origins;
   const physicalOrigin = window.location.origin;

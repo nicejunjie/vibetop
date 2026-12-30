@@ -113,11 +113,15 @@ function rewrite({kind, text, baseUrl, url, style}) {
 
 // The client bundle, in the order a page needs it. Each file publishes a UMD global
 // and the next one looks for it, so the order is a contract rather than a preference:
-// the five shims first, then `bootstrap.js`, which is the installer that looks for all
-// five. `engine/client-bundle.test.js` pins this against the files themselves —
-// including running them the way a browser does, with no module system — because a
-// renamed global breaks a page in a browser and no Node test would notice.
-const CLIENT_BUNDLE = ['realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js', 'js-helpers.js', 'bootstrap.js'];
+// the five shims, then `engine-api.js` — which installs `window.__vtEngine` the moment
+// it runs, so the seam exists before the installer and the page's first script do —
+// then `bootstrap.js`, which is the installer that looks for the
+// five. `engine/client-bundle.test.js` pins
+// this against the files themselves — including running them the way a browser does,
+// with no module system — because a renamed global breaks a page in a browser and no
+// Node test would notice.
+const CLIENT_BUNDLE = ['realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js', 'js-helpers.js',
+  'engine-api.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway
