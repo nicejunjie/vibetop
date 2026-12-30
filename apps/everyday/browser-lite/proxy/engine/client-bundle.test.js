@@ -52,7 +52,7 @@ test('each file publishes the global the next one looks for', () => {
   }));
   assert.deepEqual([...published.values()],
     ['vibetopUrlCodec', 'vibetopRealmHost', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie',
-      'vibetopReferrer',
+      'vibetopReferrer', 'vibetopDocumentUri',
       'vibetopJsHelpers', 'vibetopRealmMap', 'vibetopHistory', 'vibetopWorker',
       'vibetopSrcset', 'vibetopRewriteCss', 'vibetopRewriteHtml', 'vibetopHtmlSink', 'vibetopCssSink',
       'vibetopMessageShim', 'vibetopEngineApi', 'vibetopClient'],
@@ -76,9 +76,9 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 13,
-    'realm, dom-urls, fetch-shim, cookie, the referrer, js-helpers, history, workers, the HTML and CSS '
-      + 'passes, the two sinks and the message shim: ' + JSON.stringify(needs));
+  assert.equal(needs.length, 14,
+    'realm, dom-urls, fetch-shim, cookie, the referrer, the document addresses, js-helpers, history, workers, '
+      + 'the HTML and CSS passes, the two sinks and the message shim: ' + JSON.stringify(needs));
   const installerIndex = CLIENT_BUNDLE.indexOf('bootstrap.js');
   needs.forEach(([namespace, factoryName]) => {
     const index = CLIENT_BUNDLE.findIndex(name => published.get(name) === namespace);
@@ -115,6 +115,10 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
   // lets this test prove those self-installs rather than prove only that the files
   // concatenate.
   sandbox.window = sandbox;
+  // …and the other two names the same object has in a browser, which is what lets a test read an
+  // address through the alias a library actually reached for (`self.origin`).
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
   // The web APIs the shims stand on, in the shapes the browser gives them: attributes as
   // a content map behind `Element.prototype` and one interface that reflects `href`, and
   // history as methods on `History.prototype` with the window's own `history` an instance
@@ -197,6 +201,17 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
       get() { return this.nativeReferrer || ''; },
       configurable: true, enumerable: true,
     });
+    // The document's own three addresses, in the shape a browser keeps them and answering what a
+    // browser sitting on a realm address answers: the proxy URL. `__raw` per document is what lets
+    // one fixture be both *this* document (which the sink answers from the realm) and a frame's
+    // (which it can only translate).
+    const rawAddress = function () { return this.__raw === undefined ? href : this.__raw; };
+    for (const name of ['URL', 'documentURI'])
+      Object.defineProperty(Document.prototype, name, { get: rawAddress, configurable: true, enumerable: true });
+    // The interface as well as the instance: a page has both, and `document-uri.js` patches the
+    // prototype it reads off the window. (Exposing it also lets `html-sink.js` find
+    // `Document.prototype.write`, which the fixture does not implement — a skip either way.)
+    sandbox.Document = Document;
     sandbox.document = Object.create(Document.prototype);
     sandbox.document.nativeReferrer = referrer;
     // The CSS surfaces (`css-sink.js`), in the shapes a browser has them: a constructor, a sheet,
@@ -224,6 +239,11 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
       get textContent() { return sandbox.cssBox.textContent === undefined ? '' : sandbox.cssBox.textContent; },
       set textContent(value) { sandbox.cssBox.textContent = String(value); },
     };
+    // `baseURI` is a node read, not a document one, and `Document.prototype` sits *under* it — the
+    // shape `document-uri.js` depends on to reach `document.baseURI` by patching `Node`, and the
+    // reason a fixture with the accessor only on `Document` would prove nothing about a `<div>`.
+    Object.defineProperty(Node.prototype, 'baseURI', { get: rawAddress, configurable: true, enumerable: true });
+    Object.setPrototypeOf(Document.prototype, Node.prototype);
     sandbox.Node = Node;
     // A frame the page made for itself: another realm (its own `fetch`, its own prototypes) with no
     // Lite runtime in it, because the door never served this document. Sentry's transport is the
@@ -241,11 +261,28 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
     Object.defineProperty(IFrame.prototype, 'contentWindow', { get() { return frame; }, configurable: true, enumerable: true });
     Object.defineProperty(IFrame.prototype, 'contentDocument', { get() { return null; }, configurable: true, enumerable: true });
     sandbox.HTMLIFrameElement = IFrame;
+    // `origin`, where this browser keeps it: an **own accessor on the window**, answering the physical
+    // origin (the realm host, for a realm document). That is WebKit's shape, measured 2026-12-30 in
+    // iPhone mode, and the reason the sink looks at the target as well as at the prototype — Chrome
+    // answers the same read off `Window.prototype`, which is the other fixture's shape
+    // (`client/document-uri.test.js`).
+    const Window = function () {};
+    sandbox.Window = Window;
+    Object.defineProperty(sandbox, 'origin', {
+      get() { return new URL(href).origin; },
+      configurable: true, enumerable: true,
+    });
   }
   // One source, joined in bundle order — because that is what the gateway serves and
   // what the page runs. Running the files one at a time would let a top-level leak
   // between them pass here and fail in a browser.
   vm.runInNewContext(CLIENT_BUNDLE.map(read).join('\n'), sandbox, { filename: 'client.js' });
+  // Read an expression the way the page does, from inside the context. A property read from Node lands
+  // on the sandbox object, which is not the object a page's `window` is: the vm's global proxy and the
+  // sandbox are two identities for one object, and a sink that asks "is `this` the window I was
+  // installed over?" can tell them apart. Everything else here reads through the sandbox, because
+  // those sinks compare against a document or an attribute — one object on both sides of that mirror.
+  sandbox.vtRead = expression => vm.runInContext('(' + expression + ')', sandbox);
   return sandbox;
 }
 
@@ -283,7 +320,10 @@ test('the bundle loads in a page, and installs itself', () => {
   const worker = asAPage({ worker: true });
   assert.equal(worker.__vtClient.cookies, null, 'no document, no cookie shim');
   assert.equal(worker.__vtClient.referrer, null, 'and no referrer shim, for the same reason');
-  for (const name of ['document.cookie', 'document.referrer'])
+  // The document addresses skip too, for the same reason and with the same answer: a worker has
+  // neither `Document` nor `Node`, and "this context has no document" is a line in a report.
+  for (const name of ['document.cookie', 'document.referrer', 'Document.URL', 'Document.documentURI',
+    'Node.baseURI', 'Window.origin'])
     assert.ok(worker.__vtClient.skipped.includes(name), name + ' should be reported as skipped: '
       + JSON.stringify(worker.__vtClient.skipped));
 });
@@ -505,6 +545,38 @@ test('a page reads its referrer as a page, not as a realm address', () => {
   // not embedded in anything, so it reads like a typed address.
   assert.equal(asAPage({ referrer: 'https://ui.vt-proxy.example.com/' }).document.referrer, '',
     'the UI that opened the tab is not a page of the site\'s');
+});
+
+test('a page reads its own address and origin as the site\'s, and composes endpoints out of them', () => {
+  // The wiring, not the rule: `client/document-uri.test.js` proves the sink answers. What this pins is
+  // that the self-installing bundle installs it, because the browser's answer for a document it
+  // opened at a proxy URL *is* that proxy URL, and a page that writes `new URL('/api/log',
+  // document.baseURI)` then takes the path as absolute and drops the session token along with the
+  // rest of the realm address — measured on YouTube as an `att/log` telemetry POST the door refused.
+  const page = asAPage();
+  const bundle = page.__vtClient;
+  for (const name of ['Document.URL', 'Document.documentURI', 'Node.baseURI', 'Window.origin'])
+    assert.ok(bundle.installed.includes(name), name + ' should be installed: ' + JSON.stringify(bundle.installed));
+  assert.equal(page.vtRead('window.origin'), 'https://site.example',
+    'the window\'s own origin, which is what a page composes an endpoint out of when it does not reach '
+      + 'for `baseURI`: ' + page.vtRead('window.origin'));
+  assert.equal(page.vtRead('self.origin'), 'https://site.example', 'and under every name the window has');
+  assert.equal(page.document.URL, 'https://site.example/a/b', 'document.URL, in a page: ' + page.document.URL);
+  assert.equal(page.document.documentURI, 'https://site.example/a/b');
+  assert.equal(page.document.baseURI, 'https://site.example/a/b',
+    '`baseURI` is patched where a browser keeps it, on `Node`, so the document reads through it');
+  const div = Object.create(page.Node.prototype);
+  div.ownerDocument = page.document;
+  assert.equal(div.baseURI, 'https://site.example/a/b', 'and so does a node inside it');
+  assert.equal(new URL('/youtubei/v1/att/log', page.document.baseURI).href,
+    'https://site.example/youtubei/v1/att/log', 'the endpoint a page composes is one the door can route');
+  // A pushed entry is a new address for the same document, which is why the answer is read off the
+  // realm rather than translated from what the browser holds: the browser's own document URL does not
+  // move on a `pushState`, and a translated answer would be stuck on the address it loaded with.
+  page.history.pushState({}, '', '/pushed-page');
+  assert.equal(page.document.baseURI, 'https://site.example/pushed-page',
+    'the address a page reads next is the one its router pushed: ' + page.document.baseURI);
+  assert.equal(div.baseURI, 'https://site.example/pushed-page', 'and the nodes move with it');
 });
 
 test('a page handed its realm config asks a stranger for the stranger\'s bytes', () => {

@@ -53,8 +53,11 @@
   // skipping it rather than being thrown at. `document.referrer` is installed for the same
   // reason and with the same guard: the browser answers it in realm currency — the whole proxy
   // address of the referring page — and a page comparing that with `location.origin` is
-  // comparing a realm host with a site origin (`engine/client/referrer-shim.js`). And so is
-  // `postMessage`, in both directions
+  // comparing a realm host with a site origin (`engine/client/referrer-shim.js`). And so are the
+  // document's own three addresses (`document.URL`, `documentURI`, `baseURI`), realm-currency for the
+  // same reason and answered from the realm so that a `pushState` moves them; a page composes API
+  // endpoints out of those, so a realm host in one comes back as a URL the door refuses
+  // (`engine/client/document-uri.js`). And so is `postMessage`, in both directions
   // (`engine/client/message-shim.js`): the address a page posts to and the origin it reads
   // back are realm-currency values wearing site-currency clothes, and an iframe that
   // compares the two is an iframe that never gets its program.
@@ -80,7 +83,8 @@
       // the two sinks below run over the markup and the CSS a page hands the browser at runtime.
       ['vibetopRewriteHtml', 'rewriteHtml'], ['vibetopHtmlSink', 'createHtmlSink'],
       ['vibetopRewriteCss', 'rewriteCss'], ['vibetopCssSink', 'createCssSink'],
-      ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim']];
+      ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim'],
+      ['vibetopDocumentUri', 'createDocumentUri']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -95,6 +99,7 @@
     const createCssSink = globals.vibetopCssSink.createCssSink;
     const createMessageShim = globals.vibetopMessageShim.createMessageShim;
     const createReferrerShim = globals.vibetopReferrer.createReferrerShim;
+    const createDocumentUri = globals.vibetopDocumentUri.createDocumentUri;
     const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
     const rewriteCss = globals.vibetopRewriteCss.rewriteCss;
 
@@ -195,6 +200,15 @@
     // so a tab opened from Lite's UI reads like a typed address (`engine/client/referrer-shim.js`).
     // Like the cookie shim it needs a `document`, and a worker is a skipped line rather than a throw.
     const referrer = globals.document ? createReferrerShim({document: globals.document, parse: codec.parseProxyUrl}) : null;
+
+    // The document's own three addresses (`document.URL`, `documentURI`, and `Node.baseURI`), which
+    // the browser answers in realm currency for a document it opened at a proxy URL. Unlike the two
+    // above this is constructed even where there is no `document`, because the reads are patched on
+    // `Document`/`Node` prototypes and a worker has neither — which arrives as three skipped lines
+    // rather than as a bundle that refuses to install. It answers from the realm rather than by
+    // translating the raw value, so a `pushState` moves the address a page reads next
+    // (`engine/client/document-uri.js`).
+    const documentUri = createDocumentUri({globals, realm, parse: codec.parseProxyUrl});
 
     // The globals a rewritten script body names. Installed unconditionally, because the
     // rewrite is a server-side decision the page cannot see: if this document's script was
@@ -300,6 +314,7 @@
     const styles = cssSink.patch(globals);
     const messages = messageShim.patch(globals);
     const refs = referrer ? referrer.patch(globals) : {patched: [], skipped: ['document.referrer']};
+    const uris = documentUri.patch(globals);
 
     // The seam Lite's own page code asks of an engine (`engine/client/engine-api.js`). The
     // bridge is spliced after this bundle and reads four URL names off it; until they are
@@ -326,6 +341,7 @@
 
     const report = {
       realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink, cssSink, messageShim, referrer,
+      documentUri,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
       // it did but no config reached this document — either way every stranger's URL is being
@@ -335,9 +351,9 @@
       destination: parsed.destUrl,
       session, window,
       installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched,
-        workers.patched, markup.patched, styles.patched, messages.patched, refs.patched),
+        workers.patched, markup.patched, styles.patched, messages.patched, refs.patched, uris.patched),
       skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
-        workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped),
+        workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped, uris.skipped),
       // Not a snapshot: frames are adopted as the page reaches them, so this object's two arrays
       // grow after the report is built, and a diagnostics read of `__vtClient.frames.patched`
       // answers what the page's own frames have been given *so far*. (`names.frames` is the

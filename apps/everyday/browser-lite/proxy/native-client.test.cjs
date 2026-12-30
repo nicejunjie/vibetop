@@ -22,7 +22,7 @@ test('the bundle is the files the engine names, joined in that order',()=>{
   // runtime. The first two are near the front because everything after them is built on the
   // answer they give; the scanner sits next to the sink that runs it, dependencies first.
   const NAMESPACES=['vibetopUrlCodec','vibetopRealmHost','vibetopRealm','vibetopDomUrls','vibetopFetchShim',
-    'vibetopCookie','vibetopReferrer','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker',
+    'vibetopCookie','vibetopReferrer','vibetopDocumentUri','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker',
     'vibetopSrcset','vibetopRewriteCss','vibetopRewriteHtml','vibetopHtmlSink','vibetopCssSink','vibetopMessageShim','vibetopEngineApi',
     'vibetopClient'];
   const source=clientBundleSource();
@@ -33,7 +33,9 @@ test('the bundle is the files the engine names, joined in that order',()=>{
     assert.ok(found>at,`${name} should publish ${NAMESPACES[index]}, after the file before it (at ${at}, found ${found})`);
     at=found;
   });
-  assert.ok(source.length>4000,'seventeen files is not a stub: '+source.length+' bytes');
+  // The count in the message rather than a word for it, because the word rots every time a shim
+  // joins the bundle and a stale one makes a reader doubt the assertion next to it.
+  assert.ok(source.length>4000,CLIENT_BUNDLE.length+' files is not a stub: '+source.length+' bytes');
 });
 
 // The temp fixture mirrors the real layout, not just `engine/client/`: the bundle names two

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_699 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_700 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -722,6 +722,7 @@ _699 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A frame the page makes for itself is a document Lite never served, and its requests still leave the door](#a-frame-the-page-makes-for-itself-is-a-document-lite-never-served-and-its-requests-still-leave-the-door)
 - [A message the page sends is not always something a field can be written into](#a-message-the-page-sends-is-not-always-something-a-field-can-be-written-into)
 - [A policy that reports is a policy that sends, and Lite's violations are not the site's to hear](#a-policy-that-reports-is-a-policy-that-sends-and-lites-violations-are-not-the-sites-to-hear)
+- [The addresses a page reads about itself are answered from the realm, wherever the browser keeps them](#the-addresses-a-page-reads-about-itself-are-answered-from-the-realm-wherever-the-browser-keeps-them)
 
 <!-- END TOC -->
 
@@ -26627,3 +26628,55 @@ violations too, so it is the same noise minus one POST and one more header rule 
 nothing because "report-only blocks nothing": true for the page, false for the *counter* — an escaped
 request is what the parity table is measured by, and this one fired three times per load on a site every
 release pass opens.
+
+## The addresses a page reads about itself are answered from the realm, wherever the browser keeps them
+
+(2026-12-30, native engine.)
+
+**Symptom.** On YouTube, `document.baseURI` answered
+`https://bl-u1000-77a1….vt-proxy.example.com/<token>/https://www.youtube.com/watch?v=aqz-KE-bpKQ` on the
+native engine where the engine being replaced answers
+`https://www.youtube.com/watch?v=aqz-KE-bpKQ`, and `window.origin` answered `https://bl-u1000-…` where it
+answers `https://www.youtube.com`. The cost is a request, not just a wrong string: a page composes
+endpoints out of these, and `new URL('/youtubei/v1/att/log', document.baseURI)` takes the path as
+absolute and keeps only the host — so the composed URL is a realm address with **no session token in
+it**, which is not a proxy URL at all and which the door refuses.
+
+**Cause.** Four reads answer a realm document's browser in realm currency, because realm currency is
+what the browser is standing on: `Document.URL`, `Document.documentURI` and `Node.baseURI` come from the
+document, `Window.origin` from the window. The engine being replaced virtualises all four at runtime;
+the native engine had sinks for cookies, the referrer, the DOM URL properties and `location` — and for
+none of these. A realm host in one of them comes back as a URL that looks routable and is not, and a
+page comparing `new URL(x, document.URL).origin` with `location.origin` finds two sites where there is
+one.
+
+**Fix.** `engine/client/document-uri.js`, the fourth client sink, installed by `bootstrap.js` like the
+others. This document's answer is `realm.destination` rather than a translation of the raw value, which
+is what makes it follow `pushState` (a pushed entry is a new address for the same document, and the
+browser's own document URL does not move — the engine being replaced agrees to the character). A value
+belonging to another document or window is translated by the codec instead, and anything the codec does
+not recognise — an `about:blank` frame's `about:blank`, a foreign window's origin — is the browser's own
+answer, unchanged. **Where the browser keeps the read is an engine's choice, not the page's**: `origin`
+is on `Window.prototype` in Chrome and an **own accessor on the window object** in WebKit, so the sink
+patches the prototype when it holds the read and the target itself otherwise, and reports the read as
+skipped when neither does. "Is this my window?" is answered through `owner.document === document` as
+well as by identity, because a Node vm's global is a *mirror* of the object a prototype getter is
+actually called on — the fixture cannot answer the question by identity, a browser answers it both ways.
+
+**Measured.** Before: `baseURI` and `documentURI` the realm address, `composed`
+`https://bl-u1000-77a1…vt-proxy.e…`. After: all three document reads and the node's `baseURI` answer
+`https://www.youtube.com/watch?v=aqz-KE-bpKQ`, `composed` is
+`https://www.youtube.com/youtubei/v1/att/log`, and `window.origin` / `self.origin` are
+`https://www.youtube.com` — each the value the engine being replaced gives on the same load. The reads
+that stay realm-currency, `location.origin`, `location.href` and `document.location.origin`, were
+measured answering `https://bl-u1000-…` on **both** engines, so they are parity rather than a gap.
+
+**Rejected.** Translating the raw value instead of answering from the realm: honest about the address the
+document was loaded with, and therefore stuck there — after `history.pushState({}, '', '/pushed-page')`
+the engine being replaced reads `…/pushed-page` out of `document.URL` *and* `baseURI`, which a
+translation cannot give. Adding these to the JS rewrite instead of the runtime: they are prototype
+getters reached without an identifier the pass could wrap, and `location.origin` on the real `Location`
+object is not even redefinable in WebKit (measured: `configurable: false`), which is why both engines
+leave it realm-currency. Patching `Window.prototype` and nothing else: that is what shipped first, and
+the phone is where it showed — the report said the read was patched while the page went on answering the
+realm host, because an own property shadows a prototype one.

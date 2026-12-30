@@ -140,7 +140,7 @@ function rewrite({kind, text, baseUrl, url, style}) {
 // keeps its parser on the door, and a fragment's inline script bodies are left as written rather
 // than half-parsed in the page (`engine/rewrite-html.cjs`, WHY IT IS A UMD FACTORY).
 const CLIENT_BUNDLE = ['../url-codec.cjs', '../../realm-host.js', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
-  'referrer-shim.js',
+  'referrer-shim.js', 'document-uri.js',
   'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js',
   '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'css-sink.js', 'message-shim.js',
   'engine-api.js', 'bootstrap.js'];

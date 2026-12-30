@@ -10,6 +10,7 @@ const { createDomUrls } = require('./dom-urls.js');
 const { createFetchShim } = require('./fetch-shim.js');
 const { createCookieShim } = require('./cookie.js');
 const { createReferrerShim } = require('./referrer-shim.js');
+const { createDocumentUri } = require('./document-uri.js');
 const { createJsHelpers } = require('./js-helpers.js');
 const { createHistoryShim } = require('./history-shim.js');
 const { createWorkerShim } = require('./worker-shim.js');
@@ -50,7 +51,9 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     XMLHttpRequest: function FakeXhr() {},
     // The namespaces the installer looks for. This window has no `document`, which is not an
     // oversight: it models a global that is not a page, and the bundle's answer to that is to
-    // report `document.cookie` as skipped rather than to throw. The window that *is* a page —
+    // report `document.cookie` as skipped rather than to throw — the same answer its `Node` gives
+    // to `baseURI`, and the reason the document-address sink is constructed even here. The window
+    // that *is* a page —
     // and therefore gets a `document.cookie` decoded out of the mirror — is
     // `engine/client-bundle.test.js`, which runs the concatenated files the way a browser does.
     vibetopRealm: {createRealm},
@@ -58,6 +61,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopFetchShim: {createFetchShim},
     vibetopCookie: {createCookieShim},
     vibetopReferrer: {createReferrerShim},
+    vibetopDocumentUri: {createDocumentUri},
     vibetopJsHelpers: {createJsHelpers},
     vibetopHistory: {createHistoryShim},
     vibetopWorker: {createWorkerShim},
