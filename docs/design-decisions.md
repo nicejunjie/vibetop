@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_697 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_699 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -719,6 +719,8 @@ _697 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A module worker gets the page's own runtime, as an `import`, because that is the only position that runs first](#a-module-worker-gets-the-pages-own-runtime-as-an-import-because-that-is-the-only-position-that-runs-first)
 - [A name the served bytes call has to exist in the frames the page makes for itself](#a-name-the-served-bytes-call-has-to-exist-in-the-frames-the-page-makes-for-itself)
 - [A CSS string the page hands the browser is a request waiting to escape](#a-css-string-the-page-hands-the-browser-is-a-request-waiting-to-escape)
+- [A frame the page makes for itself is a document Lite never served, and its requests still leave the door](#a-frame-the-page-makes-for-itself-is-a-document-lite-never-served-and-its-requests-still-leave-the-door)
+- [A message the page sends is not always something a field can be written into](#a-message-the-page-sends-is-not-always-something-a-field-can-be-written-into)
 - [A policy that reports is a policy that sends, and Lite's violations are not the site's to hear](#a-policy-that-reports-is-a-policy-that-sends-and-lites-violations-are-not-the-sites-to-hear)
 
 <!-- END TOC -->
@@ -26516,6 +26518,80 @@ values too, and a broad restore would answer them in a currency the page never w
 nothing else (an absolute CDN URL still escapes), and it changes what every URL the door left alone
 resolves against. And rewriting `el.style` properties was measured as unused by all three gate sites —
 kept anyway, because the failure is a silently missing image and the engine being replaced covers it.
+
+## A frame the page makes for itself is a document Lite never served, and its requests still leave the door
+
+(2026-12-30, native engine.)
+
+**Symptom.** Excalidraw sent three `POST`s to `https://sentry.io/api/…/envelope/` per load, marked
+`DIRECT` — out of the door, straight to the internet — and **no call in the realm document's own
+`fetch`** had made them. The engine being replaced sent none. It is a library's telemetry rather than
+a broken picture, which is exactly why it matters: an escaped request is what the parity table is
+counted by, and three per load on one site is not noise.
+
+**Cause.** A library that does not trust the `fetch` it was handed goes and gets a native one, and the
+way to get one is a throwaway frame: `document.createElement('iframe')`, append it, read
+`contentWindow.fetch`, remove it. Sentry's transport does. That frame is a document the door never
+served — no bundle, no runtime — and its `fetch`, `XMLHttpRequest.prototype` and
+`Navigator.prototype` are *its realm's* objects, so the sinks installed in the served document are
+not in front of them. The engine being replaced does not have this gap because its client runs in
+every frame, not only in the one it served.
+
+**Fix.** The adoption `js-helpers.js` already needed for GeoGebra's scripts gains a second consumer:
+`adoptFrames(target, onAdopt)` calls the hook with each window the page reaches, because the
+`contentWindow`/`contentDocument` read is both the only door into that frame and synchronous — the
+sink is in place before the page's next statement. `bootstrap.js` passes the fetch shim's own `patch`
+over that window: the same `translate`, this document's realm, the frame's own prototypes, so nothing
+in the served document is touched. A window that already carries `__vtClient` is skipped: that frame
+was served, and has (or is about to have) a runtime of its own.
+
+**Measured.** Before: `sentry.io` requests `DIRECT fetch ×3`. After: `door 200 POST fetch ×3`, every
+one a proxy URL, none direct — and the six-site table (hnews, codemirror, github, excalidraw,
+youtube, geogebra) reads `escaped 0` on every site for the first time.
+
+**Rejected.** Letting the frame install the bundle itself: that is a request, and the page's next
+statement is synchronous. Adopting the CSS sink, `innerHTML` and the DOM URL properties too: a
+page-made frame is measured to hold *requests* (Sentry's) and *scripts* (GeoGebra's, which is what
+the adoption was written for), and each of the three is one more `patch(win)` on the day a site is
+measured needing it. Wrapping `fetch` once on a shared prototype: each realm has its own prototypes,
+and a served frame's own bundle would then be wrapped over. And adopting every window
+unconditionally: a cross-origin window throws on its first property read, so the hook is guarded
+twice — in the hook (which knows what a sink can survive) and in `adopt` (which must not cost the page
+the `contentWindow` it asked for).
+
+## A message the page sends is not always something a field can be written into
+
+(2026-12-30, both engines; found on the native one.)
+
+**Symptom.** `TypeError: Attempted to assign to readonly property` at `/__vt/bridge.js:791` on
+YouTube — inside **Lite's own** page code, not the site's — on the native engine, where the engine
+being replaced reports no such error. Worse than the noise: the two `postMessage`s a load makes were
+never delivered, because the throw happened before the send.
+
+**Cause.** The bridge writes the destination into the message it is about to send
+(`args[0].targetUrl = …`). On the old engine `args[0]` is that engine's own **envelope** —
+`MessageSandbox._wrapMessage` replaces the message with `{message, originUrl, targetUrl, type}`
+before Lite's hook runs, and its receiving half refuses a message whose `targetUrl` does not match —
+so the field is written into an object that always exists and is read back by the sender's own code.
+The native engine sends the page's message as written, so the same line writes into **the page's
+value**, and a page sends a string as often as an object. The bridge is strict code, and a strict
+assignment to a primitive throws: the message is lost, not merely unlabelled.
+
+**Fix.** Stamp only what can carry it (`stamp === Object(stamp)`, which also covers a symbol), keep
+the throw swallowed for a *frozen* object — a frozen message is the page's, not ours to rewrite — and
+leave `new URL` outside the guard so a malformed `targetOrigin` stays the page's own error rather than
+becoming a message sent to a destination nobody named.
+
+**Measured.** Before: two `postMessage` calls per YouTube load, both `THREW TypeError: Attempted to
+assign to readonly property`. After: both `ok`, and the site's page-error list drops from three
+entries to one (the remaining one is a telemetry POST, still under chase).
+
+**Rejected.** Wrapping primitives in an envelope on the native engine too: the receiving page would
+read `event.data` as an object it never sent, which trades a lost message for a wrong one. Skipping
+the stamp by asking which engine is running: the bridge answers both and is told neither, and an
+object message loses nothing by being stamped on either path. And putting `new URL` inside the same
+`try`: it would silently swallow the page's malformed `targetOrigin`, where the browser itself
+refuses the call.
 
 ## A policy that reports is a policy that sends, and Lite's violations are not the site's to hear
 

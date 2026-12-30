@@ -177,7 +177,7 @@
      * and sees Lite's real frame — rather than Lite's absence being a ReferenceError inside the
      * site's own program.
      */
-    function patch(target=globals) {
+    function patch(target=globals,onAdopt) {
       if(!target)return{patched:[],skipped:JS_HELPERS.slice(),shared:[],frames:0};
       const patched=[],skipped=[];
       for(const name of JS_HELPERS) {
@@ -186,7 +186,7 @@
           patched.push(name);
         } catch { skipped.push(name); }
       }
-      return{patched,skipped,shared:share(target),frames:adoptFrames(target)};
+      return{patched,skipped,shared:share(target),frames:adoptFrames(target,onAdopt)};
     }
 
     /** The same names on the window's prototype, for a frame that shares this realm. */
@@ -212,6 +212,12 @@
     // because the frame, not this bundle, decides when it is gone.
     const adopted=typeof WeakSet==='function'?new WeakSet():null;
 
+    // What else a frame the page made for itself needs, once per window. `js-helpers` does not
+    // know what the hook installs (`bootstrap.js` passes the network sinks, and knows nothing
+    // about them here) — it only knows that the read below is the one moment before the page can
+    // run anything inside that frame, so it is the moment to hand anything over.
+    let frameHook=null;
+
     /** Give a window the names, leaving any it already has — including its own realm's. */
     function adopt(target) {
       if(!target||typeof target!=='object')return target;
@@ -223,12 +229,20 @@
         } catch { break; }   // a window we may not touch: the ones already set still stand
       }
       if(adopted)adopted.add(target);
+      // The page gets the window the native getter answered whether the hook liked it or not, so
+      // a sink that cannot install itself in a foreign realm (a cross-origin window throws on the
+      // first property read) costs that frame its sinks, not the page its `contentWindow`.
+      if(frameHook)try { frameHook(target); } catch { /* the frame keeps its own runtime */ }
       return target;
     }
 
     /**
      * Patch the two getters a page has to read before it can run a script inside a frame it
      * created, and adopt whatever window each hands back (`contentDocument`'s `defaultView`).
+     * `onAdopt`, given once, is called with each window the page reaches — the hook is here
+     * because the hook point is: the read is the only door into that frame, and it happens
+     * before the page's next statement, which is early enough for a sink to be in place when the
+     * frame's own script or `fetch` runs.
      *
      * The read is the moment worth hooking: the page cannot reach the frame's document without
      * it, so the names are in place before the first script is appended — which is what the
@@ -236,7 +250,8 @@
      * because a frameset page's frames are made the same way, and a getter that is missing or
      * non-configurable (a browser that moved it) is skipped rather than fatal.
      */
-    function adoptFrames(target) {
+    function adoptFrames(target,onAdopt) {
+      if(typeof onAdopt==='function')frameHook=onAdopt;
       let patched=0;
       for(const iface of [target.HTMLIFrameElement,target.HTMLFrameElement]) {
         const proto=iface&&iface.prototype;

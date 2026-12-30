@@ -255,11 +255,45 @@
     // while a stranger's origin is looked up rather than block the page for it.
     const messageShim = createMessageShim({ globals });
 
+    /**
+     * The network sinks for a frame the page made for itself — the same `patch` over that frame's
+     * own `fetch`, `XMLHttpRequest.prototype` and `Navigator.prototype`, which are that realm's
+     * objects and so can be wrapped without touching this one's.
+     *
+     * WHY A FRAME THE PAGE MADE NEEDS THIS
+     *
+     * A library that does not trust the `fetch` it was handed goes and gets a native one, and the
+     * way to get one is a throwaway `about:blank` iframe: `document.createElement('iframe')`,
+     * append it, read `contentWindow.fetch`, remove it. Sentry's SDK does, which is how its
+     * transport works, and on Excalidraw that meant every envelope POST left the door — measured
+     * three per load, `DIRECT`, with no page call behind them in this document's `fetch` — while
+     * the engine being replaced sent none, because its client runs in every frame rather than
+     * only in the one the door served. The address is resolved against *this* document, which is
+     * right: a blank frame inherits its base URL from the document that made it, so a relative
+     * reference in it means the same page a relative reference here means.
+     *
+     * What is deliberately not handed over: the CSS sink, `innerHTML` and the DOM URL properties.
+     * A frame a page makes for itself is measured to hold *requests* (Sentry's) and *scripts*
+     * (GeoGebra's, which is what the adoption was written for); a page that renders a UI into its
+     * own frame would need those three as well, and each is one more `patch(win)` here the day a
+     * site is measured needing it.
+     */
+    const foreign = {patched: [], skipped: []};
+    const adoptSinks = win => {
+      // A frame the door served has its own runtime — or is on its way to have one, in which case
+      // its bundle will wrap this `fetch` again, which is harmless: `translate` answers a URL that
+      // is already ours unchanged, so a wrapped wrapper changes nothing.
+      if (!win || win.__vtClient) return;
+      const report = fetchShim.patch(win);
+      foreign.patched = foreign.patched.concat(report.patched);
+      foreign.skipped = foreign.skipped.concat(report.skipped);
+    };
+
     const dom = domUrls.patchAll(globals);
     const attrs = domUrls.patchAttributes(globals);
     const net = fetchShim.patch(globals);
     const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
-    const names = jsHelpers.patch(globals);
+    const names = jsHelpers.patch(globals, adoptSinks);
     const hist = historyShim.patch(globals);
     const workers = workerShim.patch(globals);
     const markup = htmlSink.patch(globals);
@@ -304,6 +338,11 @@
         workers.patched, markup.patched, styles.patched, messages.patched, refs.patched),
       skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
         workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped),
+      // Not a snapshot: frames are adopted as the page reaches them, so this object's two arrays
+      // grow after the report is built, and a diagnostics read of `__vtClient.frames.patched`
+      // answers what the page's own frames have been given *so far*. (`names.frames` is the
+      // different number: how many getters the adoption is hooked on in this document.)
+      frames: foreign,
     };
 
     // The engine has started, which on the path this replaces is the moment that engine's

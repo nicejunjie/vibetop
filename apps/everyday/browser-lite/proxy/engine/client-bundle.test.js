@@ -225,6 +225,22 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
       set textContent(value) { sandbox.cssBox.textContent = String(value); },
     };
     sandbox.Node = Node;
+    // A frame the page made for itself: another realm (its own `fetch`, its own prototypes) with no
+    // Lite runtime in it, because the door never served this document. Sentry's transport is the
+    // measured tenant — it reads a native `fetch` off a throwaway `about:blank` iframe precisely to
+    // escape monkey-patching, which on Excalidraw meant its envelopes left the door.
+    const frame = { calls: [], fetch: null };
+    frame.nativeFetch = frame.fetch = (input, init) => { frame.calls.push(input); return Promise.resolve('answered'); };
+    frame.XMLHttpRequest = function FrameXhr() {};
+    frame.XMLHttpRequest.prototype = { withCredentials: false, open() {}, send() {} };
+    frame.Navigator = function FrameNavigator() {};
+    frame.Navigator.prototype = { sendBeacon() { return true; } };
+    sandbox.innerFrame = frame;
+    const IFrame = function () {};
+    IFrame.prototype = {};
+    Object.defineProperty(IFrame.prototype, 'contentWindow', { get() { return frame; }, configurable: true, enumerable: true });
+    Object.defineProperty(IFrame.prototype, 'contentDocument', { get() { return null; }, configurable: true, enumerable: true });
+    sandbox.HTMLIFrameElement = IFrame;
   }
   // One source, joined in bundle order — because that is what the gateway serves and
   // what the page runs. Running the files one at a time would let a top-level leak
@@ -389,6 +405,36 @@ test('CSS the page hands the browser is rewritten by the door\'s own pass, in a 
   styleEl.tagName = 'STYLE';
   styleEl.textContent = '.b{background:url(/z.png)}';
   assert.match(page.cssBox.textContent, /url\(https:\/\/bl-u1000-3f/, 'and a <style> the page fills itself');
+});
+
+test('a frame the page makes for itself asks the door, in a page', () => {
+  // The published bundle, not the module: the claim is that the *page's* install reaches a frame
+  // the door never served, because Sentry reads `fetch` off such a frame and its envelopes were
+  // walking out of the door (3 per load on Excalidraw, `DIRECT`) while the engine being replaced —
+  // whose client runs in every frame — sent none.
+  const page = asAPage();
+  const frame = page.innerFrame;
+  assert.equal(frame.fetch, frame.nativeFetch, 'before the frame is reached, its fetch is its own');
+  const iframe = Object.create(page.HTMLIFrameElement.prototype);
+  assert.equal(iframe.contentWindow, frame, 'the read answers the frame\'s window, not a Lite wrapper');
+  assert.notEqual(frame.fetch, frame.nativeFetch, 'and the read installed the door over the frame\'s own fetch');
+  frame.fetch('/envelope/');
+  const asked = codec.parseProxyUrl(frame.calls[0]);
+  assert.equal(asked.destUrl, 'https://site.example/envelope/',
+    'a relative reference in a blank frame means the document that made it: ' + frame.calls[0]);
+  assert.equal(asked.sessionId, 'sess1', 'and it carries this tab\'s session, or the door cannot route it');
+  assert.equal(asked.windowId, '1~2~3');
+  assert.equal(asked.resourceType, 'a', 'and it is typed as data, like the page\'s own fetch');
+  assert.ok(page.__vtClient.frames.patched.includes('fetch'),
+    'the report says so: ' + JSON.stringify(page.__vtClient.frames));
+  // `equal`, not `deepEqual`: the report's arrays were built inside the vm, so a host `[]` is a
+  // different prototype and a deep comparison across realms never matches.
+  assert.equal(page.__vtClient.frames.skipped.length, 0,
+    'a frame with the three sinks skips none of them: ' + JSON.stringify(page.__vtClient.frames.skipped));
+  const second = Object.create(page.HTMLIFrameElement.prototype);
+  assert.equal(second.contentWindow, frame, 'the same frame reached through another element');
+  assert.equal(page.__vtClient.frames.patched.filter(name => name === 'fetch').length, 1,
+    'and it was wrapped once, not once per read: ' + JSON.stringify(page.__vtClient.frames.patched));
 });
 
 test('a router\'s pushState leaves the browser a reloadable proxy URL and the page the site address', () => {

@@ -133,6 +133,27 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     set textContent(value) { attrs.textContent = String(value); },
   };
   globals.HTMLTrackElement = proto('HTMLTrackElement');     // declared, but with no prototype property
+  // A frame the page made for itself: another realm, with its own `fetch`, and no Lite runtime in
+  // it because the door never served this document. Reading `contentWindow` is what hands it over
+  // (`js-helpers.js`'s adoption), so the fixture is a getter over a window rather than a window.
+  const frame = {
+    calls: [],
+    fetch(input, init) { frame.calls.push({ via: 'fetch', input, init }); },
+    XMLHttpRequest: function FrameXhr() {},
+    Navigator: function FrameNavigator() {},
+  };
+  frame.XMLHttpRequest.prototype = {
+    withCredentials: false,
+    open(method, address) { frame.calls.push({ via: 'open', method, address }); },
+    send(body) { frame.calls.push({ via: 'send', body }); },
+  };
+  frame.Navigator.prototype = { sendBeacon(address) { frame.calls.push({ via: 'beacon', address }); return true; } };
+  globals.HTMLIFrameElement = proto('HTMLIFrameElement');
+  Object.defineProperty(globals.HTMLIFrameElement.prototype, 'contentWindow',
+    { get() { return frame; }, configurable: true, enumerable: true });
+  Object.defineProperty(globals.HTMLIFrameElement.prototype, 'contentDocument',
+    { get() { return null; }, configurable: true, enumerable: true });
+  globals.innerFrame = frame;
   globals.attrs = attrs;
   globals.anchor = Object.create(globals.HTMLAnchorElement.prototype);
   return globals;
@@ -170,6 +191,32 @@ test('a page\'s fetch carries the document\'s session, window and type', () => {
   assert.equal(parsed.sessionId, 'sess1', 'so the gateway routes it to this session');
   assert.equal(parsed.windowId, '1~2~3', 'and to this tab, which is what the door authorises against');
   assert.equal(parsed.resourceType, 'a', 'and knows it is data, not a document');
+});
+
+test('a frame the page made for itself asks the door, not the internet', () => {
+  // The Sentry case: its transport does not trust the `fetch` it was handed, so it reads a native
+  // one off a throwaway `about:blank` iframe — and on Excalidraw every envelope POST left the door
+  // that way (3 per load, `DIRECT`, with no call in this document's `fetch` behind them) while the
+  // engine being replaced sent none, because its client runs in every frame. Lite's bundle cannot
+  // run there, so the `contentWindow` read is what hands the frame the sinks, and the address is
+  // resolved against the document that made the frame — which is what a blank frame's base URL is.
+  const page = installed();
+  const iframe = Object.create(page.globals.HTMLIFrameElement.prototype);
+  const frame = iframe.contentWindow;
+  assert.deepEqual(page.globals.innerFrame.calls, [], 'the read adopted the frame, it did not fetch anything');
+  frame.fetch('/envelope/');
+  const parsed = codec.parseProxyUrl(page.globals.innerFrame.calls[0].input);
+  assert.equal(parsed.destUrl, 'https://site.example/envelope/', 'resolved against the document, not the realm');
+  assert.equal(parsed.sessionId, 'sess1', 'and it carries this tab\'s session, or the door cannot route it');
+  assert.equal(parsed.windowId, '1~2~3');
+  assert.equal(parsed.resourceType, 'a', 'and it is typed as data, like this document\'s own fetch');
+  assert.ok(page.frames.patched.includes('fetch'), 'the install is in the report: ' + page.frames.patched.join(', '));
+  frame.fetch('/envelope/again');
+  assert.equal(page.frames.patched.filter(name => name === 'fetch').length, 1,
+    'and the frame was patched once, not once per read: ' + page.frames.patched.join(', '));
+  iframe.contentWindow.fetch('https://sentry.io/api/x');
+  assert.equal(codec.parseProxyUrl(page.globals.innerFrame.calls[2].input).destUrl, 'https://sentry.io/api/x',
+    'a second read of the same frame goes through the same wrapper, once');
 });
 
 test('a navigation is a proxy URL without the data type', () => {

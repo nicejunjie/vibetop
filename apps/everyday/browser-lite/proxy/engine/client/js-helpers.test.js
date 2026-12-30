@@ -195,6 +195,34 @@ test('adoption leaves a window that already has a name alone', () => {
   assert.equal(inner.__vt$code, helpers.code, 'and the missing ones are filled in');
 });
 
+test('a frame the page reaches is handed to whoever asked to see it, once', () => {
+  // The mechanism behind the Sentry case, without a network in the way: a library that does not
+  // trust the `fetch` it was handed reads a native one off a throwaway iframe's window, so the
+  // `contentWindow` read is the last moment a sink can still be installed there. It has to fire
+  // once per frame rather than once per read (a page reads it in a loop), and a hook that throws
+  // — a cross-origin window throws on its first property read — must not cost the page the window
+  // it asked for.
+  const { leaf, helpers } = harness();
+  const inner = {}, other = {};
+  const seen = [];
+  leaf.HTMLIFrameElement = {
+    prototype: { get contentWindow() { return this.which; }, get contentDocument() { return null; } },
+  };
+  helpers.patch(leaf, win => {
+    seen.push(win);
+    if (win === other) throw new Error('a cross-origin window throws on the first read');
+  });
+  const iframe = Object.create(leaf.HTMLIFrameElement.prototype);
+  iframe.which = inner;
+  assert.equal(iframe.contentWindow, inner);
+  assert.equal(iframe.contentWindow, inner, 'the second read answers the same window');
+  assert.deepEqual(seen, [inner], 'and the hook saw it once, not once per read');
+  iframe.which = other;
+  assert.equal(iframe.contentWindow, other, 'a hook that throws still hands the page its window');
+  assert.deepEqual(seen, [inner, other], 'and the throw did not stop the next frame being seen');
+  assert.equal(harness().helpers.patch(null, () => {}).frames, 0, 'no target, no hook, no frames');
+});
+
 test('a document Lite never served still resolves the helper names', () => {
   // GeoGebra's `web3d.nocache.js` is the reason this exists: a script the door served, running in
   // a same-origin document the page made for itself, where no bundle had run — so the served
