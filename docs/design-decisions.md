@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_641 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_642 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -664,6 +664,7 @@ _641 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a Cloudflare challenge that never clears — Lite, or the host's IP?](#browser-lite-a-cloudflare-challenge-that-never-clears-lite-or-the-hosts-ip)
 - [Browser Lite: p5.js answered Run with "undefined is not a constructor" — every untyped Blob was stored as a script](#browser-lite-p5js-answered-run-with-undefined-is-not-a-constructor-every-untyped-blob-was-stored-as-a-script)
 - [Browser Lite: the WebKit realm fixture failed on an uncaught "Blocked a frame" thrown inside hammerhead](#browser-lite-the-webkit-realm-fixture-failed-on-an-uncaught-blocked-a-frame-thrown-inside-hammerhead)
+- [Browser Lite: the native CSS pass is a scanner, because the old engine's regex cannot see a quoted URL with a space](#browser-lite-the-native-css-pass-is-a-scanner-because-the-old-engines-regex-cannot-see-a-quoted-url-with-a-space)
 
 <!-- END TOC -->
 
@@ -24315,3 +24316,46 @@ finding: with the gate moved to the gateway's door it threw 4/4, and with HEAD's
 gate left inside the engine's pipeline 5/5, so the inversion neither caused nor
 fixed it. Response headers, response ordering and the per-request microtask were
 each measured and each ruled out separately.
+
+## Browser Lite: the native CSS pass is a scanner, because the old engine's regex cannot see a quoted URL with a space
+
+**Symptom.** Writing `proxy/engine/rewrite-css.cjs`, the obvious first move was to
+keep the engine being replaced exactly — including its one stylesheet regex,
+`/(url\s*\(\s*(['"]?))([^\s]*?)(\2\s*\))|(@import\s+(['"]))([^\s]*?)(\6)/g`. Run
+against a corpus of the CSS that matters, that regex answers *no URL* for
+`url("My Font.woff2")`, `url(a\ b.png)`, `@import"n.css";` and `URL(x.png)`, and
+answers *URL* for text inside a comment and inside a `content:` string.
+
+**Cause.** `[^\s]*?` is the whole story: a space ends the token whether the URL is
+quoted or not, and CSS allows spaces in a quoted URL. And a regex over a byte
+stream cannot tell a resource from CSS that merely looks like one — it has no
+notion of a comment or a string. Two further rewrites in the same pass
+(`:hover` → `[data-hammerhead-hovered]`, `a[href=` → the stored-attribute name) are
+not regex artefacts but model ones: that engine rewrites DOM *attributes* to proxy
+URLs and keeps the author's value in `hammerhead|stored-data-*`, so a selector has
+to point at the stored name.
+
+**Fix.** The native pass scans instead of matching — comments, strings, the `url(`
+function name with its identifier boundaries (`--brand-url(`, `urlset(`), quoted
+and unquoted tokens, `@import` with or without parentheses — and knows nothing
+about proxies: it hands the URL token to a `resolve(url, kind)` the caller supplies
+and splices the answer back between the original quotes, so a sheet keeps the
+quoting it was written with. `proxy/rewrite-css-parity.test.cjs` then drives **both
+engines** over the corpus and asserts each one's answer, which makes every
+divergence a row of data rather than a paragraph of prose. Two mechanisms surfaced
+while writing that comparison and are encoded in it, because both look like bugs if
+you compare call lists instead of outputs: the old engine evaluates its processor on
+`url()`'s empty token and then throws the answer away, and it declines a special
+page (`about:blank`) *before* the processor is reached — so "which URLs did it look
+at" is not "which did it rewrite".
+
+**Rejected.** Porting the regex (it inherits the space bug and the comment/string
+false positives, and a scanner is no longer the risk it was for JavaScript — CSS has
+no regex-versus-division ambiguity). Reproducing the `:hover` and stored-attribute
+rewrites now (they follow from the HTML rewriter's decision about DOM attributes,
+which is not made yet — see `docs/plans/browser-lite-engine.md`, which also records
+the open question of whether a `<link>` stylesheet in Lite applies `:hover` at all
+today, given that nothing in `hammerhead.js` appears to set the attribute the
+rewrite points at). Also rejected: rewriting `sourceMappingURL` comments the way the
+old pass does — it deletes them, a proxy could rewrite them, and nobody is stepping
+through proxied CSS maps.

@@ -1,9 +1,11 @@
 # Browser Lite: a self-developed rewrite engine
 
-Status: **approved and started** (2026-12-29). The seam is being built; the first
-module (`proxy/engine/url-codec.cjs`) is in and pinned to the old engine's wire
-format by a differential test. Nothing user-visible changes until the native
-engine can serve a page, so `VERSION`/`sw.js` stay untouched until then.
+Status: **approved and in progress** (started 2026-12-29). Milestone 0 has landed
+and shipped; two engine modules are in — `url-codec.cjs`, pinned to the old
+engine's wire format, and `rewrite-css.cjs`, pinned to the old engine's answers by
+a differential test — and Lite's own routes are answered at the gateway's door.
+Nothing user-visible changes until the native engine can serve a page, so
+`VERSION`/`sw.js` stay untouched until then.
 
 ## Why
 
@@ -77,8 +79,20 @@ Two things this step cost that are worth not re-learning:
 
 The goal, stated once: the gateway must not need the engine in order to accept a
 connection, decide admission and shape the response headers — that is what lets
-a second engine exist at all. It now does not, for everything except dispatching
-the routes named above.
+a second engine exist at all.
+
+**Landed since (`proxy/gateway-routes.cjs`).** Lite's own `/__vt/*` routes are now
+registered on a table the gateway answers from, on the other side of the gate and
+before an engine is asked (a WebSocket upgrade is a website's, so it never enters
+that table). The static-response semantics are hammerhead's, reproduced on purpose
+— `<METHOD> <pathname>` with the query stripped, an md5 ETag, a bare `304` on
+`If-None-Match`, `max-age=31536000` — because the shared bridge is 40 KB and cached
+for a year behind its own `?v=<etag>`; a changed header here is a page refetching
+that on every navigation, which is why the tests pin the values and not merely the
+status. What still needs the engine is the *require* of it: eight engine modules
+are loaded in `gateway.cjs` at module scope — before any request exists, so a
+native-only host cannot start without the old engine installed — with five more
+loaded lazily inside methods.
 
 Two external reviews (`agy`, `codex`) rejected the first draft's two
 load-bearing ideas, and both corrections are adopted:
@@ -123,7 +137,25 @@ resolves through `node_modules` (`engine/independence.test.js` enforces both).
 No build step.
 
 - `url-codec.cjs` — proxy URL build/parse. **In.**
-- `rewrite-html.cjs`, `rewrite-css.cjs` — escape-aware scanners with the traps
+- `rewrite-css.cjs` — the URLs in `url()` and `@import`, as a scanner. **In.**
+  `proxy/rewrite-css-parity.test.cjs` compares it against the old engine's
+  stylesheet pass over a corpus of the CSS that matters, and records every
+  difference as data rather than as a comment: the old one cannot see a quoted URL
+  containing a space (`[^\s]*?`), so `url("My Font.woff2")` shipped untouched,
+  and it does rewrite URLs inside a comment or a `content:` string, which are text.
+  Three things the old pass does besides proxying a URL are deliberately **not**
+  reproduced — `:hover` → `[data-hammerhead-hovered]`, attribute selectors → their
+  stored-attribute name, and dropping `sourceMappingURL` comments — because the
+  first two only make sense in an engine that rewrites DOM *attributes* to proxy
+  URLs and keeps the author's value elsewhere. That is a decision for
+  `rewrite-html.cjs`, so it is decided there and not here.
+  **Open, and it should be measured before that decision:** whether a `<link>`
+  stylesheet in Lite today applies `:hover` at all. The server-side pass rewrites
+  the pseudo-class into that attribute selector, and nothing in
+  `hammerhead.js` appears to set the attribute (it is defined in the attribute
+  dictionary and otherwise only mentioned in two comments), so a rewritten rule may
+  simply never match.
+- `rewrite-html.cjs` — escape-aware scanners with the traps
   pinned by tests (raw-text elements, comments, unquoted attributes, `srcset`,
   `srcdoc`).
 - `rewrite-js.cjs` — a maintained, upgradable parser (`acorn` current, vendored
