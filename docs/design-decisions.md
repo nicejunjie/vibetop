@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_663 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_664 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -686,6 +686,7 @@ _663 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native path had no cookies, and the tab's `Cookie` header was the wrong thing to send](#browser-lite-the-native-path-had-no-cookies-and-the-tabs-cookie-header-was-the-wrong-thing-to-send)
 - [Browser Lite: a realm page's `document.cookie` is decoded out of a mirror, and the mirror's name is the contract](#browser-lite-a-realm-pages-documentcookie-is-decoded-out-of-a-mirror-and-the-mirrors-name-is-the-contract)
 - [Browser Lite: the native JS rewrite vendors its parser, and edits spans rather than reprinting an AST](#browser-lite-the-native-js-rewrite-vendors-its-parser-and-edits-spans-rather-than-reprinting-an-ast)
+- [Browser Lite: the realm's `top` is found by counting realm ancestors, and degrades to the native frame where Chrome's list is absent](#browser-lite-the-realms-top-is-found-by-counting-realm-ancestors-and-degrades-to-the-native-frame-where-chromes-list-is-absent)
 
 <!-- END TOC -->
 
@@ -25201,3 +25202,40 @@ the site gets reformatted, so a rewrite diff becomes a whitespace diff and comme
 which puts two edits on one span and therefore needs an outer-first rule; and idempotency of a
 resolved literal, which only holds if the injected `resolve` declines its own output — now stated
 in the option's documentation, because a resolver that rewrites its own answer loops.
+
+
+## Browser Lite: the realm's `top` is found by counting realm ancestors, and degrades to the native frame where Chrome's list is absent
+
+**Symptom.** A rewritten script needs `__vt$top(top)` to answer with *something*. Answering
+with the native `window.top` is the bug the rewrite exists to fix (a site's frame-detection
+loop walked `o = o.parent` comparing it against an instrumented `parent`, never matched, and
+grew an array until the tab ran out of memory on weather.com); answering with `window` is a
+lie a site can catch.
+
+**Cause.** The right answer is the *tab root* — the outermost window of this tab's own frame
+tree, which the page can also reach by walking `.parent` upward, so the loop terminates. But a
+realm page cannot ask how deep it is: it is in a frame Lite owns, inside a page Lite owns, and
+the only thing it can read about its ancestors is `location.ancestorOrigins`, which is a
+Chrome-only list of ancestor origins. Everything else about the ancestors is opaque.
+
+**Fix.** Count the entries in `ancestorOrigins` that are realm hosts — a realm origin is
+`https://bl-u<uid>-<hash>.<domain>` with no path — and walk up that many frames. Counting
+rather than stopping at the first non-realm entry is deliberate: it is the same answer when
+Lite's frames are contiguous (they are), and it does not bet a page on which end of the list
+`ancestorOrigins` starts at, which is a detail no page should be depending on. `parent` is
+answered only from the root, because below the root the native parent *is* another frame of the
+same tree and frame lookups need the truth.
+
+**Where it degrades, and why that is the safe direction.** Safari and Firefox have no
+`ancestorOrigins`, so the count is unknown and the answer is `null`: every helper hands back
+the value it was given, which is the frame the page saw before any of this existed — Lite's
+real frame — rather than a wrong window. A wrong window would be worse than no rewrite, because
+a site that compares two windows and finds them unequal walks on, and a site that reads a
+property off the wrong frame gets an answer it cannot tell is stale.
+
+**Rejected.** Guessing the depth from `window.name` or a query flag (Lite would have to tell
+every frame, including ones the site creates itself); answering `top` with the realm window
+always (correct for a top-level realm page, and a lie for a site that frames itself, which is
+what breaks frame lookups); and treating a missing `ancestorOrigins` as zero ancestors, which
+would silently make every Safari and Firefox tab its own root and turn the frame-detection loop
+into a different bug on a different browser than the one it was fixed on.
