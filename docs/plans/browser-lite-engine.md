@@ -527,15 +527,20 @@ says which it is.
   session's two readable facts (id, jar), a stand-in `this.proxy` answers the one upgrade, and
   the third coupling, which only a real boot found, is gone: `workerModule().runtimePath` is a
   hash of hammerhead's worker bundle and `gate()`'s static-admission list reads it, so *every*
-  `/__vt/engine/client.js` fetch used to resolve the engine being replaced. Two per-request
-  couplings remain on a native-only host, both lazy and both named: a **module worker**
-  (`!sm` URLs and `POST /__vt/worker`) still resolves the worker module, which is the plan's
-  worker gap; and a **partition jar** — `gateway.cjs`'s `jar(record)` asks
-  `cookieStore.get('partition:'+topSite)` with no jar to adopt, and `CookieStore.get` falls back
-  to `new (cookieJar())()`, hammerhead's class (`cookie-store.cjs:30`). The main jar never takes
-  that branch, because `gateway.cjs` hands the store `this.session.cookies` as the jar to adopt —
-  which is why the boot test passes and why the partition branch is a *named* gap rather than a
-  measured one: nothing in the fixture opens a partitioned context.
+  `/__vt/engine/client.js` fetch used to resolve the engine being replaced. **One per-request
+  coupling remains** on a native-only host, lazy and named: a **module worker** (`!sm` URLs and
+  `POST /__vt/worker`) still resolves the worker module, which is the plan's worker gap. A second
+  one was found on the way and closed — a **partition jar**: `gateway.cjs`'s `jar(record)` asks
+  `cookieStore.get('partition:'+topSite)` with no jar to adopt, and `CookieStore.get` fell back to
+  `new (cookieJar())()`, hammerhead's class (`cookie-store.cjs:30`). The main jar never took that
+  branch, because the gateway hands the store `this.session.cookies` as the jar to adopt — which
+  is exactly why booting was green and the jar was not.
+  **The fix, and how it is proved:** the door now tells the store its class (`gateway.cjs` passes `() => this.session.newJar()`, and leaves it unset
+  for hammerhead, whose door builds what it always built), and the guarded child asserts
+  `partition NativeCookieJar "probe=1"` — the assertion is in the child rather than in a unit test
+  because in a unit test the engine is installed, so "nothing asked for it" cannot fail. Nothing
+  in the fixture opens a partitioned context, so this was a branch no browser run would have found
+  either (`docs/design-decisions.md`).
 - **The jar is Lite's now; what the door still reaches for is a *fallback* jar.** The dependency
   question is closed: `tough-cookie` is declared in `proxy/package.json` (at the version
   the old engine already used, so the public-suffix list and the parser are the same
@@ -545,10 +550,12 @@ says which it is.
   `proxy/native-session.cjs` landed — it is Lite's own, on the same `tough-cookie`, whose
   serialisation is the format already on disk. What is left of this bullet is therefore narrower
   than its old title: `cookie-store.cjs` keeps hammerhead's `Cookies` behind a lazy
-  `cookieJar()`, and that branch is taken only when `CookieStore.get` is handed no jar to adopt
-  — the main jar is adopted from the session, so the branch that still resolves the old engine is
-  the partition one (see the booting bullet). `gateway.cjs`'s module-scope require and the
-  choice-seam claims are pinned by `engine-choice.test.cjs`. `cookie-library.test.cjs` pins the hazard that made this worth
+  `cookieJar()`, and that branch is taken only when `CookieStore.get` is handed no jar to adopt —
+  today that is a partition jar, and a native door now supplies `jarFor` so the branch builds
+  Lite's class instead (see the booting bullet). What remains of the coupling is therefore the
+  *hammerhead* path's own, plus the module worker: a native door no longer resolves the old
+  engine on any jar. `gateway.cjs`'s module-scope require and the choice-seam claims are pinned by
+  `engine-choice.test.cjs`. `cookie-library.test.cjs` pins the hazard that made this worth
   a seam of its own: tough-cookie refuses a `Cookie` built by another copy of itself, so
   the two choices must keep resolving to one module object.
 - **A dependency change is a deploy of its own.** `build-release.py` compares

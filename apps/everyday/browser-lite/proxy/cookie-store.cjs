@@ -1,16 +1,22 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {hammerhead}=require('./engine.cjs');
-// The jar itself is still the old engine's (`session/cookies`) — that is the dependency the
+// The default jar is still the old engine's (`session/cookies`) — that is the dependency the
 // plan names as what the door last needs it for. Asking for it here rather than at module
 // scope is the difference between *loading* the door and *booting* it: a process that chose
 // the native engine can require this file, and only pays the engine's price when a jar is
-// actually built (`CookieStore.get`), which on that path happens on the first page.
+// actually built (`CookieStore.get`).
+//
+// Which jar gets built is now the door's say so, twice over. The main jar is *adopted*: the
+// gateway hands `get` the session's own, so the fallback below never runs for it. A partition
+// jar is not adopted — nothing hands the store a jar for a context it has just met — so a
+// native door passes `jarFor`, and without that one option a native-only host would resolve
+// rammerhead the first time a partitioned context asked for a jar.
 let Jar=null;
 const cookieJar=()=>Jar||(Jar=hammerhead('session/cookies'));
 class CookieStore {
- constructor({file,maxJars=1024,maxCookies=3000}={}) {
-  Object.assign(this,{file,maxJars,maxCookies});this.jars=new Map();this.saved=new Map();
+ constructor({file,maxJars=1024,maxCookies=3000,jarFor=null}={}) {
+  Object.assign(this,{file,maxJars,maxCookies,jarFor});this.jars=new Map();this.saved=new Map();
   if(file && fs.existsSync(file)) {
    const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
    try {
@@ -27,7 +33,10 @@ class CookieStore {
  get(key,existing) {
   if(this.jars.has(key))return this.jars.get(key);
   if(new Set([...this.jars.keys(),...this.saved.keys()]).size>=this.maxJars && !this.saved.has(key))throw new Error('Cookie partition limit');
-  const jar=existing||new (cookieJar())();if(this.saved.has(key)){jar.setJar(this.saved.get(key));this.saved.delete(key);}
+  // `jarFor` is the door's own class, for a jar nobody supplied; the engine's is the default
+  // because that is what a hammerhead door has always built, byte for byte.
+  const jar=existing||(this.jarFor?this.jarFor():new (cookieJar())());
+  if(this.saved.has(key)){jar.setJar(this.saved.get(key));this.saved.delete(key);}
   const set=jar._set,store=this;
   jar._set=function(...args){const result=set.apply(this,args);if(result.length)store.save();return result;};
   this.jars.set(key,jar);return jar;

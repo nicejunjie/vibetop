@@ -130,6 +130,20 @@ class NativeSession {
     this.id=id;
     this.cookies=cookies||new NativeCookieJar();
   }
+  // A jar of this session's own class, for the one place the door asks the cookie store for a
+  // jar without handing it one to adopt: a *partition* jar (`gateway.jar(record)` for a
+  // partitioned context). Without this the store's fallback builds hammerhead's class, which is
+  // the last thing a native-only host resolved on first use — measured, not assumed: in a
+  // process with the old engine unresolvable the main jar is adopted fine and
+  // `get('partition:…')` throws `vt-no-old-engine`.
+  //
+  // The `toughCookie` is passed through rather than re-asked, because tough-cookie refuses a
+  // `Cookie` built by another copy of itself (`cookie-library.test.cjs`): a partition jar has to
+  // speak the same module object as the session's jar, and a jar handed in from outside may
+  // carry no `tough` at all, in which case the seam's default is the right answer.
+  newJar() {
+    return new NativeCookieJar({toughCookie: this.cookies && this.cookies.tough});
+  }
 }
 
 // The native path's `this.proxy`. One method is ever called (`_onUpgradeRequest`, from

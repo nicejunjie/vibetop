@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_671 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_672 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -694,6 +694,7 @@ _671 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a native door boots with rammerhead absent, and the cookie jar is why that was hard](#browser-lite-a-native-door-boots-with-rammerhead-absent-and-the-cookie-jar-is-why-that-was-hard)
 - [Browser Lite: the attribute shim refuses what is not a request, because the codec will happily wrap `javascript:`](#browser-lite-the-attribute-shim-refuses-what-is-not-a-request-because-the-codec-will-happily-wrap-javascript)
 - [The fixture check's realm mode came from the shell, so a forgotten variable looked like a broken bridge](#the-fixture-checks-realm-mode-came-from-the-shell-so-a-forgotten-variable-looked-like-a-broken-bridge)
+- [Browser Lite: a native door that booted without rammerhead still reached for it — on the second jar](#browser-lite-a-native-door-that-booted-without-rammerhead-still-reached-for-it-on-the-second-jar)
 
 <!-- END TOC -->
 
@@ -25474,3 +25475,38 @@ registry is what `native-request.test.cjs` and the older fixtures still exercise
 check passes `''` for legacy mode, not `'0'` — a variable whose name reads like a boolean and
 whose value is a string will otherwise quietly select realms while the check asserts legacy
 behaviour.
+
+## Browser Lite: a native door that booted without rammerhead still reached for it — on the second jar
+
+**Symptom.** A gateway built with `engine:'native'` boots in a process where rammerhead cannot be
+resolved: the entry redirect, the rewritten page, the client bundle and the cookie round trip all
+work. Ask the same door for a *partition* jar and it throws `vt-no-old-engine:
+rammerhead/package.json`.
+
+**Cause.** `CookieStore.get(key, existing)` only builds a jar of its own when nobody hands it
+one: `const jar = existing || new (cookieJar())()`. The main jar is always handed one —
+`gateway.cjs` calls `cookieStore.get('main', this.session.cookies)` — so the fallback that
+resolves the old engine never runs for the jar the boot test touches. A partition jar is the
+opposite case: `jar(record)` has just met the context and has no jar to adopt, so the fallback
+runs, and hammerhead's `Cookies` is what it has always built there. Booting was settled; *the
+second jar* was not, and nothing in the fixture opens a partitioned context, so no test reached
+it.
+
+**Fix.** The door tells the store which class it uses: `CookieStore` takes a `jarFor` option, and
+`gateway.cjs` passes `() => this.session.newJar()` on the native path only. `NativeSession.newJar`
+passes its own `tough-cookie` module through rather than re-asking the seam, because tough-cookie
+refuses a `Cookie` built by another copy of itself — a partition jar with its own module object
+would store nothing, quietly.
+
+**Rejected.** Making `jarFor` unconditional (a hammerhead door builds what it always built, and
+the byte-for-byte equivalence of that path is the constraint the whole engine swap is held to, so
+it gets the default and not a new code path); having `gateway.jar()` mint the jar itself and pass
+it as `existing` (it would then bypass `CookieStore`'s `_set`-wraps-and-saves hook, which is how
+a partition's cookies ever reach the profile); and deleting the fallback outright, which is what
+a hammerhead door still needs.
+
+**Trap worth naming.** "The door boots with the old engine unresolvable" is *not* the same claim
+as "the door never asks for it", because a lazy `Jar || (Jar = …)` fallback fails on the first
+request that takes a rarer branch than boot does. The assertion therefore lives in the guarded
+child process, on the branch itself — `partition NativeCookieJar "probe=1"` — and not in a unit
+test where the engine is installed and "nothing asked" is unfalsifiable.

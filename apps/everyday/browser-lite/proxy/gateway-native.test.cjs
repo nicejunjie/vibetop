@@ -403,6 +403,11 @@ source.listen(0,'127.0.0.1',async()=>{
   const bundle=await get(new URL('/__vt/engine/client.js',entry.headers.location).href);
   out.push('client '+bundle.status+' '+bundle.text.includes('vibetopRealm'));
   out.push('jar '+gateway.session.cookies.serializeJar().slice(0,42));
+  // The one jar the store is never handed: a partition jar, for a context it has just met. This
+  // is where a native door used to reach back for rammerhead after booting without it.
+  const partition=gateway.cookieStore.get('partition:http://shop.example');
+  partition._set('http://shop.example/',['probe=1; Path=/']);
+  out.push('partition '+partition.constructor.name+' '+JSON.stringify(partition.getHeader({url:'http://shop.example/',hostname:'shop.example'})));
   await gateway.close();await egress.close();source.close();
   fs.writeSync(1,out.join('\\n')+'\\n');
   process.exit(0);
@@ -426,6 +431,9 @@ test('a native door boots, serves a page and keeps its cookies where the old eng
   assert.match(out,/asset 200 true/,'and reached the site again under its own name on the next request: '+out.split('\n')[4]);
   assert.match(out,/client 200 true/,'and Lite\'s own client bundle is readable, which is the request the gate answers without ever naming the engine\'s worker runtime: '+out.split('\n')[5]);
   assert.match(out,/jar \{"version":"tough-cookie@/,'the jar the store saves is tough-cookie JSON — the bytes already on disk: '+out.split('\n')[6]);
+  assert.match(out,/partition NativeCookieJar "probe=1"/,
+    'and so is a partition jar, which is the one jar the store is never handed — the branch that '+
+    'used to reach back for rammerhead after the door had booted without it: '+out.split('\n')[7]);
 });
 
 test('and the same boot with the hammerhead door still fails on the guard, which is what makes the claim above mean anything',()=>{

@@ -173,3 +173,24 @@ test('the hammerhead door still constructs the same objects it did before the na
       'and registers the session in it, where the engine\'s routes look an id up');
   } finally { await gateway.close(); }
 });
+
+test('a session mints a jar of its own class, because the store is not handed one for a partition',()=>{
+  // `CookieStore.get(key)` builds a jar itself whenever nobody hands it one, and the only jar the
+  // door does not hand it today is a partition jar. Without `newJar` that fallback is hammerhead's
+  // class, which is why `gateway-native.test.cjs` proves the claim in a process where the old
+  // engine cannot be resolved at all; what this process can prove is the three things that claim
+  // needs and the guard cannot see: same class, jars that do not share state, and one
+  // `tough-cookie` module object — tough-cookie refuses a `Cookie` built by another copy of
+  // itself, so a partition jar that asked its own copy would silently store nothing.
+  const session=new NativeSession({id:'sess1'});
+  const partition=session.newJar();
+  assert.ok(partition instanceof NativeCookieJar,'a partition jar is the door\'s own class: '+partition.constructor.name);
+  assert.equal(partition.tough,session.cookies.tough,'and it speaks the session jar\'s tough-cookie module');
+  partition._set(DEST,['probe=1; Path=/']);
+  assert.match(partition.getHeader({url:DEST,hostname:'shop.example'}),/probe=1/,'and it stores');
+  assert.equal(session.cookies.getHeader({url:DEST,hostname:'shop.example'}),null,
+    'while the session jar stays empty: two contexts, two jars');
+  // A jar handed in from outside names no `tough`, and the seam's default is then the answer.
+  assert.ok(new NativeSession({id:'s',cookies:{}}).newJar() instanceof NativeCookieJar,
+    'a foreign jar still mints native replacements');
+});

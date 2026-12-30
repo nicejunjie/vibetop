@@ -230,7 +230,12 @@ class BrowserGateway {
       this.session.setExternalProxySettings(externalProxy.replace(/^http:\/\//,''));
       this.session.disableHttp2();
     }
-    this.cookieStore=new CookieStore({file:cookieFile});
+    // The store builds a jar of its own whenever `get` is not handed one, and the only jar it is
+    // not handed today is a *partition* jar — so on the native path the store has to know the
+    // door's class, or a native-only host resolves rammerhead on the first partitioned context
+    // even though it booted without it. Left unset for hammerhead: that door builds what it
+    // always built.
+    this.cookieStore=new CookieStore({file:cookieFile, jarFor:nativeDoor?()=>this.session.newJar():null});
     this.tabStore=new TabStore(cookieFile?path.join(path.dirname(cookieFile),'tabs.json'):null);
     this.shortcutStore=new ShortcutStore(cookieFile?path.join(path.dirname(cookieFile),'shortcuts.json'):null);this.cookieStore.get('main',this.session.cookies);
     // Ad blocker: on by default, per-user toggle synced like tabs/shortcuts. The
