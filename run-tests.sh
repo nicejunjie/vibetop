@@ -56,7 +56,10 @@ skip() {
 
 # --- Python: terminal manager (endpoints + pure logic + static) -------------
 PYTHON_RUNNER=
-for candidate in python python3; do
+# Fall back to the system interpreter: a conda or venv python earlier on PATH may
+# lack pytest while the system one has it, and the manager itself runs on
+# /usr/bin/python3 — so it is also the more representative of the two.
+for candidate in python python3 /usr/bin/python3; do
     if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -m pytest --version >/dev/null 2>&1; then
         PYTHON_RUNNER=$candidate
         break

@@ -58,6 +58,18 @@ def main():
         for item in source.iterdir():
             if item.is_file() and (item.suffix in (".cjs", ".js", ".css", ".html") or item.name in ("package.json", "pnpm-lock.yaml")):
                 shutil.copyfile(item, stage / item.name)
+        # The self-developed engine is a directory, not a build product: it has
+        # no dependencies and no build step, and the runtime resolves it as
+        # ./engine — so it ships as itself, keeping the release's layout equal
+        # to the checkout's. (A flat copy would collide with the proxy's names.)
+        engine = source / "engine"
+        if not engine.is_dir():
+            parser.error("proxy/engine is missing; the rewrite engine is part of the runtime")
+        for item in sorted(engine.rglob("*")):
+            if item.is_file() and item.suffix in (".cjs", ".js", ".css", ".html"):
+                target = stage / "engine" / item.relative_to(engine)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(item, target)
         # The egress spawns this prebuilt helper to give HTTPS tunnels a real
         # Chrome ClientHello; it ships beside egress.cjs, which finds it by name.
         helper = Path(__file__).with_name("chrometls") / "vt-chrometls"
@@ -72,6 +84,10 @@ def main():
             shutil.copytree(args.reuse / "node_modules", stage / "node_modules", symlinks=True)
         subprocess.run([node, "build-engine.cjs"], cwd=stage, check=True)
         tests = sorted(path.name for path in stage.iterdir() if path.name.endswith((".test.cjs", ".test.js")))
+        # The engine's units are run here as well as by ./run-tests.sh: they are
+        # the only proof of the wire format both engines have to agree on, and a
+        # release must not be able to ship without them passing.
+        tests += sorted("engine/" + path.name for path in (stage / "engine").iterdir() if path.name.endswith((".test.cjs", ".test.js")))
         subprocess.run([node, "--test", *tests], cwd=stage, check=True)
         # Ship licenses carried by dependency packages. Keep source patches so
         # an offline upgrade is reproducible, but omit test fixtures from code.
