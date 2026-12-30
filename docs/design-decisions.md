@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_668 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_671 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -691,6 +691,9 @@ _668 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the door's own client bundle sits on the static list, because it holds no document's cookies](#browser-lite-the-doors-own-client-bundle-sits-on-the-static-list-because-it-holds-no-documents-cookies)
 - [Browser Lite: the native cookie mirror escapes `%` and `;`, where the old engine mirrors jar values raw](#browser-lite-the-native-cookie-mirror-escapes-and-where-the-old-engine-mirrors-jar-values-raw)
 - [Browser Lite: a native POST is read before it is dialled, and its budget is the door's existing one](#browser-lite-a-native-post-is-read-before-it-is-dialled-and-its-budget-is-the-doors-existing-one)
+- [Browser Lite: a native door boots with rammerhead absent, and the cookie jar is why that was hard](#browser-lite-a-native-door-boots-with-rammerhead-absent-and-the-cookie-jar-is-why-that-was-hard)
+- [Browser Lite: the attribute shim refuses what is not a request, because the codec will happily wrap `javascript:`](#browser-lite-the-attribute-shim-refuses-what-is-not-a-request-because-the-codec-will-happily-wrap-javascript)
+- [The fixture check's realm mode came from the shell, so a forgotten variable looked like a broken bridge](#the-fixture-checks-realm-mode-came-from-the-shell-so-a-forgotten-variable-looked-like-a-broken-bridge)
 
 <!-- END TOC -->
 
@@ -25378,3 +25381,96 @@ would be free to crowd out every other tab's upload).
 the old path's behaviour too, and it is what keeps an ordinary page request from awaiting a
 stream that will never end — so "the door reads bodies" does not mean "every request pays for a
 read".
+
+## Browser Lite: a native door boots with rammerhead absent, and the cookie jar is why that was hard
+
+**Symptom.** `VT_BROWSER_ENGINE=native` could serve requests but could not *start* on a host
+without the old engine: `require('rammerhead/package.json')` threw inside the gateway
+constructor, before the first page of the first milestone could be asked.
+
+**Cause.** The constructor built three old-engine objects — hammerhead's `Session`, `Proxy` and
+`JSMemCache` — of which the native path reads almost nothing: `serveNative()` wants the session's
+**id** and its cookie **jar**. Two things turned out to be less simple than "build two objects
+natively". **(1)** A fourth coupling, found only by booting a real door in a guarded child
+process: `workerModule().runtimePath` is a *hash of hammerhead's worker bundle*, and it is read
+both to register a route and inside `gate()`'s static-admission list — so every
+`/__vt/engine/client.js` fetch resolved the engine being removed. **(2)** "The native path calls
+two jar methods" is true of `serveNative()` alone; `CookieStore` serialises the jar and
+`login-import.cjs` finds and puts cookies in it, and those call the *sync* variants, which
+tough-cookie 4.1.3 answers on the **store** rather than on the jar.
+
+**Fix.** `proxy/native-session.cjs`, three small classes: `NativeSession` (id + jar),
+`NativeCookieJar` (the whole surface the door touches, on the seam's `toughCookie('native')`,
+whose JSON is byte-compatible with what the other engine leaves on disk — so no migration in
+either direction — and which reproduces hammerhead's two site-visible quirks: a `Set-Cookie` over
+4096 bytes is dropped rather than truncated, and `Domain=localhost` loses its domain, GH-1491),
+and `NativeProxy` (the native path's `this.proxy`, which proxies nothing). `gateway.cjs` does not
+call `oldEngine()` at all on the native path; the pipeline-only session knobs and the
+engine-router config keys are gated on `!nativeDoor`. `native-session.test.cjs` proves the jar
+*differentially*, against the old engine's own `Cookies` class over one corpus, rather than
+against a description of it.
+
+**Rejected.** Keeping hammerhead's `Session`/`Cookies` on the native path (that is precisely the
+dependency this effort exists to delete, and a native-only host cannot install it); a Lite-owned
+jar format with a migration step (the format already on disk *is* tough-cookie's, so Lite owns
+the class and borrows the encoding); and answering a WebSocket upgrade properly now, which is
+hammerhead's whole request pipeline wearing a socket.
+
+**Trap worth naming.** A native door now answers an upgrade with `501` carrying
+`X-VT-Refused: native-websocket` **even on a host that has the old engine installed**, where it
+used to ride hammerhead's pipeline. Native mode is a test-only switch today, so nothing live
+regressed — but "install rammerhead and WebSockets work" is no longer true of that mode, and the
+refusal is named in a header precisely so the next reader does not have to guess which side
+dropped the socket.
+
+## Browser Lite: the attribute shim refuses what is not a request, because the codec will happily wrap `javascript:`
+
+**Symptom.** With `Element.prototype.setAttribute`/`getAttribute` virtualised for the native
+engine, `javascript:void(0)` links stopped working: the attribute came back holding a proxy URL.
+
+**Cause.** `buildProxyUrl` builds for anything it is handed, so wrapping is free; reading is not.
+`parseProxyUrl` answers `null` for a `javascript:` destination, so the shim was placing a URL it
+could not read back — which violates the rule the whole client stands on (never rewrite what you
+cannot un-rewrite), and turns a page's own `href` into an address nobody wrote.
+
+**Fix.** A not-a-request guard in the one place both doors consult (`attributeFor`): an empty
+value, a bare `#fragment`, and any scheme that is not http(s) or `about:` stays exactly as
+written. It is a deliberate copy of `engine/adapter.cjs`'s `isNonRequest` — a client file cannot
+`require` a server module — and a test runs the same corpus through both so the two lists cannot
+drift apart in silence.
+
+**Rejected.** Teaching the codec to pass non-http schemes through untouched (its job is the wire
+format, not a policy about what counts as a request); special-casing `javascript:` alone, which
+would leave `mailto:` and `tel:` to be rediscovered one bug later.
+
+**Contract settled while here.** `getAttribute('href')` on a rewritten attribute answers the
+*destination* — the site address — not the author's relative spelling. That was always going to
+be this engine's trade (`rewrite-html.cjs`'s header named it); the client has now paid for it, so
+the header states a contract rather than a pending fix.
+
+## The fixture check's realm mode came from the shell, so a forgotten variable looked like a broken bridge
+
+**Symptom.** `check-gateway.py chromium` failed `child-first message missing` on a tree that
+passed every other tier, and the same revision failed the same way from a clean worktree.
+
+**Cause.** `gateway-fixture.cjs` chooses its registry from `VT_REALM_TEST` — `RealmOrigins` or the
+legacy single-origin `OriginRegistry`. Every sibling check puts `'1'` in the *child's* env; this
+one read the variable from the shell and so ran the legacy model while asserting realm behaviour.
+Under the legacy registry the child's `postMessage(payload,'http://a.source-one.test')` names the
+*site's* origin, which is not the real origin any more, so the browser drops the message: a
+correct bridge, asked to prove a property that only holds under realms.
+
+**Fix.** The check decides its own mode — realms by default, `VT_REALM_TEST=0` asks for the legacy
+model — passes it down to the fixture, and gates the child-first block as the realm-only
+assertion it is, next to the gates that already surrounded its neighbours. Its verdict now also
+prints `proxyEngine`, because the same fixture is the parity yardstick for both engines and a
+PASS that does not say which engine produced it is half a result.
+
+**Rejected.** Refusing to run when the variable is unset (the legacy model is still a model, and
+its own assertions are still in the file); deleting the legacy branch outright (the pre-realm
+registry is what `native-request.test.cjs` and the older fixtures still exercise).
+
+**Trap worth naming.** `'0'` is *truthy* to the fixture's `process.env.VT_REALM_TEST ? …`, so the
+check passes `''` for legacy mode, not `'0'` — a variable whose name reads like a boolean and
+whose value is a string will otherwise quietly select realms while the check asserts legacy
+behaviour.

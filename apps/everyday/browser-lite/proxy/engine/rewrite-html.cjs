@@ -21,8 +21,10 @@
 // bootstrap nodes — because those are the old engine's way of remembering what the
 // author wrote, and a proxy whose URLs carry their own destination can decode it
 // in the client instead. That is the payload this engine exists to remove; the
-// trade it makes is `getAttribute('href')`, which will read back the destination
-// rather than the author's relative spelling until the client virtualises it.
+// trade it makes is `getAttribute('href')`: the client's attribute shim answers the
+// destination — the site address — rather than the author's relative spelling. That is
+// settled now, not pending: `engine/client/dom-urls.js` virtualises the pair, and its
+// not-a-request guard is why a `javascript:` href stays as written.
 //
 // Deferred on purpose, and named so the next reader is not surprised: `<script>` bodies
 // (rewrite-js) and `srcdoc` (a nested document, so a nested pass — unescape, rewrite against
