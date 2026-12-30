@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_647 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_648 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -670,6 +670,7 @@ _647 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native engine's way out is `proxy/native-upstream.cjs`, not a file in `engine/`](#browser-lite-the-native-engines-way-out-is-proxynative-upstreamcjs-not-a-file-in-engine)
 - [Browser Lite: a test in `engine/client/` ran in `./run-tests.sh` and silently did not run in the release build](#browser-lite-a-test-in-engineclient-ran-in-run-testssh-and-silently-did-not-run-in-the-release-build)
 - [Browser Lite: the native engine's client bundle is spliced before the page's first script, a position measured off the old engine](#browser-lite-the-native-engines-client-bundle-is-spliced-before-the-pages-first-script-a-position-measured-off-the-old-engine)
+- [Browser Lite: the native pipeline reads the headers before it reads the body, and decodes the charset twice](#browser-lite-the-native-pipeline-reads-the-headers-before-it-reads-the-body-and-decodes-the-charset-twice)
 
 <!-- END TOC -->
 
@@ -24531,3 +24532,38 @@ reusing the old engine's injectable machinery for the native path (that machiner
 drop); marking the injected `<script>` with `charset="UTF-8"` as the old engine does
 (it declares the encoding of a fetched script, and Lite's own responses already say
 UTF-8 in the header).
+
+## Browser Lite: the native pipeline reads the headers before it reads the body, and decodes the charset twice
+
+**Symptom.** Writing `proxy/native-serve.cjs`, the first version called the buffered
+`fetch` from `native-upstream.cjs` and then asked what had arrived. A test that served
+four bytes labelled `Content-Encoding: gzip` failed with *"The site's gzip body could not
+be decoded: incorrect header check"* — on a response nobody had any intention of reading.
+
+**Cause.** Buffering first commits the pipeline to reading a body before it knows what it
+is. Two consequences, both real on a normal page: an image or a video comes back through
+`Content-Encoding` (some CDNs do compress media), so a pipeline that has already unzipped
+it has to re-encode or lie about the length — and a 40 MB video has been held in memory by
+a proxy that was only going to pass it through. The second half is the encoding: a
+`<meta charset>` can only be read after decoding, but it can also *outrank* what the
+decoding was based on, which is why the old engine restarts its page pass
+(`RESTART_PROCESSING`) when it finds one.
+
+**Fix.** `fetch({stream: true})` returns the headers and the live response; the pipeline
+classifies from the `Content-Type` alone, and only then reads. A `raw` body is never
+buffered — `res` is handed back still live for the gateway to pipe and to destroy when a
+tab hangs up, with `Content-Encoding` and `Content-Range` intact, which is what keeps a
+`206` a `206`. A body worth reading is undone (transfer encoding), decoded (the charset
+the ladder chose), and **re-decoded once** if a `<meta>` outbids it — the ladder's own
+priorities say when that is possible (`priority <= meta`), so a page whose header declared
+UTF-8 never pays for the second pass. Everything rewritten then leaves as UTF-8 with the
+header saying so, so a tab does not depend on a `<meta>` surviving a rewrite it did not
+write.
+
+**Rejected.** Buffering everything and decoding lazily (the video still gets held);
+following the old engine's restart-the-whole-pass (the pass here is three functions, not a
+parse5 tree, so one re-decode is the cheaper equivalent); passing an unknown
+`Content-Encoding` through untouched on a text body, which is what the buffered `fetch`
+does for a caller that only forwards bytes (here it would mean rewriting compressed bytes as
+if they were text); decoding UTF-8 and hoping (a page that declares its encoding only in a
+`<meta>` is not rare, it is most of the web's older half).

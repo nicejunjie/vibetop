@@ -1,0 +1,154 @@
+'use strict';
+// The native engine's request pipeline: fetch a destination, find out what came back,
+// read it in the encoding it claims, rewrite its URLs, and hand the gateway something
+// it can answer with.
+//
+// WHAT THIS IS NOT
+//
+// Not the door. Admission, realm mapping, the `/__vt/*` routes and the response-header
+// policy stayed at the gateway in Milestone 0 precisely so that an engine swap could not
+// change what a tab sees (`server-headers.cjs` is applied there, to both engines), and
+// the cookie jar is the gateway's too. This is the part between the door and the wire:
+// three of the engine's four jobs, in the order they have to happen.
+//
+// THE ORDER, AND WHY
+//
+//   fetch → kind → charset → decode → rewrite → re-encode as UTF-8
+//
+// `kind` before `charset`, because what the body *is* decides whether its encoding
+// matters at all (bytes have none); `charset` before `decode`, because decoding is the
+// one step that cannot be undone; `decode` before `rewrite`, because a URL in a body
+// read as the wrong encoding is not a URL. The last step is a decision rather than a
+// consequence: everything the native engine rewrites leaves as UTF-8, with the header
+// saying so, so a tab never depends on a `<meta>` surviving a rewrite it did not write.
+//
+// THE ONE TWO-PASS STEP
+//
+// A `<meta charset>` can outrank nothing having said anything, but it can only be read
+// after decoding — which is why the old engine restarts its page pass when it finds one
+// (`RESTART_PROCESSING`). This does the cheaper version of the same trick: decode with
+// what the header and the bytes said, look at the head of *that*, and re-decode only if
+// a meta outbids it. A page whose declared encoding is wrong is rare; a page that
+// declares its encoding only in a meta is not.
+
+const {charsetFromMeta, PRIORITY} = require('./engine/request-path.cjs');
+const {injectScripts} = require('./engine/inject.cjs');
+const {decodeBody} = require('./native-upstream.cjs');
+const {rewritePlaylist} = require('./hls-patch.cjs');
+
+function collect(response) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    response.on('data', chunk => chunks.push(chunk));
+    response.once('error', reject);
+    response.once('aborted', () => reject(new Error('The site closed the connection mid-body')));
+    response.once('end', () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+const REDIRECT = /^3(0[12378])$/;
+
+// `content-type` after a rewrite: the body is UTF-8 now, whatever it was, and saying so
+// is what lets a tab ignore whatever the document's own `<meta>` survived.
+function asUtf8(contentType) {
+  const value = String(contentType || '').trim();
+  if (!value) return 'text/plain; charset=utf-8';
+  const base = value.split(';')[0].trim();
+  return base + '; charset=utf-8';
+}
+
+/**
+ * `createNativeServe({engine, inject})` — one pipeline for one gateway.
+ *
+ * `serve({url, method, headers, ajax, requested})` resolves to `{statusCode, headers,
+ * body, res, kind, destination, charset, rewritten}`. For a body worth reading, `body`
+ * is a Buffer and `res` is the drained response; for `kind === 'raw'` the response is
+ * still live on `res` and `body` is null, which is how a video reaches the tab without
+ * ever being held here. `headers` are the upstream's with the three this pipeline owns
+ * corrected: `content-type` (when the body was re-encoded), `content-length` (whenever
+ * the bytes changed) and `location` (a redirect has to be a proxy URL for the browser to
+ * follow it through us).
+ */
+function createNativeServe({engine, inject = [], fetch} = {}) {
+  if (!engine || typeof engine.rewrite !== 'function') throw new Error('the native pipeline needs an engine');
+  const send = fetch ?? engine.fetch;
+  if (typeof send !== 'function') throw new Error('the native pipeline needs a way out (proxy/native-upstream.cjs)');
+  const bundle = inject.filter(Boolean);
+
+  async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null} = {}) {
+    const destination = typeof url === 'string' ? url : url.href;
+    // Headers first, bytes second: the type is what decides whether reading the body is
+    // worth doing, and a 40 MB video is not.
+    const upstream = await send({url: destination, method, headers, body, stream: true});
+    const contentType = String(upstream.headers['content-type'] || '');
+    const kind = engine.kind({contentType, accept: headers.accept || headers.Accept || '', requested, isAjax: ajax});
+    const result = {
+      statusCode: upstream.statusCode,
+      headers: {...upstream.headers},
+      body: null,
+      res: upstream.res,
+      kind,
+      destination,
+      charset: null,
+      rewritten: false,
+    };
+
+    // A body the pipeline does not read keeps everything it had — its bytes, its
+    // `Content-Encoding`, its `Content-Range`, a video's `206` — and is never buffered:
+    // `res` is still live, for the gateway to pipe and to destroy if the tab hangs up.
+    if (kind === 'raw') return result;
+
+    const transfer = String(upstream.headers['content-encoding'] || '').toLowerCase().split(/[,;]\s*/)[0];
+    // A body this pipeline means to rewrite has to be undone first, and an encoding it
+    // has no decoder for is a failure rather than a pass-through: the alternative is
+    // rewriting bytes as if they were text and calling the result a page.
+    const bytes = decodeBody(await collect(upstream.res), transfer);
+    if (transfer) { delete result.headers['content-encoding']; delete result.headers['content-length']; }
+    result.bytes = bytes;
+
+    const declared = engine.charsetOf({contentType, url: destination, bytes, requested});
+    let text = engine.decode(bytes, declared.charset);
+    result.charset = declared.charset;
+
+    // The meta pass, only where a meta can actually win.
+    if (declared.priority <= PRIORITY.meta) {
+      const fromMeta = charsetFromMeta(text);
+      if (fromMeta && fromMeta !== declared.charset) {
+        text = engine.decode(bytes, fromMeta);
+        result.charset = fromMeta;
+      }
+    }
+
+    if (REDIRECT.test(String(upstream.statusCode)) && upstream.headers.location) {
+      // A redirect is the browser's to follow, so the address it is handed has to be a
+      // proxy URL — resolved against the destination that produced it, which is what a
+      // relative `Location: /moved` means.
+      let target;
+      try { target = new URL(upstream.headers.location, destination).href; } catch { target = null; }
+      if (target) { result.headers.location = engine.url(target, {where: {redirect: true}}); result.redirectTo = target; }
+      // A 3xx may still carry the entity a browser shows when it ignores the redirect,
+      // and the response has been read by now either way — so hand it back, not nothing.
+      result.body = Buffer.from(text, 'utf8');
+      result.headers['content-length'] = String(result.body.length);
+      return result;
+    }
+
+    const rewritten = kind === 'hls'
+      // A playlist is line-based, and Lite already owns that scanner.
+      ? rewritePlaylist(text, value => engine.url(new URL(value, destination).href, {where: {kind: 'hls'}}))
+      : engine.rewrite({kind, text, baseUrl: destination});
+    result.body = Buffer.from(rewritten, 'utf8');
+    result.headers['content-type'] = asUtf8(contentType);
+    result.headers['content-length'] = String(result.body.length);
+    result.rewritten = rewritten !== text;
+    if (kind === 'page' && bundle.length) {
+      result.body = Buffer.from(injectScripts(result.body.toString('utf8'), bundle), 'utf8');
+      result.headers['content-length'] = String(result.body.length);
+    }
+    return result;
+  }
+
+  return {serve, bundle};
+}
+
+module.exports = {createNativeServe, asUtf8, REDIRECT};

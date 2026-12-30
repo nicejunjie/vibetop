@@ -208,13 +208,17 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
     });
   }
 
-  // The body, undone. An encoding this process has no decoder for is reported in
-  // `encoding` and left as the site sent it rather than thrown on: the header stays
-  // on the response, so a caller that is only passing bytes through still delivers
-  // something a browser can read, and a caller that means to rewrite the text can
-  // look at the field and decline. That is the old engine's answer too.
+  // The body, undone — unless the caller asked to read it itself. `stream: true` hands
+  // back the live response with its headers, which is what lets a pipeline decide from
+  // the `Content-Type` alone whether a 40 MB video is worth buffering at all. An
+  // encoding this process has no decoder for is reported in `encoding` and left as the
+  // site sent it rather than thrown on: the header stays on the response, so a caller
+  // that is only passing bytes through still delivers something a browser can read, and
+  // a caller that means to rewrite the text can look at the field and decline. That is
+  // the old engine's answer too.
   async function fetch(request) {
     const response = await send(request);
+    if (request && request.stream) return {statusCode: response.statusCode, headers: response.headers, res: response, url: request.url};
     const body = await collect(response);
     const encoding = String(response.headers['content-encoding'] || '').toLowerCase().split(/[,;]\s*/)[0];
     const decoded = decodeBody(body, DECODERS[encoding] ? encoding : '');
@@ -226,8 +230,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   // A body this process will not read — a video, a font — keeps its bytes, its
   // `Content-Encoding` and its `206` exactly as the site sent them.
   async function stream(request) {
-    const response = await send(request);
-    return {statusCode: response.statusCode, headers: response.headers, res: response, url: request.url};
+    return fetch({...request, stream: true});
   }
 
   return {

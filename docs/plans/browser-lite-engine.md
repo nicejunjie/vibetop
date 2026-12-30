@@ -9,8 +9,9 @@ routes are answered at the gateway's door, the adapter's third job has a real `f
 through the guarded egress (`proxy/native-upstream.cjs`), and the fourth has its first
 two pieces: `engine/client/realm.js` (the virtual `location`) and `engine/inject.cjs`
 (where a bundle is put into a document, measured off the old engine rather than
-invented). Of the four jobs, only the client bundle still throws by name — as a whole;
-it is no longer empty.
+invented). The three are composed by `proxy/native-serve.cjs`, the native request
+pipeline: headers first, then the bytes, rewritten and re-encoded as UTF-8. Of the four
+jobs, only the client bundle still throws by name — as a whole; it is no longer empty.
 Nothing user-visible changes until the native engine can serve a page, so
 `VERSION`/`sw.js` stay untouched until then.
 
@@ -123,7 +124,20 @@ native engine keeps the deciding half of part 3 that is already in
 
 `stream()` exists for a body the proxy must not read (a video's `206` and
 `Content-Range` intact, still `Content-Encoding` as the site sent it); buffering and
-decoding gzip/deflate/br/zstd is `fetch()`'s.
+decoding gzip/deflate/br/zstd is `fetch()`'s — and `fetch({stream: true})` is what
+`proxy/native-serve.cjs` uses, because a pipeline that buffers before it classifies has
+already promised to hold every video it proxies.
+
+**Landed since (`proxy/native-serve.cjs`).** The three jobs in the order they have to
+happen — fetch, classify, choose the charset, decode, rewrite, re-encode as UTF-8 — with
+the response-header policy left at the door where Milestone 0 put it, so a tab cannot
+tell which engine served it. Three things it settles, each pinned by
+`proxy/native-serve.test.cjs` against a real origin and a real `EgressProxy`: a `raw`
+body is never buffered (`res` stays live for the gateway to pipe); a `<meta charset>`
+that outbids the header gets one re-decode, the cheap equivalent of the old engine's
+`RESTART_PROCESSING`; and a redirect's `Location` becomes a proxy URL resolved against
+the destination that produced it, with the 3xx's own entity handed back rather than
+dropped.
 
 Two external reviews (`agy`, `codex`) rejected the first draft's two
 load-bearing ideas, and both corrections are adopted:
@@ -314,6 +328,24 @@ a cross-origin `fetch` URL, and asserting the response reaches the DOM through
 the guarded egress — with **rammerhead and testcafe-hammerhead absent** from the
 process, and a denied resource producing **zero upstream requests**. If that
 needs the old engine, the seam is in the wrong place and we learn it for free.
+
+## What the native engine cannot do yet (the known-gaps list)
+
+Explicit, so that a failure is a gap and not a surprise. Each is pinned by a test that
+says which it is.
+
+- **`rewrite-js.cjs`** — a script body travels untouched. `location`, bare `top`/`parent`,
+  dynamic `import()` and `import.meta.url` are therefore not virtualised yet. Half a
+  JavaScript rewrite is worse than none, so nothing is done rather than something.
+- **`engine/client/`** — the realm's `location` exists; DOM URL properties
+  (`a.href`, `img.src`, `getAttribute`), `fetch`/`XMLHttpRequest`, `history.pushState`,
+  `document.cookie` and worker construction do not, so no page can run unaided yet.
+- **The gateway does not consult the switch** — `VT_BROWSER_ENGINE` is not read and
+  `gateway.cjs` still requires the old engine at module scope (eight modules before any
+  request exists), so a native-only host cannot start. That is the seam work, not the
+  engine's.
+- **`srcdoc` and `<template>`** are deferred in `rewrite-html.cjs`, and a `<link>`
+  stylesheet's `:hover` handling is still unmeasured.
 
 ## Verification and parity
 
