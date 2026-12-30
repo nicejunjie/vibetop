@@ -61,7 +61,13 @@
 
     define('href',()=>state.href,value=>assign(value));
     define('origin',()=>state.origin);
-    define('ancestorOrigins',()=>({length:0}));
+    // Chrome's list of the ancestors' origins, which WebKit does not have at all. Answering
+    // the *shape* rather than leaving it undefined is the design: a page that feature-detects
+    // with `!!location.ancestorOrigins` then goes on to spread it — and a `{length:0}` object
+    // is truthy but not iterable, which threw inside Figma's boot (`Spread syntax requires
+    // ...iterable[Symbol.iterator] to be a function`, measured 2026-12-30). An array answers
+    // both reads, and `length === 0` is the same answer the object gave.
+    define('ancestorOrigins',()=>[]);
     for(const name of['protocol','host','hostname','port','pathname','search','hash']){
       define(name,()=>state[name],value=>{
         const next=new URL(state.href);

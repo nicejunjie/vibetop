@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_716 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_717 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -739,6 +739,7 @@ _716 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A frame the page names is handed to the door on the page's own realm](#a-frame-the-page-names-is-handed-to-the-door-on-the-pages-own-realm)
 - [The browser's own record of how the document arrived answers in the wrong currency](#the-browsers-own-record-of-how-the-document-arrived-answers-in-the-wrong-currency)
 - [A word in `Content-Encoding` the door has never heard of is the site saying "not encoded"](#a-word-in-content-encoding-the-door-has-never-heard-of-is-the-site-saying-not-encoded)
+- [A feature WebKit lacks may still be answered, but it has to be answered in its own shape](#a-feature-webkit-lacks-may-still-be-answered-but-it-has-to-be-answered-in-its-own-shape)
 
 <!-- END TOC -->
 
@@ -27325,3 +27326,28 @@ the beacon answers `204` with the site's own empty body.
 today and leaves the next unknown token (a future `br2`, a typo) to throw the same 500; the rule is about
 *unknown*, not about `none`. And refusing the response outright — the engine being replaced delivers these
 bodies, and a door that 500s what a browser renders has raised a parity gap in the wrong direction.
+
+## A feature WebKit lacks may still be answered, but it has to be answered in its own shape
+
+**Symptom.** Figma's Community page booted on the engine being replaced and died on the native one with a
+single page error before the app rendered: `Spread syntax requires ...iterable[Symbol.iterator] to be a
+function`, thrown inside the site's own webpack bundle. The page stayed a blank shell.
+
+**Cause.** `location.ancestorOrigins` is a Chrome-only list of the frame tree's ancestors; WebKit has no
+such property. The realm location answers the *shape* anyway — a page that feature-detects it should get a
+realm's answer, not a hole — and the shape it answered was `{length:0}`. Figma's boot does
+`!!location.ancestorOrigins && [...location.ancestorOrigins].some(...)`: the object passed the truthiness
+test and then failed the spread, because a plain object is not iterable. The engine being replaced leaves
+the property `undefined`, so the same expression short-circuits and never reaches the spread.
+
+**Fix.** The realm answers an array: `length === 0` (the same answer the object gave), iterable, indexable —
+Chrome's own `FrozenArray` reads exactly like an array. `!!` still passes and the spread yields `[]`, so the
+expression's value matches the short-circuit path byte for byte. Pinned in `engine/client/realm.test.js`;
+measured afterwards, Figma's Community page boots on native with its real title, 8k characters of content
+and six frames.
+
+**Rejected.** Leaving it `undefined` like WebKit and the old engine — that answers the *absence*, and the
+absence is what the shim exists to paper over for pages written against Chrome; the array costs nothing and
+keeps the feature test honest. And building the real ancestor list out of the frame tree — the ancestors are
+Lite's own realm hosts, so the list would either leak the realm origin into a site-facing API or need its
+own translation pass, for a value no measured site reads past its length.

@@ -188,3 +188,13 @@ test('an unparseable value leaves the page where it is', () => {
   assert.equal(sent.length, 0, 'a browser would not navigate either, and the realm does not throw at the caller');
   assert.equal(instance.destination, DESTINATION);
 });
+
+test('the ancestors a realm does not have are still the shape a page can spread', () => {
+  // WebKit has no `location.ancestorOrigins` at all; the realm answers the *shape* so a
+  // Chrome-shaped feature test does not stop at `!!` and then throw on the spread — Figma's
+  // boot did exactly that to a `{length:0}` object (measured 2026-12-30).
+  const { realm: instance } = realm();
+  const ancestors = instance.location.ancestorOrigins;
+  assert.equal(ancestors.length, 0);
+  assert.deepEqual([...ancestors], [], 'truthy is not enough: the page that checked it goes on to iterate it');
+});
