@@ -6,9 +6,12 @@ const workerModule=require('./worker-module-runtime.cjs');
 // One user/profile per process. Production listens on a private Unix socket in a
 // PrivateNetwork namespace; the root ingress must authenticate before routing.
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
+const {Duplex} = require('node:stream');
 const crypto = require('node:crypto');
 const {LeaseConnections}=require('./lease-connections.cjs');
+const {applyServerHeaders}=require('./server-headers.cjs');
 const {engineRequire, hammerhead, toughCookie} = require('./engine.cjs');
 const Proxy = engineRequire('./src/classes/RammerheadProxy');
 const Session = engineRequire('./src/classes/RammerheadSession');
@@ -201,7 +204,14 @@ class BrowserGateway {
         let hostname='invalid';try {hostname=new URL(registry.protocol+'//'+req.headers.host).hostname;}catch{}
         return {hostname,port:registry.port || 443,protocol:registry.protocol};
       }});
-    if(registry.isRealm)registry.wrap(this.proxy.server1);
+    // The gateway owns the door: it accepts connections, decides admission, and
+    // hands an authorized request to the engine. An engine is a rewriting service
+    // behind this server, which is what lets a second one stand in (docs/plans/
+    // browser-lite-engine.md). 80 KiB is the header limit the engine's own server
+    // was built with — sync cookies can pass Node's 16 KiB default.
+    this.server = http.createServer({maxHeaderSize:80*1024},(req,res) => this.receive(req,res));
+    this.server.on('upgrade',(req,socket,head) => this.receive(req,socket,head));
+    if(registry.isRealm)registry.wrap(this.server);
     // The engine bundles (hammerhead.js alone is 590 KB) are addressed with
     // ?v=<etag>, so a new build is a new URL: let the browser keep them instead
     // of revalidating every 30 s, a round trip per script on every page load.
@@ -209,23 +219,13 @@ class BrowserGateway {
     // Upstream "disabled" logging currently logs everything (rank 0). Avoid
     // putting browsing URLs and capabilities in the service journal.
     this.proxy.logger.logger = () => {};
-    this.proxy.rewriteServerHeaders['referrer-policy'] = () => 'strict-origin-when-cross-origin';
-    for (const header of ['link','nel','reporting-endpoints','report-to','speculation-rules','clear-site-data'])
-      this.proxy.rewriteServerHeaders[header] = () => undefined;
+    // Rammerhead would otherwise decide response headers inside its own request
+    // handler; the gateway has just decided them for every answer it gives.
+    this.proxy.rewriteServerHeaders = {};
     // Rammerhead installs compatibility transforms in its constructor/module;
     // override CORS only after loading it, using original upstream permission.
     this.installCors();
     this.proxy.openSessions.set(this.session.id,this.session);
-    // Hammerhead dispatches an approved upgrade through its ordinary request
-    // pipeline once more. Remember the actual request object: a second gate
-    // would misclassify it and re-read already-stripped root identity headers.
-    const upgrades=new WeakSet();
-    this.proxy.onRequestPipeline.unshift((req,res) => upgrades.has(req)?false:this.gate(req,res));
-    this.proxy.onUpgradePipeline.unshift((req,res) => {
-      const handled=this.gate(req,res,true);
-      if(handled===false)upgrades.add(req);
-      return handled;
-    });
     this.proxy.GET(workerModule.runtimePath,(req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, max-age=31536000, immutable');res.end(workerModule.source);});
     this.proxy.GET('/__vt/bridge.js',{content:Buffer.from(bridgeSource),contentType:'application/javascript; charset=utf-8'});
     this.proxy.GET('/__vt/client.js',(req,res) => {
@@ -309,6 +309,31 @@ class BrowserGateway {
       }
     });
     this.proxy.GET('/__vt/worker',(req,res)=>this.serveWorker(req,res,new URL(req.url,'http://internal').searchParams.get('id')));
+  }
+  // One door, for a request and for a protocol upgrade alike. The header policy
+  // is applied first, so a refusal at the gate carries it too; the gate then
+  // either answers or hands the authorized request to the engine. An upgrade
+  // needs no second gate on its way through the engine's request path, because
+  // the gate is no longer inside it.
+  async receive(req,res,head) {
+    if (res.writeHead) applyServerHeaders(res);
+    const upgrade = res instanceof Duplex;
+    try {
+      // Awaiting matters: a gate that captures a cross-site navigation reads the
+      // POST body first, so its answer is a promise. Compared to `true` while
+      // still pending, the engine would serve a request the door already spent —
+      // a form submitted twice, and a second writeHead on a finished response.
+      if (await this.gate(req,res,upgrade) === true) return;
+      if (upgrade) this.proxy._onUpgradeRequest(req,res,head);
+      else this.proxy._onRequest(req,res);
+    } catch (error) {
+      // A door that throws must not take the runtime down with it: say so, and
+      // answer something, as the engine's own last-resort guard does.
+      console.error('Browser request failed:',String(error&&error.message||error).slice(0,200));
+      if (upgrade) res.end('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n');
+      else if (res.headersSent) res.end();
+      else deny(res,500);
+    }
   }
   async serveWorker(req,res,id) {
     // The page starts the worker before its upload finishes: wait for it.
@@ -893,19 +918,19 @@ class BrowserGateway {
   }
   async listen(socketOrPort = 0) {
     await new Promise((resolve,reject) => {
-      this.proxy.server1.once('error',reject);
-      if (typeof socketOrPort === 'object') this.proxy.server1.listen(socketOrPort,resolve);
-      else if (typeof socketOrPort === 'string') this.proxy.server1.listen(socketOrPort,resolve);
-      else this.proxy.server1.listen(socketOrPort,'127.0.0.1',resolve);
+      this.server.once('error',reject);
+      if (typeof socketOrPort === 'object') this.server.listen(socketOrPort,resolve);
+      else if (typeof socketOrPort === 'string') this.server.listen(socketOrPort,resolve);
+      else this.server.listen(socketOrPort,'127.0.0.1',resolve);
     });
     if (typeof socketOrPort === 'string') fs.chmodSync(socketOrPort,0o600);
-    return this.proxy.server1.address();
+    return this.server.address();
   }
   async close() {
     this.leases.close();
     clearInterval(this.collectionTimer);
-    this.proxy.server1.closeAllConnections();
-    await new Promise(resolve => this.proxy.server1.close(resolve));
+    this.server.closeAllConnections();
+    await new Promise(resolve => this.server.close(resolve));
   }
 }
 module.exports = {BrowserGateway};
