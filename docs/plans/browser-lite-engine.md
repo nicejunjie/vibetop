@@ -427,10 +427,14 @@ says which it is.
   the parity tests, not on the server path. The precondition is done — the policy that lived
   inside the `getProxyUrl` patch is now `proxy/realm-url.cjs`, takes its codec as an argument,
   and is proved to answer the same string from either codec (`realm-url.test.cjs`, eleven
-  destinations). **Order from here:** (a) the one remaining name the seam does not answer,
-  `handleUrlsSet`, plus Lite's already-proxied/realm-mapping patch, into the seam and
-  parity-tested; (b) `const urls = codec()` in `gateway.cjs`; (c) the nine built modules,
-  which is where the session id and the WebSocket answer have to be settled.
+  destinations). **(a) is done:** the last name the seam did not answer, `handleUrlsSet`, is
+  Lite's own srcset parser (`engine/srcset.cjs`, which the engine's patch now inlines as
+  *source text* rather than as a paraphrase), and `engine-choice.test.cjs` derives the list of
+  names from `gateway.cjs` itself, so the seam cannot silently fall behind the door.
+  **Order from here:** (b) `const urls = codec()` in `gateway.cjs`, which is when a
+  native-mode process starts writing and reading its URLs with `engine/url-codec.cjs`; (c) the
+  nine built modules, which is where the session id and the WebSocket answer have to be
+  settled.
 - **What the door still needs the old engine for is its cookie jar.** The dependency
   question is closed: `tough-cookie` is declared in `proxy/package.json` (at the version
   the old engine already used, so the public-suffix list and the parser are the same

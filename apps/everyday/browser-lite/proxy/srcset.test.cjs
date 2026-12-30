@@ -40,3 +40,18 @@ test('markup a script writes: a list with several pictures stays a list',()=>{
   const client=fs.readFileSync(engineRequire.resolve('testcafe-hammerhead/lib/client/hammerhead.js'),'utf8');
   assert.match(client,/vt-srcset-markup \*\/isUrlsSet \? handleUrlsSet\(urlReplacer, resourceUrl, /);
 });
+test('the two engines split a candidate list identically',()=>{
+  // `gateway.cjs` reaches this parser through `urls.handleUrlsSet`, so a srcset has to come
+  // out the same whichever engine a process chose: the seam answers the name from Lite's
+  // parser (`engine/srcset.cjs`), the old engine from the copy `patchSrcset` inlined into it.
+  const {codec}=require('./engine-choice.cjs');
+  const lists=[CNN,'a.png','a.png, b.png 2x','a.png,b.png 2x',' a.png 100w ,\n b.png 200w ','a.png?x=1,2',
+    'a.png (min-width: 100px) 2x, b.png 1x','',',,','a.png 1x, b.png, c.png 3x','data:image/png;base64,AAAA 1x'];
+  for(const list of lists) {
+    assert.equal(codec('native').handleUrlsSet(u=>'P/'+u,list),hammerhead('utils/url').handleUrlsSet(u=>'P/'+u,list),
+      'both engines, one list: '+JSON.stringify(list));
+    assert.equal(codec('native').handleUrlsSet((u,t,c)=>u+'|'+t+'|'+c,list,'script','utf-8'),
+      hammerhead('utils/url').handleUrlsSet((u,t,c)=>u+'|'+t+'|'+c,list,'script','utf-8'),
+      'and the replacer\'s trailing arguments travel the same way: '+JSON.stringify(list));
+  }
+});

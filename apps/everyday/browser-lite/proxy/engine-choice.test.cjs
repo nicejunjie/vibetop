@@ -25,11 +25,20 @@ test('a value that is not an engine is refused by name, not guessed',()=>{
   assert.equal(codec('native').getProxyUrl,require('./engine/url-codec.cjs').proxyUrl);
 });
 
-test('both sides answer the door\'s five names',()=>{
+test('both sides answer every URL name the door actually calls',()=>{
+  // The list is read out of `gateway.cjs` instead of typed here, so the day someone reaches
+  // for a sixth name the seam has to grow with it: that is the precondition for the door
+  // taking its whole URL vocabulary from the choice rather than from the engine being
+  // replaced (docs/plans/browser-lite-engine.md, the URL-vocabulary bullet).
+  const fs=require('node:fs');
+  const source=fs.readFileSync(path.join(__dirname,'gateway.cjs'),'utf8');
+  const names=[...new Set([...source.matchAll(/\burls\.([a-zA-Z][\w$]*)/g)].map(m=>m[1]))].sort();
+  assert.deepEqual(names,['getProxyUrl','getResourceTypeString','handleUrlsSet','parseProxyUrl','parseResourceType'],
+    'what the door asks the engine about a URL — if this changed, the seam has to answer the new name');
   for(const choice of CHOICES){
     const urls=codec(choice);
-    for(const name of ['getProxyUrl','parseProxyUrl','parseResourceType','getResourceTypeString'])
-      assert.equal(typeof urls[name],'function',choice+'.'+name);
+    for(const name of names)
+      assert.equal(typeof urls[name],'function',choice+'.'+name+' is called in gateway.cjs and the seam does not answer it');
     assert.deepEqual(urls.Credentials,{0:'include',1:'sameOrigin',2:'omit',3:'unknown',include:0,sameOrigin:1,omit:2,unknown:3},
       choice+': origin-policy compares these numbers, so they are wire values, not labels');
   }

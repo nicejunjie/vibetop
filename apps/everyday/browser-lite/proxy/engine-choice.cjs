@@ -47,13 +47,19 @@ function engineChoice(env = process.env) {
 
 // The native codec's names are its own (`proxyUrl`, `resourceTypeString`); the
 // door's are the ones the old engine used. One object, the door's spelling.
+//
+// `handleUrlsSet` is not a codec question at all — it is Lite's srcset parser
+// (`engine/srcset.cjs`) — but the door reaches it through the same object, so the seam has
+// to answer it for both engines or `gateway.cjs` cannot take its vocabulary from here.
 function nativeCodec() {
   const codec = require('./engine/url-codec.cjs');
+  const srcset = require('./engine/srcset.cjs');
   return {
     getProxyUrl: codec.proxyUrl,
     parseProxyUrl: codec.parseProxyUrl,
     parseResourceType: codec.parseResourceType,
     getResourceTypeString: codec.resourceTypeString,
+    handleUrlsSet: srcset.handleUrlsSet,
     Credentials: codec.Credentials,
   };
 }

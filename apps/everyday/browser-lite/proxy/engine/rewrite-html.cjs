@@ -39,6 +39,7 @@
 // `ping` is deliberately absent: it is a beacon, and the deployed engine drops it.
 
 const {rewriteCss} = require('./rewrite-css.cjs');
+const {splitCandidates} = require('./srcset.cjs');   // the candidate-list rule, shared with the old engine's patch
 
 // Tag -> the attributes whose value is a URL. Case-insensitive, as HTML is.
 const URL_ATTRIBUTES = {
@@ -123,40 +124,10 @@ function readAttribute(html, i) {
   return {name: html.slice(nameStart, nameEnd), value: html.slice(i, stop), valueStart: i, valueEnd: stop, end: stop};
 }
 
-// srcset candidates, by the browser's rule rather than by commas: a URL runs to
-// whitespace, and only a trailing comma or the comma after its descriptors ends a
-// candidate. A CDN URL with commas in its own query (`?q=h_384,w_256,c_fill`) is
-// the case that makes splitting on commas wrong — it turns one image into several
-// broken URLs.
-function splitCandidates(value) {
-  const candidates = [];
-  let i = 0;
-  while (i < value.length) {
-    while (i < value.length && (isSpace(value[i]) || value[i] === ',')) i++;
-    if (i >= value.length) break;
-    const start = i;
-    while (i < value.length && !isSpace(value[i])) i++;
-    let url = value.slice(start, i), descriptors = '';
-    // A URL that *ends* in a comma is a candidate with no descriptors; one that
-    // merely contains one is a URL with commas in its query, and must not be
-    // treated as a list. (This is the distinction the deployed engine got wrong.)
-    if (/,$/.test(url)) url = url.replace(/,+$/, '');
-    else {
-      const from = i;
-      let depth = 0;
-      for (; i < value.length; i++) {
-        const character = value[i];
-        if (character === '(') depth++;
-        else if (character === ')' && depth) depth--;
-        else if (character === ',' && !depth) break;
-      }
-      descriptors = value.slice(from, i).trim().replace(/\s+/g, ' ');
-      i++;
-    }
-    if (url) candidates.push([url, descriptors]);
-  }
-  return candidates;
-}
+// A srcset candidate list is split by `engine/srcset.cjs`, the same parser the old engine is
+// patched with (see `srcset-patch.cjs`): one browser rule, one implementation, so the two
+// engines cannot disagree about which commas are inside a URL.
+
 
 function rewriteAttributeValue(value, where, url) {
   if (CANDIDATE_LIST_ATTRIBUTES.has(where.attribute)) {

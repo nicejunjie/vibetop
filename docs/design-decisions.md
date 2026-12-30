@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_657 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_658 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -680,6 +680,7 @@ _657 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: what a rewritten URL's type segment says, measured off the old engine's server pass](#browser-lite-what-a-rewritten-urls-type-segment-says-measured-off-the-old-engines-server-pass)
 - [Browser Lite: forking the door onto the native engine, and the header policy that came with it](#browser-lite-forking-the-door-onto-the-native-engine-and-the-header-policy-that-came-with-it)
 - [Browser Lite: the door's proxy-URL policy had to stop being a monkeypatch](#browser-lite-the-doors-proxy-url-policy-had-to-stop-being-a-monkeypatch)
+- [Browser Lite: one srcset parser, and the engine patch that inlines its source text](#browser-lite-one-srcset-parser-and-the-engine-patch-that-inlines-its-source-text)
 
 <!-- END TOC -->
 
@@ -24937,3 +24938,47 @@ extracted → codec from the seam → the nine built modules, which is where the
 the WebSocket answer have to be settled; reading the policy off the engine's internals at
 call time, which keeps the engine; and rewriting the gateway tests to prove the move, when
 684 tests that did not change is the stronger claim.
+
+
+## Browser Lite: one srcset parser, and the engine patch that inlines its source text
+
+**Symptom.** Lite's srcset rule existed twice. `srcset-patch.cjs` carried a candidate-list
+parser and inlined it over the vendored engine's `handleUrlsSet` (which splits on every
+comma, so a CDN URL with commas in its own query — `…?q=h_384,w_256,c_fill/f_webp 1x` —
+became several broken URLs); `engine/rewrite-html.cjs`, having no engine to patch, restated
+the same algorithm line for line. Both were right, which is precisely the state in which
+they start to be wrong separately.
+
+**Cause.** The rule is Lite's, not the engine's, but the only place the old engine could be
+told about it was *inside* the engine — a build-time patch into `utils/url.js` and
+`client/hammerhead.js`. So the name the door calls (`urls.handleUrlsSet`) belonged to the
+engine even though the behaviour was ours, and the native engine had to copy the behaviour
+to have it. That also left one of the door's five URL names unanswerable by the seam, which
+is the last thing between `gateway.cjs` and taking its whole URL vocabulary from the engine
+choice.
+
+**Fix.** `engine/srcset.cjs` owns the rule: `splitCandidates`, `handleUrlsSet`, and
+`inlineSource()`, which returns the source text to paste into the old engine by
+*stringifying* the module's own two functions (the `SPLIT` identifier is rewritten to the
+parser's text, so the inlined copy is the implementation rather than a paraphrase of it).
+`engine/rewrite-html.cjs` imports the parser and re-exports it; `srcset-patch.cjs` inlines
+`inlineSource()`; `engine-choice.cjs` answers `handleUrlsSet` from the same module, so the
+seam now covers every name the door calls. Two tests hold the shape: `engine/srcset.test.js`
+pins the rule (including that the inlined text evaluates in an empty scope and agrees with
+the module) and asserts `rewriteHtml.splitCandidates === splitCandidates` — *the same
+function object*, so a second copy cannot creep back; `srcset.test.cjs` compares the patched
+engine's copy against the seam's over a corpus. `engine-choice.test.cjs` now derives the
+list of names from `gateway.cjs` itself rather than from a typed list, so reaching for a
+sixth engine name fails a test instead of a deploy.
+
+**Rejected.** Keeping the two parsers and adding a parity test between them (a parity test
+proves today, and the next edit to one side is where they part); putting the parser in
+`proxy/` and having `engine/` reach out for it (the engine may not depend on the door's
+directory, and the parser is not about the door); and rebuilding the vendored engine just to
+carry the new inline text — the shape changed, the behaviour did not, and `--reuse` deploys
+do not rebuild it anyway, so a rebuild would have been a dependency change for nothing.
+
+**One surprise worth knowing.** Commas alone do not separate srcset candidates: a URL runs
+to *whitespace*, so `srcset="a.png,,b.png 2x"` is one request for `a.png,,b.png`, and only
+`a.png,` (a URL ending in a comma) terminates a candidate. It is the spec's reading and
+browsers' behaviour, and it looks like a bug in any parser that does it.
