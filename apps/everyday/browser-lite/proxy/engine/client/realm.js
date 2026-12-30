@@ -122,6 +122,30 @@
       catch{return base;}
     }
 
+    // The realm's own origin, for the one question `resolve` cannot answer: is this value written *in
+    // realm currency*? `physical` is the full proxy address, and a page composes out of the host alone.
+    let realmOrigin=null;
+    try{realmOrigin=physical?new URL(String(physical)).origin:null;}catch{realmOrigin=null;}
+
+    // A URL written on this realm's own host is realm currency: the page read an address the rewrite
+    // could not reach and wrote the door's host where the site's belongs. `window.location` is the read
+    // that cannot be virtualised at runtime — the property is unforgeable, and WebKit's `Location`
+    // instance keeps its `origin` non-configurable — so code the door never parsed (a script injected
+    // after the document was served, an `eval`'d module) still holds `https://bl-u1000-…` as its origin.
+    // Measured on YouTube 2026-12-30: the attribution transport POSTed to
+    // `https://bl-u1000-…/youtubei/v1/att/log?prettyPrint=false` and the door answered 400, where the
+    // engine being replaced sent `https://www.youtube.com/youtubei/v1/att/log?prettyPrint=false` and
+    // heard 200. Answer the site address it stands for — this realm's origin, the value's path, query
+    // and fragment. A value whose path already carries a URL is a proxy URL rather than a composed
+    // address, and everything else is left exactly as written.
+    function siteAddress(value){
+      let next=null;
+      try{next=new URL(String(value));}catch{return String(value);}
+      if(realmOrigin===null||next.origin!==realmOrigin)return next.href;
+      if(/:\//.test(next.pathname))return next.href;
+      return state.origin+next.pathname+next.search+next.hash;
+    }
+
     function assign(value,info={}) {
       return move(new URL(resolve(value)),info);
     }
@@ -131,6 +155,7 @@
       physical,
       location,
       resolve,
+      siteAddress,
       assign:value=>assign(value),
       replace:value=>assign(value,{replace:true}),
       reload,

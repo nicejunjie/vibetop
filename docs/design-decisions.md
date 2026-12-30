@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_700 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_701 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -723,6 +723,7 @@ _700 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A message the page sends is not always something a field can be written into](#a-message-the-page-sends-is-not-always-something-a-field-can-be-written-into)
 - [A policy that reports is a policy that sends, and Lite's violations are not the site's to hear](#a-policy-that-reports-is-a-policy-that-sends-and-lites-violations-are-not-the-sites-to-hear)
 - [The addresses a page reads about itself are answered from the realm, wherever the browser keeps them](#the-addresses-a-page-reads-about-itself-are-answered-from-the-realm-wherever-the-browser-keeps-them)
+- [A URL written on the realm's own host is a page composing out of the one address Lite cannot virtualise](#a-url-written-on-the-realms-own-host-is-a-page-composing-out-of-the-one-address-lite-cannot-virtualise)
 
 <!-- END TOC -->
 
@@ -26680,3 +26681,49 @@ object is not even redefinable in WebKit (measured: `configurable: false`), whic
 leave it realm-currency. Patching `Window.prototype` and nothing else: that is what shipped first, and
 the phone is where it showed — the report said the read was patched while the page went on answering the
 realm host, because an own property shadows a prototype one.
+
+## A URL written on the realm's own host is a page composing out of the one address Lite cannot virtualise
+
+(2026-12-30, native engine.)
+
+**Symptom.** YouTube's attribution transport POSTed to
+`https://bl-u1000-…/youtubei/v1/att/log?prettyPrint=false` and the door answered **400**, which the
+browser then reported as a cross-origin failure — one to four page errors per load, depending on how
+many retries the transport made. The engine being replaced sends the same request to
+`https://www.youtube.com/youtubei/v1/att/log?prettyPrint=false` and hears 200. It is telemetry, and it
+still matters: the parity table counts the error, and the same composition breaks any page that builds
+an endpoint out of its own origin.
+
+**Cause.** The page was handed the realm host by `location.origin`, and that is the one address a realm
+document cannot virtualise at runtime: `window.location` is an unforgeable property, and WebKit's
+`Location` *instance* keeps its `origin` non-configurable (measured, `configurable: false`), so there is
+no accessor to stand in front of. The native engine's door onto `location` is the rewrite
+(`rewrite-js.cjs` wraps a read in `__vt$loc`), which reaches served script bodies — and a script the page
+injects after the document was served is bytes the door never saw. Measured from outside the shim: the
+argument the page wrote to `fetch` was already the absolute realm URL, so neither the resolver nor the
+codec was at fault. (The sibling reads — `document.URL`, `documentURI`, `baseURI`, `window.origin` —
+*can* be answered at runtime and now are; see the entry above.)
+
+**Fix.** `realm.siteAddress(value)`: a value whose origin is this realm's own physical host, and whose
+path does not already carry a URL, is realm currency — answer the site address it stands for, which is
+this realm's origin with the value's path, query and fragment. `fetch-shim.js` applies it **after**
+`realm.resolve`, because the two answer different questions: `resolve` asks where a written address
+means, `siteAddress` asks whose host a realm-currency value was standing for. A value that is a full
+proxy URL still short-circuits ahead of both, so nothing unwraps a realm out of a realm.
+
+**Measured.** The composed POST and the plain-path POST both answer 200 on the realm document; the
+transport's destination is `https://www.youtube.com/youtubei/v1/att/log?prettyPrint=false`, the same
+string the engine being replaced sends; and the six-site table (hnews, codemirror, github, excalidraw,
+youtube, geogebra) reads **youtube 0 errors**, where it read 1-4 before, with `escaped 0` everywhere as
+before. The two failures left on the load (`sw.js` 403 and one embedded document) are answered the same
+way by both engines.
+
+**Rejected.** Teaching the door to recover an origin from a realm-host destination: it would dial a
+hostname that is Lite's own wildcard front door, and the URL the browser asked for would still carry no
+session token — the answer would be a loop with correct headers bolted on. Giving the page a `Proxy`
+window as the engine being replaced does, which is the honest runtime answer for `location` and every
+read under it: that is the right long answer and it is task #40, far too large a door to hang one
+telemetry POST on. Wrapping `origin` reads in the JS pass instead: the pass cannot reach the code that
+composes this, which is the whole cause. And letting it stand because "it is only telemetry": the error
+is counted, the retry storm is visible in the request log, and the shape — `origin + '/api/…'` — is one
+of the most common ways a page writes an endpoint.

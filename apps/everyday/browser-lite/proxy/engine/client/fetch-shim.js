@@ -103,7 +103,13 @@
       // Already one of ours — a page re-fetching a URL it read from a previous
       // response's `url`, or from an attribute. Re-wrapping it would nest.
       if (ours && ours.destUrl) return {url: raw, destination: ours.destUrl, credentials, input};
-      const destination = realm.resolve(raw);
+      // `siteAddress` after `resolve`, because the two answer different questions: `resolve` where a
+      // written address *means* (a path is this document's), `siteAddress` whose host a realm-currency
+      // value was standing for (`location.origin` in code the rewrite never reached, which is the one
+      // read a realm document cannot virtualise at runtime). Without it a page that composes
+      // `origin + '/api/log'` asks the door for a realm host as if it were a site, and the door has no
+      // session to find in it — measured as YouTube's `att/log` POST, answered 400.
+      const destination = realm.siteAddress(realm.resolve(raw));
       return {url: url(destination, {resourceType: kind, credentials}), destination, credentials, input};
     }
 

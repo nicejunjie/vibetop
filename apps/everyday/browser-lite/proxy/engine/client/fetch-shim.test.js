@@ -18,6 +18,20 @@ function harness({ destination = 'https://site.example/a/b' } = {}) {
   return { realm, shim };
 }
 
+test('a request composed out of the realm host asks the door for the site it stands for', () => {
+  // Measured on YouTube: the attribution transport POSTs `location.origin + '/youtubei/v1/att/log'`,
+  // and `location.origin` is the read a realm document cannot virtualise at runtime, so the value that
+  // arrives here carries the door's host. The engine being replaced sends the site and hears 200;
+  // without this the door is asked for `https://bl-u1000-…/youtubei/v1/att/log` and answers 400.
+  const { shim } = harness();
+  const request = shim.translate(HOST + '/youtubei/v1/att/log?prettyPrint=false', { method: 'POST' });
+  assert.equal(request.destination, 'https://site.example/youtubei/v1/att/log?prettyPrint=false',
+    'the address the door will dial: ' + request.destination);
+  assert.equal(parse(request.url).destUrl, request.destination, 'and the proxy URL carries it, session and all');
+  assert.equal(shim.translate('/api/log').destination, 'https://site.example/api/log',
+    "a path is still this document's, untouched by the rule");
+});
+
 function fakeGlobals() {
   const calls = [];
   const globals = {

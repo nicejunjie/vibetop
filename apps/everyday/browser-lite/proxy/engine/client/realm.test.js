@@ -22,6 +22,31 @@ function realm(options = {}) {
   return { realm: instance, sent, location: instance.location };
 }
 
+test('a URL written in realm currency is answered in the site\'s', () => {
+  // The measured shape: `location.origin + '/youtubei/v1/att/log?prettyPrint=false'` from code the
+  // rewrite never saw. `window.location` is unforgeable and WebKit's `Location` instance keeps its
+  // `origin` non-configurable, so this is the one address a realm document cannot virtualise at
+  // runtime — which makes writing the door's host where the site's belongs a thing pages do.
+  const { realm: instance } = realm();
+  const host = new URL(PHYSICAL).origin;
+  assert.equal(instance.siteAddress(host + '/youtubei/v1/att/log?prettyPrint=false'),
+    'https://site.example/youtubei/v1/att/log?prettyPrint=false');
+  assert.equal(instance.siteAddress(host + '/api/log#frag'), 'https://site.example/api/log#frag',
+    'the fragment travels, because a composed address can name a place in the page');
+  assert.equal(instance.siteAddress('https://site.example/a/b?x=1'), 'https://site.example/a/b?x=1',
+    'a site address is left exactly as written');
+  assert.equal(instance.siteAddress('https://cdn.example/x.js'), 'https://cdn.example/x.js',
+    "and so is a stranger's — this rule is about the door's host, not about any host");
+  assert.equal(instance.siteAddress(PHYSICAL), PHYSICAL, 'a proxy URL already carries its destination');
+  assert.equal(instance.siteAddress('/not-a-url'), '/not-a-url',
+    'and a value the parser cannot place stays the page\'s own');
+  // A realm with no physical address (a bare realm, a worker the door bannered without one) has no
+  // currency to recognise, so it answers everything as written rather than guessing.
+  const homeless = createRealm({ destination: DESTINATION, proxy });
+  assert.equal(homeless.siteAddress('https://bl-u1000-0123.vt-proxy.example.com/x'),
+    'https://bl-u1000-0123.vt-proxy.example.com/x');
+});
+
 test('every address a page can read is the site\'s, never the realm\'s', () => {
   const { realm: instance, location } = realm();
   const site = new URL(DESTINATION);
