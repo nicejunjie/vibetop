@@ -120,21 +120,28 @@ function rewrite({kind, text, baseUrl, url, style}) {
 
 // The client bundle, in the order a page needs it. Each file publishes a UMD global
 // and the next one looks for it, so the order is a contract rather than a preference:
-// the codec first, then the six shims, then `engine-api.js` — which installs
+// the codec first, then the shims, then `engine-api.js` — which installs
 // `window.__vtEngine` the moment it runs, so the seam exists before the installer and
 // the page's first script do — then `bootstrap.js`, which is the installer: it looks
-// for the six shims, takes the codec off the window, and installs itself. Two entries live
+// for its shims, takes the codec off the window, and installs itself. Five entries live
 // outside `engine/client/` (`native-client.cjs` reads every entry from that directory, hence
-// the `../`), and both are there because the door and the page share them: the codec is one
-// implementation of the wire format for two runtimes, so a descriptor change cannot reach one
-// side and miss the other, and `realm-host.js` is one implementation of the realm digest —
-// the registry's `recover()` and a page's address book must disagree about nothing, which is
-// what the `Wrong realm host` refusal depends on. `engine/client-bundle.test.js` pins
+// the `../`), and every one of them is there because the door and the page share it: the codec
+// is one implementation of the wire format for two runtimes, so a descriptor change cannot reach
+// one side and miss the other; `realm-host.js` is one implementation of the realm digest — the
+// registry's `recover()` and a page's address book must disagree about nothing, which is what
+// the `Wrong realm host` refusal depends on; and the HTML scanner is one implementation of the
+// URL-attribute rule for served bytes and runtime markup alike. `engine/client-bundle.test.js` pins
 // this against the files themselves — including running them the way a browser does,
 // with no module system — because a renamed global breaks a page in a browser and no
 // Node test would notice.
+//
+// The three that arrive for the HTML sink sit next to each other, dependencies first, because
+// concatenation order *is* load order. `rewrite-js` is deliberately not among them: the JS pass
+// keeps its parser on the door, and a fragment's inline script bodies are left as written rather
+// than half-parsed in the page (`engine/rewrite-html.cjs`, WHY IT IS A UMD FACTORY).
 const CLIENT_BUNDLE = ['../url-codec.cjs', '../../realm-host.js', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
-  'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js', 'engine-api.js', 'bootstrap.js'];
+  'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js',
+  '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'engine-api.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway

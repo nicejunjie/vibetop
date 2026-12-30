@@ -68,7 +68,10 @@
     const SHIMS = [['vibetopRealm', 'createRealm'], ['vibetopDomUrls', 'createDomUrls'],
       ['vibetopFetchShim', 'createFetchShim'], ['vibetopCookie', 'createCookieShim'],
       ['vibetopJsHelpers', 'createJsHelpers'], ['vibetopHistory', 'createHistoryShim'],
-      ['vibetopWorker', 'createWorkerShim']];
+      ['vibetopWorker', 'createWorkerShim'],
+      // Not a shim with a `create`, but the same kind of dependency: the door's HTML scanner,
+      // which the sink below runs over the markup a page assigns at runtime.
+      ['vibetopRewriteHtml', 'rewriteHtml'], ['vibetopHtmlSink', 'createHtmlSink']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -79,6 +82,8 @@
     const createJsHelpers = globals.vibetopJsHelpers.createJsHelpers;
     const createHistoryShim = globals.vibetopHistory.createHistoryShim;
     const createWorkerShim = globals.vibetopWorker.createWorkerShim;
+    const createHtmlSink = globals.vibetopHtmlSink.createHtmlSink;
+    const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
 
     // A blob worker's own `location` is the blob URL, which the codec cannot read back,
     // so the banner `worker-shim.js` puts in front of its source names the document
@@ -192,6 +197,16 @@
       bundleUrl: (globals.document && globals.document.currentScript && globals.document.currentScript.src) || null,
     });
 
+    // Markup the page hands the parser *after* the door served the document
+    // (`el.innerHTML = markdown(text)`). It gets the attribute builder rather than the plain
+    // URL builder on purpose: a fragment's relative reference resolves against this document,
+    // a `#fragment` is not a request, and a value that is already one of ours stays as it is —
+    // which is what makes reading `innerHTML` back and assigning it again wrap nothing twice.
+    const htmlSink = createHtmlSink({
+      globals, rewriteHtml, encodeAttributeValue: globals.vibetopRewriteHtml.encodeAttributeValue,
+      url: value => domUrls.attributeFor(value), parse: codec.parseProxyUrl,
+    });
+
     const dom = domUrls.patchAll(globals);
     const attrs = domUrls.patchAttributes(globals);
     const net = fetchShim.patch(globals);
@@ -199,6 +214,7 @@
     const names = jsHelpers.patch(globals);
     const hist = historyShim.patch(globals);
     const workers = workerShim.patch(globals);
+    const markup = htmlSink.patch(globals);
 
     // The seam Lite's own page code asks of an engine (`engine/client/engine-api.js`). The
     // bridge is spliced after this bundle and reads four URL names off it; until they are
@@ -224,7 +240,7 @@
     });
 
     const report = {
-      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim,
+      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
       // it did but no config reached this document — either way every stranger's URL is being
@@ -233,8 +249,10 @@
       realmMap: realms,
       destination: parsed.destUrl,
       session, window,
-      installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched, workers.patched),
-      skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped, workers.skipped),
+      installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched,
+        workers.patched, markup.patched),
+      skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
+        workers.skipped, markup.skipped),
     };
 
     // The engine has started, which on the path this replaces is the moment that engine's

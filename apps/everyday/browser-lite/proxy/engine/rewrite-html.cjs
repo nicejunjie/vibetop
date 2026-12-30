@@ -1,336 +1,386 @@
-'use strict';
-// HTML rewriting for the native engine: the URL-bearing attributes of a document,
-// the URLs inside `style` attributes and `<style>` bodies, and nothing else.
-//
-// `rewriteHtml(html, {url, style, script, baseUrl})`
-//   url(value, where)   — returns the value to write. `where` is
-//                         {tag, attribute} for an attribute, plus `candidate: true`
-//                         for one entry of a srcset list, or `{css: true}` for a
-//                         URL found inside CSS. Returning the value unchanged
-//                         leaves the document alone there.
-//   style(css, where)   — optional; defaults to this directory's CSS pass with the
-//                         same `url`. A caller with a different stylesheet story
-//                         (an inline `<style>` is a stylesheet of its own) passes one.
-//   script(js, where)   — optional; defaults to this directory's JS pass with the same
-//                         `url` and `baseUrl`. `where` carries `sourceType` ('module'
-//                         for `type="module"`, else 'script'). A caller whose resolver
-//                         declines its own output — a proxy URL is already requestable —
-//                         passes one, which is what `adapter.cjs` does for both an
-//                         external and an inline body so the two cannot disagree.
-//   baseUrl             — the document's own destination: what an inline script's
-//                         `import.meta.url` becomes and what its specifiers resolve
-//                         against. An *external* script resolves against itself, and its
-//                         own pass has that; here it is the document.
-//
-// WHAT THIS IS NOT
-//
-// It is a scanner over the author's bytes, not a parser: it does not re-serialise,
-// so a page keeps its unquoted attributes, its omitted quotes, its case and its
-// whitespace, and the diff between fetched and served HTML stays small enough to
-// read. It adds nothing to the document — no second attribute per URL, no injected
-// bootstrap nodes — because those are the old engine's way of remembering what the
-// author wrote, and a proxy whose URLs carry their own destination can decode it
-// in the client instead. That is the payload this engine exists to remove; the
-// trade it makes is `getAttribute('href')`: the client's attribute shim answers the
-// destination — the site address — rather than the author's relative spelling. That is
-// settled now, not pending: `engine/client/dom-urls.js` virtualises the pair, and its
-// not-a-request guard is why a `javascript:` href stays as written.
-//
-// A `<script>` **body** is this pass's, and hands it to `rewrite-js` rather than reading it as
-// markup: a document's inline module is not a request the door could rewrite on its own way out,
-// and an inline `import "…"` is fetched by the browser exactly as written (which is how a fixture
-// module came to ask an HTTPS realm for a bare `http://…` URL and be refused it as mixed content).
-// Only two shapes are skipped, both by what the author wrote rather than by what this pass
-// would like: a script with a `src` (the browser ignores its body), and a script whose `type` is
-// not JavaScript — a `application/json` or `importmap` block is data the page reads back as text,
-// and rewriting it would parse JSON as JavaScript and edit a string the page compares against.
-//
-// Still deferred, and named so the next reader is not surprised: `srcdoc` (a nested document, so
-// a nested pass — unescape, rewrite against the parent's base, re-escape without
-// double-escaping). An importmap's values were on this list too; they are URLs the browser
-// fetches, so they now have a pass of their own (`rewriteImportMap`) rather than a gap.
-// `<template>` is *not* on that list,
-// which is the one place this design beats the one it replaces: parse5 keeps a template's
-// children in `content` rather than `childNodes`, so the old engine had to be patched to walk
-// them at all (`template-patch.cjs`, whose reason for existing was ad markup cloned in with
-// native DOM methods), while a scanner reads them as the markup they are in the bytes.
-// `rewrite-html.test.js` pins both halves of that sentence.
-//
-// THE ATTRIBUTE TABLE
-//
-// Is the set the deployed engine rewrites, including what Browser Lite patched on
-// top of it: `poster` (a video's poster is a URL the engine did not know),
-// `imagesrcset` on `<link rel=preload>` (responsive preloads), `src` on `<track>`
-// (captions), and `href` on the SVG elements that use it as a resource reference.
-// `ping` is deliberately absent: it is a beacon, and the deployed engine drops it.
+(function(root,factory){
+  if(typeof module==='object' && module.exports)
+    module.exports=factory(require('./rewrite-css.cjs').rewriteCss,require('./rewrite-js.cjs').rewriteJs,
+      require('./srcset.cjs').splitCandidates);
+  else root.vibetopRewriteHtml=factory((root.vibetopRewriteCss||{}).rewriteCss,(root.vibetopRewriteJs||{}).rewriteJs,
+      (root.vibetopSrcset||{}).splitCandidates);
+})(typeof window==='object'?window:globalThis,function(rewriteCss,rewriteJs,splitCandidates){
+  'use strict';
+  // HTML rewriting for the native engine: the URL-bearing attributes of a document,
+  // the URLs inside `style` attributes and `<style>` bodies, and nothing else.
+  //
+  // `rewriteHtml(html, {url, style, script, baseUrl})`
+  //   url(value, where)   — returns the value to write. `where` is
+  //                         {tag, attribute} for an attribute, plus `candidate: true`
+  //                         for one entry of a srcset list, or `{css: true}` for a
+  //                         URL found inside CSS. Returning the value unchanged
+  //                         leaves the document alone there.
+  //   style(css, where)   — optional; defaults to this directory's CSS pass with the
+  //                         same `url`. A caller with a different stylesheet story
+  //                         (an inline `<style>` is a stylesheet of its own) passes one.
+  //   script(js, where)   — optional; defaults to this directory's JS pass with the same
+  //                         `url` and `baseUrl`. `where` carries `sourceType` ('module'
+  //                         for `type="module"`, else 'script'). A caller whose resolver
+  //                         declines its own output — a proxy URL is already requestable —
+  //                         passes one, which is what `adapter.cjs` does for both an
+  //                         external and an inline body so the two cannot disagree.
+  //   baseUrl             — the document's own destination: what an inline script's
+  //                         `import.meta.url` becomes and what its specifiers resolve
+  //                         against. An *external* script resolves against itself, and its
+  //                         own pass has that; here it is the document.
+  //
+  // WHAT THIS IS NOT
+  //
+  // It is a scanner over the author's bytes, not a parser: it does not re-serialise,
+  // so a page keeps its unquoted attributes, its omitted quotes, its case and its
+  // whitespace, and the diff between fetched and served HTML stays small enough to
+  // read. It adds nothing to the document — no second attribute per URL, no injected
+  // bootstrap nodes — because those are the old engine's way of remembering what the
+  // author wrote, and a proxy whose URLs carry their own destination can decode it
+  // in the client instead. That is the payload this engine exists to remove; the
+  // trade it makes is `getAttribute('href')`: the client's attribute shim answers the
+  // destination — the site address — rather than the author's relative spelling. That is
+  // settled now, not pending: `engine/client/dom-urls.js` virtualises the pair, and its
+  // not-a-request guard is why a `javascript:` href stays as written.
+  //
+  // A `<script>` **body** is this pass's, and hands it to `rewrite-js` rather than reading it as
+  // markup: a document's inline module is not a request the door could rewrite on its own way out,
+  // and an inline `import "…"` is fetched by the browser exactly as written (which is how a fixture
+  // module came to ask an HTTPS realm for a bare `http://…` URL and be refused it as mixed content).
+  // Only two shapes are skipped, both by what the author wrote rather than by what this pass
+  // would like: a script with a `src` (the browser ignores its body), and a script whose `type` is
+  // not JavaScript — a `application/json` or `importmap` block is data the page reads back as text,
+  // and rewriting it would parse JSON as JavaScript and edit a string the page compares against.
+  //
+  // Still deferred, and named so the next reader is not surprised: `srcdoc` (a nested document, so
+  // a nested pass — unescape, rewrite against the parent's base, re-escape without
+  // double-escaping). An importmap's values were on this list too; they are URLs the browser
+  // fetches, so they now have a pass of their own (`rewriteImportMap`) rather than a gap.
+  // `<template>` is *not* on that list,
+  // which is the one place this design beats the one it replaces: parse5 keeps a template's
+  // children in `content` rather than `childNodes`, so the old engine had to be patched to walk
+  // them at all (`template-patch.cjs`, whose reason for existing was ad markup cloned in with
+  // native DOM methods), while a scanner reads them as the markup they are in the bytes.
+  // `rewrite-html.test.js` pins both halves of that sentence.
+  //
+  // THE ATTRIBUTE TABLE
+  //
+  // Is the set the deployed engine rewrites, including what Browser Lite patched on
+  // top of it: `poster` (a video's poster is a URL the engine did not know),
+  // `imagesrcset` on `<link rel=preload>` (responsive preloads), `src` on `<track>`
+  // (captions), and `href` on the SVG elements that use it as a resource reference.
+  // `ping` is deliberately absent: it is a beacon, and the deployed engine drops it.
+  //
+  // WHY IT IS A UMD FACTORY, AND WHY ITS THREE HELPERS ARRIVE AS ARGUMENTS
+  //
+  // The door requires this file; a page needs the same scanner, because a document's HTML
+  // is not the only markup a browser is handed — `el.innerHTML = markdownToHtml(text)` runs
+  // the parser at runtime, and a URL the door never saw is fetched before any script can
+  // notice (`engine/client/html-sink.js`). With no build step, one file for both runtimes
+  // means this shape, and it means the helpers cannot `require` themselves in: the page has
+  // no module system, so the concatenation order hands them over as arguments instead.
+  //
+  // `rewriteJs` is the one the page build does not ship, and that is deliberate rather than
+  // an oversight — the JS pass is a maintained parser (`engine/vendor/acorn.js`, ~100 KB)
+  // and the payload this engine exists to remove is exactly that kind of bundle. What it
+  // costs is named: an inline `<script>` **body** inside a fragment keeps its URLs as
+  // written. A fragment's inline scripts never execute anyway — the parser marks them
+  // "already started" — so the only case that loses anything is `document.write` of a
+  // module script, which is rare enough to live as a gap and be pinned as one.
 
-const {rewriteCss} = require('./rewrite-css.cjs');
-const {rewriteJs} = require('./rewrite-js.cjs');
-const {splitCandidates} = require('./srcset.cjs');   // the candidate-list rule, shared with the old engine's patch
 
-// Tag -> the attributes whose value is a URL. Case-insensitive, as HTML is.
-const URL_ATTRIBUTES = {
-  a: ['href'],
-  area: ['href'],
-  base: ['href'],
-  link: ['href', 'imagesrcset'],
-  image: ['href', 'src', 'xlink:href'],
-  img: ['src', 'srcset', 'imagesrcset'],
-  source: ['src', 'srcset'],
-  track: ['src'],
-  script: ['src'],
-  frame: ['src'],
-  iframe: ['src'],
-  embed: ['src'],
-  video: ['src', 'poster'],
-  audio: ['src'],
-  // `formaction` on a submit button *or* an image input — the old engine treats both
-  // as URLs, and `dom-attribute-parity.test.cjs` is what caught the second one here.
-  input: ['src', 'formaction'],
-  object: ['data'],
-  form: ['action'],
-  button: ['formaction'],
-  html: ['manifest'],
-  // SVG resource references: `<use href="/icons.svg#x">` is how React and ChatGPT
-  // render icons, and leaving it as the site path asked the realm itself.
-  use: ['href', 'xlink:href'],
-  svg: ['href', 'xlink:href'],
-};
 
-// An attribute whose value is a comma-separated list of candidates, each of which
-// is a URL followed by descriptors (`1x`, `640w`) — so the list needs splitting
-// the way a browser splits it, which is not on every comma.
-const CANDIDATE_LIST_ATTRIBUTES = new Set(['srcset', 'imagesrcset']);
+  // Tag -> the attributes whose value is a URL. Case-insensitive, as HTML is.
+  const URL_ATTRIBUTES = {
+    a: ['href'],
+    area: ['href'],
+    base: ['href'],
+    link: ['href', 'imagesrcset'],
+    image: ['href', 'src', 'xlink:href'],
+    img: ['src', 'srcset', 'imagesrcset'],
+    source: ['src', 'srcset'],
+    track: ['src'],
+    script: ['src'],
+    frame: ['src'],
+    iframe: ['src'],
+    embed: ['src'],
+    video: ['src', 'poster'],
+    audio: ['src'],
+    // `formaction` on a submit button *or* an image input — the old engine treats both
+    // as URLs, and `dom-attribute-parity.test.cjs` is what caught the second one here.
+    input: ['src', 'formaction'],
+    object: ['data'],
+    form: ['action'],
+    button: ['formaction'],
+    html: ['manifest'],
+    // SVG resource references: `<use href="/icons.svg#x">` is how React and ChatGPT
+    // render icons, and leaving it as the site path asked the realm itself.
+    use: ['href', 'xlink:href'],
+    svg: ['href', 'xlink:href'],
+  };
 
-// Elements whose content is not markup. `script`/`style` are raw text (no entities,
-// no tags); `textarea`/`title` are escapable raw text (entities, still no tags).
-// Either way the scanner must not read a `<` inside them as a tag.
-const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
+  // An attribute whose value is a comma-separated list of candidates, each of which
+  // is a URL followed by descriptors (`1x`, `640w`) — so the list needs splitting
+  // the way a browser splits it, which is not on every comma.
+  const CANDIDATE_LIST_ATTRIBUTES = new Set(['srcset', 'imagesrcset']);
 
-const NAMED_ENTITIES = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' '};
+  // Elements whose content is not markup. `script`/`style` are raw text (no entities,
+  // no tags); `textarea`/`title` are escapable raw text (entities, still no tags).
+  // Either way the scanner must not read a `<` inside them as a tag.
+  const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
 
-// parse5 decodes every named entity HTML has; this decodes the ones that appear in
-// URLs, plus numeric ones. A URL using `&Tab;` or `&excl;` is rarer than the
-// scanner being small, and arrives as text rather than breaking the page.
-function decodeEntities(value) {
-  if (!value.includes('&')) return value;
-  return value.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#[xX][0-9a-fA-F]+);/g, (match, name) => {
-    if (name[0] === '#') {
-      const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : match;
-    }
-    return NAMED_ENTITIES[name] ?? match;
-  });
-}
+  const NAMED_ENTITIES = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' '};
 
-function isSpace(character) {
-  return character === ' ' || character === '\t' || character === '\n' || character === '\f' || character === '\r';
-}
-
-// One attribute, starting at the first character of its name. Returns the value,
-// where it sits, and where the attribute ends — spans of the *value text*, so the
-// caller's prefix and suffix re-emit the quoting the author used.
-function readAttribute(html, i) {
-  const nameStart = i;
-  while (i < html.length && !/[\s/>=]/.test(html[i])) i++;
-  const nameEnd = i;
-  if (nameEnd === nameStart) return {name: null, end: i + 1};   // a stray character (a `/`, a quote)
-  while (i < html.length && isSpace(html[i])) i++;
-  if (html[i] !== '=') return {name: html.slice(nameStart, nameEnd), value: null, end: nameEnd};
-  i++;                                                          // the '='
-  while (i < html.length && isSpace(html[i])) i++;
-  const quote = html[i];
-  if (quote === '"' || quote === "'") {
-    const close = html.indexOf(quote, i + 1);
-    const stop = close < 0 ? html.length : close;
-    return {name: html.slice(nameStart, nameEnd), value: html.slice(i + 1, stop),
-      valueStart: i + 1, valueEnd: stop, end: close < 0 ? html.length : close + 1};
+  // parse5 decodes every named entity HTML has; this decodes the ones that appear in
+  // URLs, plus numeric ones. A URL using `&Tab;` or `&excl;` is rarer than the
+  // scanner being small, and arrives as text rather than breaking the page.
+  function decodeEntities(value) {
+    if (!value.includes('&')) return value;
+    return value.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#[xX][0-9a-fA-F]+);/g, (match, name) => {
+      if (name[0] === '#') {
+        const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+        return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+      }
+      return NAMED_ENTITIES[name] ?? match;
+    });
   }
-  let stop = i;
-  while (stop < html.length && !isSpace(html[stop]) && html[stop] !== '>') stop++;
-  return {name: html.slice(nameStart, nameEnd), value: html.slice(i, stop), valueStart: i, valueEnd: stop, end: stop};
-}
 
-// A srcset candidate list is split by `engine/srcset.cjs`, the same parser the old engine is
-// patched with (see `srcset-patch.cjs`): one browser rule, one implementation, so the two
-// engines cannot disagree about which commas are inside a URL.
-
-
-function rewriteAttributeValue(value, where, url) {
-  if (CANDIDATE_LIST_ATTRIBUTES.has(where.attribute)) {
-    // Rejoined the way the deployed engine rejoins it — `url descriptors, url2` —
-    // because a page that asks for a candidate list gets one back.
-    return splitCandidates(decodeEntities(value))
-      .map(([candidate, descriptors]) => url(candidate, {...where, candidate: true}) + (descriptors ? ` ${descriptors}` : ''))
-      .join(', ');
+  /**
+   * `encodeAttributeValue(value)` — the way back, for a value being written *into* markup.
+   *
+   * `decodeEntities` runs on the way in, so a value handed to the scanner is decoded text and
+   * a value spliced back out has to be re-encoded or the markup means something else than it
+   * did: a destination's `&` serialises as `&amp;` (which is what the browser's own
+   * serialisation writes, and what the engine being replaced answers — measured on GitHub,
+   * whose badge URL carries one). Four characters, because those are the four that can end an
+   * attribute value or open a tag; everything else a URL can hold is inert here.
+   */
+  function encodeAttributeValue(value) {
+    const text = String(value);
+    return text.includes('&') || text.includes('<') || text.includes('>') || text.includes('"')
+      ? text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+      : text;
   }
-  return url(decodeEntities(value), where);
-}
 
-// An import map is data the browser reads, but the data is addresses. Its keys are specifiers
-// and stay exactly as written; its values are URLs the browser then asks for, and left as the
-// site wrote them they walk straight past the door — measured as GitHub's seven React chunks
-// fetched from `githubassets.com` by a page whose every other request came through. A value
-// that is itself a bare specifier is a remapping rather than an address
-// (`{"react": "preact/compat"}`) and stays, and a body that is not valid JSON is handed back
-// untouched: the browser gets to fail on its own import map, the rewriting pass does not add a
-// second failure of its own.
-const isAddress = value => /^[a-z][a-z\d+\-.]*:/i.test(value) || value.startsWith('/') || value.startsWith('.');
-
-function rewriteImportMap(text, url, where) {
-  let map;
-  try { map = JSON.parse(text); } catch { return text; }
-  if (!map || typeof map !== 'object') return text;
-  const tables = [];
-  if (map.imports && typeof map.imports === 'object') tables.push(map.imports);
-  if (map.scopes && typeof map.scopes === 'object')
-    for (const scope of Object.values(map.scopes)) if (scope && typeof scope === 'object') tables.push(scope);
-  let rewritten = 0;
-  for (const table of tables)
-    for (const [specifier, target] of Object.entries(table)) {
-      if (typeof target !== 'string' || !isAddress(target)) continue;
-      table[specifier] = url(target, where); rewritten++;
-    }
-  return rewritten ? JSON.stringify(map) : text;
-}
-
-// A `<script>` body is JavaScript only when the author says so, and the two ways of saying it are// a `type` and the absence of one. Everything else is a **data** block the page reads with
-// `JSON.parse` or `textContent`: rewriting it would parse JSON as JavaScript — `{"imports": …}`
-// *does* parse, as a block with a labeled statement, which is how a silent wrong answer gets in —
-// and would edit strings the page later compares against. `importmap` is deliberately absent —
-// its values are URLs, but JSON ones, and they are rewritten by `rewriteImportMap`, which knows
-// a specifier from an address and leaves the keys alone. Unknown types are data, because the
-// browser that runs the page agrees.
-const JAVASCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript',
-  'application/x-javascript', 'text/ecmascript', 'application/ecmascript', 'text/jscript', 'text/livescript']);
-
-// An attribute value, in the form a comparison wants: HTML is case-insensitive and an author may
-// write `TYPE="MODULE"`, and a value that is absent compares as the empty string (which is how a
-// `<script>` with no `type` at all lands in `JAVASCRIPT_TYPES`).
-const lower = value => String(value === undefined || value === null ? '' : value).toLowerCase();
-
-// The attributes a rewrite has to know but that may sit *after* the one being rewritten:
-// `<link href="/a" rel="import">` names an import whichever order the author wrote the two in,
-// and `<script type="module">import …</script>` says whether its body is a module whichever
-// order the two sit in. Only these tags need them today, so only they pay for walking twice.
-const CONTEXT_ATTRIBUTES = {link: new Set(['rel', 'as']), script: new Set(['src', 'type'])};
-
-// Both tables here are keyed by a name the *page* chose, so both are asked with an own-property
-// question — `CONTEXT_ATTRIBUTES.constructor` is `Object.prototype.constructor`, which is truthy and
-// has no `.has`, so a document containing a `<constructor>` element used to fail here with a
-// TypeError rather than with a rewritten page. `NAMES` in `rewrite-js.cjs` is the same trap and
-// carries the longer note; the lowercase spelling matters, since a scanner lowercases tag names
-// before looking them up, and `constructor` is the one prototype name that survives that.
-function contextAttributes(html, from, tag) {
-  const wanted = Object.hasOwn(CONTEXT_ATTRIBUTES, tag) ? CONTEXT_ATTRIBUTES[tag] : null;
-  if (!wanted) return {};
-  const found = {};
-  let scan = from;
-  while (scan < html.length) {
-    let k = scan;
-    while (k < html.length && isSpace(html[k])) k++;
-    if (k >= html.length || html[k] === '>' || (html[k] === '/' && html[k + 1] === '>')) break;
-    if (html[k] === '/') { scan = k + 1; continue; }                     // a stray slash
-    const attribute = readAttribute(html, k);
-    const name = attribute.name && attribute.name.toLowerCase();
-    if (name && wanted.has(name) && attribute.value !== null) found[name] = attribute.value;
-    scan = Math.max(attribute.end, k + 1);
+  function isSpace(character) {
+    return character === ' ' || character === '\t' || character === '\n' || character === '\f' || character === '\r';
   }
-  return found;
-}
 
-function rewriteHtml(html, {url, baseUrl = null,
-  style = (css, where) => rewriteCss(css, value => url(value, {...where, css: true})),
-  script = (js, where) => rewriteJs(js, {
-    baseUrl, sourceType: where.sourceType, resolve: value => url(value, where),
-  }),
-  // An import map's values are module addresses, so they are typed as one: the door has to
-  // serve what the map names as the module the browser is about to `import`.
-  importMap = (text, where) => rewriteImportMap(text, value => url(value, where))} = {}) {
-  if (!html || typeof html !== 'string') return html;
-  let out = '';
-  let i = 0;
-  while (i < html.length) {
-    const character = html[i];
-    if (character !== '<') { out += character; i++; continue; }
-
-    if (html.startsWith('<!--', i)) {                            // a comment is text, tags and URLs inside it
-      const stop = html.indexOf('-->', i + 4);
-      const end = stop < 0 ? html.length : stop + 3;
-      out += html.slice(i, end); i = end; continue;
+  // One attribute, starting at the first character of its name. Returns the value,
+  // where it sits, and where the attribute ends — spans of the *value text*, so the
+  // caller's prefix and suffix re-emit the quoting the author used.
+  function readAttribute(html, i) {
+    const nameStart = i;
+    while (i < html.length && !/[\s/>=]/.test(html[i])) i++;
+    const nameEnd = i;
+    if (nameEnd === nameStart) return {name: null, end: i + 1};   // a stray character (a `/`, a quote)
+    while (i < html.length && isSpace(html[i])) i++;
+    if (html[i] !== '=') return {name: html.slice(nameStart, nameEnd), value: null, end: nameEnd};
+    i++;                                                          // the '='
+    while (i < html.length && isSpace(html[i])) i++;
+    const quote = html[i];
+    if (quote === '"' || quote === "'") {
+      const close = html.indexOf(quote, i + 1);
+      const stop = close < 0 ? html.length : close;
+      return {name: html.slice(nameStart, nameEnd), value: html.slice(i + 1, stop),
+        valueStart: i + 1, valueEnd: stop, end: close < 0 ? html.length : close + 1};
     }
-    if (html[i + 1] === '!' || html[i + 1] === '?') {
-      // A doctype or a processing instruction: up to the next `>`.
-      const end = html.indexOf('>', i) + 1 || html.length;
-      out += html.slice(i, end); i = end; continue;
+    let stop = i;
+    while (stop < html.length && !isSpace(html[stop]) && html[stop] !== '>') stop++;
+    return {name: html.slice(nameStart, nameEnd), value: html.slice(i, stop), valueStart: i, valueEnd: stop, end: stop};
+  }
+
+  // A srcset candidate list is split by `engine/srcset.cjs`, the same parser the old engine is
+  // patched with (see `srcset-patch.cjs`): one browser rule, one implementation, so the two
+  // engines cannot disagree about which commas are inside a URL.
+
+
+  function rewriteAttributeValue(value, where, url) {
+    if (CANDIDATE_LIST_ATTRIBUTES.has(where.attribute)) {
+      // Rejoined the way the deployed engine rejoins it — `url descriptors, url2` —
+      // because a page that asks for a candidate list gets one back.
+      return splitCandidates(decodeEntities(value))
+        .map(([candidate, descriptors]) => url(candidate, {...where, candidate: true}) + (descriptors ? ` ${descriptors}` : ''))
+        .join(', ');
     }
+    return url(decodeEntities(value), where);
+  }
 
-    const closing = html[i + 1] === '/';
-    const nameStart = closing ? i + 2 : i + 1;
-    const nameMatch = /^[a-z][\w:-]*/i.exec(html.slice(nameStart, nameStart + 100));
-    if (!nameMatch) { out += character; i++; continue; }         // a stray `<` in text
-    const tag = nameMatch[0].toLowerCase();
-    let j = nameStart + nameMatch[0].length;
+  // An import map is data the browser reads, but the data is addresses. Its keys are specifiers
+  // and stay exactly as written; its values are URLs the browser then asks for, and left as the
+  // site wrote them they walk straight past the door — measured as GitHub's seven React chunks
+  // fetched from `githubassets.com` by a page whose every other request came through. A value
+  // that is itself a bare specifier is a remapping rather than an address
+  // (`{"react": "preact/compat"}`) and stays, and a body that is not valid JSON is handed back
+  // untouched: the browser gets to fail on its own import map, the rewriting pass does not add a
+  // second failure of its own.
+  const isAddress = value => /^[a-z][a-z\d+\-.]*:/i.test(value) || value.startsWith('/') || value.startsWith('.');
 
-    if (closing) {                                               // `</tag>` — nothing to rewrite
-      const end = html.indexOf('>', j) + 1 || html.length;
-      out += html.slice(i, end); i = end; continue;
-    }
+  function rewriteImportMap(text, url, where) {
+    let map;
+    try { map = JSON.parse(text); } catch { return text; }
+    if (!map || typeof map !== 'object') return text;
+    const tables = [];
+    if (map.imports && typeof map.imports === 'object') tables.push(map.imports);
+    if (map.scopes && typeof map.scopes === 'object')
+      for (const scope of Object.values(map.scopes)) if (scope && typeof scope === 'object') tables.push(scope);
+    let rewritten = 0;
+    for (const table of tables)
+      for (const [specifier, target] of Object.entries(table)) {
+        if (typeof target !== 'string' || !isAddress(target)) continue;
+        table[specifier] = url(target, where); rewritten++;
+      }
+    return rewritten ? JSON.stringify(map) : text;
+  }
 
-    // Walk the attributes, splicing any rewritten value in where it sat. `cursor`
-    // is "copied into body up to here", so the whitespace and quotes between and
-    // around attributes reach the output as written and only a value ever changes.
-    let body = html.slice(i, j), cursor = j, scan = j, end = html.length;
-    const context = contextAttributes(html, j, tag);
-    const urlAttributes = Object.hasOwn(URL_ATTRIBUTES, tag) ? URL_ATTRIBUTES[tag] : [];
+  // A `<script>` body is JavaScript only when the author says so, and the two ways of saying it are// a `type` and the absence of one. Everything else is a **data** block the page reads with
+  // `JSON.parse` or `textContent`: rewriting it would parse JSON as JavaScript — `{"imports": …}`
+  // *does* parse, as a block with a labeled statement, which is how a silent wrong answer gets in —
+  // and would edit strings the page later compares against. `importmap` is deliberately absent —
+  // its values are URLs, but JSON ones, and they are rewritten by `rewriteImportMap`, which knows
+  // a specifier from an address and leaves the keys alone. Unknown types are data, because the
+  // browser that runs the page agrees.
+  const JAVASCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript',
+    'application/x-javascript', 'text/ecmascript', 'application/ecmascript', 'text/jscript', 'text/livescript']);
+
+  // An attribute value, in the form a comparison wants: HTML is case-insensitive and an author may
+  // write `TYPE="MODULE"`, and a value that is absent compares as the empty string (which is how a
+  // `<script>` with no `type` at all lands in `JAVASCRIPT_TYPES`).
+  const lower = value => String(value === undefined || value === null ? '' : value).toLowerCase();
+
+  // `Object.hasOwn`, spelled for the browser this runs in as well as the door: the method is
+  // Safari 16, and the client bundle's floor is a good deal lower (optional chaining). Raising
+  // it by a whole major version to save a call would be a strange thing to discover on an
+  // iPhone that loaded Lite fine yesterday.
+  const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
+
+  // The attributes a rewrite has to know but that may sit *after* the one being rewritten:
+  // `<link href="/a" rel="import">` names an import whichever order the author wrote the two in,
+  // and `<script type="module">import …</script>` says whether its body is a module whichever
+  // order the two sit in. Only these tags need them today, so only they pay for walking twice.
+  const CONTEXT_ATTRIBUTES = {link: new Set(['rel', 'as']), script: new Set(['src', 'type'])};
+
+  // Both tables here are keyed by a name the *page* chose, so both are asked with an own-property
+  // question — `CONTEXT_ATTRIBUTES.constructor` is `Object.prototype.constructor`, which is truthy and
+  // has no `.has`, so a document containing a `<constructor>` element used to fail here with a
+  // TypeError rather than with a rewritten page. `NAMES` in `rewrite-js.cjs` is the same trap and
+  // carries the longer note; the lowercase spelling matters, since a scanner lowercases tag names
+  // before looking them up, and `constructor` is the one prototype name that survives that.
+  function contextAttributes(html, from, tag) {
+    const wanted = hasOwn(CONTEXT_ATTRIBUTES, tag) ? CONTEXT_ATTRIBUTES[tag] : null;
+    if (!wanted) return {};
+    const found = {};
+    let scan = from;
     while (scan < html.length) {
       let k = scan;
       while (k < html.length && isSpace(html[k])) k++;
-      if (k >= html.length) { scan = end = k; break; }
-      if (html[k] === '>') { end = k + 1; break; }
-      if (html[k] === '/' && html[k + 1] === '>') { end = k + 2; break; }   // <img …/>
-      if (html[k] === '/') { scan = k + 1; continue; }                      // a stray slash
+      if (k >= html.length || html[k] === '>' || (html[k] === '/' && html[k + 1] === '>')) break;
+      if (html[k] === '/') { scan = k + 1; continue; }                     // a stray slash
       const attribute = readAttribute(html, k);
-      const after = Math.max(attribute.end, k + 1);
       const name = attribute.name && attribute.name.toLowerCase();
-      const isStyle = name === 'style';
-      // An attribute this pass has no business changing leaves `cursor` where it
-      // is, so the bytes around the next rewrite carry it out verbatim.
-      if (attribute.value === null || (!isStyle && !urlAttributes.includes(name))) {
-        scan = after; continue;
-      }
-      const where = {tag, attribute: name, ...context};
-      const rewritten = isStyle ? style(attribute.value, where) : rewriteAttributeValue(attribute.value, where, url);
-      body += html.slice(cursor, attribute.valueStart) + rewritten + html.slice(attribute.valueEnd, after);
-      cursor = scan = after;
+      if (name && wanted.has(name) && attribute.value !== null) found[name] = attribute.value;
+      scan = Math.max(attribute.end, k + 1);
     }
-    out += body + html.slice(cursor, end);
-    i = end;
-
-    if (RAW_TEXT_ELEMENTS.has(tag)) {
-      // The content runs to the matching close tag, and two kinds of content are read as
-      // something: a stylesheet for its URLs, a script body for its constructs.
-      // `textarea`/`title` are text, whatever a `<script>` inside a `<title>` looks like.
-      const close = new RegExp(`</${tag}\\s*>`, 'i');
-      const rest = html.slice(i);
-      const found = close.exec(rest);
-      const end = i + (found ? found.index : rest.length);
-      const content = html.slice(i, end);
-      if (tag === 'style') out += style(content, {tag, attribute: null});
-      else if (tag === 'script' && !('src' in context) && JAVASCRIPT_TYPES.has(lower(context.type)))
-        // `where` says what the body *is*, because the pass it is handed to cannot read the tag:
-        // `type="module"` is the only way to know `import` is grammar here rather than a syntax
-        // error, and the same `tag` is what makes a URL it writes carry the script's own type.
-        out += script(content, {tag, attribute: null, sourceType: lower(context.type) === 'module' ? 'module' : 'script'});
-      else if (tag === 'script' && !('src' in context) && lower(context.type) === 'importmap')
-        // Typed as a module script rather than passed through as text: the map's values are the
-        // addresses of modules the browser will `import`, and the door must serve them as such.
-        out += importMap(content, {tag: 'script', attribute: 'src', sourceType: 'module'});
-      else out += content;
-      i = end;
-    }
+    return found;
   }
-  return out;
-}
 
-module.exports = {rewriteHtml, splitCandidates, decodeEntities, URL_ATTRIBUTES};
+  function rewriteHtml(html, {url, baseUrl = null,
+    style = (css, where) => rewriteCss(css, value => url(value, {...where, css: true})),
+    // The page build has no JS pass (see the header), so the default leaves a script body as
+    // written there rather than throwing — and a caller that means to rewrite one says so,
+    // which is what `html-sink.js` does. The door always gets `rewriteJs`, because the
+    // factory is handed it by `require`.
+    script = rewriteJs ? (js, where) => rewriteJs(js, {
+      baseUrl, sourceType: where.sourceType, resolve: value => url(value, where),
+    }) : (js => js),
+    // An import map's values are module addresses, so they are typed as one: the door has to
+    // serve what the map names as the module the browser is about to `import`.
+    importMap = (text, where) => rewriteImportMap(text, value => url(value, where))} = {}) {
+    if (!html || typeof html !== 'string') return html;
+    let out = '';
+    let i = 0;
+    while (i < html.length) {
+      const character = html[i];
+      if (character !== '<') { out += character; i++; continue; }
+
+      if (html.startsWith('<!--', i)) {                            // a comment is text, tags and URLs inside it
+        const stop = html.indexOf('-->', i + 4);
+        const end = stop < 0 ? html.length : stop + 3;
+        out += html.slice(i, end); i = end; continue;
+      }
+      if (html[i + 1] === '!' || html[i + 1] === '?') {
+        // A doctype or a processing instruction: up to the next `>`.
+        const end = html.indexOf('>', i) + 1 || html.length;
+        out += html.slice(i, end); i = end; continue;
+      }
+
+      const closing = html[i + 1] === '/';
+      const nameStart = closing ? i + 2 : i + 1;
+      const nameMatch = /^[a-z][\w:-]*/i.exec(html.slice(nameStart, nameStart + 100));
+      if (!nameMatch) { out += character; i++; continue; }         // a stray `<` in text
+      const tag = nameMatch[0].toLowerCase();
+      let j = nameStart + nameMatch[0].length;
+
+      if (closing) {                                               // `</tag>` — nothing to rewrite
+        const end = html.indexOf('>', j) + 1 || html.length;
+        out += html.slice(i, end); i = end; continue;
+      }
+
+      // Walk the attributes, splicing any rewritten value in where it sat. `cursor`
+      // is "copied into body up to here", so the whitespace and quotes between and
+      // around attributes reach the output as written and only a value ever changes.
+      let body = html.slice(i, j), cursor = j, scan = j, end = html.length;
+      const context = contextAttributes(html, j, tag);
+      const urlAttributes = hasOwn(URL_ATTRIBUTES, tag) ? URL_ATTRIBUTES[tag] : [];
+      while (scan < html.length) {
+        let k = scan;
+        while (k < html.length && isSpace(html[k])) k++;
+        if (k >= html.length) { scan = end = k; break; }
+        if (html[k] === '>') { end = k + 1; break; }
+        if (html[k] === '/' && html[k + 1] === '>') { end = k + 2; break; }   // <img …/>
+        if (html[k] === '/') { scan = k + 1; continue; }                      // a stray slash
+        const attribute = readAttribute(html, k);
+        const after = Math.max(attribute.end, k + 1);
+        const name = attribute.name && attribute.name.toLowerCase();
+        const isStyle = name === 'style';
+        // An attribute this pass has no business changing leaves `cursor` where it
+        // is, so the bytes around the next rewrite carry it out verbatim.
+        if (attribute.value === null || (!isStyle && !urlAttributes.includes(name))) {
+          scan = after; continue;
+        }
+        const where = {tag, attribute: name, ...context};
+        const rewritten = isStyle ? style(attribute.value, where) : rewriteAttributeValue(attribute.value, where, url);
+        body += html.slice(cursor, attribute.valueStart) + rewritten + html.slice(attribute.valueEnd, after);
+        cursor = scan = after;
+      }
+      out += body + html.slice(cursor, end);
+      i = end;
+
+      if (RAW_TEXT_ELEMENTS.has(tag)) {
+        // The content runs to the matching close tag, and two kinds of content are read as
+        // something: a stylesheet for its URLs, a script body for its constructs.
+        // `textarea`/`title` are text, whatever a `<script>` inside a `<title>` looks like.
+        const close = new RegExp(`</${tag}\\s*>`, 'i');
+        const rest = html.slice(i);
+        const found = close.exec(rest);
+        const end = i + (found ? found.index : rest.length);
+        const content = html.slice(i, end);
+        if (tag === 'style') out += style(content, {tag, attribute: null});
+        else if (tag === 'script' && !('src' in context) && JAVASCRIPT_TYPES.has(lower(context.type)))
+          // `where` says what the body *is*, because the pass it is handed to cannot read the tag:
+          // `type="module"` is the only way to know `import` is grammar here rather than a syntax
+          // error, and the same `tag` is what makes a URL it writes carry the script's own type.
+          out += script(content, {tag, attribute: null, sourceType: lower(context.type) === 'module' ? 'module' : 'script'});
+        else if (tag === 'script' && !('src' in context) && lower(context.type) === 'importmap')
+          // Typed as a module script rather than passed through as text: the map's values are the
+          // addresses of modules the browser will `import`, and the door must serve them as such.
+          out += importMap(content, {tag: 'script', attribute: 'src', sourceType: 'module'});
+        else out += content;
+        i = end;
+      }
+    }
+    return out;
+  }
+
+  return {rewriteHtml, splitCandidates, decodeEntities, encodeAttributeValue, URL_ATTRIBUTES};
+});

@@ -43,19 +43,26 @@ test('every file in engine/client/ is named by the bundle', () => {
 test('each file publishes the global the next one looks for', () => {
   const published = new Map(CLIENT_BUNDLE.map(name => {
     const source = read(name);
-    const match = source.match(/root\.(vibetop\w+)\s*=\s*factory\(\)/);
+    // `factory()` for a file with no dependencies and `factory(a, b, c)` for one whose helpers
+    // arrive as arguments — which is the only way a file shared by the door and the page can
+    // have them in both runtimes with no module system (`rewrite-html.cjs`).
+    const match = source.match(/root\.(vibetop\w+)\s*=\s*factory\(/);
     assert.ok(match, `${name} is not a UMD factory in the shape the bundle is concatenated from: ${source.slice(0, 80)}`);
     return [name, match[1]];
   }));
   assert.deepEqual([...published.values()],
     ['vibetopUrlCodec', 'vibetopRealmHost', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie',
-      'vibetopJsHelpers', 'vibetopRealmMap', 'vibetopHistory', 'vibetopWorker', 'vibetopEngineApi', 'vibetopClient'],
+      'vibetopJsHelpers', 'vibetopRealmMap', 'vibetopHistory', 'vibetopWorker',
+      'vibetopSrcset', 'vibetopRewriteCss', 'vibetopRewriteHtml', 'vibetopHtmlSink',
+      'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
-  // Two of these are not shims the installer patches: `vibetopRealmHost` and `vibetopRealmMap`
-  // are the digest and the address book built on it, read *optionally* by `bootstrap.js`
-  // (a page with no config keeps its old single-host answer). They are in the list above
-  // because the order still binds — the map is built from the host function, so the host
-  // function has to have arrived — and not because the installer requires them.
+  // Four of these are not shims the installer patches over the window: `vibetopRealmHost` and
+  // `vibetopRealmMap` are the digest and the address book built on it, read *optionally* by
+  // `bootstrap.js` (a page with no config keeps its old single-host answer), and
+  // `vibetopSrcset`/`vibetopRewriteCss` are the scanner's own dependencies, which nothing but
+  // `vibetopRewriteHtml` looks at. They are in the list above because the order still binds —
+  // the map is built from the host function and the scanner from its passes, so what they need
+  // has to have arrived — and not because the installer requires them.
 
   // The installer's own dependency list, read off its source: every global it looks for
   // must be published by an *earlier* entry, or the page throws on load. Expressed as
@@ -66,8 +73,9 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 7,
-    'realm, dom-urls, fetch-shim, cookie, js-helpers, history and workers: ' + JSON.stringify(needs));
+  assert.equal(needs.length, 9,
+    'realm, dom-urls, fetch-shim, cookie, js-helpers, history, workers, the HTML pass and the sink: '
+      + JSON.stringify(needs));
   const installerIndex = CLIENT_BUNDLE.indexOf('bootstrap.js');
   needs.forEach(([namespace, factoryName]) => {
     const index = CLIENT_BUNDLE.findIndex(name => published.get(name) === namespace);
@@ -115,6 +123,11 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
   Element.prototype = {
     setAttribute(name, value) { attrs[String(name)] = String(value); },
     getAttribute(name) { const value = attrs[String(name)]; return value === undefined ? null : value; },
+    // Markup, as the browser keeps it: a string in, the same string back out. What the sink
+    // below has to get right is *which* string — the one the parser should request, and the
+    // one the page should read.
+    get innerHTML() { return attrs.innerHTML === undefined ? '' : attrs.innerHTML; },
+    set innerHTML(value) { attrs.innerHTML = String(value); },
   };
   sandbox.Element = Element;
   const anchor = function () {};
@@ -277,6 +290,29 @@ test('a framework that writes the attribute gets the same answer as one that wri
   page.attrs.href = proxied('https://site.example/next');   // what the server's rewrite leaves
   assert.equal(page.anchor.getAttribute('href'), 'https://site.example/next',
     'and a rewritten attribute reads back as the site\'s address through the attribute door too');
+});
+
+test('markup the page assigns at runtime is rewritten by the door\'s own pass, in a page', () => {
+  // The bundle-level claim behind task #42: the scanner that rewrites the served bytes is
+  // *in* the page, so `el.innerHTML = markdown(text)` cannot hand the parser a URL the door
+  // never saw. Measured on GitHub's repo root before this existed: one 24 KB `innerHTML`
+  // assignment, four images fetched from the open internet, and 0 on the engine being
+  // replaced. What is under test is the concatenation — that the page build has the scanner,
+  // that the sink found it, and that the pair agrees with the attribute pair above.
+  const page = asAPage();
+  const bundle = page.__vtClient;
+  assert.ok(page.vibetopRewriteHtml && typeof page.vibetopRewriteHtml.rewriteHtml === 'function',
+    'the door\'s HTML pass ships in the client bundle');
+  assert.equal(page.vibetopRewriteJs, undefined,
+    'and the JS pass does not: its parser stays on the door, so a fragment\'s script bodies stay as written');
+  assert.ok(bundle.installed.includes('Element.innerHTML'),
+    'the bundle installs the markup sink: ' + JSON.stringify(bundle.installed));
+  const host = Object.create(page.Element.prototype);
+  host.innerHTML = '<p><img src="https://cdn.example/a.png"><a href="#x">x</a></p>';
+  assert.equal(codec.parseProxyUrl(page.attrs.innerHTML.match(/src="([^"]+)"/)[1]).destUrl,
+    'https://cdn.example/a.png', 'the parser is handed a proxy URL: ' + page.attrs.innerHTML);
+  assert.equal(host.innerHTML, '<p><img src="https://cdn.example/a.png"><a href="#x">x</a></p>',
+    'and the page reads back the site\'s markup, not the realm\'s');
 });
 
 test('a router\'s pushState leaves the browser a reloadable proxy URL and the page the site address', () => {

@@ -13,14 +13,17 @@ const {clientBundleSource,clientBundlePath,CLIENT_BUNDLE,UMD}=require('./native-
 test('the bundle is the files the engine names, joined in that order',()=>{
   // The namespaces, in the order the installer needs them. Their names are pinned in
   // `engine/client-bundle.test.js`; what matters here is that the *served bytes* are in
-  // that order, because a page runs one script and cannot reorder it. Two entries are spelled
+  // that order, because a page runs one script and cannot reorder it. Five entries are spelled
   // outside `engine/client/` because the door and the page share them: `../url-codec.cjs` is
-  // one wire format for two runtimes, and `../../realm-host.js` is one realm digest — the
+  // one wire format for two runtimes, `../../realm-host.js` is one realm digest — the
   // registry's `recover()` and a page's address book must not be able to disagree about which
-  // host claims an origin. Both are near the front for that reason: everything after them is
-  // built on the answer they give.
+  // host claims an origin — and `../srcset.cjs`, `../rewrite-css.cjs`, `../rewrite-html.cjs`
+  // are one URL-attribute rule for the served bytes and for the markup a page assigns at
+  // runtime. The first two are near the front because everything after them is built on the
+  // answer they give; the scanner sits next to the sink that runs it, dependencies first.
   const NAMESPACES=['vibetopUrlCodec','vibetopRealmHost','vibetopRealm','vibetopDomUrls','vibetopFetchShim',
-    'vibetopCookie','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker','vibetopEngineApi',
+    'vibetopCookie','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker',
+    'vibetopSrcset','vibetopRewriteCss','vibetopRewriteHtml','vibetopHtmlSink','vibetopEngineApi',
     'vibetopClient'];
   const source=clientBundleSource();
   assert.equal(CLIENT_BUNDLE.length,NAMESPACES.length,'a new shim needs a namespace here too');
@@ -30,7 +33,7 @@ test('the bundle is the files the engine names, joined in that order',()=>{
     assert.ok(found>at,`${name} should publish ${NAMESPACES[index]}, after the file before it (at ${at}, found ${found})`);
     at=found;
   });
-  assert.ok(source.length>4000,'twelve files is not a stub: '+source.length+' bytes');
+  assert.ok(source.length>4000,'sixteen files is not a stub: '+source.length+' bytes');
 });
 
 // The temp fixture mirrors the real layout, not just `engine/client/`: the bundle names two

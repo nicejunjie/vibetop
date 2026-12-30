@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_688 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_689 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -711,6 +711,7 @@ _688 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A page may hand our own proxy URL back, and it is not another origin](#a-page-may-hand-our-own-proxy-url-back-and-it-is-not-another-origin)
 - [A `Location` you cannot patch: the read is edited, under whatever name the window has](#a-location-you-cannot-patch-the-read-is-edited-under-whatever-name-the-window-has)
 - [Lite's own page code on the native engine: the seam gets bound, and is read by ten files](#lites-own-page-code-on-the-native-engine-the-seam-gets-bound-and-is-read-by-ten-files)
+- [Runtime markup on the native engine: the door's HTML pass ships in the page, and the value is not always a string](#runtime-markup-on-the-native-engine-the-doors-html-pass-ships-in-the-page-and-the-value-is-not-always-a-string)
 
 <!-- END TOC -->
 
@@ -26174,3 +26175,60 @@ engine has to answer the window names anyway; draining and deleting `window.ramm
 the way that engine's client does, which would leave a late registration silently never run; and
 inventing engine-neutral names for the three history originals, since the journal is shared page code
 and one name set for both engines is what the seam exists to buy.
+
+## Runtime markup on the native engine: the door's HTML pass ships in the page, and the value is not always a string
+
+**Symptom.** GitHub's repo root on the native engine let four requests out to the open internet —
+the analytics beacon and three README images — where the engine being replaced let **0** out on the
+same page. Wikipedia escaped 0 on both engines, so this was not the rewrite failing generally.
+
+**Cause.** Two sinks that neither the door's HTML pass nor `dom-urls.js` can see. The first is
+`navigator.sendBeacon(url)` given a value the door never rewrote: GitHub reads its collector address
+out of `<meta name="octolytics-url" content="…">`, and `content` is not a URL attribute, so the raw
+site address went straight to the beacon (measured: `POST https://collector.github.com/github/collect`
+on native, a realm URL on the engine being replaced, whose client patches `sendBeacon` while the meta
+still reads back the site's address). The second is **markup the page hands the parser after the door
+served the document**: the rendered README arrives as one 24 836-character `innerHTML` assignment, the
+parser fetches every URL inside it as given, and no URL property or attribute setter is involved at
+all. `engine/rewrite-html.cjs` is a scanner over the author's bytes with no re-serialisation, so it
+can read a fragment as well as a document — but it lived on the door.
+
+**Fix.** `engine/srcset.cjs`, `engine/rewrite-css.cjs` and `engine/rewrite-html.cjs` became UMD
+factories (helpers injected per environment, since the page has no `require`), and joined
+`CLIENT_BUNDLE` next to the sink that runs them, `engine/client/html-sink.js`. It patches the
+`innerHTML` and `outerHTML` pairs, `insertAdjacentHTML`, `setHTMLUnsafe`, `ShadowRoot.innerHTML`,
+`srcdoc` and `document.write`/`writeln`, and reuses `dom-urls.js`'s attribute builder for the values —
+so a relative reference resolves against the document, a `#fragment` or `mailto:` stays as written,
+and a value that is already ours is never wrapped twice. The getter is patched too: the engine being
+replaced answers the site's address there (measured, byte for byte) and `getAttribute` already answers
+it on this engine, so an unpatched getter would have a page reading `bl-…vt-proxy…` for the same
+element it reads `https://github.com/…` for. Because the scanner decodes entities before handing a
+value over, the way back encodes them again (`encodeAttributeValue`) — which is also what a browser's
+own serialisation writes for a badge URL's `&`. `rewrite-js` deliberately did **not** ship: its parser
+stays on the door, and a fragment's inline `<script>` bodies never execute anyway. The beacon now goes
+through `fetch-shim.js`'s `translate`, so it resolves, is not wrapped twice, and is typed as a data
+request. `Object.hasOwn` became a local `hasOwnProperty` helper, because the method is Safari 16 and
+the bundle's floor is much lower.
+
+**Symptom, second round.** Three requests still escaped, reproducibly, and the sink's own report said
+it had rewritten nothing — while the same `rewrite()` called by hand in the same document rewrote the
+same string from 24 836 characters to 37 754.
+
+**Cause, second round.** The page assigns a `TrustedHTML`, not a string. Measured in the page: every
+assignment the README renderer made arrived as `object/TrustedHTML`, which the browser coerces and
+which `typeof html === 'string'` reads as an object — so the sink scanned nothing and handed the
+parser the raw markup.
+
+**Fix, second round.** The sink reads the value as text (the coercion the parser is about to perform)
+and gives the setter back what the page gave it: the original object when nothing changed, and
+otherwise a wrapper from the site's own policy — `trustedTypes.defaultPolicy`, else `emptyPolicy` —
+because a page that *enforces* Trusted Types throws a `TypeError` at a plain string and Lite would be
+the thing that broke it. Measured: 0 escaped requests, and the gate's github site passes on native.
+
+**Rejected.** A `MutationObserver` that fixes attributes after insertion — the request has already
+gone out, and the escaping request *is* the defect. Rewriting the string at the door — a runtime
+assignment happens long after the response is gone. A second, page-shaped HTML rewriter — two
+implementations of the URL-attribute rule is how two engines start serving one page two ways, the same
+argument `engine/srcset.cjs` records for candidate lists. And leaving the getter unpatched on the
+strength of idempotence alone: correct, but it answers the realm where both `getAttribute` and the
+engine being replaced answer the site.

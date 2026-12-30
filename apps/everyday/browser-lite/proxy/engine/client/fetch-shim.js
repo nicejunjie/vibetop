@@ -3,7 +3,7 @@
   else root.vibetopFetchShim=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // `fetch` and `XMLHttpRequest`, seen from inside the page.
+  // `fetch`, `XMLHttpRequest` and `navigator.sendBeacon`, seen from inside the page.
   //
   // WHAT THIS IS FOR
   //
@@ -167,6 +167,31 @@
         });
         patched.push('XMLHttpRequest.open', 'XMLHttpRequest.send');
       } else skipped.push('XMLHttpRequest.open', 'XMLHttpRequest.send');
+
+      // `navigator.sendBeacon`, for the same reason `fetch` is here: it is a request the
+      // page builds out of a *value*, and the value is often not a URL the door ever saw.
+      // GitHub's analytics read theirs out of `<meta name="octolytics-url"
+      // content="https://collector.github.com/github/collect">` — `content` is not a URL
+      // attribute, so nothing rewrote it — and handed the site's own address to the
+      // beacon, which walked out to `collector.github.com` while every other request on
+      // the page came through the door. Measured against the engine being replaced, which
+      // patches this and answers 0 escaped requests on the same page.
+      //
+      // It goes through `translate`, so a beacon for a relative path resolves against the
+      // document rather than the realm, one that is already ours is not wrapped twice, and
+      // the answer is typed as a data request — a beacon's response is discarded, and a
+      // `text/html` answer must not be rewritten as a page.
+      const navigator = globals.Navigator && globals.Navigator.prototype;
+      if (navigator && typeof navigator.sendBeacon === 'function') {
+        const nativeBeacon = navigator.sendBeacon;
+        Object.defineProperty(navigator, 'sendBeacon', {
+          configurable: true, enumerable: navigator.propertyIsEnumerable('sendBeacon'),
+          value: function (address, data) {
+            return nativeBeacon.call(this, translate(address, undefined).url, data);
+          },
+        });
+        patched.push('Navigator.sendBeacon');
+      } else skipped.push('Navigator.sendBeacon');
       return {patched, skipped};
     }
 

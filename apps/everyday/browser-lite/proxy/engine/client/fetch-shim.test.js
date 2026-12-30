@@ -25,7 +25,10 @@ function fakeGlobals() {
     fetch(input, init) { calls.push({ via: 'fetch', input, init }); return Promise.resolve('answered'); },
     Request: function FakeRequest(url_, init) { this.url = url_; this.init = init; this.clone = () => this; },
     XMLHttpRequest: function FakeXhr() {},
+    Navigator: function FakeNavigator() {},
   };
+  const nav = globals.Navigator.prototype;
+  nav.sendBeacon = function (address, data) { calls.push({via: 'beacon', address, data}); return true; };
   const proto = globals.XMLHttpRequest.prototype;
   proto.withCredentials = false;
   proto.open = function (method, address, async, user, password) {
@@ -91,7 +94,8 @@ test('response.url answers with the site\'s address', () => {
 test('fetch is wrapped, a string stays a string, and a Request stays a Request', () => {
   const { shim } = harness();
   const globals = fakeGlobals();
-  assert.deepEqual(shim.patch(globals).patched, ['fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.send']);
+  assert.deepEqual(shim.patch(globals).patched,
+    ['fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.send', 'Navigator.sendBeacon']);
   globals.fetch('/api/x');
   assert.equal(globals.calls[0].input, url('https://site.example/api/x', { resourceType: 'a', credentials: codec.Credentials.sameOrigin }),
     'the native fetch is handed the proxy URL of the resolved address: ' + globals.calls[0].input);
@@ -105,7 +109,30 @@ test('an interface that is not there is reported rather than faked', () => {
   const { shim } = harness();
   const result = shim.patch({});
   assert.deepEqual(result.patched, []);
-  assert.deepEqual(result.skipped, ['fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.send']);
+  assert.deepEqual(result.skipped, ['fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.send', 'Navigator.sendBeacon']);
+});
+
+test('a beacon built from a <meta> the door never rewrote goes through the door', () => {
+  // GitHub's analytics read `<meta name="octolytics-url" content="https://collector.github.com/…">`:
+  // `content` is not a URL attribute, so the only thing standing between that address and the
+  // open internet is this patch. Measured on the real page: 1 escaped POST on the native engine,
+  // 0 on the one being replaced.
+  const { shim } = harness();
+  const globals = fakeGlobals();
+  shim.patch(globals);
+  const navigator = Object.create(globals.Navigator.prototype);
+  const site = 'https://collector.github.com/github/collect';
+  assert.equal(navigator.sendBeacon(site, new Uint8Array([1])), true, 'the browser\'s own answer is handed back');
+  assert.equal(parse(globals.calls[0].address).destUrl, site, 'the beacon asked the door for the site address');
+  assert.equal(parse(globals.calls[0].address).resourceType, 'a', 'and asked as a data request, so a text/html answer is not a page');
+  assert.ok(globals.calls[0].data instanceof Uint8Array, 'the body travels untouched');
+
+  navigator.sendBeacon('/collect');
+  assert.equal(parse(globals.calls[1].address).destUrl, 'https://site.example/collect',
+    'a relative beacon resolves against the document, not the realm');
+
+  navigator.sendBeacon(globals.calls[1].address);
+  assert.equal(globals.calls[2].address, globals.calls[1].address, 'and one that is already ours is not wrapped twice');
 });
 
 test('an XHR\'s credentials are corrected at send, and only then does it re-open', () => {

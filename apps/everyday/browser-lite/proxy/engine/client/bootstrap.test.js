@@ -12,6 +12,8 @@ const { createCookieShim } = require('./cookie.js');
 const { createJsHelpers } = require('./js-helpers.js');
 const { createHistoryShim } = require('./history-shim.js');
 const { createWorkerShim } = require('./worker-shim.js');
+const { createHtmlSink } = require('./html-sink.js');
+const { rewriteHtml, encodeAttributeValue } = require('../rewrite-html.cjs');
 const { createClientBundle } = require('./bootstrap.js');
 
 // The whole client, in a window made of the pieces a page actually touches. This is the
@@ -54,6 +56,10 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopJsHelpers: {createJsHelpers},
     vibetopHistory: {createHistoryShim},
     vibetopWorker: {createWorkerShim},
+    // The door's HTML scanner, which the client bundle ships so that one rule reads a served
+    // document and a fragment the page assigns at runtime (`html-sink.js`).
+    vibetopRewriteHtml: {rewriteHtml, encodeAttributeValue},
+    vibetopHtmlSink: {createHtmlSink},
     // The window's own history, and the listener registry a `popstate` arrives
     // through: what the history shim compares `this` against, and what it must not
     // throw at when a context has neither.
@@ -87,6 +93,12 @@ function fakeWindow({ href = PHYSICAL } = {}) {
   globals.Element.prototype = {
     setAttribute(name, value) { attrs[String(name)] = String(value); },
     getAttribute(name) { const value = attrs[String(name)]; return value === undefined ? null : value; },
+    // The markup sink needs an accessor pair to wrap, and this is the browser's shape: the
+    // string goes in, the string comes back. Whether what arrives is the *site's* markup or
+    // the proxy's is the sink's claim, tested in `html-sink.test.js` and
+    // `client-bundle.test.js`, where a parser runs.
+    get innerHTML() { return attrs.innerHTML === undefined ? '' : attrs.innerHTML; },
+    set innerHTML(value) { attrs.innerHTML = String(value); },
   };
   globals.HTMLTrackElement = proto('HTMLTrackElement');     // declared, but with no prototype property
   globals.attrs = attrs;
