@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_733 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_734 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -756,6 +756,7 @@ _733 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a rewrite pass yields the event loop to the door's other traffic, because a bundle storm is a chain of synchronous CPU](#browser-lite-a-rewrite-pass-yields-the-event-loop-to-the-doors-other-traffic-because-a-bundle-storm-is-a-chain-of-synchronous-cpu)
 - [Browser Lite: a rewritten body goes back compressed to the tab that asked, because the door's last mile is the same uplink its small answers queue behind](#browser-lite-a-rewritten-body-goes-back-compressed-to-the-tab-that-asked-because-the-doors-last-mile-is-the-same-uplink-its-small-answers-queue-behind)
 - [Browser Lite: a POST gets its own HTTP/2 session, because one connection per host is what makes a bundle storm queue an API call behind it](#browser-lite-a-post-gets-its-own-http2-session-because-one-connection-per-host-is-what-makes-a-bundle-storm-queue-an-api-call-behind-it)
+- [Browser Lite: the site is told the requester's real relationship to it, because a realm tab always claims `cross-site` and Google's RPCs read that pair as a CSRF probe](#browser-lite-the-site-is-told-the-requesters-real-relationship-to-it-because-a-realm-tab-always-claims-cross-site-and-googles-rpcs-read-that-pair-as-a-csrf-probe)
 
 <!-- END TOC -->
 
@@ -27869,3 +27870,42 @@ request (the handshake cost, and it throws away h2's multiplexing for the GETs, 
 point of h2); and raising the slot ceiling (it is the server's to set — Cloudflare's is ~100, and
 the door cannot make a host grant more). Two sessions per host is the honest shape: reads together,
 writes apart.
+
+## Browser Lite: the site is told the requester's real relationship to it, because a realm tab always claims `cross-site` and Google's RPCs read that pair as a CSRF probe
+
+**Symptom.** On the deployed native door, Google loaded and searched, but its widgets did not: the
+launcher's (nine-dots) panel, AI Mode and the welcome-page pieces sat loading forever while the
+console showed `clients6.google.com/$rpc` POSTs (`ogads-pa` `GetAsyncData`, `waa-pa` `Waa/Create`)
+refused with no CORS grant, retrying with backoff. A `play.google.com` POST on the same page
+worked, and the door's `Origin`/`Access-Control-Allow-Origin` conversion was already proven
+correct in the fixture — so the generic CORS machinery was not the suspect.
+
+**Cause.** The tab stands on a realm host, so its browser writes `Sec-Fetch-Site: cross-site` for
+every cross-realm call — including a `www.google.com` page calling a google.com API. The door
+rewrites `Origin` and `Referer` into the site's currency before dialling, but forwarded
+`Sec-Fetch-*` as the tab wrote them. A request that names `Origin: https://www.google.com` while
+claiming `cross-site` against a google.com endpoint cannot exist at a real address, and Google's
+`clients6` endpoints enforce exactly that pair as a CSRF check: the impossible one is answered
+with no CORS headers at all, which the browser can only report as a refused fetch. The engine
+being replaced passed the check by accident: its tabs were same-origin with the proxy and its
+pipeline has no `sec-fetch` transform, so the site was told `same-origin`.
+
+**Fix.** `upstreamHeaders` (`native-request.cjs`) computes what a browser standing at the
+requester's real origin would have written — `same-origin`, `same-site` (the door's own `site()`,
+which ignores ports, as the Fetch spec's site does) or `cross-site` — whenever it can place the
+requester; where it cannot (`null`), the tab's own header stands, because no relationship is
+computable from nothing. `native-request.test.cjs` pins the computation (the google pair, the
+port-only pair, a true stranger, the unplaceable caller, and "no header, no fabrication"), and
+`gateway-native.test.cjs` pins the whole round trip against a strict Google-style stub: the
+preflight comes back 204 with the allow-origin rewritten to the tab's realm plus credentials,
+methods and headers grants; the site is told `Origin: http://shop.example` and
+`sec-fetch-site: same-site` for a same-site destination; the credentialed POST is answered and its
+body arrives intact; and a destination truly on another site is still reported as one, with the
+stub's CSRF 403 reaching the tab — the rewrite is a computation, not a blanket claim.
+
+**Rejected.** Stripping `Sec-Fetch-*` upstream (sites that check it legitimately — Google's own
+allowing path among them — need a truthful value, and header absence is itself a bot tell);
+claiming `same-site` always (a lie to real strangers, and it breaks the checks that exist to
+protect them); and returning to the old engine's single-origin model, which is precisely what the
+realm design replaced — the per-realm origin is the isolation boundary, so the right move is to
+stop letting the realm's address speak for the page, one header at a time.

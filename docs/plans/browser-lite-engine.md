@@ -590,6 +590,14 @@ says which it is.
   server's stream slots and the `init` POST queues behind them on that one session (measured: 5.7 s
   behind 300 slow GETs, 0 ms after) — so a non-GET method now rides its own session (`lane` in
   `createHttp2Pool`), reads together and writes apart, the way a browser's separate connections do.
+  A Google load on the same door then showed what the realm's own address leaks upstream: a tab
+  stands on a realm host, so it writes `Sec-Fetch-Site: cross-site` for every cross-realm call —
+  including a www.google.com page calling a google.com `$rpc`, an impossible pair that Google's
+  `clients6` endpoints refuse as a CSRF probe with no CORS grant at all (the launcher's widgets
+  retried forever; the old engine's tabs were same-origin with the proxy and passed the check with
+  `same-origin`). The door now answers `Sec-Fetch-Site` in the site's currency too — the same rule
+  `Origin` and `Referer` already follow — pinned against a strict Google-style stub through a full
+  preflight round trip (`upstreamHeaders`, `gateway-native.test.cjs`).
   What remains open: the
   full rewrite cache the engine being replaced leans on, and the rewrite pool that would take
   the parse CPU off the door's loop entirely.

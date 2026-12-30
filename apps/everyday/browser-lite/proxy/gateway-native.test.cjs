@@ -78,6 +78,13 @@ const UPSTREAM={
   // site's own answer can be seen to be about the right tab.
   '/cors-echo':{status:200,headers:{'content-type':'application/json'},body:'{"site":"beacon"}',
     allow:headers=>headers.origin},
+  // A Google-style strict RPC endpoint (reached below on two hosts, so one test can stand on the
+  // page's own *site* and on a stranger's): it grants CORS to one allow-listed origin, answers a
+  // preflight the way Google's `clients6.google.com/$rpc` does, and enforces the same CSRF check —
+  // an origin it allows must not claim `Sec-Fetch-Site: cross-site` against its own site, because
+  // a page of that origin never would. Measured on the deployed door 2026-12-30: Google answers
+  // the impossible pair with no CORS grant at all, and the launcher's widgets retry forever.
+  '/rpc':{status:200,headers:{'content-type':'application/json'},body:'{"ok":1}',strict:true},
 };
 
 describe('a request the native engine answers',{timeout:25000},()=>{
@@ -94,7 +101,25 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       req.on('data',chunk=>chunks.push(chunk));
       req.on('end',()=>{
         const text=Buffer.concat(chunks).toString('utf8');
-        seen.push({url:req.url,headers:req.headers,body:text});
+        seen.push({url:req.url,method:req.method,headers:req.headers,body:text});
+        // The strict route answers for itself: CORS only to its allow-listed origin, a
+        // preflight carrying the grants a credentialed POST needs, and the refusal Google
+        // gives an allowed origin that claims `cross-site` against its own site.
+        if(route.strict){
+          const listed=req.headers.origin===SITE;
+          const impossible=listed&&req.headers['sec-fetch-site']==='cross-site';
+          const cors=listed&&!impossible?{'access-control-allow-origin':req.headers.origin,'access-control-allow-credentials':'true'}:{};
+          if(req.method==='OPTIONS'){
+            res.writeHead(impossible?403:204,impossible?{}:{...cors,
+              'access-control-allow-methods':req.headers['access-control-request-method']||'POST',
+              'access-control-allow-headers':req.headers['access-control-request-headers']||'',
+              'access-control-max-age':'600'});
+            res.end();return;
+          }
+          if(impossible){res.writeHead(403,{'content-type':'text/plain'});res.end('impossible');return;}
+          res.writeHead(route.status,{...route.headers,...cors,'content-length':Buffer.byteLength(route.body)});
+          res.end(route.body);return;
+        }
         const body=typeof route.body==='function'?route.body(text):route.body;
         // A route may answer for itself which origin it allows, so a test can see what the door
         // told the site rather than read the door's account of it.
@@ -122,7 +147,7 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // `worker:true` as `new Worker(…)` would, which is the only way to see the banner a
     // classic worker is served.
     door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,script=false,
-      worker=false,fetch=false,origin=null,body=null,acceptEncoding=null,
+      worker=false,fetch=false,origin=null,body=null,acceptEncoding=null,preflight=false,
       contentType='application/x-www-form-urlencoded'}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
         headers:{...identityHeaders,Host:url.host,'X-VT-Browser-Role':'auth',Accept:'text/html,application/xhtml+xml',
@@ -144,7 +169,11 @@ describe('a request the native engine answers',{timeout:25000},()=>{
           // forwards this header rather than re-deriving it, so a wrong length here is a wrong
           // request upstream — which is exactly what the oversize test is about.
           ...(body===null?{}:{'Content-Type':contentType,'Content-Length':String(Buffer.byteLength(body))}),
-          Referer:referer,Cookie:cookie,...(range?{Range:range}:{})}},res=>{
+          // A CORS preflight is the one browser request that carries no `Referer` (and `null`
+          // here means the test is writing one), and it names the method/headers it wants
+          // allowed — the pair the strict site reads together with `Origin`.
+          ...(preflight?{'Access-Control-Request-Method':'POST','Access-Control-Request-Headers':'content-type'}:{}),
+          ...(referer?{Referer:referer}:{}),Cookie:cookie,...(range?{Range:range}:{})}},res=>{
             const chunks=[];res.on('data',chunk=>chunks.push(chunk));
             res.on('end',()=>{const bytes=Buffer.concat(chunks);
         resolve({status:res.statusCode,headers:res.headers,bytes,text:bytes.toString('utf8')});});});
@@ -518,6 +547,53 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'the site is told who asked, in its own currency, as the old engine\'s forced transform does: '+atSite.headers.origin);
     assert.equal(served.headers['access-control-allow-origin'],realmOrigin,
       'and the tab is handed a permission naming the address it is actually on: '+served.headers['access-control-allow-origin']);
+  });
+
+  test('a credentialed cross-realm POST survives the preflight and the CSRF check it forces',async()=>{
+    // A page's `fetch` POST with a JSON body forces a preflight, and on Lite the tab stands on
+    // a realm host — so the browser writes `Sec-Fetch-Site: cross-site` even for a destination
+    // on the page's own *site*. Google's `clients6.google.com/$rpc` endpoints read that pair as
+    // a CSRF probe (an `Origin` they allow never claims cross-site against their own site) and
+    // answer with no CORS grant: on the deployed door the launcher's widgets retried a refused
+    // `$rpc` forever (2026-12-30). The engine being replaced never tripped it — its tabs were
+    // same-origin with the proxy. Two door duties follow: the site must be told the requester's
+    // real relationship to it (not the realm's), and the preflight must survive the round trip
+    // with every grant the tab needs, or the actual POST is never sent.
+    const page=await door.open('/');
+    const realmOrigin='https://'+page.host;
+    // Same host, explicit port 443 on an `http:` origin: cross-*origin* (so the browser really
+    // does CORS and a preflight) but same-*site* (a site ignores ports) — the exact shape of
+    // www.google.com → clients6.google.com that Google's CSRF check reads. The fixture's
+    // `.example` hosts cannot express this pair another way: the door's `site()` falls back to
+    // whole-hostname sites below an unlisted TLD, and the egress dials only 80/443.
+    const rpc=registry.scope.run({authorization},()=>gateway.url('http://shop.example:443/rpc',
+      {context:mainContext(SITE),resourceType:'a',credentials:1}));
+    assert.notEqual(new URL(rpc).host,page.host,'the API is on its own realm, so the browser really does CORS here');
+    const pre=await door.get(new URL(rpc),{referer:null,origin:realmOrigin,fetch:true,method:'OPTIONS',preflight:true});
+    assert.equal(pre.status,204,'the preflight reaches the strict site and comes back: '+pre.status+' '+pre.text.slice(0,60));
+    assert.equal(pre.headers['access-control-allow-origin'],realmOrigin,'answered in the currency the tab stands in');
+    assert.equal(pre.headers['access-control-allow-credentials'],'true','a credentialed POST needs the credential grant on the preflight too');
+    assert.match(String(pre.headers['access-control-allow-methods']||''),/POST/i,'the method the site allows, echoed back through the door');
+    assert.match(String(pre.headers['access-control-allow-headers']||''),/content-type/i,'and the headers');
+    const atSite=seen.filter(entry=>entry.url==='/rpc').pop();
+    assert.equal(atSite.method,'OPTIONS');
+    assert.equal(atSite.headers.origin,SITE,'the site is told who asked, in its own currency');
+    assert.equal(atSite.headers['sec-fetch-site'],'same-site',
+      'page and API share a site, and the site is told what a real browser at that page would have said: '+atSite.headers['sec-fetch-site']);
+    assert.equal(atSite.headers['access-control-request-method'],'POST','the method to allow travels to the site, not a door-invented one');
+    const post=await door.get(new URL(rpc),{referer:page.location,origin:realmOrigin,fetch:true,method:'POST',body:'{"r":[]}',contentType:'application/json'});
+    assert.equal(post.status,200,'the POST the preflight unlocked is answered, not refused: '+post.status+' '+post.text.slice(0,60));
+    assert.equal(post.headers['access-control-allow-origin'],realmOrigin);
+    assert.equal(post.headers['access-control-allow-credentials'],'true');
+    assert.deepEqual(JSON.parse(seen.filter(entry=>entry.url==='/rpc').pop().body),{r:[]},'the body arrives as the page wrote it');
+    // And the rewrite is a computation, not a blanket claim: a destination truly on another
+    // site is still reported as one — so the strict site's refusal, and a real site's check,
+    // stay reachable.
+    const far=await door.get(new URL(registry.scope.run({authorization},()=>gateway.url('http://beacon.example/rpc',
+      {context:mainContext(SITE),resourceType:'a',credentials:1}))),{referer:page.location,origin:realmOrigin,fetch:true,method:'POST',body:'{}',contentType:'application/json'});
+    assert.equal(seen.filter(entry=>entry.url==='/rpc').pop().headers['sec-fetch-site'],'cross-site',
+      'a stranger really on another site is still reported as one');
+    assert.equal(far.status,403,'and the strict site says no to it, as it would to a real cross-site caller');
   });
 
   test('the lookup routes answer a cross-realm caller with the header it needs',async()=>{

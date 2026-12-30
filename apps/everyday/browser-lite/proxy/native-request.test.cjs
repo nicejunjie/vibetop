@@ -74,6 +74,28 @@ test('the site is told who is asking, in the currency it wrote its allow-list in
     'https://shop.example','a form submit gets one even though XHR-style callers write none');
 });
 
+test('the site is told how the requester relates to it, as a browser would tell it',()=>{
+  // The tab stands on a realm host, so it writes `cross-site` for every cross-realm call —
+  // including a page's fetch of its own site's API, a pair no real browser can produce and
+  // one Google's `clients6` RPC endpoints refuse as a CSRF probe (measured on the deployed
+  // door 2026-12-30; the launcher's widgets retried a refused `$rpc` forever). The door
+  // computes what a browser at the requester's real origin would have written.
+  const wrote={'sec-fetch-site':'cross-site','sec-fetch-mode':'cors','sec-fetch-dest':'empty'};
+  const asked=(over={})=>upstreamHeaders({headers:{...wrote,...over.headers},destination:over.destination||SITE,...over});
+  assert.equal(asked({reqOrigin:'https://www.google.com',destination:'https://clients6.google.com/$rpc'})['sec-fetch-site'],'same-site',
+    'a page of www.google.com fetching a google.com API is same-site, and that is what the API is told');
+  assert.equal(asked({reqOrigin:'https://shop.example',destination:'https://shop.example/api'})['sec-fetch-site'],'same-origin',
+    'the same origin is same-origin even when the realm said otherwise');
+  assert.equal(asked({reqOrigin:'http://shop.example',destination:'http://shop.example:8080/api'})['sec-fetch-site'],'same-site',
+    'a port-only difference is same-site — a site ignores ports, which is what the fixture\'s integration test leans on');
+  assert.equal(asked({reqOrigin:'https://shop.example',destination:'https://other.example/x'})['sec-fetch-site'],'cross-site',
+    'a real stranger is still reported as one — the rewrite is a computation, not a blanket claim');
+  assert.equal(asked({reqOrigin:'null'})['sec-fetch-site'],'cross-site',
+    'a requester the door cannot place supports no claim, so the tab\'s own header stands');
+  assert.equal(asked({reqOrigin:'https://shop.example',headers:{'sec-fetch-site':undefined}})['sec-fetch-site'],undefined,
+    'and a request that wrote no Fetch Metadata does not acquire one');
+});
+
 test('the jar\'s cookie is the only one the site sees, when there is one',()=>{
   assert.equal(upstreamHeaders({headers:{cookie:'realm=mine'},destination:SITE}).cookie,undefined);
   assert.equal(upstreamHeaders({headers:{cookie:'realm=mine'},cookie:'session=abc',destination:SITE}).cookie,'session=abc');

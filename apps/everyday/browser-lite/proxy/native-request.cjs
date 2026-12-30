@@ -35,6 +35,7 @@ const {HOP_BY_HOP, header} = require('./native-upstream.cjs');
 const {framePolicies} = require('./frame-policy.cjs');
 const {realmCacheControl} = require('./cache-policy.cjs');
 const {playlistRange} = require('./hls-patch.cjs');
+const {site} = require('./realm-policy.cjs');
 const {parseResourceType} = require('./engine/url-codec.cjs');
 
 // A response header the door decides for itself, whatever the site sent.
@@ -136,6 +137,26 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   if (reqOrigin && (header(headers, 'origin') || (navigation && method === 'POST')))
     out.origin = navigation && navigation.originTaint && navigation.originTaint !== 'same-origin'
       ? 'null' : reqOrigin;
+  // The requester's relationship to the destination, in the site's currency — the same rule
+  // `origin` and `referer` follow one header further. The tab's `Sec-Fetch-Site` names the
+  // *realm* it stands on, so every cross-realm call says `cross-site`: a claim that cannot
+  // exist at a real address, because a page writing `Origin: https://www.google.com` never
+  // fetches a google.com API as a cross-site request. Google's `clients6.google.com/$rpc`
+  // endpoints read exactly that pair as a CSRF probe and answer the impossible one with no
+  // CORS grant at all, so the tab sees a refused fetch and the launcher's widgets retry
+  // forever (measured on the deployed door, 2026-12-30). The engine being replaced never
+  // tripped the check: its tabs were same-origin with the proxy, and it forwarded the
+  // `same-origin` the tab wrote. The value a real browser at the requester's origin would
+  // write is computable from the two addresses the door already holds, so the door writes it.
+  // Where the door cannot place the requester (`null` — the rule above's other answer), a
+  // relationship is not computable and the tab's own header stands.
+  if (out['sec-fetch-site'] && reqOrigin && reqOrigin !== 'null') {
+    try {
+      const where = new URL(destination);
+      out['sec-fetch-site'] = where.origin === reqOrigin ? 'same-origin'
+        : site(where.href) === site(reqOrigin) ? 'same-site' : 'cross-site';
+    } catch {}
+  }
   if (cookie) out.cookie = cookie;
   // A playlist asked for with a byte range is a playlist read as text, and Lite already
   // owns the rule for what the site should be sent (hls-patch.cjs, and the old engine's
