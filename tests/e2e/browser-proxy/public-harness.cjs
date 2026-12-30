@@ -11,7 +11,23 @@ const net=require('node:net');
 const {execFileSync}=require('node:child_process');
 const proxyRoot=path.resolve(__dirname,'../../../apps/everyday/browser-lite/proxy');
 const {EgressProxy}=require(path.join(proxyRoot,'egress.cjs'));
-const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'vt-public-browser-'));
+// The scratch directory holds the door's sockets and jar, and the unit mounts everything else
+// read-only — so it has to be a directory the *unit* can see, not merely one this process can.
+// `ProtectHome=tmpfs` below masks every home, and on the reference host `$TMPDIR` is inside one
+// (a per-user state dir, not `/tmp`), so systemd fails on `ReadWritePaths=` with "Failed to set
+// up mount namespacing … No such file or directory", the door never boots, and the only symptom
+// is the wait loop below timing out. Choose the first candidate outside the home;
+// `VT_PUBLIC_BROWSER_TMP` overrides it for a host that keeps scratch somewhere else.
+function scratchBase() {
+  const home = path.resolve(os.homedir());
+  const outside = dir => dir && fs.existsSync(dir)
+    && path.resolve(dir) !== home && !path.resolve(dir).startsWith(home + path.sep);
+  for (const dir of [process.env.VT_PUBLIC_BROWSER_TMP, '/var/tmp', '/tmp', os.tmpdir()]) {
+    if (outside(dir)) return path.resolve(dir);
+  }
+  throw new Error('vt-public-browser: no scratch directory outside the home to mount into the isolated door');
+}
+const temporary=fs.mkdtempSync(path.join(scratchBase(),'vt-public-browser-'));
 // Start from a real jar (a copy of a profile's cookies.json) instead of empty,
 // to test whether stored cookies change what a site answers. The unit mounts
 // everything but `temporary` read-only, so the seed must live inside it.
