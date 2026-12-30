@@ -1,0 +1,168 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { createRealm } = require('./realm.js');
+const { createDomUrls } = require('./dom-urls.js');
+const codec = require('../url-codec.cjs');
+
+// The translation between what an attribute holds and what a page may read, with the
+// real codec on both sides: the bundle hands the shim the same `proxyUrl` and
+// `parseProxyUrl` these tests do, so a test that passes here is not passing against a
+// stub the browser never sees.
+const REALM = { proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 };
+const HOST = 'https://bl-u1000-3f.vt-proxy.example:443';
+const url = destination => codec.proxyUrl(destination, { sessionId: 'sess1', ...REALM });
+const parse = value => codec.parseProxyUrl(value);
+
+function harness({ destination = 'https://site.example/a/b?x=1#top' } = {}) {
+  const realm = createRealm({ physical: HOST, destination, proxy: url });
+  const shim = createDomUrls({ realm, url, parse });
+  // A stand-in for `HTMLAnchorElement.prototype` and friends: accessors over a
+  // content-attribute map, the way a browser's prototype reads and writes attributes.
+  const attrs = {};
+  const proto = {};
+  for (const name of ['href', 'src', 'action', 'poster', 'formaction', 'data']) {
+    Object.defineProperty(proto, name, {
+      get() { return attrs[name] === undefined ? null : attrs[name]; },
+      set(value) { attrs[name] = String(value); },
+      configurable: true, enumerable: true,
+    });
+  }
+  const element = Object.create(proto);
+  return { realm, shim, attrs, proto, element };
+}
+
+test('a page reads the site\'s address where the attribute holds one of ours', () => {
+  const { shim, proto, attrs, element } = harness();
+  assert.equal(shim.patch(proto, 'href'), true);
+  attrs.href = url('https://site.example/next');
+  assert.equal(element.href, 'https://site.example/next', 'the whole point: no realm host in a page-visible URL');
+  assert.ok(attrs.href.startsWith(HOST), 'and the browser still has the address it must request: ' + attrs.href);
+});
+
+test('a relative attribute is resolved against the document, not the realm', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  attrs.href = '/next';
+  assert.equal(element.href, 'https://site.example/next', 'a root-relative link belongs to the site');
+  attrs.href = 'x.html';
+  assert.equal(element.href, 'https://site.example/a/x.html', 'and a path-relative one to the document\'s folder');
+  assert.ok(!element.href.includes('bl-u1000'), 'unpatched, the browser would answer with the realm host for both');
+});
+
+test('no attribute is the empty string, and so is every part of it', () => {
+  const { shim, proto, element } = harness();
+  shim.patch(proto, 'href');
+  assert.equal(element.href, '', 'a browser answers "" for an anchor with no href, not the document');
+  for (const part of shim.URL_PARTS) assert.equal(shim.partDescriptorFor(proto, 'href', part).get.call(element), '', part);
+});
+
+test('an attribute that is present but empty resolves against the base, as any relative reference does', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  attrs.href = '';
+  assert.equal(element.href, 'https://site.example/a/b?x=1#top');
+});
+
+test('writing a relative href stores a proxy URL and reads back the destination', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  element.href = 'next.html';
+  assert.ok(attrs.href.startsWith(HOST), 'the browser gets something it can request: ' + attrs.href);
+  assert.equal(parse(attrs.href).destUrl, 'https://site.example/a/next.html',
+    'and the proxy reads the destination back out of what the browser will send: ' + attrs.href);
+  assert.equal(element.href, 'https://site.example/a/next.html', 'the page gets the address it wrote');
+});
+
+test('an absolute destination written by a page is proxied too, and reads back unchanged', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  element.href = 'https://other.example/x?q=1';
+  assert.equal(element.href, 'https://other.example/x?q=1');
+  assert.ok(attrs.href.startsWith(HOST), 'even a cross-origin link goes through the proxy: ' + attrs.href);
+});
+
+test('a proxy URL written back is not wrapped in a proxy URL', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  attrs.href = url('https://site.example/next');
+  const before = attrs.href;
+  element.href = element.href;          // the copy a page does when it clones a link
+  assert.equal(attrs.href, before, 'idempotent, or every round trip would nest another layer');
+  element.href = attrs.href;            // and the same when a page copies the attribute itself
+  assert.equal(attrs.href, before);
+});
+
+test('the parts of a URL property read the destination', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  attrs.href = url('https://site.example:8443/a/b?q=1#h');
+  const read = part => shim.partDescriptorFor(proto, 'href', part).get.call(element);
+  assert.equal(read('protocol'), 'https:');
+  assert.equal(read('hostname'), 'site.example', 'a router that compares hostnames must never see the realm');
+  assert.equal(read('port'), '8443');
+  assert.equal(read('pathname'), '/a/b');
+  assert.equal(read('search'), '?q=1');
+  assert.equal(read('hash'), '#h');
+  assert.equal(read('origin'), 'https://site.example:8443');
+});
+
+test('writing a part recomposes the destination and stores a proxy URL', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  attrs.href = url('https://site.example/a/b?q=1');
+  shim.partDescriptorFor(proto, 'href', 'pathname').set.call(element, '/c/d');
+  assert.equal(element.href, 'https://site.example/c/d?q=1', 'the query survives, because the part was changed on the destination');
+  assert.ok(attrs.href.startsWith(HOST), 'and what the browser holds is still a proxy URL: ' + attrs.href);
+});
+
+test('a part written onto an element with no attribute starts from the document', () => {
+  const { shim, proto, attrs, element } = harness({ destination: 'https://site.example/a/b' });
+  shim.patch(proto, 'href');
+  shim.partDescriptorFor(proto, 'href', 'pathname').set.call(element, '/y');
+  assert.equal(element.href, 'https://site.example/y', 'dropping the write would leave a page silently failing to build a link');
+  assert.ok(attrs.href.startsWith(HOST));
+});
+
+test('origin is read-only, and the native descriptor\'s flags are kept', () => {
+  const { shim, proto } = harness();
+  const origin = shim.partDescriptorFor(proto, 'href', 'origin', { readOnly: true });
+  assert.equal(origin.set, undefined, 'a browser has no setter for it, and a shim that invented one would differ');
+  const href = shim.descriptorFor(proto, 'href');
+  assert.equal(href.enumerable, true, 'the property was enumerable on the prototype, and patching it is not a reason to hide it');
+  assert.equal(href.configurable, true);
+});
+
+test('an interface without the property is skipped rather than faked', () => {
+  const { shim } = harness();
+  assert.equal(shim.patch({}, 'href'), false, 'no native accessor to stand on');
+  const WithHref = function () {}; WithHref.prototype = Object.create(Object.prototype);
+  Object.defineProperty(WithHref.prototype, 'href', { get() { return null; }, set() {}, configurable: true, enumerable: true });
+  const WithoutHref = function () {}; WithoutHref.prototype = {};
+  const result = shim.patchAll({ HTMLAnchorElement: WithHref, HTMLBaseElement: WithoutHref },
+    [['HTMLAnchorElement', ['href']], ['HTMLBaseElement', ['href']], ['HTMLTrackElement', ['src']]]);
+  assert.deepEqual(result.patched, ['HTMLAnchorElement.href']);
+  assert.deepEqual(result.skipped, ['HTMLBaseElement.href', 'HTMLTrackElement.src'],
+    'reported, because a silently missing interface shows up as a broken site and not as a missing prototype');
+});
+
+test('the table holds URL properties and nothing else', () => {
+  const { shim } = harness();
+  const names = new Set(shim.table.flatMap(([, list]) => list));
+  for (const notAUrl of ['target', 'formtarget', 'rel', 'ping', 'type', 'srcset', 'imagesrcset'])
+    assert.ok(!names.has(notAUrl), notAUrl + ' is not a URL property: a candidate list or a keyword, and the IDL shape is a plain string');
+  for (const shouldBeThere of ['href', 'src', 'action', 'formaction', 'data', 'poster'])
+    assert.ok(names.has(shouldBeThere), shouldBeThere);
+  assert.ok(!shim.table.some(([iface]) => /^SVG/.test(iface)),
+    'SVG\'s href is an SVGAnimatedString rather than a string, so it is patched elsewhere or not at all');
+});
+
+test('the shim says what it is missing, and can live without a reader', () => {
+  assert.throws(() => createDomUrls({}), /needs a realm/);
+  const realm = createRealm({ physical: HOST, destination: 'https://site.example/a/', proxy: url });
+  assert.throws(() => createDomUrls({ realm }), /needs a proxy-URL builder/);
+  const writeOnly = createDomUrls({ realm, url });
+  assert.equal(writeOnly.destinationOf('/x'), 'https://site.example/x', 'without `parse` a value is only resolved, which is enough to write URLs');
+  assert.equal(writeOnly.attributeFor(url('https://site.example/x')).startsWith(HOST), true,
+    'but it cannot recognise one of ours, so a round trip of a proxied value would nest — which is why the bundle passes `parse`');
+});

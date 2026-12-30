@@ -14,6 +14,9 @@ test('the URL attributes of a document are rewritten, and only those', () => {
   assert.equal(run('<link rel=stylesheet href="a.css">'), '<link rel=stylesheet href="a.css{href}">');
   assert.equal(run('<form action="go"><button formaction=g>b</button></form>'),
     '<form action="go{action}"><button formaction=g{formaction}>b</button></form>');
+  assert.equal(run('<input type=image src=i.png formaction=go>'),
+    '<input type=image src=i.png{src} formaction=go{formaction}>',
+    'an image input submits to its own address, which is why the old engine treats it as a URL');
   assert.equal(run('<video poster="p.jpg"><track src="cc.vtt"></video>'),
     '<video poster="p.jpg{poster}"><track src="cc.vtt{src}"></video>',
     'a poster and a caption file are URLs, whatever the old engine thought');

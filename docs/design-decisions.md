@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_649 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_650 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -672,6 +672,7 @@ _649 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native engine's client bundle is spliced before the page's first script, a position measured off the old engine](#browser-lite-the-native-engines-client-bundle-is-spliced-before-the-pages-first-script-a-position-measured-off-the-old-engine)
 - [Browser Lite: the native pipeline reads the headers before it reads the body, and decodes the charset twice](#browser-lite-the-native-pipeline-reads-the-headers-before-it-reads-the-body-and-decodes-the-charset-twice)
 - [Browser Lite: the engine switch lives at the door's codec, and the old engine's answer is its live module](#browser-lite-the-engine-switch-lives-at-the-doors-codec-and-the-old-engines-answer-is-its-live-module)
+- [Browser Lite: one URL attribute, three tables — so the client's is pinned against the engine being replaced](#browser-lite-one-url-attribute-three-tables-so-the-clients-is-pinned-against-the-engine-being-replaced)
 
 <!-- END TOC -->
 
@@ -24609,3 +24610,42 @@ with `--frozen-lockfile`, so it wants a release of its own — until then the bl
 by a failing-by-design test rather than left as prose. Resolving tough-cookie through
 whichever engine happens to be installed (two copies of the library in one process, in a
 house where `login-import.cjs` puts a Cookie made by one into the other's jar).
+
+## Browser Lite: one URL attribute, three tables — so the client's is pinned against the engine being replaced
+
+**Symptom.** Writing `engine/client/dom-urls.js` (the page-visible half of `a.href`,
+`img.src`, `form.action`), the natural move was to write a table of URL properties from
+the server rewriter's table. The first parity run against the old engine then failed on
+four rows, one of which was not about the client at all: `<input type=image formaction=…>`
+was missing from the native *server* table, so that form would have been submitted to the
+realm host directly.
+
+**Cause.** Three tables have to agree and only two of them are in this project's head:
+the old engine's (`processing/dom/attributes`, `URL_ATTR_TAGS` — years of real pages), the
+native server's (`engine/rewrite-html.cjs`, `URL_ATTRIBUTES` — which attribute to proxy),
+and the native client's (`engine/client/dom-urls.js`, `PROTOTYPE_URL_PROPERTIES` — which
+*property* to translate). A drift from the first to the second is an asset fetched without
+the proxy; a drift from the second to the third is a page that reads back the address it
+was served. Neither is visible in a fixture, because a fixture only exercises the rows
+somebody thought of.
+
+**Fix.** `proxy/dom-attribute-parity.test.cjs` reads the old engine's table at run time and
+requires, for every `(tag, attribute)` it treats as a URL, that the server proxies it and
+that the element's interface translates the property — with two kinds of named exception
+and nothing else allowed: an attribute with no URL property to translate (`html[manifest]`,
+and `image[href]`, which no current browser puts on `HTMLImageElement.prototype`), and a
+candidate list (`srcset`, whose IDL property is a plain string, so translating it means
+splitting the list and is left to the server). The reverse direction is pinned too: the
+client translates nothing the server does not proxy. And the shim's own trap is closed — a
+bundle patches `href` and *then* defines its parts on the same prototype, so the pristine
+accessor is remembered per prototype in a `WeakMap`; reading the descriptor again would have
+handed the part accessors our own getter as the native one, and an absent attribute would
+have answered with the document's parts instead of the empty strings a browser gives.
+
+**Rejected.** Trusting the server's table as the source of truth for the client (it is the
+table with the bug in it); duplicating hammerhead's table into the client file and calling
+it parity (a copy drifts silently, a run-time read cannot); patching `srcset` as a URL
+property (it would store a proxied candidate list and read back a destination list, which
+looks correct until a descriptor like `2x` is dropped); patching SVG's `href` in the same
+loop (it is an `SVGAnimatedString`, not a string, so the descriptor shape is different and
+its absence from the table is stated rather than discovered).

@@ -273,7 +273,15 @@ No build step.
   which matters because a page script early in head would otherwise reach `location`
   before the realm shim has replaced it. `proxy/inject-parity.test.cjs` asserts that rule
   against the old engine over eleven documents — the rule, not the bytes, since parse5
-  re-serialises and this does not.
+  re-serialises and this does not. **`engine/client/dom-urls.js`** is the page-visible half
+  of the URL story: the server leaves a *proxy* URL in the attribute (that is what makes the
+  browser fetch it through us) and a page must read the *destination*, so the attribute and
+  the property are two different things and this module is the translation — which also
+  catches a relative write, because `'next.html'` written by a page resolves against the
+  realm host unless something resolves it against the document first. Its table is pinned
+  against the old engine's, not against our own server table:
+  `proxy/dom-attribute-parity.test.cjs` reads hammerhead's `URL_ATTR_TAGS` at run time and
+  caught a missing `input[formaction]` in the server's table on its first run.
 - `adapter.cjs` — the four-part interface.
 
 Tests are `engine/**/*.test.js`, which — because the engine has no dependency on
@@ -343,9 +351,11 @@ says which it is.
 - **`rewrite-js.cjs`** — a script body travels untouched. `location`, bare `top`/`parent`,
   dynamic `import()` and `import.meta.url` are therefore not virtualised yet. Half a
   JavaScript rewrite is worse than none, so nothing is done rather than something.
-- **`engine/client/`** — the realm's `location` exists; DOM URL properties
-  (`a.href`, `img.src`, `getAttribute`), `fetch`/`XMLHttpRequest`, `history.pushState`,
-  `document.cookie` and worker construction do not, so no page can run unaided yet.
+- **`engine/client/`** — the realm's `location` and the DOM URL properties exist (the
+  second as a shim to be installed, with its table pinned against the old engine's);
+  `getAttribute`/`setAttribute`, `fetch`/`XMLHttpRequest`, `history.pushState`,
+  `document.cookie`, worker construction and `postMessage` origins do not, so no page can
+  run unaided yet — and nothing installs the shim into a page until the bundle exists.
 - **The switch exists, and the gateway does not yet read it.** `proxy/engine-choice.cjs`
   is where `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by
   name) and it answers the door's five codec names from either engine — so

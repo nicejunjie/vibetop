@@ -56,7 +56,9 @@ const URL_ATTRIBUTES = {
   embed: ['src'],
   video: ['src', 'poster'],
   audio: ['src'],
-  input: ['src'],
+  // `formaction` on a submit button *or* an image input — the old engine treats both
+  // as URLs, and `dom-attribute-parity.test.cjs` is what caught the second one here.
+  input: ['src', 'formaction'],
   object: ['data'],
   form: ['action'],
   button: ['formaction'],
