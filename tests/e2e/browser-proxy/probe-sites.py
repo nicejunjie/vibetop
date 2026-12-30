@@ -49,12 +49,34 @@ SITES = [
 SETTLE_MS = 15000
 
 
+def site_file(path):
+    """Rows from a `name,url` file — the top-500 sweep passes one, the curated list above stays the default.
+
+    No selector, so the verdict is weaker by design: `title` says whether a document arrived and
+    who titled it (the shell's own title means the realm never loaded), and the `bad`/`escaped`
+    ledgers say what the door and the site answered. Which is what a 500-row sweep is for — it
+    surfaces, and the interesting rows then get the named-interaction treatment.
+    """
+    rows = []
+    for line in Path(path).read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        name, _, url = line.partition(',')
+        # A downloaded list (Tranco) carries `\r` inside the line, not just at its end —
+        # stripped only at the edges, a domain arrives as `example.com\r`.
+        rows.append((name.strip().replace('\r', ''), url.strip().replace('\r', ''), None, None))
+    return rows
+
+
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('engine', choices=['chromium', 'webkit'])
     parser.add_argument('config_file', nargs='?', default=None)
     parser.add_argument('--plain', action='store_true', help='no proxy: the site as a real browser sees it')
     parser.add_argument('--sites', nargs='+', default=None)
+    parser.add_argument('--site-file', default=None, help='a `name,url` file to sweep instead of the curated list')
+    parser.add_argument('--settle', type=int, default=SETTLE_MS, help='ms to let a site settle (500-row sweeps shorten it)')
     args = parser.parse_args()
     if not args.plain and not args.config_file:
         parser.error('pass the harness JSON file, or --plain')
@@ -68,21 +90,23 @@ async def main():
             options['proxy'] = {'server': config['browserProxy']}
         browser = await getattr(p, args.engine).launch(**options)
         device = {k: v for k, v in p.devices['iPhone 13'].items() if k != 'default_browser_type'} if args.engine == 'webkit' else {}
-        for name, url, selector, expected in SITES:
+        sites = site_file(args.site_file) if args.site_file else SITES
+        for name, url, selector, expected in sites:
             if selected and name not in selected:
                 continue
             context = await browser.new_context(ignore_https_errors=True, **device)
             page = await context.new_page()
-            errors, worker_errors, escaped = [], [], []
-            page.on('pageerror', lambda e: errors.append(str(e)[:300]))
+            errors, worker_errors, escaped, bad = [], [], [], []
+            page.on('pageerror', lambda e: errors.append(str(e)[:600]))
             page.on('worker', lambda w: w.on('error', lambda e: worker_errors.append(f'{w.url.rsplit("/", 1)[-1][:40]}: {str(e)[:200]}')))
+            page.on('response', lambda r: bad.append(f'{r.status} {r.url}'[:110]) if r.status >= 400 else None)
             page.on('request', lambda r: escaped.append(r.url) if urlsplit(r.url).scheme in ('http', 'https', 'ws', 'wss')
                     and config and not (urlsplit(r.url).hostname or '').endswith('.vt-proxy.example.com') else None)
-            found, title, workers = None, '', 0
+            found, title, workers, landed = None, '', 0, None
             try:
                 await page.goto((config['parent'] + '/app?url=' + quote(url, safe='')) if config else url,
                                 wait_until='domcontentloaded')
-                await page.wait_for_timeout(SETTLE_MS)
+                await page.wait_for_timeout(args.settle)
                 # The outer page is Lite's shell, so its title is always "Browser Lite" — which
                 # is what this column used to report for every site, telling nothing. The frame
                 # that carries the destination address is the one whose title the site set.
@@ -92,15 +116,38 @@ async def main():
                 # carries the destination percent-encoded, and dots survive percent-encoding —
                 # while matching only on `/https://` picks the old engine's transport frame,
                 # whose address also embeds an `https://` and whose title is a session id.
-                # Prefer the proxied form, fall back to the host, and never guess.
-                proxied = [f for f in page.frames if f'/https://{host}' in f.url]
-                for frame in (proxied or [f for f in page.frames if host in f.url]):
+                # The honest answer is structural: the realm's main frame is the child of the
+                # shell whose hostname is a realm host (`bl-…`), whichever site it finally
+                # ended up on — a document that redirects `akamai.net` to `akamai.com` is
+                # loaded, not failed, and an address-matched probe just cannot see it.
+                main = None
+                if config:
+                    shell = next((f for f in page.frames if f.url.startswith(config['parent'])), None)
+                    main = next((f for f in page.frames if f.parent_frame is shell
+                                 and (urlsplit(f.url).hostname or '').startswith('bl-')), None)
+                    if main is not None:
+                        try:
+                            title = await main.title()
+                        except Exception:
+                            main = None
+                if main is None:
+                    # Prefer the proxied form, fall back to the host, and never guess.
+                    proxied = [f for f in page.frames if f'/https://{host}' in f.url]
+                    for frame in (proxied or [f for f in page.frames if host in f.url]):
+                        try:
+                            title = await frame.title()
+                        except Exception:
+                            continue
+                        if title:
+                            break
+                # Where the realm actually is, in the page's own currency — both engines
+                # virtualise `location.href`, so this answers the site address. It is what
+                # separates "redirected somewhere real" from "the door never delivered".
+                if main is not None:
                     try:
-                        title = await frame.title()
+                        landed = await main.evaluate('location.href')
                     except Exception:
-                        continue
-                    if title:
-                        break
+                        landed = None
                 workers = len(page.workers)
                 if selector:
                     for frame in page.frames:
@@ -114,12 +161,19 @@ async def main():
                         if expected is None or expected in text:
                             found = frame.url.rsplit('/', 1)[-1][:40] or frame.url[:40]
                             break
-                verdict = 'PASS' if found else 'FAIL'
+                # A row with no selector is a sweep row: the honest verdict is "did a document
+                # arrive, and did the *site* title it" — the shell titles itself "Browser Lite"
+                # and the door's own failure document titles itself "Error Page", so either
+                # answer means the realm never loaded. Which is a weaker claim than the
+                # selector makes, on purpose; the ledgers and a careful second look decide.
+                ours = ('Browser Lite', 'Error Page')
+                verdict = 'PASS' if (found or (not selector and title and title not in ours)) else 'FAIL'
             except Exception as exc:
-                verdict, errors = 'FAIL', errors + [str(exc)[:300]]
+                verdict, errors = 'FAIL', errors + [str(exc)[:600]]
             print(json.dumps({'site': name, 'status': verdict, 'matchedIn': found, 'title': title[:60],
+                              'landed': (landed or '')[:120] or None,
                               'workers': workers, 'page_errors': errors[:4], 'worker_errors': worker_errors[:4],
-                              'escaped': escaped[:3]}), flush=True)
+                              'escaped': escaped[:3], 'bad': len(bad), 'bad_sample': bad[:3]}), flush=True)
             await context.close()
         await browser.close()
 
