@@ -58,7 +58,7 @@ if (!nativeDoor) {
   };
   if(process.env.VT_BROWSER_DIAGNOSTICS==='1'){require('./stage-timing.cjs').installStageTiming(hammerhead('request-pipeline/stages'));require('./stage-timing.cjs').installRawCookieCheck(require('node:http'));}
 }
-const {requestOrigin, uniqueCookie} = require('./origin-policy.cjs');
+const {requestOrigin, uniqueCookie, refererSite} = require('./origin-policy.cjs');
 const {cookieView,sameSite} = require('./cookie-policy.cjs');
 const {rewriteImportMap} = require('./import-map.cjs');
 const {framePolicies} = require('./frame-policy.cjs');
@@ -542,6 +542,22 @@ class BrowserGateway {
    * all. A classic worker is bannered with `nativeInject` alone, because the bridge is `window`
    * and `document` from its first line — which is why this is per-request rather than a longer
    * `nativeInject`.
+   *
+   * `nested` is the one decision here that is not just plumbing, because it decides who a
+   * document thinks it is talking to. A **nested** frame has no line to the app: its clicks
+   * bubble to the frame that owns the tab, and it never reports its own address. The URL's own
+   * type token is the only honest answer, and writing it is the page's job: the server's HTML
+   * pass types an `<iframe src>` (`engine/resource-type.cjs`) and `engine/client/dom-urls.js`
+   * types the one a script writes (`frame.src = 'sandbox.html'`).
+   *
+   * What the door cannot work out for itself is worth stating, because it looks like it should:
+   * `Sec-Fetch-Dest` reads `iframe` for **every** document this door serves, because Lite runs
+   * the site inside its own iframe; and a same-origin frame stands on the tab's own realm, so
+   * neither the realm policy (`authorizeChild` is true of a self-navigation too) nor the
+   * source's physical host separates it from the stage frame navigating itself. Reading the
+   * header as nesting silences the stage frame — measured on GitHub 2026-12-30: a README click
+   * navigated the frame, the page rendered, and the toolbar's address sat where it was, because
+   * the new document believed it was somebody else's frame and never told the app about itself.
    */
   nativeDocumentInject(req, destination, {iframe = false} = {}) {
     const query = new URLSearchParams({document: destination,
@@ -596,6 +612,14 @@ class BrowserGateway {
     // converted back (`native-request.cjs`'s `access-control-allow-origin` rule).
     const reqOrigin = req.vtNavigation?.sourceOrigin || requestOrigin(req.headers,this.registry);
     const reqRealmOrigin = req.headers.origin || null;
+    // The referring page, in the **site's** currency: the tab's referer is a realm address, and a
+    // site's hot-link rule matches referers by host, so a `bl-…` host is no page of theirs
+    // (`refererSite`, and the codemirror.net `/try/mods/` 403 that measured it). A navigation that
+    // brought no referer — a link under `Referrer-Policy: no-referrer`, a redirect — still has a
+    // source the door itself recorded, and the old engine's hook names that (`installHooks`'s
+    // `dispatch`: `vtNavigation.sourceOrigin + '/'`), so this does too rather than saying nothing.
+    const referer = req.headers.referer ? refererSite(req.headers,this.registry,parsed.destUrl)
+      : (req.vtNavigation?.sourceOrigin ? req.vtNavigation.sourceOrigin + '/' : null);
     const pipeline = this.nativeServe || (options => createNativeServe({
       engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
       inject:this.nativeInject,
@@ -603,7 +627,7 @@ class BrowserGateway {
     const result = await pipeline({
       url:parsed.destUrl,
       method:req.method,
-      headers:upstreamHeaders({headers:req.headers,cookie,destination:parsed.destUrl,
+      headers:upstreamHeaders({headers:req.headers,cookie,referer,destination:parsed.destUrl,
         reqOrigin,navigation:req.vtNavigation||null,method:req.method}),
       ajax:descriptor.ajax,
       body,
@@ -1204,7 +1228,15 @@ class BrowserGateway {
           if(found && found.expires>Date.now() && (!this.ingressIdentity || found.lease===req.vtLease)){grant=found;this.frameGrants.delete(key);}
         }
         const decision=authorizeRequest(req.headers,req.vtRealm,this.registry.realms,{approvedMain:!!candidate||!!grant||tabOwnNavigation,websocket:upgrade,workerModule:!!urls.parseResourceType(parsed.resourceType).isWorkerModule});
-        if(!decision.allowed)return deny(res);
+        if(!decision.allowed) {
+          // The four headers the decision read, because a 403 with no source header is the one
+          // refusal this door gives that cannot be reproduced from the address bar: the URL is
+          // fine, the request that carried it was not.
+          if(process.env.VT_BROWSER_DIAGNOSTICS==='1')console.error('Browser gate refused',JSON.stringify({
+            origin:req.headers.origin,site:req.headers['sec-fetch-site'],mode:req.headers['sec-fetch-mode'],
+            dest:req.headers['sec-fetch-dest'],referer:req.headers.referer,dest_url:parsed.destUrl}));
+          return deny(res);
+        }
         req.vtSource=decision.source||grant?.source||null;
         if(candidate && decision.navigation) {
           req.vtNavigation=candidate;items.splice(items.indexOf(candidate),1);

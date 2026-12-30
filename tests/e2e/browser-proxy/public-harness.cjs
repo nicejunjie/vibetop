@@ -89,6 +89,10 @@ async function main() {
     '-p','BindReadOnlyPaths='+proxyRoot,'-p','ReadWritePaths='+temporary,'-p','CapabilityBoundingSet=',
     '-p','RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
     ...(requestedEngine?['-p','Environment=VT_BROWSER_ENGINE='+requestedEngine]:[]),
+    // Same reason for the door's own diagnostics: `deny()` prints the call site that refused a
+    // request only when this is set, and a harness that cannot turn it on has to guess which of
+    // the gate's branches said 403.
+    ...(process.env.VT_BROWSER_DIAGNOSTICS?['-p','Environment=VT_BROWSER_DIAGNOSTICS='+process.env.VT_BROWSER_DIAGNOSTICS]:[]),
     '-p','StandardOutput=append:'+doorLog,'-p','StandardError=append:'+doorLog,
     '/usr/bin/node',path.join(proxyRoot,'runtime.cjs'),path.join(temporary,'config.json')]);
   for(let i=0;!fs.existsSync(config.controlSocket);i++){

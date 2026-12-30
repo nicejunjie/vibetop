@@ -22,8 +22,8 @@ test('the bundle is the files the engine names, joined in that order',()=>{
   // runtime. The first two are near the front because everything after them is built on the
   // answer they give; the scanner sits next to the sink that runs it, dependencies first.
   const NAMESPACES=['vibetopUrlCodec','vibetopRealmHost','vibetopRealm','vibetopDomUrls','vibetopFetchShim',
-    'vibetopCookie','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker',
-    'vibetopSrcset','vibetopRewriteCss','vibetopRewriteHtml','vibetopHtmlSink','vibetopEngineApi',
+    'vibetopCookie','vibetopReferrer','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker',
+    'vibetopSrcset','vibetopRewriteCss','vibetopRewriteHtml','vibetopHtmlSink','vibetopMessageShim','vibetopEngineApi',
     'vibetopClient'];
   const source=clientBundleSource();
   assert.equal(CLIENT_BUNDLE.length,NAMESPACES.length,'a new shim needs a namespace here too');

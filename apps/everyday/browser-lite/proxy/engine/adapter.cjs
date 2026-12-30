@@ -140,8 +140,10 @@ function rewrite({kind, text, baseUrl, url, style}) {
 // keeps its parser on the door, and a fragment's inline script bodies are left as written rather
 // than half-parsed in the page (`engine/rewrite-html.cjs`, WHY IT IS A UMD FACTORY).
 const CLIENT_BUNDLE = ['../url-codec.cjs', '../../realm-host.js', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
+  'referrer-shim.js',
   'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js',
-  '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'engine-api.js', 'bootstrap.js'];
+  '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'message-shim.js',
+  'engine-api.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway
@@ -171,8 +173,9 @@ function createNativeEngine({url, injectables, fetch} = {}) {
     rewrite: options => rewrite({...options, url}),
     // The client bundle that has to exist before a page can run: the realm shim that
     // virtualises `location`, the URL properties and their attribute pair,
-    // `fetch`/`XMLHttpRequest`, `document.cookie`, `pushState`/`replaceState` and worker
-    // construction in place of the old engine's in-page sandbox. A classic worker gets
+    // `fetch`/`XMLHttpRequest`, `document.cookie`, `pushState`/`replaceState`, worker
+    // construction and both ends of `postMessage` in place of the old engine's in-page
+    // sandbox. A classic worker gets
     // the bundle by a banner the door puts in front of its bytes (`native-serve.cjs`), a
     // blob worker by one the construction shim puts in front of its source; the module
     // worker's runtime is still the door's old coupling.

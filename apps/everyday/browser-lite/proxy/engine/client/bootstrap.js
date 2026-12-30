@@ -50,7 +50,14 @@
   // doing anything exotic. `document.cookie` *is* installed here: a realm's cookies
   // live in the server's jar, so a page's view of them is a shim's job and not the
   // browser's, and a window with no `document` (a worker, or a bare VM) is reported as
-  // skipping it rather than being thrown at.
+  // skipping it rather than being thrown at. `document.referrer` is installed for the same
+  // reason and with the same guard: the browser answers it in realm currency — the whole proxy
+  // address of the referring page — and a page comparing that with `location.origin` is
+  // comparing a realm host with a site origin (`engine/client/referrer-shim.js`). And so is
+  // `postMessage`, in both directions
+  // (`engine/client/message-shim.js`): the address a page posts to and the origin it reads
+  // back are realm-currency values wearing site-currency clothes, and an iframe that
+  // compares the two is an iframe that never gets its program.
   //
   // The return value is a report, not a handle to hold: `installed` and `skipped` are
   // what a diagnostics panel and a failing page both read, and a shim that silently
@@ -71,7 +78,8 @@
       ['vibetopWorker', 'createWorkerShim'],
       // Not a shim with a `create`, but the same kind of dependency: the door's HTML scanner,
       // which the sink below runs over the markup a page assigns at runtime.
-      ['vibetopRewriteHtml', 'rewriteHtml'], ['vibetopHtmlSink', 'createHtmlSink']];
+      ['vibetopRewriteHtml', 'rewriteHtml'], ['vibetopHtmlSink', 'createHtmlSink'],
+      ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -83,6 +91,8 @@
     const createHistoryShim = globals.vibetopHistory.createHistoryShim;
     const createWorkerShim = globals.vibetopWorker.createWorkerShim;
     const createHtmlSink = globals.vibetopHtmlSink.createHtmlSink;
+    const createMessageShim = globals.vibetopMessageShim.createMessageShim;
+    const createReferrerShim = globals.vibetopReferrer.createReferrerShim;
     const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
 
     // A blob worker's own `location` is the blob URL, which the codec cannot read back,
@@ -165,13 +175,23 @@
       navigate: address => { globals.location.href = address; },
     });
 
-    const domUrls = createDomUrls({realm, url: destination => url(destination), parse: codec.parseProxyUrl});
+    // The options are threaded rather than dropped because they carry a construct's type:
+    // a frame's `src` has to say a frame is coming (`engine/client/dom-urls.js` says when).
+    const domUrls = createDomUrls({realm, url: (destination, options) => url(destination, options),
+      parse: codec.parseProxyUrl, iframeType: codec.resourceTypeString({isIframe: true})});
     const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials});
     // Cookies need a `document`, which a worker does not have: the shim reads the native
     // accessor in order to shadow it, so it is constructed only where there is one to read.
     // Skipping is a line in the report, not an exception — the bundle runs in a worker-ish
     // context too, and "this window has no document" is not a failure of the bundle.
     const cookies = globals.document ? createCookieShim({realm, document: globals.document, sessionId: session}) : null;
+
+    // `document.referrer`, which the browser answers in realm currency: the referring page's whole
+    // proxy address, session and signed capability included. The rule is Lite's own and the same on
+    // both engines — a proxied referrer reads as the page it stands for, anything else as nothing,
+    // so a tab opened from Lite's UI reads like a typed address (`engine/client/referrer-shim.js`).
+    // Like the cookie shim it needs a `document`, and a worker is a skipped line rather than a throw.
+    const referrer = globals.document ? createReferrerShim({document: globals.document, parse: codec.parseProxyUrl}) : null;
 
     // The globals a rewritten script body names. Installed unconditionally, because the
     // rewrite is a server-side decision the page cannot see: if this document's script was
@@ -202,10 +222,21 @@
     // URL builder on purpose: a fragment's relative reference resolves against this document,
     // a `#fragment` is not a request, and a value that is already one of ours stays as it is —
     // which is what makes reading `innerHTML` back and assigning it again wrap nothing twice.
+    // The scanner's `where` travels with it, so an `<iframe src>` written into a fragment says
+    // it is a frame, exactly as the same tag in served markup does.
     const htmlSink = createHtmlSink({
       globals, rewriteHtml, encodeAttributeValue: globals.vibetopRewriteHtml.encodeAttributeValue,
-      url: value => domUrls.attributeFor(value), parse: codec.parseProxyUrl,
+      url: (value, where) => domUrls.attributeFor(value, where), parse: codec.parseProxyUrl,
     });
+
+    // Both ends of `postMessage` (`engine/client/message-shim.js`). It is constructed with the
+    // window alone and asked for nothing else, because the conversions belong to the bridge —
+    // which realm, which relationship — and the bridge is spliced *after* this bundle. So the
+    // shim patches the browser and then, at call time, asks the window whether the bridge has
+    // defined its hooks yet: `vibetopPostMessage` for the address going out,
+    // `vibetopMessageOrigin` for the one coming back, `vibetopMessageGate` to hold a dispatch
+    // while a stranger's origin is looked up rather than block the page for it.
+    const messageShim = createMessageShim({ globals });
 
     const dom = domUrls.patchAll(globals);
     const attrs = domUrls.patchAttributes(globals);
@@ -215,6 +246,8 @@
     const hist = historyShim.patch(globals);
     const workers = workerShim.patch(globals);
     const markup = htmlSink.patch(globals);
+    const messages = messageShim.patch(globals);
+    const refs = referrer ? referrer.patch(globals) : {patched: [], skipped: ['document.referrer']};
 
     // The seam Lite's own page code asks of an engine (`engine/client/engine-api.js`). The
     // bridge is spliced after this bundle and reads four URL names off it; until they are
@@ -240,7 +273,7 @@
     });
 
     const report = {
-      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink,
+      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink, messageShim, referrer,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
       // it did but no config reached this document — either way every stranger's URL is being
@@ -250,9 +283,9 @@
       destination: parsed.destUrl,
       session, window,
       installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched,
-        workers.patched, markup.patched),
+        workers.patched, markup.patched, messages.patched, refs.patched),
       skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
-        workers.skipped, markup.skipped),
+        workers.skipped, markup.skipped, messages.skipped, refs.skipped),
     };
 
     // The engine has started, which on the path this replaces is the moment that engine's

@@ -52,8 +52,9 @@ test('each file publishes the global the next one looks for', () => {
   }));
   assert.deepEqual([...published.values()],
     ['vibetopUrlCodec', 'vibetopRealmHost', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie',
+      'vibetopReferrer',
       'vibetopJsHelpers', 'vibetopRealmMap', 'vibetopHistory', 'vibetopWorker',
-      'vibetopSrcset', 'vibetopRewriteCss', 'vibetopRewriteHtml', 'vibetopHtmlSink',
+      'vibetopSrcset', 'vibetopRewriteCss', 'vibetopRewriteHtml', 'vibetopHtmlSink', 'vibetopMessageShim',
       'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
   // Four of these are not shims the installer patches over the window: `vibetopRealmHost` and
@@ -73,9 +74,9 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 9,
-    'realm, dom-urls, fetch-shim, cookie, js-helpers, history, workers, the HTML pass and the sink: '
-      + JSON.stringify(needs));
+  assert.equal(needs.length, 11,
+    'realm, dom-urls, fetch-shim, cookie, the referrer, js-helpers, history, workers, the HTML pass, '
+      + 'the sink and the message shim: ' + JSON.stringify(needs));
   const installerIndex = CLIENT_BUNDLE.indexOf('bootstrap.js');
   needs.forEach(([namespace, factoryName]) => {
     const index = CLIENT_BUNDLE.findIndex(name => published.get(name) === namespace);
@@ -96,7 +97,7 @@ const proxied = destination => codec.proxyUrl(destination, PROXY);
 // The browser's branch of the UMD: no `module`, so each file assigns onto the global
 // object. Run in a fresh context, in order, with nothing from Node but the codec handed
 // in — which is exactly what the spliced `<script>` tags do.
-function asAPage({ href = proxied('https://site.example/a/b'), worker = false, config = null } = {}) {
+function asAPage({ href = proxied('https://site.example/a/b'), worker = false, config = null, referrer = '' } = {}) {
   // A page's globals are not just the language: `URL` is a web API, and the shims parse
   // with it. The VM has the builtins and none of the web, so the ones the bundle needs
   // are handed in — which is also the honest statement of what the client depends on.
@@ -188,7 +189,14 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
       set(line) { put(line); },
       configurable: true, enumerable: true,
     });
+    // `referrer` the same way, and getter-only as a browser has it: the shim stands on the
+    // browser's answer rather than inventing one, and `nativeReferrer` is what the browser says.
+    Object.defineProperty(Document.prototype, 'referrer', {
+      get() { return this.nativeReferrer || ''; },
+      configurable: true, enumerable: true,
+    });
     sandbox.document = Object.create(Document.prototype);
+    sandbox.document.nativeReferrer = referrer;
   }
   // One source, joined in bundle order — because that is what the gateway serves and
   // what the page runs. Running the files one at a time would let a top-level leak
@@ -201,6 +209,7 @@ test('the bundle loads in a page, and installs itself', () => {
   const page = asAPage();
   for (const [namespace, factoryName] of [['vibetopUrlCodec','proxyUrl'],['vibetopRealm','createRealm'],
     ['vibetopDomUrls','createDomUrls'],['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],
+    ['vibetopReferrer','createReferrerShim'],
     ['vibetopJsHelpers','createJsHelpers'],['vibetopHistory','createHistoryShim'],
     ['vibetopWorker','createWorkerShim'],
     ['vibetopEngineApi','createEngineApi'],['vibetopClient','createClientBundle']])
@@ -218,7 +227,8 @@ test('the bundle loads in a page, and installs itself', () => {
   assert.ok(report && !report.error, 'the installer ran on a page that never called it: ' + JSON.stringify(report && report.error));
   assert.equal(report.destination, 'https://site.example/a/b', 'the document read out of its own address');
   assert.notEqual(page.fetch, page.nativeFetch, 'window.fetch is no longer the native function');
-  for (const name of ['fetch', 'XMLHttpRequest.open', 'document.cookie', 'Element.setAttribute', 'History.pushState'])
+  for (const name of ['fetch', 'XMLHttpRequest.open', 'document.cookie', 'document.referrer',
+    'Element.setAttribute', 'History.pushState'])
     assert.ok(report.installed.includes(name), name + ' should be installed: ' + JSON.stringify(report.installed));
   page.attrs.href = proxied('https://site.example/next');
   assert.equal(page.anchor.href, 'https://site.example/next', 'a rewritten link reads as the site\'s address, in a page');
@@ -228,7 +238,10 @@ test('the bundle loads in a page, and installs itself', () => {
   // bundle: the same self-install runs there and reports what it skipped by name.
   const worker = asAPage({ worker: true });
   assert.equal(worker.__vtClient.cookies, null, 'no document, no cookie shim');
-  assert.ok(worker.__vtClient.skipped.includes('document.cookie'), 'and the report says so: ' + JSON.stringify(worker.__vtClient.skipped));
+  assert.equal(worker.__vtClient.referrer, null, 'and no referrer shim, for the same reason');
+  for (const name of ['document.cookie', 'document.referrer'])
+    assert.ok(worker.__vtClient.skipped.includes(name), name + ' should be reported as skipped: '
+      + JSON.stringify(worker.__vtClient.skipped));
 });
 
 test('the installed bundle answers the URL questions Lite\'s own page code asks', () => {
@@ -364,6 +377,25 @@ test('a window with a document gets `document.cookie`, decoded out of the mirror
   assert.ok(!page.jar.has('sid') && !page.jar.has('theme'), 'a site name never reaches the physical jar bare');
   assert.ok(![...page.jar.keys()].some(name => name.startsWith('__Host-s|')),
     'the server copy was consumed: ' + [...page.jar.keys()].join(', '));
+});
+
+test('a page reads its referrer as a page, not as a realm address', () => {
+  // The wiring, not the rule: `referrer-shim.test.js` proves the shim converts. What this pins is
+  // that the self-installing bundle installs it, because the browser's answer here is the measured
+  // one from Wikipedia — the referring page's whole proxy address, session and signed capability
+  // included — and a page that compares it against `location.origin` is comparing a realm host with
+  // a site origin and finding every internal link to be a stranger.
+  const referring = proxied('https://en.wikipedia.org/wiki/Ada_Lovelace');
+  const page = asAPage({ referrer: referring });
+  assert.ok(page.__vtClient.installed.includes('document.referrer'),
+    'the bundle installs it: ' + JSON.stringify(page.__vtClient.installed));
+  assert.equal(page.document.referrer, 'https://en.wikipedia.org/wiki/Ada_Lovelace',
+    'the site address, in a page that never asked for a helper');
+  assert.equal(page.document.referrer.includes('bl-u1000'), false, 'and no realm host leaks into it');
+  // The other half of the rule is the one that keeps a site's chrome: a tab opened by Lite's UI is
+  // not embedded in anything, so it reads like a typed address.
+  assert.equal(asAPage({ referrer: 'https://ui.vt-proxy.example.com/' }).document.referrer, '',
+    'the UI that opened the tab is not a page of the site\'s');
 });
 
 test('a page handed its realm config asks a stranger for the stranger\'s bytes', () => {

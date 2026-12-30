@@ -5,8 +5,16 @@ function samePhysical(value,record) {
  try{return new URL(value).origin===record.physical;}catch{return false;}
 }
 function sourceRecord(headers,target,registry) {
- if(headers.origin) {
-  if(headers.origin==='null')return null;
+ // An `Origin` of `null` is an opaque origin — a document the site sandboxed without
+ // `allow-same-origin`, a `blob:`/`data:` document — and it names nobody, so it is stepped
+ // past rather than refused outright: the referer below still says which document asked, and
+ // the realm test after this still has to agree with it, so an opaque document gets its own
+ // realm's resources and nothing else. Refusing on the header alone cost codemirror.net/try/
+// its sandbox (measured 2026-12-30): its output frame is
+ // `sandbox="allow-scripts allow-popups allow-modals allow-forms"`, so its document is opaque,
+ // WebKit marks that document's module fetches `sec-fetch-site: cross-site` + `Origin: null`
+ // even though the URL is same-origin, and every module in the graph was denied as a stranger.
+ if(headers.origin&&headers.origin!=='null') {
   const record=registry.original(headers.origin);
   if(headers['sec-fetch-site']==='same-origin' && !samePhysical(headers.origin,target))return null;
   return record;

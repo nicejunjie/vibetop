@@ -9,10 +9,12 @@ const { createRealm } = require('./realm.js');
 const { createDomUrls } = require('./dom-urls.js');
 const { createFetchShim } = require('./fetch-shim.js');
 const { createCookieShim } = require('./cookie.js');
+const { createReferrerShim } = require('./referrer-shim.js');
 const { createJsHelpers } = require('./js-helpers.js');
 const { createHistoryShim } = require('./history-shim.js');
 const { createWorkerShim } = require('./worker-shim.js');
 const { createHtmlSink } = require('./html-sink.js');
+const { createMessageShim } = require('./message-shim.js');
 const { rewriteHtml, encodeAttributeValue } = require('../rewrite-html.cjs');
 const { createClientBundle } = require('./bootstrap.js');
 
@@ -53,6 +55,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopDomUrls: {createDomUrls},
     vibetopFetchShim: {createFetchShim},
     vibetopCookie: {createCookieShim},
+    vibetopReferrer: {createReferrerShim},
     vibetopJsHelpers: {createJsHelpers},
     vibetopHistory: {createHistoryShim},
     vibetopWorker: {createWorkerShim},
@@ -60,6 +63,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     // document and a fragment the page assigns at runtime (`html-sink.js`).
     vibetopRewriteHtml: {rewriteHtml, encodeAttributeValue},
     vibetopHtmlSink: {createHtmlSink},
+    vibetopMessageShim: {createMessageShim},
     // The window's own history, and the listener registry a `popstate` arrives
     // through: what the history shim compares `this` against, and what it must not
     // throw at when a context has neither.

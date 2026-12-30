@@ -36,7 +36,24 @@ test('what travels upstream: the browser said it, so the site gets it',()=>{
   assert.equal(sent.host,undefined,'the upstream sets Host from the destination');
   assert.equal(sent.origin,undefined,
     'the tab wrote a realm origin, and a realm is Lite\'s own address space: the site is told the requester in its own currency, or nothing at all');
-  assert.equal(sent.referer,'https://bl-shop.example/S/https://shop.example/','the referer is a page address, so it travels as written');
+  assert.equal(sent.referer,undefined,
+    'the tab wrote a realm address, and a site matches referers by host: Lite\'s own name is no page of theirs, so the door converts it or says nothing');
+});
+
+test('the site is told which page asked, in the addresses it is written in',()=>{
+  // The conversion itself is `origin-policy.cjs`'s `refererSite` (and `origin-policy.test.cjs`
+  // measures it against the old engine's rule); what this module owns is that the answer *replaces*
+  // the tab's header rather than joining it, and that no answer means no header.
+  const wrote={referer:'https://bl-shop.example/S/https://shop.example/cart'};
+  const asked=(over={})=>upstreamHeaders({headers:{...wrote,...over.headers},destination:SITE,...over});
+  assert.equal(asked({referer:'https://shop.example/cart'}).referer,'https://shop.example/cart',
+    'the page address, for a request that stays on the site that owns the referring page');
+  assert.equal(asked({referer:'https://shop.example/'}).referer,'https://shop.example/',
+    'only the origin across sites, which is what `strict-origin-when-cross-origin` sends');
+  assert.equal(asked().referer,undefined,
+    'a referer Lite cannot place names no page the site has seen, so it gets nothing rather than a realm address');
+  assert.equal(asked({referer:'https://shop.example/cart',headers:{referer:undefined}}).referer,undefined,
+    'and a request that wrote no referer does not acquire one');
 });
 
 test('the site is told who is asking, in the currency it wrote its allow-list in',()=>{
@@ -102,6 +119,20 @@ test('the descriptor is one read of the URL, not four',()=>{
   assert.equal(descriptor.eventSource,false);
   assert.equal(descriptor.requested,null);
   assert.deepEqual(descriptor.redirectContext,{resourceType:'ia',credentials:0,reqOrigin:'https://bl-shop.example'});
+});
+
+test('`Sec-Fetch-Dest: iframe` is not the door\'s answer to "is this document nested?"',()=>{
+  // The trap this pins: Lite runs the whole site inside its own iframe, so the tab's *own*
+  // document arrives with `sec-fetch-dest: iframe` too. Reading that as nesting silences the
+  // stage frame — measured on GitHub 2026-12-30, a README click navigated the frame and the
+  // toolbar's address sat where it was, because the new document never told the app about
+  // itself. Nesting is decided from the request's parent instead (`nativeDocumentInject`).
+  const stage=requestDescriptor({},{dest:'iframe'});
+  assert.equal(stage.type,'','a frame the page created itself carries no type segment at all');
+  assert.equal(stage.iframe,false,'and the header alone does not make it nested');
+  assert.equal(stage.requested,null,'nor does it make it a script or a worker');
+  assert.equal(requestDescriptor({resourceType:'i'},{dest:'document'}).iframe,true,
+    'the URL saying iframe — an iframe the page\'s own rewriting mapped — still does');
 });
 
 test('the two headers the door decides for itself are gone, whatever the site sent',()=>{

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_689 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_693 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -712,6 +712,10 @@ _689 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A `Location` you cannot patch: the read is edited, under whatever name the window has](#a-location-you-cannot-patch-the-read-is-edited-under-whatever-name-the-window-has)
 - [Lite's own page code on the native engine: the seam gets bound, and is read by ten files](#lites-own-page-code-on-the-native-engine-the-seam-gets-bound-and-is-read-by-ten-files)
 - [Runtime markup on the native engine: the door's HTML pass ships in the page, and the value is not always a string](#runtime-markup-on-the-native-engine-the-doors-html-pass-ships-in-the-page-and-the-value-is-not-always-a-string)
+- [A frame the page writes has to say it is a frame, because the door cannot work it out](#a-frame-the-page-writes-has-to-say-it-is-a-frame-because-the-door-cannot-work-it-out)
+- [An opaque origin names nobody, so the gate reads the referer instead](#an-opaque-origin-names-nobody-so-the-gate-reads-the-referer-instead)
+- [The referer a site is told is one of the site's own pages, or it is no referer at all](#the-referer-a-site-is-told-is-one-of-the-sites-own-pages-or-it-is-no-referer-at-all)
+- [`document.referrer` is a proxy address to the browser and a page to the page](#documentreferrer-is-a-proxy-address-to-the-browser-and-a-page-to-the-page)
 
 <!-- END TOC -->
 
@@ -26232,3 +26236,149 @@ implementations of the URL-attribute rule is how two engines start serving one p
 argument `engine/srcset.cjs` records for candidate lists. And leaving the getter unpatched on the
 strength of idempotence alone: correct, but it answers the realm where both `getAttribute` and the
 engine being replaced answer the site.
+
+## A frame the page writes has to say it is a frame, because the door cannot work it out
+
+(2026-12-30, native engine.)
+
+**Symptom.** On GitHub, clicking through a README navigated the frame and the page rendered — but the
+toolbar's address sat where it had been. The same click on the engine being replaced moved the address.
+The native page had also started treating its own stage frame as somebody else's child: `nested=1`, no
+parent bound, and the frame therefore silent about its own address.
+
+**Cause.** Which documents are *nested* frames is written in the URL (`!i`), and only half the writers
+knew. The door's HTML pass types an `<iframe src>` it rewrites (`engine/resource-type.cjs`, measured
+against the old engine by `proxy/resource-type-parity.test.cjs`), but a src a **script** writes goes
+through `engine/client/dom-urls.js`, which injected no type at all. So `frame.src = 'sandbox.html'`
+arrived untyped and was admitted as a top-level navigation. The tempting alternative — read
+`Sec-Fetch-Dest` — is the trap: it reads `iframe` for **every** document this door serves, because Lite
+runs the site inside its own iframe. And a same-origin frame stands on the tab's own realm, so neither
+the realm policy (`authorizeChild` is true of a self-navigation too) nor the source's physical host
+separates the stage frame from a frame the page made. There is no signal left but the URL's word.
+
+**Fix.** `dom-urls.js` takes the frame type as an injected option (`iframeType`, the codec's own
+alphabet for `isIframe`, exactly as `worker-shim` is handed `scriptType` — the client bundle stays free
+of the codec) and applies it on **all three** write paths: the attribute setter, the property setter,
+and the HTML sink, whose `where` now travels so an `innerHTML`'d `<iframe src>` is typed too. Which
+constructs count is not a second rule: the module's own interface table carries `{iframe:true}`,
+`IFRAME_TAGS` holds `iframe`/`frame`, and a test cross-checks that table against
+`resourceTypeFor({tag})` from the server pass, so one construct has one answer whoever wrote it. The
+page still reads its own address back as the site's (`https://codemirror.net/try/sandbox.html`) while
+the attribute carries the token — which is what the engine being replaced writes for the same
+construct, measured: `…!i!s*codemirror.net/https://codemirror.net/try/sandbox.html`.
+
+**Rejected.** Reading `Sec-Fetch-Dest` (see above — it silences the stage frame, which is the GitHub
+symptom). Having the door remember the parent-child pair, which needs a per-frame identity in the URL
+anyway, i.e. the token. And typing the table's other rows — `script.src`, `form.action`,
+`input.formaction`, `object.data` — on the strength of the server pass alone: each is a page-visible
+read of its own, and none has been measured yet, so they wait for their own entry.
+
+## An opaque origin names nobody, so the gate reads the referer instead
+
+(2026-12-30, native engine.)
+
+**Symptom.** `codemirror.net/try/` on the native engine: the editor's sandbox frame loaded its
+document and then every ES module in its graph was refused — a wall of 403s from the door, with the
+gate's own diagnostics showing the URL was a perfectly good proxy URL. The engine being replaced loaded
+the same frame.
+
+**Cause.** The frame is `<iframe sandbox="allow-scripts allow-popups allow-modals allow-forms">` — the
+site's own attribute, with no `allow-same-origin` — so its document has an **opaque origin**, and
+WebKit sends that document's module fetches with `Origin: null` and `sec-fetch-site: cross-site` even
+though the URL is same-origin. `realm-gate.cjs`'s `sourceRecord` treated a present `Origin` as the last
+word: `null` is not a realm in the registry, so the source was nothing and `authorizeResource` refused.
+The header is not lying — an opaque origin genuinely names no one — but the door was reading it as
+though it named somebody the wrong one.
+
+**Fix.** Step past an `Origin` of `null` instead of stopping on it, and let the **referer** say which
+document asked, with the realm test after it unchanged: an opaque document therefore gets its own
+realm's resources and nothing else, so the fence is exactly as tight as it was (`stranger.example`
+copying a realm URL is still refused, and a realm address with no referer at all is refused too, since
+a copied URL is not proof). `sec-fetch-site: same-origin` standing on its own realm still wins first,
+opaque origin or not. The gate's 403 now logs the four headers it read when `VT_BROWSER_DIAGNOSTICS=1`,
+because a refusal caused by a *missing* header cannot be reproduced from the address bar — the URL is
+fine, the request that carried it was not.
+
+**Rejected.** Trusting `null` origins generally (that is a hole, not a rule: it is the referer and the
+realm test that do the work). Special-casing module fetches, or sandboxed frames — the measurement is
+about what an opaque document *sends*, which is not a codemirror quirk. And refusing anyway to be safe:
+that is what left the frame blank, and it is what the other engine does not do.
+
+## The referer a site is told is one of the site's own pages, or it is no referer at all
+
+(2026-12-30, native engine.)
+
+**Symptom.** With the sandbox frame's modules finally admitted, `codemirror.net/try/` still 403'd —
+this time from **the site**, not the door: `/try/mods/` refused, `/try/` and `/style/` fine, on the same
+page. `curl` through the same egress answered 200 for the same URL.
+
+**Cause.** `Referer` was travelling as the tab wrote it, and the tab writes realm addresses. Codemirror's
+nginx runs hot-link protection, which matches a referer's **host** against its own domain; a realm puts
+the real page in the **path** (`https://bl-u1000-3f….vt-proxy.example.com/S!i/https://codemirror.net/try/sandbox.html`),
+so the referer is not merely unfamiliar, it is invalid, and `/try/mods/` answers 403 for it while
+answering 200 for **no referer at all**. The `curl` that looked innocent had simply omitted the header.
+The engine being replaced never had this: it sends site currency (`gateway.cjs`'s `dispatch` hook,
+asserted at the site by `origin-fixture.cjs`).
+
+**Fix.** `origin-policy.cjs`'s `refererSite(headers, registry, destination)`, called by `serveNative` and
+passed to `upstreamHeaders` — which now drops the tab's `referer` from its copy rather than forwarding
+it, the way it already does for `origin`. The answer is the browser's own `strict-origin-when-cross-origin`
+policy translated into site addresses: the **page address** when the referring page belongs to the site
+being asked (`destination` decides that half, exactly as `this.dest.domain` decides it on the old path),
+that page's **origin** when it does not, and the realm's site origin when the referer's realm host does
+not verify against the page it names — a copied URL names a site, not a page. A referer that is not one
+of Lite's at all (the toolbar, a stranger) answers `null`, which the door sends as **no header**; a
+navigation that brought no referer still has the source its transaction recorded, which is what the old
+path names there too.
+
+**Rejected.** Sending the literal string `null` for an unplaceable referer, as the old engine does for an
+origin: no referer rule reads `null` as a page, and absence is the friendlier half of the same honesty.
+Stripping the header on every request (hot-link rules that *want* a referer — CSRF-style checks, "where
+did this come from" logs — would then read nothing, on both engines' pages). And rewriting the header at
+the client, which would show the page a realm address in `document.referrer` for a different reason
+again — that read is a shim's own job, and it is the next entry.)
+
+## `document.referrer` is a proxy address to the browser and a page to the page
+
+(2026-12-30, native engine.)
+
+**Symptom.** Two columns of the same probe, Wikipedia, measured through the door. After a same-site
+link click the native page answered `document.referrer` with the referring page's **whole proxy
+address** — `https://bl-u1000-31d6….vt-proxy.example.com/<session>*<window~tab~relay>~<capability>/https://en.wikipedia.org/wiki/Ada_Lovelace`,
+five hundred-odd characters, because the session and the signed relay capability live in the path —
+where the engine being replaced answered `https://en.wikipedia.org/wiki/Ada_Lovelace`. And the
+document opened from Lite's own toolbar answered `https://ui.vt-proxy.example.com/` here, `''` there.
+
+**Cause.** Nothing patched this read, so it was the browser's own, and the browser is sitting on a
+proxy URL. It is not cosmetic: `location.origin` answers the **site** (the location read is edited —
+the entry above about a `Location` you cannot patch), so the one test a page can perform with a
+referrer, `new URL(document.referrer).origin === location.origin` — *did I come from inside?* —
+answers **false** on the native engine for every internal link. The page that branches on it treats a
+reader arriving from the article next door as a stranger. The second cost is the token: a page that
+logs a referrer, puts one in a query string, or truncates one to 256 characters is handling a value
+that is mostly Lite's own session.
+
+**Fix.** `engine/client/referrer-shim.js`, wired in `bootstrap.js` beside the cookie shim (same
+guard: it needs a `document`, and a worker reports `document.referrer` as skipped rather than
+throwing). The rule is Lite's, not the engine's, and it already existed as a patch on the engine
+being replaced (`top-level-patch.cjs`): **read a proxied referrer as the page it stands for, and
+answer the empty string for anything else.** The empty string is a product decision, not a fallback —
+a tab is top-level, it was opened by Lite's UI rather than embedded by a page, so it reads like a
+typed address, and sites that read a foreign referrer as "embedded" change their chrome over it
+(claude.ai drops its sidebar). The client can answer it without asking the door because the common
+case is a *full* proxy URL, which the codec's reader names; a cross-site referrer arrives under
+`strict-origin-when-cross-origin` as a bare realm **origin** with no destination in it, the reader
+refuses it, and the answer is `''` — the same answer the old engine's reader gives in front of the same
+bytes. Measured after the fix: both columns read `''` for the entry document and
+`https://en.wikipedia.org/wiki/Ada_Lovelace` after the internal click, and the three-site gate still
+passes on native.
+
+**Rejected.** Asking the door to inject the referrer (it knows the site-currency answer, since it
+converts the `Referer` header anyway — but that needs a per-document query parameter on a config route
+that deliberately takes none, for a read the codec answers itself). Reversing the realm host to its
+origin in the page (the digest is origin→host; host→origin is the registry's table, so a bare realm
+origin cannot be named locally — which is *why* the answer there is `''` and not a guess). Adding a
+setter (the browser's accessor is getter-only; shadowing the getter keeps a write dropping exactly as
+it does in a browser, and strict mode throwing exactly where a browser throws). And leaving it, on the
+grounds that only analytics reads it: the internal-or-stranger test above is not analytics, it is
+navigation logic.

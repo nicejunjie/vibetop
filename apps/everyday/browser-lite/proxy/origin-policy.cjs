@@ -13,6 +13,9 @@ const crypto = require('node:crypto');
 // constant used inside one function. `engine/independence.test.js` now runs every engine
 // test with the old engine unresolvable, which catches the class and not just this instance.
 const {codec} = require('./engine-choice.cjs');
+// Scheme translation only, and it requires nothing — so requiring it at module scope cannot
+// re-create the `codec()` pinning problem above.
+const {webUrl} = require('./realm-url.cjs');
 
 function upstreamUrl(input) {
   const url = new URL(input);
@@ -91,4 +94,50 @@ function requestOrigin(headers, registry) {
   }
   return 'null';
 }
-module.exports = {OriginRegistry, upstreamUrl, useCookieJar, uniqueCookie, requestOrigin};
+// The referring page, in the currency the site it is going to reads `Referer` in.
+//
+// WHY THE HEADER CANNOT TRAVEL AS THE TAB WROTE IT
+//
+// A tab's referer is one of Lite's proxy addresses — `https://bl-u1000-3f.…/sess!i/https://site/page`
+// — and a site reads `Referer` as *which page asked*. Hot-link protection (`nginx`'s
+// `valid_referers`) and CSRF-style checks compare that against their own domain by **host**, and a
+// realm host is not their domain: the real page sits in the *path*, where no referer rule looks.
+// Measured on codemirror.net 2026-12-30: `/try/` and `/style/` answer 200 to a realm referer,
+// `/try/mods/` — the sandbox's ES modules — answers **403** for the same referer and 200 with no
+// referer at all, so the native engine's sandbox frame loaded its document and was refused its
+// module graph. The engine being replaced answers in site currency (`gateway.cjs`'s `dispatch`
+// hook, asserted at the site by `origin-fixture.cjs`), which is why the same page works there.
+//
+// WHAT THE ANSWER IS
+//
+// The browser's own policy, translated into site addresses: `strict-origin-when-cross-origin`
+// sends the whole address to the same site and only the origin across sites — so, the page address
+// when the referring page belongs to the site now being asked, that page's origin when it does not.
+// `destination` is the request this header is for, and it is what decides which of the two, exactly
+// as `this.dest.domain` decides it on the old path.
+//
+// Two refusals to answer are part of the rule, not gaps in it. A referer whose realm host does not
+// verify against the page it names (`registry.verify` recomputes the host from that page's origin)
+// is a URL copied from somewhere rather than one this door sent, so it names a *site* and not a
+// page. And a referer that is not one of Lite's at all — the toolbar, a stranger — names no page
+// the site has ever seen, so the answer is `null`, which the gateway turns into no header. (The old
+// engine leaves the header unset in both cases too; a literal `null` string is what it sends for an
+// *origin*, and no referer rule reads that as a page either.)
+function refererSite(headers, registry, destination = '', urls = codec()) {
+  const referer = headers && headers.referer;
+  if (!referer) return null;
+  let physical = null, parsed = null;
+  try { physical = new URL(referer).origin; parsed = urls.parseProxyUrl(referer); } catch { return null; }
+  const source = registry.original(physical);   // the site this realm belongs to, or nothing
+  if (!source) return null;
+  let page = null;
+  try { page = parsed && parsed.destUrl ? new URL(webUrl(parsed.destUrl)) : null; } catch { page = null; }
+  if (!page) return source;
+  // The page address only when the realm host really is that page's realm — otherwise the referer
+  // is a copied URL, and a copied URL is not proof of a page (see `realm-gate.cjs`).
+  if (!registry.verify(new URL(referer).host, webUrl(parsed.destUrl))) return source;
+  let asked = null;
+  try { asked = new URL(webUrl(destination)).origin; } catch { return source; }
+  return page.origin === asked ? page.href : page.origin + '/';
+}
+module.exports = {OriginRegistry, upstreamUrl, useCookieJar, uniqueCookie, requestOrigin, refererSite};

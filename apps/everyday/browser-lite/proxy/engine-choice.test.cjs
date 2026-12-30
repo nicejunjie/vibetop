@@ -30,9 +30,15 @@ test('both sides answer every URL name the door actually calls',()=>{
   // for a sixth name the seam has to grow with it: that is the precondition for the door
   // taking its whole URL vocabulary from the choice rather than from the engine being
   // replaced (docs/plans/browser-lite-engine.md, the URL-vocabulary bullet).
+  //
+  // A *call* is what counts, paren included: the door's comments cite file names, and
+  // `engine/client/dom-urls.js` is a module being pointed at, not a sixth question asked of
+  // the seam. (A bare reference — `const f = urls.foo` — is therefore not read. Every name
+  // this door asks about is asked in a call, and the one assignment, `urls.getProxyUrl =`, is
+  // the door writing into the seam rather than asking it.)
   const fs=require('node:fs');
   const source=fs.readFileSync(path.join(__dirname,'gateway.cjs'),'utf8');
-  const names=[...new Set([...source.matchAll(/\burls\.([a-zA-Z][\w$]*)/g)].map(m=>m[1]))].sort();
+  const names=[...new Set([...source.matchAll(/\burls\.([a-zA-Z][\w$]*)\s*\(/g)].map(m=>m[1]))].sort();
   assert.deepEqual(names,['getProxyUrl','getResourceTypeString','handleUrlsSet','parseProxyUrl','parseResourceType'],
     'what the door asks the engine about a URL — if this changed, the seam has to answer the new name');
   for(const choice of CHOICES){

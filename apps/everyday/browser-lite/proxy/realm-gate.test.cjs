@@ -45,6 +45,20 @@ test('resource-only hosts cannot become execution contexts and service workers s
  assert.equal(authorizeRequest(headers(a,'sharedworker',{'sec-fetch-site':'same-origin'}),a,r).allowed,false);
  assert.equal(authorizeRequest(headers(a,'serviceworker',{'sec-fetch-site':'same-origin'}),a,r).allowed,false);
 });
+test('an opaque origin names nobody, so the gate reads its referer instead',()=>{
+ const {r,a,b,css}=fixture();
+ // codemirror.net/try/'s sandbox frame, measured: opaque document (the site's own `sandbox`
+ // attribute has no `allow-same-origin`), so WebKit sends its module fetches as
+// `Origin: null` with `sec-fetch-site: cross-site` and the frame's realm URL as referer.
+ const module={...headers(a,'script',{'sec-fetch-mode':'cors','sec-fetch-site':'cross-site'}),origin:'null'};
+ assert.equal(authorizeRequest(module,css,r).allowed,true,'a module of the realm the frame stands on');
+ assert.equal(authorizeRequest(module,a,r).allowed,true,'and its own document\'s realm, same answer');
+ assert.equal(authorizeRequest(module,b,r).allowed,false,'but not a second site\'s realm: the referer names one, and only one');
+ assert.equal(authorizeRequest({...module,referer:undefined},css,r).allowed,false,'no Origin, no referer: nobody is provably asking');
+ assert.equal(authorizeRequest({...module,referer:'https://stranger.example/'},css,r).allowed,false,'a realm address copied by a document we never served');
+ assert.equal(authorizeRequest({...module,'sec-fetch-site':'same-origin'},b,r).allowed,true,
+  'standing on the realm it asks about is the browser\'s own proof, opaque origin or not');
+});
 test('module dependency worker/cors metadata permits resources without promoting entries',()=>{
  const {r,a,b,css}=fixture();
  const dependency=headers(a,'worker',{'sec-fetch-mode':'cors',origin:a.physical});
@@ -53,5 +67,8 @@ test('module dependency worker/cors metadata permits resources without promoting
  for(const mode of ['same-origin','no-cors'])assert.equal(authorizeRequest({...dependency,'sec-fetch-mode':mode},css,r,{workerModule:true}).allowed,false);
  for(const dest of ['sharedworker','serviceworker','iframe'])assert.equal(authorizeRequest({...dependency,'sec-fetch-dest':dest},css,r,{workerModule:true}).allowed,false);
  assert.equal(authorizeRequest({...dependency,origin:b.physical},css,r,{workerModule:true}).allowed,false);
- assert.equal(authorizeRequest({...dependency,origin:'null'},css,r,{workerModule:true}).allowed,false);
+ assert.equal(authorizeRequest({...dependency,origin:'null'},css,r,{workerModule:true}).allowed,true,
+  'an opaque worker is still the referring realm\'s worker — the referer is the evidence, the `null` Origin is nobody');
+ assert.equal(authorizeRequest({...dependency,origin:'null',referer:undefined},css,r,{workerModule:true}).allowed,false,
+  'without it there is nothing left to read, and a copied URL is not proof');
 });

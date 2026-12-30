@@ -31,6 +31,31 @@
   // arguments, the same way `realm.js` receives its `proxy` builder and its
   // `navigator`. The bundle's job is to hand it the codec it already loaded.
   //
+  // A WRITTEN URL ALSO HAS TO SAY WHAT KIND OF THING IT IS
+  //
+  // `frame.src = 'sandbox.html'` is not only a location: it is a *frame*, and the door
+  // reads that off the URL before it has fetched anything — it is what makes the
+  // document that arrives believe it is nested (`nested=1` in its client config, which
+  // decides whether it speaks to the app or stays silent), what binds a cross-origin
+  // frame to its own realm, and what a redirect out of it inherits. The server's HTML
+  // pass says so (`engine/resource-type.cjs`: an `iframe`/`frame` tag asks for
+  // `isIframe`), so a `<iframe src>` in served markup already carries the token — but
+  // markup the page writes at run time reaches the door through *this* file, and here
+  // the same construct asked for nothing. Measured on codemirror.net/try/ 2026-12-30:
+  // the try page builds its sandbox with `document.createElement('iframe')` and
+  // `frame.src = 'sandbox.html'`, so its document was served with `nested=0`, believed
+  // it owned the tab, and answered for itself to Lite instead of to the page that
+  // created it. The engine being replaced has the token on its client-side `src` setter,
+  // which is why the same page works there.
+  //
+  // The rule therefore lives in `table`, next to the interface it belongs to, as
+  // `{iframe: true}` — a fact about the construct, in the same words
+  // `resource-type.cjs` uses. The *alphabet* is injected (`iframeType`, the codec's
+  // string for that flag) because a client file cannot require the codec it is bundled
+  // with, and because `worker-shim.js` already takes its type strings the same way. A
+  // shim built without it writes no token, which is what every URL this file wrote
+  // before this paragraph existed.
+  //
   // WHAT IS DELIBERATELY NOT HERE
   //
   // `srcset` and `imagesrcset`: their value is a candidate list, not a URL, and the
@@ -45,6 +70,14 @@
   //
   // `target`, `rel`, `ping` and every other attribute that is not a URL: untouched,
   // by name rather than by accident — `table` lists what is.
+  //
+  // Typing the *other* constructs the server types — `script.src` as a script,
+  // `form.action` and `input.formaction` as a form, `object.data` as an object. Each is
+  // the same one-line entry once it is measured, and each changes what the door believes
+  // a request is, so none is added on the strength of the iframe measurement. The
+  // mechanism is here for them: `where` reaches `attributeFor` from all three write
+  // paths, and `dom-attribute-parity.test.cjs` is where a table that has drifted from
+  // the server's rule starts failing.
   //
   // The namespaced attribute calls (`setAttributeNS`, `getAttributeNS`): an SVG page
   // writing `xlink:href` writes a *name* this table does not carry, and legacy XLink
@@ -83,6 +116,9 @@
   // for. `proxy/dom-attribute-parity.test.cjs` pins that nothing the server rewrites
   // is missing from what the client translates — a drift between the two is a page
   // that reads back the address it was served.
+  // An entry's optional third element is what a construct's URL has to *say* — see the
+  // header: only the frames have an answer today, and `dom-attribute-parity.test.cjs`
+  // pins that a tag the server types is a tag this table types too.
   const PROTOTYPE_URL_PROPERTIES = [
     ['HTMLAnchorElement', ['href']],
     ['HTMLAreaElement', ['href']],
@@ -91,8 +127,8 @@
     ['HTMLImageElement', ['src']],
     ['HTMLScriptElement', ['src']],
     ['HTMLStyleElement', ['href']],
-    ['HTMLIFrameElement', ['src']],
-    ['HTMLFrameElement', ['src']],
+    ['HTMLIFrameElement', ['src'], {iframe: true}],
+    ['HTMLFrameElement', ['src'], {iframe: true}],
     ['HTMLEmbedElement', ['src']],
     ['HTMLSourceElement', ['src']],
     ['HTMLTrackElement', ['src']],
@@ -109,6 +145,15 @@
   // and HTML spells those case-insensitively. `dom-urls.test.js` pins the case.
   const URL_ATTRIBUTE_NAMES = new Set(PROTOTYPE_URL_PROPERTIES.flatMap(([, names]) => names));
 
+  // The tags whose URL is a *frame*, in the server's own vocabulary
+  // (`engine/resource-type.cjs`'s `resourceFlags`). Three paths write an attribute — the
+  // property table (which knows an interface), `setAttribute` (which knows an element's
+  // `tagName`) and the HTML sink's scanner (which knows a tag) — and one rule has to answer
+  // all three, because a frame is a frame whoever wrote its `src`.
+  const IFRAME_TAGS = new Set(['iframe', 'frame']);
+  const frameConstruct = where => !!(where
+    && (where.iframe === true || IFRAME_TAGS.has(String(where.tag || '').toLowerCase())));
+
   // The same not-a-request policy `engine/adapter.cjs` decides for the server pass —
   // copied rather than required, because a client file cannot `require` and the two
   // tables drifting is how a page ends up with a link the server left alone and the
@@ -124,18 +169,27 @@
   }
 
   /**
-   * `createDomUrls({realm, url, parse})`
+   * `createDomUrls({realm, url, parse, iframeType})`
    *
    * - `realm`   — the realm from `realm.js`; `resolve` and `location` are used.
-   * - `url`     — destination → the proxy URL a browser should request.
+   * - `url`     — `(destination, options)` → the proxy URL a browser should request.
+   *               Options are what carries a construct's type, so a builder that drops
+   *               them writes every URL as the document's own kind.
    * - `parse`   — proxy URL → `{destUrl}` for one of ours, `null` for anything else.
    *               Optional: without it a value is only ever resolved, never read
    *               back, which is enough for a page that only writes URLs.
+   * - `iframeType` — the codec's type string for a frame (`'i'`). Optional: without it
+   *               nothing is typed, which is the old behaviour rather than a wrong one.
    */
-  function createDomUrls({realm, url, parse} = {}) {
+  function createDomUrls({realm, url, parse, iframeType} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the DOM URL shim needs a realm');
     if (typeof url !== 'function') throw new Error('the DOM URL shim needs a proxy-URL builder');
     const read = typeof parse === 'function' ? parse : () => null;
+    // What a construct's URL says about itself, in the codec's alphabet. Null for a shim
+    // that was built without a codec to ask, and for every construct but a frame — which
+    // the codec serialises as no type segment at all, the document's own kind.
+    const frameType = iframeType || null;
+    const typeOptions = where => (frameType && frameConstruct(where) ? {resourceType: frameType} : undefined);
 
     // What the page should see. Three shapes arrive: one of ours (the server wrote
     // it), a destination the page wrote itself, and a relative reference — which is
@@ -154,14 +208,20 @@
     // and a value that is not a request (a `#fragment`, a `javascript:` href, a
     // `mailto:`) stays as written — the door cannot serve it, and the codec cannot
     // even read a wrapped one back.
-    function attributeFor(raw) {
+    //
+    // `where` is the construct the value is being written for (`{iframe: true}` from the
+    // property table, `{tag}` from `setAttribute` or from the HTML scanner) and decides
+    // only the URL's *type segment*, never its address: a frame's `src` has to say that a
+    // frame is coming. Read-back is unaffected either way — `read()` strips the segment, so
+    // `getAttribute('src')` and `frame.src` both answer the site address the page wrote.
+    function attributeFor(raw, where) {
       if (raw === null || raw === undefined) return '';
       const value = String(raw);
       if (value === '') return value;
       const ours = read(value);
       if (ours && ours.destUrl) return value;
       if (!isProxiable(value)) return value;
-      return url(realm.resolve(value));
+      return url(realm.resolve(value), typeOptions(where));
     }
 
     // What `getAttribute` should answer. The property getter *resolves*, because a
@@ -212,8 +272,12 @@
     /**
      * The descriptor for a whole-URL property (`href`, `src`, `action`, `poster`).
      * Returns null when `target` has no native accessor to stand on.
+     *
+     * `where` is the construct this property *is* (the property table's third element),
+     * and reaches only the setter: the getter reads a destination out of whatever is
+     * there, and a destination has no kind.
      */
-    function descriptorFor(target, name) {
+    function descriptorFor(target, name, where) {
       const native = nativeAccessor(target, name);
       if (!native) return null;
       return {
@@ -222,7 +286,7 @@
         configurable: native.configurable !== false,
         enumerable: native.enumerable !== false,
         get() { return destinationOf(native.get.call(this)); },
-        set(value) { native.set.call(this, attributeFor(value)); },
+        set(value) { native.set.call(this, attributeFor(value, where)); },
       };
     }
 
@@ -256,8 +320,8 @@
     }
 
     /** Patch one property in place; true when the target had it. */
-    function patch(target, name) {
-      const descriptor = descriptorFor(target, name);
+    function patch(target, name, where) {
+      const descriptor = descriptorFor(target, name, where);
       if (!descriptor) return false;
       Object.defineProperty(target, name, descriptor);
       return true;
@@ -271,10 +335,10 @@
      */
     function patchAll(globals, table = PROTOTYPE_URL_PROPERTIES) {
       const patched = [], skipped = [];
-      for (const [interfaceName, names] of table) {
+      for (const [interfaceName, names, where] of table) {
         const target = globals[interfaceName] && globals[interfaceName].prototype;
         for (const name of names) {
-          if (target && patch(target, name)) patched.push(interfaceName + '.' + name);
+          if (target && patch(target, name, where)) patched.push(interfaceName + '.' + name);
           else skipped.push(interfaceName + '.' + name);
         }
       }
@@ -308,7 +372,10 @@
       Object.defineProperty(proto, 'setAttribute', {
         configurable: true, writable: true, enumerable: proto.propertyIsEnumerable('setAttribute'),
         value: function (name, value) {
-          return nativeSet.call(this, name, reflects(this, name) ? attributeFor(value) : value);
+          // The element's own tag is what says whether this URL is a frame's — the same
+          // word the server's pass reads, so `iframe.setAttribute('src', x)` and a
+          // `<iframe src=x>` in served markup reach the door saying the same thing.
+          return nativeSet.call(this, name, reflects(this, name) ? attributeFor(value, {tag: this.tagName}) : value);
         },
       });
       Object.defineProperty(proto, 'getAttribute', {
@@ -322,9 +389,10 @@
     }
 
     return {destinationOf, attributeFor, attributeDestination, urlOf, descriptorFor, partDescriptorFor,
-            patch, patchAll, patchAttributes, isProxiable,
+            patch, patchAll, patchAttributes, isProxiable, frameConstruct,
             URL_PARTS, READ_ONLY_URL_PARTS, URL_ATTRIBUTE_NAMES, table: PROTOTYPE_URL_PROPERTIES};
   }
 
-  return {createDomUrls, PROTOTYPE_URL_PROPERTIES, URL_ATTRIBUTE_NAMES, URL_PARTS, READ_ONLY_URL_PARTS, isProxiable};
+  return {createDomUrls, PROTOTYPE_URL_PROPERTIES, URL_ATTRIBUTE_NAMES, URL_PARTS, READ_ONLY_URL_PARTS,
+          IFRAME_TAGS, isProxiable};
 });

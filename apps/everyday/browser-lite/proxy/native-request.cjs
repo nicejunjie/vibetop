@@ -60,11 +60,20 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * The headers to send upstream: the browser's own, minus the hop-by-hop ones, plus what
  * the door decides.
  *
- * `Origin` travels in the **site's** currency, `Referer` as written.
+ * `Origin` and `Referer` travel in the **site's** currency, not the tab's.
  *
- * `Referer` is the tab's own physical address, and a site reads it as a *page* location —
- * which a proxy URL is, so it goes through untouched (the site can even read the destination
- * out of it, which is what Lite's own `/__vt/…` routes do).
+ * `Referer` is the one header a site reads as *which page asked*, and the tab's answer is a Lite
+ * realm address — a `bl-…` host with the real page tucked into the path. Hot-link rules
+ * (`nginx`'s `valid_referers`) and CSRF-style checks match referers against their own domain by
+ * **host**, so a realm referer is not a page of theirs at all: measured on codemirror.net
+ * 2026-12-30, `/try/mods/` answers **403** to a realm referer and 200 with no referer. So the
+ * door converts it (`origin-policy.cjs`'s `refererSite`) the way the browser's own
+ * `strict-origin-when-cross-origin` policy would, in site addresses: the page address for a
+ * same-site request, the page's site origin across sites, and no header at all when the referrer
+ * is not one of Lite's (the toolbar, a stranger) — there is no page to name. `referer` is passed
+ * in rather than computed here because the door also needs the *unconverted* referer for
+ * admission, and because a policy module that reads no request object stays testable as a
+ * function of its arguments.
  *
  * `Origin` is different: a site reads it as "who is asking", and answers in the origins it
  * wrote itself. The door already sends the site's own `Host`, so a header naming a `bl-…`
@@ -93,21 +102,26 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * travels. Passing that answer in as an argument, rather than reading a jar here, is what keeps
  * this module a policy that holds no state between requests.
  */
-function upstreamHeaders({headers = {}, cookie = null, destination = '', reqOrigin = null, navigation = null,
-  method = 'GET'} = {}) {
+function upstreamHeaders({headers = {}, cookie = null, referer = null, destination = '', reqOrigin = null,
+  navigation = null, method = 'GET'} = {}) {
   const out = {};
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined || value === null) continue;
     const lower = name.toLowerCase();
     // `range` is left out of the copy rather than overwritten by it: the rule below can
     // decide the site should get *no* range, and a copy that had already written one would
-    // answer by adding a header instead of removing it. `origin` is left out for the same
-    // reason in reverse — the rule below always replaces it when it applies, and a copy that
-    // had written the realm's origin would leave the site answering a question nobody asked.
-    if (HOP_BY_HOP.has(lower) || lower === 'cookie' || lower === 'host' || lower === 'range' || lower === 'origin')
-      continue;
+    // answer by adding a header instead of removing it. `origin` and `referer` are left out for
+    // the same reason in reverse — the rules below always replace them when they apply, and a
+    // copy that had written the realm's own address would leave the site answering a question
+    // nobody asked (see `referer` above).
+    if (HOP_BY_HOP.has(lower) || lower === 'cookie' || lower === 'host' || lower === 'range'
+      || lower === 'origin' || lower === 'referer') continue;
     out[lower] = value;
   }
+  // The referring page, in the site's currency, whenever the tab named one. `null` — the door
+  // could not place the referer — travels as no header, which is what a page with
+  // `Referrer-Policy: no-referrer` sends and the answer no hot-link rule misreads.
+  if (header(headers, 'referer') && referer) out.referer = referer;
   // The requester's own origin, in the site's currency, whenever the tab said one (or is a
   // navigation POST, which the old engine also gives an origin to). A tainted navigation —
   // one that crossed a site on the way here — is `null`, because the tab really has stopped
@@ -179,6 +193,14 @@ function requestDescriptor(parsed = {}, {dest = ''} = {}) {
     type,
     requested: requestedKind(type, {dest}),
     ajax: !!kind.isAjax,
+    // The URL's own word, and nothing else — including nothing from `Sec-Fetch-Dest`. That
+    // header says `iframe` for **every** document this door serves, because Lite runs the whole
+    // site inside its own iframe, so a tab's own page would arrive marked as nested and stop
+    // talking to the app (`gateway.cjs`'s `nativeDocumentInject`, where nesting is decided).
+    // Who writes the word: the server's HTML pass for a tag in served markup
+    // (`engine/resource-type.cjs`), and `engine/client/dom-urls.js` for one a script writes —
+    // without the second, a same-origin frame the page created itself is indistinguishable
+    // from the tab at this door, and lands believing it owns the tab.
     iframe: !!kind.isIframe,
     eventSource: !!kind.isEventSource,
     redirectContext: redirectContext(parsed),

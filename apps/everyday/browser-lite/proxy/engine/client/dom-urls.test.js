@@ -11,12 +11,19 @@ const codec = require('../url-codec.cjs');
 // stub the browser never sees.
 const REALM = { proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 };
 const HOST = 'https://bl-u1000-3f.vt-proxy.example:443';
-const url = destination => codec.proxyUrl(destination, { sessionId: 'sess1', ...REALM });
+const url = (destination, options) => codec.proxyUrl(destination, { sessionId: 'sess1', ...REALM, ...(options || {}) });
 const parse = value => codec.parseProxyUrl(value);
+// The codec's own word for a frame, quoted rather than typed in: a test that spelled `'i'` by
+// hand would still pass on a codec that had changed its alphabet, and the door reads that alphabet.
+const FRAME = codec.resourceTypeString({ isIframe: true });
+// What kind a URL says it is, in one spelling for both answers the codec gives: a URL with no
+// type segment reads back `undefined`, and "no kind" is what the door's own readers treat it as
+// (`native-request.cjs`'s `parsed.resourceType || ''`).
+const kindOf = value => parse(value).resourceType || '';
 
-function harness({ destination = 'https://site.example/a/b?x=1#top' } = {}) {
+function harness({ destination = 'https://site.example/a/b?x=1#top', iframeType = null, tagName = null } = {}) {
   const realm = createRealm({ physical: HOST, destination, proxy: url });
-  const shim = createDomUrls({ realm, url, parse });
+  const shim = createDomUrls({ realm, url, parse, iframeType });
   // A stand-in for `HTMLAnchorElement.prototype` and friends: accessors over a
   // content-attribute map, the way a browser's prototype reads and writes attributes
   // — and `Element.prototype`'s attribute pair underneath, because the attribute half
@@ -34,6 +41,7 @@ function harness({ destination = 'https://site.example/a/b?x=1#top' } = {}) {
     });
   }
   const element = Object.create(proto);
+  if (tagName) element.tagName = tagName;   // what `setAttribute` reads to decide a frame's URL is a frame
   return { realm, shim, attrs, proto, element };
 }
 
@@ -271,4 +279,80 @@ test('patchAttributes reports the skip when the window has no Element', () => {
   assert.deepEqual(report.patched, []);
   assert.deepEqual(report.skipped, ['Element.setAttribute', 'Element.getAttribute'],
     'reported by name, because a silently missing pair shows up as a site bug: ' + report.skipped.join(', '));
+});
+
+// — what a written URL says about itself —
+//
+// A proxy URL carries the *kind* of thing it points at, and the door reads that before it has
+// fetched anything: it is what makes the document that arrives know it is a frame (`nested=1`),
+// what binds a cross-origin frame to its own realm, and what a redirect out of it inherits. The
+// server's HTML pass has always said so; a URL a script wrote said nothing, which is how
+// codemirror.net/try/'s sandbox — `document.createElement('iframe')`, `frame.src = 'sandbox.html'`
+// — was served believing it owned the tab.
+
+test('a frame\'s src says a frame is coming, and reads back the address the page wrote', () => {
+  const { shim, proto, attrs, element } = harness({ iframeType: FRAME });
+  shim.patch(proto, 'src', { iframe: true });
+  element.src = 'sandbox.html';
+  assert.equal(kindOf(attrs.src), FRAME, 'the kind is in the URL the browser will send: ' + attrs.src);
+  assert.equal(parse(attrs.src).destUrl, 'https://site.example/a/sandbox.html', 'next to the destination, not instead of it');
+  assert.equal(element.src, 'https://site.example/a/sandbox.html', 'and the page never sees the kind: ' + element.src);
+});
+
+test('a src that is not a frame\'s stays the document\'s own kind', () => {
+  const { shim, proto, attrs, element } = harness({ iframeType: FRAME });
+  shim.patch(proto, 'src');                              // patched without a construct: an image's src
+  element.src = 'cat.png';
+  assert.equal(kindOf(attrs.src), '', 'an image asks for nothing, exactly as the server pass has it: ' + attrs.src);
+  assert.equal(element.src, 'https://site.example/a/cat.png');
+});
+
+test('setAttribute types a frame by its tag, and leaves every other element alone', () => {
+  const frame = harness({ iframeType: FRAME, tagName: 'IFRAME' });
+  frame.shim.patch(frame.proto, 'src', { iframe: true });
+  frame.shim.patchAttributes({ Element: { prototype: frame.proto } });
+  frame.element.setAttribute('src', 'sandbox.html');
+  assert.equal(kindOf(frame.attrs.src), FRAME, 'the same tag says the same thing whichever door wrote it: ' + frame.attrs.src);
+  assert.equal(frame.element.getAttribute('src'), 'https://site.example/a/sandbox.html', 'and the kind is read back off, not read through');
+  assert.equal(frame.element.src, frame.element.getAttribute('src'), 'the pairs still agree, kind included');
+
+  const image = harness({ iframeType: FRAME, tagName: 'IMG' });
+  image.shim.patch(image.proto, 'src');
+  image.shim.patchAttributes({ Element: { prototype: image.proto } });
+  image.element.setAttribute('src', 'cat.png');
+  assert.equal(kindOf(image.attrs.src), '', 'a tag the server does not type is a tag this file does not type: ' + image.attrs.src);
+});
+
+test('a shim built without the codec\'s alphabet writes what it always wrote', () => {
+  const { shim, proto, attrs, element } = harness();          // no `iframeType`
+  shim.patch(proto, 'src', { iframe: true });
+  element.src = 'sandbox.html';
+  assert.equal(kindOf(attrs.src), '', 'no type segment at all — the old behaviour, not a wrong one: ' + attrs.src);
+  assert.equal(element.src, 'https://site.example/a/sandbox.html', 'and the address is unaffected either way');
+});
+
+test('a frame is a frame whoever wrote its src: one rule, three write paths', () => {
+  // The server's rule is by tag (`engine/resource-type.cjs`), and this file has to agree with
+  // it rather than invent a second answer: the property table names an interface, `setAttribute`
+  // reads an element's `tagName`, and the HTML scanner sees a tag.
+  const { resourceTypeFor } = require('../resource-type.cjs');
+  const { shim } = harness({ iframeType: FRAME });
+  assert.equal(resourceTypeFor({ tag: 'iframe' }), FRAME, 'what the server pass writes for `<iframe src>`');
+  assert.equal(resourceTypeFor({ tag: 'frame' }), FRAME);
+  for (const where of [{ iframe: true }, { tag: 'iframe' }, { tag: 'FRAME' }, { tag: 'frame' }])
+    assert.equal(kindOf(shim.attributeFor('sandbox.html', where)), FRAME,
+      JSON.stringify(where) + ': ' + shim.attributeFor('sandbox.html', where));
+  for (const where of [undefined, {}, { tag: 'img' }, { tag: 'a' }, { css: true }, { candidate: true }])
+    assert.equal(shim.frameConstruct(where), false, JSON.stringify(where) + ' is nobody\'s frame');
+  // And the table's typed interfaces are exactly the tags the server types — a drift here is a
+  // page whose static frame works and whose script-made one does not.
+  const typed = new Set(shim.table.filter(([, , where]) => where && where.iframe).map(([iface]) => iface));
+  assert.deepEqual([...typed], ['HTMLIFrameElement', 'HTMLFrameElement']);
+  const serverFrames = new Set(shim.table.filter(([iface]) => typed.has(iface))
+    .map(([iface]) => (iface === 'HTMLIFrameElement' ? 'iframe' : 'frame')));
+  for (const tag of serverFrames) assert.equal(resourceTypeFor({ tag }), FRAME, tag);
+  for (const [iface, names, where] of shim.table)
+    for (const name of names)
+      assert.equal(!!(where && where.iframe), iface === 'HTMLIFrameElement' || iface === 'HTMLFrameElement',
+        iface + '.' + name + ' is typed exactly when it is a frame');
 });
