@@ -285,10 +285,16 @@
         memory.delete(cookie.name);
         // The name goes from the jar entirely — whatever path an earlier copy was
         // written with, since the page's view of a name is flat — and a tombstone
-        // takes its place for the transport's benefit.
+        // takes its place for the transport's benefit. The tombstone's key carries the
+        // write's own domain scope, because that is how the door folds the removal:
+        // `gateway.cjs`'s `nativeCookie` sends `Domain=` only for a copy whose flags say it is
+        // not host-only, and tough-cookie removes the cookie the key names. Say *host-only*
+        // about a `Domain=wikipedia.org` delete and the jar loses a copy it never had while the
+        // real one stays — and since a document is now refilled from the jar (`gateway.cjs`'s
+        // mirror), the next load would hand the deleted cookie straight back.
         for(const entry of jarEntries())if(entry.name===cookie.name)expire(entry);
-        nativeSet(keyFor(cookie.name,{domain:cookie.domain,path:cookie.path,expires:stamp,maxAge:null,
-          lastAccessed:stamp,secure:cookie.secure,sameSite:cookie.sameSite})+TOMBSTONE);
+        nativeSet(keyFor(cookie.name,{domain:cookie.domain,hostOnly:cookie.hostOnly,path:cookie.path,expires:stamp,
+          maxAge:null,lastAccessed:stamp,secure:cookie.secure,sameSite:cookie.sameSite})+TOMBSTONE);
         lastRaw=null;
         return;
       }

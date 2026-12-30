@@ -170,29 +170,78 @@ test('`document.domain` answers the host the page believes it is on', () => {
   sink({ globals: page }).patch();
   page.document.domain = 'site.example';
   assert.equal(page.document.domain, 'site.example', 'the shim accepts its own answer back: ' + page.document.domain);
-  // Narrowing still works, still cannot be undone, and a stranger is still the browser's to refuse.
-  page.document.domain = 'example';
-  assert.equal(page.document.domain, 'example', 'a suffix of the site host: ' + page.document.domain);
-  assert.throws(() => { page.document.domain = 'site.example'; }, /non-registrable/,
-    'and a page cannot widen the domain back out, as in a browser');
+  // A stranger is refused, as the browser refuses it…
   assert.throws(() => { page.document.domain = 'elsewhere.example'; }, /non-registrable/,
     'a domain of nobody\'s: ' + page.document.domain);
+  // …and so is a name from the *realm's* family, which is the case the browser's own rule gets wrong
+  // rather than ours: the document really is on `bl-u1000-3f.vt-proxy.example`, so the browser would
+  // accept `vt-proxy.example` and move an origin the page was never told about, while the read went on
+  // answering the site's. Refusing it is what keeps one hostname per site.
+  assert.throws(() => { page.document.domain = 'vt-proxy.example'; }, /non-registrable/,
+    'a realm-family name is not the site\'s family: ' + page.document.domain);
+  assert.equal(page.document.domain, 'site.example', 'and a refused write changed nothing: ' + page.document.domain);
+});
+
+test('narrowing follows the browser, including where the browser is reading a public-suffix list', () => {
+  // The browser checks a claim against the *registrable* domain, which it knows from a public-suffix
+  // list this bundle does not carry. What it costs to approximate that with "a suffix, and a dot": a
+  // page walking its way down to its eTLD+1 (`www.site.example` → `site.example` → `example`) is
+  // refused at the bare TLD here exactly as a browser refuses it, and the imprecision left over is a
+  // `co.uk`-shaped suffix of a site host, which is accepted here and refused there.
+  const globals = documentWindow();
+  const live = realm({ destination: 'https://www.site.example/docs/readme' });
+  sink({ globals, realm: live }).patch();
+  assert.equal(globals.document.domain, 'www.site.example');
+  globals.document.domain = 'site.example';
+  assert.equal(globals.document.domain, 'site.example', 'a suffix of the site host: ' + globals.document.domain);
+  globals.document.domain = 'site.example';
+  assert.equal(globals.document.domain, 'site.example', 'the same value again is a no-op, as in a browser');
+  assert.throws(() => { globals.document.domain = 'www.site.example'; }, /non-registrable/,
+    'a page cannot widen the domain back out, as in a browser');
+  assert.throws(() => { globals.document.domain = 'example'; }, /non-registrable/,
+    'and a bare TLD is refused here as a browser refuses it off its suffix list');
 });
 
 test('a foreign document keeps the browser\'s answer and the browser\'s rule', () => {
-  // A frame's document is another realm's page, and it runs this sink for itself; until it does, the
-  // honest reading of its `domain` is the one the browser gave, and its writes are the browser's too.
+  // Another site's frame lives on another realm host — realms are per origin — so the host its browser
+  // answers for `domain` is not this realm's, this sink has no answer for it, and until that frame's own
+  // bundle runs the honest reading is the one the browser gave. Its writes are the browser's too.
   const globals = documentWindow();
   sink({ globals }).patch();
   const frame = Object.create(globals.Document.prototype);
-  frame.__raw = url('https://cdn.example/app.js');
-  assert.equal(frame.domain, REALM_HOST, 'passed through, not answered from this realm: ' + frame.domain);
+  frame.__raw = url('https://cdn.example/app.js', {proxyHostname: 'bl-u9-9.vt-proxy.example'});
+  assert.equal(frame.domain, 'bl-u9-9.vt-proxy.example', 'passed through, not answered from this realm: ' + frame.domain);
   frame.domain = 'vt-proxy.example';
   assert.equal(frame.domain, 'vt-proxy.example', 'the browser\'s own narrowing still applies: ' + frame.domain);
   assert.throws(() => { frame.domain = 'site.example'; }, /non-registrable/, 'and its refusal');
   const unreadable = Object.create(globals.Document.prototype);
   unreadable.__domainThrows = true;
   assert.throws(() => unreadable.domain, /cross-origin/, 'a document this page cannot read still throws');
+});
+
+test('a frame the page made for itself shares this realm\'s domain', () => {
+  // The leak this pins: an `about:blank` or `srcdoc` frame inherits its creator's origin and runs no
+  // bundle of its own, so the browser answers its `domain` with the host the document is really on —
+  // the realm's. A page reading `iframe.contentDocument.domain` inside its own origin got a hostname no
+  // other read in that origin answers, and a page that had narrowed the domain in the parent did not see
+  // the narrowing in the frame. One origin, one `domain`, as browsers have it.
+  const globals = documentWindow();
+  const live = realm({ destination: 'https://www.site.example/docs/readme' });
+  sink({ globals, realm: live }).patch();
+  const blank = Object.create(globals.Document.prototype);
+  blank.__raw = 'about:blank';
+  // A browser answers an inherited-origin frame with its creator's host; the fixture derives a raw
+  // domain from a URL, so the frame has to be told outright that it stands on the realm.
+  blank.__domain = REALM_HOST;
+  assert.equal(blank.domain, 'www.site.example', 'one origin, one domain: ' + blank.domain);
+  globals.document.domain = 'site.example';
+  assert.equal(blank.domain, 'site.example', 'and a narrowed domain reads back inside the frame: ' + blank.domain);
+  assert.throws(() => { blank.domain = 'www.site.example'; }, /non-registrable/,
+    'the frame\'s write is the realm\'s rule, refusal included');
+  blank.domain = 'site.example';
+  assert.equal(blank.domain, 'site.example', 'accepted from the frame, and shared back out: ' + globals.document.domain);
+  // The frame's *addresses* are still its own — this is about the origin, not about the URL.
+  assert.equal(blank.URL, 'about:blank', 'a frame the page made for itself: ' + blank.URL);
 });
 
 test('a document that is not this one is translated, not answered', () => {

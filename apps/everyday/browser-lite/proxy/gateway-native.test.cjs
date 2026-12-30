@@ -13,6 +13,11 @@ const {EgressProxy}=require('./egress.cjs');
 const {mainContext}=require('./realm-policy.cjs');
 const realmHost=require('./realm-host.js');
 const codec=require('./engine/url-codec.cjs');
+// The page's own cookie shim, so that a test can ask what the *tab* would send rather than write out what
+// we think it sends: the mirror copies the door hands a document go into the real shim, and the keys it
+// writes come back out. Both are UMD modules, so this is the same code the bundle concatenates.
+const {createCookieShim}=require('./engine/client/cookie.js');
+const {createRealm}=require('./engine/client/realm.js');
 const {codec:seamCodec}=require('./engine-choice.cjs');
 
 // The switch, end to end: a real gateway, a real egress, a real site, and requests through
@@ -49,6 +54,12 @@ const UPSTREAM={
   // `Set-Cookie` of its own, because its lines were spent on the first load. What this page is
   // owed is what the jar holds, not what this response set — the mirror test below is about that.
   '/again':{status:200,headers:{'content-type':'text/html'},body:'<p>again</p>'},
+  // A page whose cookie is scoped to the *domain* rather than to the host that set it — the shape
+  // Wikipedia's `GeoIP` and GitHub's `tz` have, and the one a host-only assumption gets wrong.
+  // Two cookies on purpose: one scoped to the parent domain, one host-only on the host that was
+  // asked, so a test can show a page's delete removing exactly one of them.
+  '/wide':{status:200,headers:{'content-type':'text/html',
+    'set-cookie':['wide=1; Path=/; Domain=shop.example','keep=1; Path=/']},body:'<p>wide</p>'},
   // What a form submit answers: the page below, so a POST's reply is proven *rewritten* and
   // not merely delivered — a pipeline that special-cased a body-carrying request into a
   // pass-through would pass a status-only assertion.
@@ -134,11 +145,13 @@ describe('a request the native engine answers',{timeout:25000},()=>{
             res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString('utf8')}));});
       request.on('error',reject);request.end(body===null?undefined:body);});
     // One tab, navigating: the door refuses a stale epoch, so each open is a newer one. The
-    // scope is the ingress's own — `open()` records the lease the entry request must carry.
-    door.open=async(sitePath='/')=>{
-      const opened=registry.scope.run({authorization},()=>gateway.open(SITE+sitePath,{tabId:'tab-1',epoch:++epoch}));
+    // scope is the ingress's own — `open()` records the lease the entry request must carry. A test
+    // that needs a second origin asks for it (`site`), because a document realm is only admitted once
+    // it has been opened — minting a proxy URL for a stranger and asking for its page is a 403.
+    door.open=async(sitePath='/',site=SITE,pageAsk={})=>{
+      const opened=registry.scope.run({authorization},()=>gateway.open(site+sitePath,{tabId:'tab-1',epoch:++epoch}));
       const entry=await door.get(new URL(opened.entry));
-      const page=await door.get(new URL(entry.headers.location));
+      const page=await door.get(new URL(entry.headers.location),pageAsk);
       return {entry,page,host:new URL(entry.headers.location).host,location:entry.headers.location};
     };
   });
@@ -338,6 +351,64 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'in the shim\'s own key, so the page reads it as its own: '+mirrors[0]);
     const upstream=seen.filter(entry=>entry.url==='/again').pop();
     assert.equal(upstream.headers.cookie,'sid=1','and the site was asked with it, in its own terms: '+upstream.headers.cookie);
+  });
+
+  test('a page that deletes a Domain-scoped cookie is not handed it back by the next document',async()=>{
+    // The document refill and the page's delete, meeting on the cookie shape that exposes both. A
+    // *parent* domain is the shape that decides it — `en.wikipedia.org` setting `Domain=wikipedia.org`:
+    // a tombstone folded as host-only becomes a cookie of `www.shop.example`, whose name matches but
+    // whose domain does not, so the jar keeps the real one and the next document is refilled with a
+    // cookie the page deleted. A `Domain=` equal to the host shows nothing, because there the two
+    // spellings name the same domain.
+    const WIDE_ORIGIN='http://www.shop.example';
+    const mirrored=headers=>[].concat(headers['set-cookie']||[])
+      .map(pair => decodeURIComponent(String(pair).split('|')[2]||''));
+    const wide=await door.open('/wide',WIDE_ORIGIN);
+    assert.equal(wide.page.status,200,wide.page.text);
+    assert.ok(mirrored(wide.page.headers).includes('wide'),
+      'a document is mirrored with the domain-scoped cookie its response set: '+
+      JSON.stringify(wide.page.headers['set-cookie']));
+    // The delete as the *page* writes it, through the real shim rather than by hand: hand the shim the
+    // mirror copies this document was sent, delete `wide` the way a page does, and take back the key it
+    // wrote. That is what the tab carries, and the door has to fold it — the seam a hand-written copy
+    // cannot test, since the shim is the half that decides the tombstone's domain scope.
+    const pageJar=new Map();
+    const proto={};
+    Object.defineProperty(proto,'cookie',{
+      get(){ return [...pageJar].map(([name,value]) => name+'='+value).join('; '); },
+      set(line){
+        const [pair,...attrs]=String(line).split(';');
+        const at=pair.indexOf('='),name=at<0?pair:pair.slice(0,at);
+        const dead=attrs.some(attr=>{ const text=attr.trim().toLowerCase();
+          if(text.startsWith('max-age=')) return Number(text.slice(8))<=0;
+          if(text.startsWith('expires=')) return Date.parse(text.slice(8))<=Date.now();
+          return false; });
+        if(dead) pageJar.delete(name); else pageJar.set(name,at<0?'':pair.slice(at+1));
+      },
+      configurable:true,enumerable:true,
+    });
+    const shim=createCookieShim({realm:createRealm({physical:wide.location,destination:WIDE_ORIGIN+'/wide',proxy:d => d}),
+      document:Object.create(proto),sessionId:'stableTestEngine'});
+    for(const line of wide.page.headers['set-cookie']) {
+      const [pair]=String(line).split(';');
+      const at=pair.indexOf('=');
+      pageJar.set(at<0?pair:pair.slice(0,at),at<0?'':pair.slice(at+1));
+    }
+    assert.ok(shim.read().includes('wide'),'the page reads the cookie it was mirrored: '+shim.read());
+    shim.write('wide=; Domain=shop.example; Max-Age=0');
+    const tombstone=[...pageJar.keys()].find(key => key.startsWith('__Host-cw|') && key.split('|')[2]==='wide');
+    assert.ok(tombstone,'the shim wrote a tombstone: '+JSON.stringify([...pageJar.keys()]));
+    const deleted=await door.open('/again',WIDE_ORIGIN,{cookie:'realm=mine; '+tombstone+'='});
+    assert.ok(mirrored(deleted.page.headers).includes('keep'),
+      'the jar still answers the cookie that was not deleted: '+JSON.stringify(deleted.page.headers['set-cookie']));
+    assert.ok(!mirrored(deleted.page.headers).includes('wide'),
+      'and the document that carried the delete is already without it — folded before the jar was asked: '+
+      JSON.stringify(deleted.page.headers['set-cookie']));
+    const asked=seen.filter(entry=>entry.url==='/again').pop();
+    assert.ok(!/(^|; )wide=/.test(asked.headers.cookie||''),'the site was not sent it either: '+asked.headers.cookie);
+    const next=await door.open('/again',WIDE_ORIGIN);
+    assert.ok(!mirrored(next.page.headers).includes('wide'),
+      'and the removal outlives the tombstone, because it left the jar: '+JSON.stringify(next.page.headers['set-cookie']));
   });
 
   test('a cookie the page wrote reaches the site, and a tombstone removes one from the jar',async()=>{

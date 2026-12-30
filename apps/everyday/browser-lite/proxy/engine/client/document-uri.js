@@ -91,18 +91,33 @@
   // `Document.prototype`, configurable, and its setter checks a claimed domain against the host the
   // document is on, throwing `SecurityError: Attempted to use a non-registrable domain` for a stranger.
   // The host the document is *really* on is the realm's, so the browser's own rule refuses exactly the
-  // value the page read a moment ago; the check is therefore made against the site's domain — narrowed by
-  // whatever the page has already set, so it still cannot be widened back — and the accepted value is
-  // remembered here, because the origin the browser would have stored it on is not this document's. A
-  // claim outside both families still reaches the browser's setter, and gets the browser's error.
+  // value the page read a moment ago — and silently accepts a name the page was never told (`vt-proxy…`,
+  // the proxy's own domain), which is the same wrong answer arrived at quietly. The check is therefore
+  // made against the site's domain here, narrowed by whatever the page has already set so it still
+  // cannot be widened back; the accepted value is remembered here, because the origin the browser would
+  // have stored it on is not this document's; and a claim outside the site's family fails here with the
+  // browser's own error rather than moving an origin the page cannot see.
+  //
+  // What the check cannot be without a public-suffix list in the page bundle is *registrable*. A suffix
+  // claim has to contain a dot, which is what refuses `com` at `github.com` — the step a page walking
+  // down to its eTLD+1 takes, and which a browser refuses — but a `co.uk`-shaped public suffix of a site
+  // host is still accepted here where the browser would refuse it. Tightening that costs a PSL, not a
+  // line, and the cost of the looseness is one cookie written about a wider domain than the site has.
+  //
+  // A document that is not this one but stands on this realm's host is answered here too: an
+  // `about:blank` or `srcdoc` frame the page made inherits its creator's origin, runs no bundle of its
+  // own, and really is on the realm, so its raw `domain` is this realm's host and its honest reading is
+  // this realm's site — one origin, one `domain`, as browsers have it, and the narrowed value a page
+  // set in the parent reads back in the frame. A frame of *another* site lives on another realm host
+  // (realms are per origin) and keeps the browser's answer until its own bundle runs.
   //
   // `location` itself, which is not this module's to answer: `window.location` is an unforgeable
   // property, so the only door onto it is the rewrite (`engine/rewrite-js.cjs` wraps the read in
   // `__vt$loc`), and a read that pass does not reach answers the realm host on *both* engines —
   // measured side by side, `location.origin` is `https://bl-u1000-…` on each.
   //
-  // Workers: no `Document`, no `Node`, no `Window`, so all four are lines in the report rather than
-  // throws.
+  // Workers: no `Document`, no `Node`, no `Window`, so all five reads are lines in the report rather
+  // than throws.
 
   // Each read answers from one of two places, and the pair says which: `ours` is whether the value
   // belongs to the realm this bundle stands for, and `value` is the answer when it does.
@@ -140,6 +155,20 @@
       return owner === document || !!(owner && owner.ownerDocument === document);
     }
 
+    // The same question for `document.domain`, which one fact widens: a document is answered from this
+    // realm when it *is* this realm's document, or when it is standing on this realm's host. The second
+    // half is the frame the page made for itself — `about:blank`, `srcdoc` — which inherits its
+    // creator's origin, never runs a bundle, and answers the realm host because that is where it really
+    // is. Answering it raw gave a page two hostnames inside one origin, one per frame.
+    //
+    // A frame of another site is not swept in by this: realms are per origin, so its browser answer is
+    // *its own* realm host and the comparison fails.
+    function sharesThisRealm(owner, raw) {
+      if (isThisDocument(owner)) return true;
+      const host = realmHost();
+      return !!host && typeof raw === 'string' && raw.toLowerCase() === host;
+    }
+
     // The window the realm stands for: `origin` is read off `Window.prototype`, so `this` is whichever
     // window was asked, and a frame's window is a different document's answer.
     //
@@ -161,9 +190,18 @@
     }
 
     // The same address one property further down: the host, which is what `document.domain` answers a
-    // page until the page narrows it to a registrable suffix.
+    // page until the page narrows it to a suffix of itself — the setter below is what "a suffix" may be.
     function siteHost() {
       try { return new URL(realm.destination).hostname.toLowerCase(); } catch { return null; }
+    }
+
+    // The host this realm's documents are *physically* on, which is what a browser answers for
+    // `document.domain` on any document standing here — this one, and the same-origin frames the page
+    // makes for itself. `null` when the realm was built without its physical address, which turns the
+    // question back into "is this the document the bundle runs on".
+    function realmHost() {
+      if (!realm.physical) return null;
+      try { return new URL(realm.physical).hostname.toLowerCase(); } catch { return null; }
     }
 
     // What the page last wrote to `document.domain`. The browser keeps this on the *origin*, and the
@@ -171,28 +209,44 @@
     // is a new shim, which is the only thing that clears it.
     let siteDomain = null;
 
+    // WebKit's own words and its own error name, measured 2026-12-30 — a page that catches this reads
+    // `e.name`, and both engines agree on that much of it.
+    function nonRegistrable() {
+      const message = 'Attempted to use a non-registrable domain.';
+      const DOMException = globals && globals.DOMException;
+      return typeof DOMException === 'function' ? new DOMException(message, 'SecurityError') : new Error(message);
+    }
+
     /**
-     * `document.domain`'s setter, built over the native one this module replaced. The browser checks a
-     * claimed domain against the host the document is on, and the host it is really on is the realm's —
-     * so the browser's own rule refuses the very value the page read a moment ago. Checked against the
-     * site host instead; a claim that is neither that host nor one of its suffixes goes back to the
-     * browser, which answers with its `SecurityError`.
+     * `document.domain`'s setter, in place of the native one this module replaced. The browser checks a
+     * claimed domain against the host the document is really on, which is the realm's — so its rule
+     * refuses the very value the page read a moment ago, and quietly accepts names the page was never
+     * told. Checked against the site's domain instead, and a claim outside that family is refused here
+     * with the browser's error: handing it to the native setter would move an origin the page cannot see
+     * and then answer the old host on the read.
      */
-    function siteDomainSetter(nativeSet) {
+    function siteDomainSetter() {
       return function (value) {
         // The browser checks the claim against the domain the document has *now*, so a page that has
         // narrowed it cannot widen it back; the same rule is kept here, one host earlier — the site's,
         // because the realm host the browser would check against is not a name the page was ever told.
         const current = siteDomain || siteHost(), claimed = String(value).trim().toLowerCase().replace(/^\.+/, '');
-        if (current && claimed && (claimed === current || current.endsWith('.' + claimed))) { siteDomain = claimed; return; }
-        if (nativeSet) nativeSet.call(this, value);
+        // Nothing to check against (a realm address the URL parser would not take): the browser's own
+        // rule is the only one there is.
+        if (!current) return siteDomain = claimed || null;
+        if (claimed && (claimed === current || (claimed.includes('.') && current.endsWith('.' + claimed)))) {
+          siteDomain = claimed; return;
+        }
+        throw nonRegistrable();
       };
     }
 
     const ANSWERS = {
       document: {ours: isThisDocument, value: () => realm.destination},
       origin: {ours: isThisWindow, value: realmOrigin},
-      domain: {ours: isThisDocument, value: () => siteDomain || siteHost(), setWith: siteDomainSetter},
+      // `ours` takes the browser's raw answer as well as the owner, because for a host the second half of
+      // the question is "is this document standing on this realm" — which a same-origin frame is.
+      domain: {ours: sharesThisRealm, value: () => siteDomain || siteHost(), setWith: siteDomainSetter},
     };
     READS.forEach(([, , kind]) => {
       if (!ANSWERS[kind]) throw new Error('the document-uri sink has no answer for a ' + kind + ' read');
@@ -224,9 +278,16 @@
         // A read this module answers in the site's currency needs this module's rule for its *write*
         // too, because the browser's rule is about the host the document is really on. Every other read
         // keeps the browser's setter — including a foreign document's, which has its own answer.
+        //
+        // The write asks the same question the getter does, and asks it of the browser's raw value for
+        // the same reason: whether a document shares this realm's origin can only be read off where the
+        // document is really on. A raw read that throws is a document this page cannot read at all, which
+        // falls through to the browser's setter — whose own cross-origin error is the right one.
         const setter = answer.setWith
           ? function (value) {
-            if (answer.ours(this)) return answer.setWith(found.set).call(this, value);
+            let raw = null;
+            try { raw = found.get.call(this); } catch { raw = null; }
+            if (answer.ours(this, raw)) return answer.setWith().call(this, value);
             if (found.set) found.set.call(this, value);
           }
           : found.set;
@@ -236,8 +297,9 @@
             get() {
               const raw = found.get.call(this);
               // `null` is the answer that cannot be given (a realm address the URL parser will not
-              // take), and the browser's own reading is better than nothing.
-              const ours = answer.ours(this) ? answer.value() : null;
+              // take), and the browser's own reading is better than nothing. `raw` travels to `ours`
+              // because one of the answers is about where the document is standing, not which one it is.
+              const ours = answer.ours(this, raw) ? answer.value() : null;
               return ours === null || ours === undefined ? toSiteAddress(raw) : ours;
             },
             // `undefined` when the browser has none, which keeps an assignment failing exactly as it

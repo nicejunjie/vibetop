@@ -655,13 +655,14 @@ class BrowserGateway {
       // page still needs: measured on en.wikipedia.org (2026-12-30), the document response sets
       // `GeoIP` and `NetworkProbeLimit` on a session's first load and never again — echo those two
       // back with `curl` and the only `Set-Cookie` that comes back is `WMF-Uniq` — while the mirror
-      // copies travel for ten minutes (`max-age=600`) and are deleted when the shim consumes them.
-      // So every later load, and every fresh tab on a session that already has the cookies, mirrored
+      // copies are ten-minute transport (`max-age=600`) that the shim consumes, re-writing an `s` copy
+      // into a `w` copy of its own and letting it lapse from there. So every later load, and every fresh
+      // tab on a session that already has the cookies, mirrored
       // nothing: the page saw one cookie (the one its own script wrote) where the same page in a
       // plain browser sees three, and where the engine being replaced sees three. A subresource keeps
       // the narrow answer — it is the same document asking again, and a page's hundred images are
       // not each owed a copy of the jar.
-      syncCookies = serverSyncCookies(result.kind === 'page' ? jar.getCookiesSync(parsed.destUrl) : stored,
+      syncCookies = serverSyncCookies(result.kind === 'page' ? jar.getCookiesSync(parsed.destUrl,{hostname:jarHost}) : stored,
         {sid:this.session.id});
     }
     syncCookies = realmSyncCookies(syncCookies,this.registry.isRealm?req.vtRealm:null,req.headers.cookie);

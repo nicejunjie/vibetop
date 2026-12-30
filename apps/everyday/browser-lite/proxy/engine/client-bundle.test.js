@@ -208,6 +208,22 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
     const rawAddress = function () { return this.__raw === undefined ? href : this.__raw; };
     for (const name of ['URL', 'documentURI'])
       Object.defineProperty(Document.prototype, name, { get: rawAddress, configurable: true, enumerable: true });
+    // `document.domain` in the shape WebKit has it (measured 2026-12-30): an accessor answering the host
+    // the document is *really* on and accepting only a narrowing of it. The fixture carries it because a
+    // bundle suite that leaves it off reports `Document.domain` as skipped and never runs the sink's patch
+    // of it through a real install — the rule itself is pinned in `document-uri.test.js`.
+    const rawDomain = function () {
+      return this.__domain === undefined ? new URL(rawAddress.call(this)).hostname : this.__domain;
+    };
+    Object.defineProperty(Document.prototype, 'domain', {
+      get: rawDomain,
+      set(value) {
+        const host = rawDomain.call(this), claimed = String(value).replace(/^\.+/, '');
+        if (claimed && (host === claimed || host.endsWith('.' + claimed))) { this.__domain = claimed; return; }
+        throw new Error('Attempted to use a non-registrable domain.');
+      },
+      configurable: true, enumerable: true,
+    });
     // The interface as well as the instance: a page has both, and `document-uri.js` patches the
     // prototype it reads off the window. (Exposing it also lets `html-sink.js` find
     // `Document.prototype.write`, which the fixture does not implement — a skip either way.)
@@ -323,7 +339,7 @@ test('the bundle loads in a page, and installs itself', () => {
   // The document addresses skip too, for the same reason and with the same answer: a worker has
   // neither `Document` nor `Node`, and "this context has no document" is a line in a report.
   for (const name of ['document.cookie', 'document.referrer', 'Document.URL', 'Document.documentURI',
-    'Node.baseURI', 'Window.origin'])
+    'Node.baseURI', 'Window.origin', 'Document.domain'])
     assert.ok(worker.__vtClient.skipped.includes(name), name + ' should be reported as skipped: '
       + JSON.stringify(worker.__vtClient.skipped));
 });
@@ -555,8 +571,15 @@ test('a page reads its own address and origin as the site\'s, and composes endpo
   // rest of the realm address — measured on YouTube as an `att/log` telemetry POST the door refused.
   const page = asAPage();
   const bundle = page.__vtClient;
-  for (const name of ['Document.URL', 'Document.documentURI', 'Node.baseURI', 'Window.origin'])
+  for (const name of ['Document.URL', 'Document.documentURI', 'Node.baseURI', 'Window.origin', 'Document.domain'])
     assert.ok(bundle.installed.includes(name), name + ' should be installed: ' + JSON.stringify(bundle.installed));
+  // The host a page *writes cookies with*: GitHub takes the `Domain=` of every cookie it sets out of this
+  // read, and on the native engine the answer was the realm's host, so every one of those writes was
+  // discarded. Through the installed bundle — concatenation order and all — it is the site's.
+  assert.equal(page.document.domain, 'site.example', 'the site host, in a page: ' + page.document.domain);
+  assert.throws(() => { page.document.domain = 'vt-proxy.example'; }, /non-registrable/,
+    'and a realm-family name is refused, so the read cannot drift onto a host the page was never told');
+  assert.equal(page.document.domain, 'site.example', 'afterwards, still the site host: ' + page.document.domain);
   assert.equal(page.vtRead('window.origin'), 'https://site.example',
     'the window\'s own origin, which is what a page composes an endpoint out of when it does not reach '
       + 'for `baseURI`: ' + page.vtRead('window.origin'));

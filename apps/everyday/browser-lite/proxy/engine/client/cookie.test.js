@@ -148,6 +148,27 @@ test('deleting a page cookie takes it out of the page and the jar', () => {
   assert.equal(jar.size, 0, 'the tombstone is a minute old at most and already folded away by the read');
 });
 
+test('a delete keeps the domain scope the write had', () => {
+  // The door folds a page's delete by handing the jar a cookie built out of the tombstone's *key* — and
+  // tough-cookie removes the cookie whose domain scope matches. Say "host-only" about a
+  // `Domain=wikipedia.org` delete and the jar loses a copy it never had while the real one stays, which
+  // a plain browser would have forgotten; and since a document is refilled from the jar, the next load
+  // hands the deleted cookie straight back. Measured on Wikipedia, whose `GeoIP` is domain-scoped.
+  const flagsOf = key => JSON.parse(decodeURIComponent(key.split('|')[8]));
+  const named = name => [...jar.keys()].find(key => key.startsWith('__Host-cw|') && key.split('|')[2] === name);
+  const { shim, jar } = harness();
+  shim.write('GeoIP=1; Domain=site.example');
+  shim.write('GeoIP=; Domain=site.example; Max-Age=0');
+  const tombstone = named(encodeURIComponent('GeoIP'));
+  assert.ok(tombstone, 'the delete is a tombstone, not a silence: ' + [...jar.keys()]);
+  assert.equal(tombstone.split('|')[3], encodeURIComponent('site.example'), 'and it names the domain it means');
+  assert.equal(flagsOf(tombstone).hostOnly, false, 'with the scope the write carried: ' + tombstone);
+  // The host-only half, so the flag cannot simply be written `false` everywhere.
+  shim.write('t=1');
+  shim.write('t=; Max-Age=0');
+  assert.equal(flagsOf(named(encodeURIComponent('t'))).hostOnly, true, 'a write with no `Domain=` stays host-only');
+});
+
 test('deleting a server-set cookie works too', () => {
   const { shim, jar } = harness({ seed: mirror('sid') + '=1' });
   assert.equal(shim.read(), 'sid=1');

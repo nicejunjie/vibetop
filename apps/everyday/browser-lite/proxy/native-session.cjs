@@ -113,7 +113,12 @@ class NativeCookieJar {
   //
   // Answering marks the cookies accessed, and this is not the call `cookie-store.cjs` saves on (it wraps
   // `_set`), so a persisted jar can lag on *access times* — never on a value, which only `_set` changes.
-  getCookiesSync(url) { return this._cookieJar.getCookiesSync(url); }
+  // The options are `getHeader`'s, hostname and all, because "what the jar holds for this address" and
+  // "what the site is being sent" must be one answer: on `http://localhost` a `Secure` cookie travels,
+  // and a mirror that withheld it would refill the page's copy of a cookie the site just read.
+  getCookiesSync(url,{hostname}={}) {
+    return this._cookieJar.getCookiesSync(url,isLocalHostDomain(hostname)?{http:true,secure:true}:{http:true});
+  }
   // The site's own `Cookie` line for a destination, or null when the jar holds nothing — the
   // difference `native-request.cjs` turns into "send no header at all". The localhost note is
   // hammerhead's (its issues/2715): the jar lets a `Secure` cookie travel to localhost over

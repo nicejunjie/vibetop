@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_711 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_712 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -734,6 +734,7 @@ _711 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A policy the site wrote about its own origin does not govern Lite's page scripts](#a-policy-the-site-wrote-about-its-own-origin-does-not-govern-lites-page-scripts)
 - [A site's `Set-Cookie` says what it wants changed, not what the page still needs](#a-sites-set-cookie-says-what-it-wants-changed-not-what-the-page-still-needs)
 - [A page that writes cookies with `document.domain` is writing with the host we told it](#a-page-that-writes-cookies-with-documentdomain-is-writing-with-the-host-we-told-it)
+- [A page's delete has to say which domain it means, or the next load hands the cookie back](#a-pages-delete-has-to-say-which-domain-it-means-or-the-next-load-hands-the-cookie-back)
 
 <!-- END TOC -->
 
@@ -27110,10 +27111,27 @@ against the site's domain family (narrowing allowed, widening not, as the browse
 the shim, because the browser keeps this value on the *origin* and the origin a realm document really has is
 the realm's; measured on WebKit, its own setter throws `SecurityError: Attempted to use a non-registrable
 domain` for the very value the page read a moment ago, so the shim has to stand in front of the setter and
-not only the getter. A claim outside both families reaches the browser's setter and gets the browser's
-error, and a foreign document (a frame's) keeps the browser's answer and the browser's rule, as every other
-read in that module does. After: github 4 = hammerhead 4 = plain 4, figma 2 → 3 = hammerhead, the named
-interaction gate 3/3, the eleven-site probe 11/11.
+not only the getter. A claim outside the site's family is refused *here*, with that error and that name; a
+document standing on this realm's host shares the answer, and a frame of another site keeps the browser's
+answer and the browser's rule, as every other read in that module does. After: github 4 = hammerhead 4 =
+plain 4, figma 2 → 3 = hammerhead, the named interaction gate 3/3, the eleven-site probe 11/11.
+
+**Later the same day (a review's two findings, both kept).** Delegating an out-of-family claim to the
+browser's setter — which the first version did, to get the browser's error for free — gets the error only
+when the claim is a stranger to *both* hosts. A claim from the realm's own family (`vt-proxy.example`) is a
+suffix of the realm host, so the browser accepted it quietly: the real origin moved, the read went on
+answering the site host, and the page had two hostnames again — the exact state the entry exists to remove.
+The check is therefore made here and the refusal is ours, in WebKit's words with `name === 'SecurityError'`
+(a `DOMException` where the window has one); the browser's message is not reproducible across engines anyway,
+and a page that catches reads the name. Second: a same-origin frame the page made for itself (`about:blank`,
+`srcdoc`) runs no bundle and inherits its creator's origin, so its raw `domain` is the realm host and reading
+it raw gave a page one hostname per frame. `ours` for this read therefore also asks whether the document is
+standing on this realm's host — which a frame of another site is not, because realms are per origin — and the
+narrowed value set in the parent now reads back inside the frame, as it does in a browser. What the check
+still is *not* is registrable: a suffix claim needs a dot, which refuses the `com` at `github.com` that a
+page walking down to its eTLD+1 tries, but a `co.uk`-shaped suffix of a site host is accepted here and
+refused there. Closing that costs a public-suffix list in the page bundle, and the cost of leaving it is one
+cookie written about a slightly wider domain than the site has.
 
 **Rejected.** Teaching `cookie.js` to accept a `Domain=` naming the realm's *physical* host — it fixes the
 symptom for the pages that happen to read `document.domain`, and leaves every other page reading Lite's
@@ -27121,3 +27139,46 @@ hostname out of a realm that only exists to hold one site. Leaving the property 
 for the pages that narrow it. And patching `location.hostname`/`href` here as well: `window.location` is
 unforgeable, so the only door onto it is the rewrite (`engine/rewrite-js.cjs` wrapping the read in
 `__vt$loc`), and an un-rewritten read answers the realm host on both engines — parity, not a gap.
+
+## A page's delete has to say which domain it means, or the next load hands the cookie back
+
+(2026-12-30, native engine, found in review of the document refill.)
+
+**Symptom.** A page that deletes its own cookie gets it back on the next load — through Lite, on a cookie
+scoped to a *parent* domain. `document.cookie = 'wide=; Domain=shop.example; Max-Age=0'` empties the page's
+own view, the next document is refilled, and `wide` is in it again, value and all, so a log-out or a
+"dismiss this banner" does not stick. Nothing errors, and the delete works for a cookie written without
+`Domain=`, which is why the tests written before this one did not see it: every cookie in the fixture was
+host-only.
+
+**Cause.** Two halves, one on each side of the seam. The shim's tombstone is a mirror key with a past expiry
+and an empty value, and the key's *flags* field carries the cookie's domain scope (`{secure,sameSite,hostOnly}`)
+— the expired branch of `cookie.js`'s `write` built that key without passing `hostOnly`, so `keyFor`'s default
+of `true` applied and every delete, `Domain=`-scoped or not, was written as a host-only cookie. The door then
+folds the copy back into the jar (`gateway.cjs`'s `nativeCookie`, which sends `Domain=` only for a copy whose
+flags say it is not host-only) and tough-cookie removes the cookie the key *names*, matched by name, domain
+and path — the `hostOnly` flag itself is not part of that match. So a delete of `wide@shop.example` arriving
+from `www.shop.example` was folded as `wide@www.shop.example`: it removed nothing, and the real cookie stayed.
+The second half is what turned "stayed" into "came back": a document is now refilled from the jar
+(`getCookiesSync`, the entry above), so a cookie the jar still holds is handed to the next document as though
+the page had never deleted it. The same fold was already correct for a host-only cookie, which is the shape
+every earlier test used — the bug needed a parent domain to show.
+
+**Fix.** `cookie.js`'s tombstone passes `hostOnly: cookie.hostOnly`, the same field the live-write branch two
+lines below already passes. Pinned at both ends rather than at one: `cookie.test.js` asserts the flag in the
+key the shim writes (both halves — `Domain=` says `false`, no `Domain=` still says `true`), and
+`gateway-native.test.cjs` runs the *real* shim over the mirror copies a document was sent, takes the tombstone
+key it writes, and sends that to the door: a `/wide` document on `www.shop.example` sets `wide` with
+`Domain=shop.example` and `keep` host-only, the page deletes `wide`, and the assertions are that the very
+document carrying the delete is already without it (the fold runs before the jar is asked), that `keep` is
+still there (a delete removes one cookie, not the name-space), and that a third document still does not see
+`wide` (it left the jar, it did not lapse out of a header). Reverting the one word fails the test on the
+first document; no other assertion in the file moves.
+
+**Rejected.** Removing by *name* in the door, whatever the key says — the jar is tough-cookie's and its match
+is name+domain+path; inventing a looser removal in the door would drop a `Domain=` cookie a different host
+wrote, which is a cookie the deleting page had no right to delete. Making the door try both spellings
+(host-only and `Domain=`) — a second source of truth about which cookie the page meant, and it would also
+remove a host-only cookie that merely shares a name. And fixing it only in the door by ignoring `hostOnly`
+whenever a `Domain=` is present — the flags field is what the shim writes *for the door to read*, and a key
+that lies about the cookie it describes is the bug, not the workaround.

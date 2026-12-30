@@ -81,6 +81,41 @@ test('the native jar and the old engine\'s store the same cookies and send the s
     'and the bytes CookieStore would write are the same bytes, clocks aside');
 });
 
+test('what a document is mirrored from is the set the site is sent — one jar, one answer',()=>{
+  // `gateway.cjs`'s mirror refills a document's copy of the jar from `getCookiesSync`, and the only thing
+  // that makes that honest is the two reads agreeing: a cookie the site is being sent must not be missing
+  // from the page's copy of it, and one the site is *not* sent (Secure over http, a Path that does not
+  // match) must not appear in the page's copy either. The one place they could part is localhost, where
+  // hammerhead's own quirk lets a Secure cookie travel over http — which is why the hostname travels with
+  // the address, as it does for `getHeader`.
+  const jar=new NativeCookieJar();
+  for(const {line,url} of CASES) jar._set(url,line,false);
+  for(const check of CHECKS) {
+    const held=jar.getCookiesSync(check.url,{hostname:check.hostname});
+    const pairs=(jar.getHeader(check)||'').split(';').map(pair=>pair.trim()).filter(Boolean);
+    // The corpus's `weird` line is the one cookie the two reads can spell differently: with no `=` it is
+    // a cookie with no *name* (tough-cookie stores `weird` as the value of the empty key), the header
+    // renders it as a bare value, and `native-cookie.cjs`'s `serverSyncCookies` drops it because the
+    // mirror's key format needs a name and `document.cookie` cannot express a pair without one. So: the
+    // named cookies must match name for name, and the nameless ones in count.
+    const bare=value => value.indexOf('=')<0;
+    const mirrored=held.filter(cookie => cookie.key).map(cookie => cookie.key).sort().join(',');
+    const sent=pairs.filter(pair => !bare(pair)).map(pair => pair.split('=')[0]).sort().join(',');
+    assert.equal(mirrored,sent,'the mirror set and the header must be one answer for '+check.url+': '+
+      JSON.stringify(mirrored)+' vs '+JSON.stringify(sent));
+    assert.equal(held.filter(cookie => !cookie.key).length,pairs.filter(bare).length,
+      'and the nameless half agrees too for '+check.url);
+  }
+  // The localhost half, said outright rather than left to the loop above to imply.
+  const local=new NativeCookieJar();
+  local._set('http://localhost/x','sec=1; Path=/; Secure',false);
+  assert.equal(local.getHeader({url:'http://localhost/x',hostname:'localhost'}),'sec=1','the site is sent it');
+  assert.deepEqual(local.getCookiesSync('http://localhost/x',{hostname:'localhost'}).map(cookie=>cookie.key),['sec'],
+    'and a document is refilled with it');
+  assert.deepEqual(local.getCookiesSync('http://localhost/x'),[],
+    'without the hostname the jar answers its plain http self — which is why the door passes it');
+});
+
 test('a jar saved by the old engine\'s class loads into the native one, and back, with nothing lost',()=>{
   const Cookies=hammerhead('session/cookies');
   const theirs=new Cookies();
