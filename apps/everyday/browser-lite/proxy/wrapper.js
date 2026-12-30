@@ -448,6 +448,52 @@
     const prefs=result&&result.prefs;
     if(prefs&&typeof prefs.adblock==='boolean'){adblockOn=prefs.adblock;setAdblockUI(adblockOn);try{localStorage.setItem(ADBLOCK_KEY,adblockOn?'1':'0');}catch{}}
   }).catch(()=>{});
+  // Which engine the door runs, and the switch that changes it. The choice is per process
+  // (the codec is built once and memoised for the life of the door), so switching means:
+  // save the preference, ask the manager to start a new door, then reload the tabs -- the
+  // same thing a browser does to a page when you change how it renders. The chip is the
+  // engine that is RUNNING, not the one last asked for, and marks itself when the two
+  // differ: a control that shows what you wanted hides the fact that nothing happened yet.
+  const ENGINES=['hammerhead','native'];
+  let engineRunning=null,engineSaved=null,engineSwitching=false;
+  function setEngineUI(){
+    const button=$('engine-toggle');if(!button)return;
+    const pending=!!engineSaved&&engineSaved!==engineRunning;
+    button.textContent=ENGINES.includes(engineRunning)?engineRunning+(pending?' ↻':''):'engine';
+    button.title=!engineRunning?'Which engine this browser is using…'
+      :pending?'Engine "'+engineSaved+'" is saved but not running — tap to restart and apply it'
+      :'Rendering engine: '+engineRunning+' — tap to switch to '+ENGINES.find(name=>name!==engineRunning);
+  }
+  async function switchEngine(){
+    if(engineSwitching)return;
+    const pending=!!engineSaved&&engineSaved!==engineRunning;
+    const next=pending?engineSaved:ENGINES.find(name=>name!==engineRunning);
+    if(!next)return;
+    engineSwitching=true;$('engine-toggle').disabled=true;
+    status('Restarting the browser engine…');
+    try{
+      // One key is enough: the door keeps the value of any key a save leaves out.
+      if(next!==engineSaved){await request('prefs',{save:{engine:next}});engineSaved=next;}
+      await request('restart',{});
+      engineRunning=next;
+      // The new door has no memory of these tabs (their saved state is on disk, their
+      // runtime state was not), so each one reloads -- now if it is showing, otherwise
+      // when it is next shown, which is how a discarded tab comes back.
+      for(const tab of [...tabs.values()])reopen(tab);
+      status('Engine: '+next);
+    }catch(error){status('The engine could not be switched. '+(error.authentication?error.message:error.message),true);}
+    finally{engineSwitching=false;$('engine-toggle').disabled=false;setEngineUI();}
+  }
+  if($('engine-toggle'))$('engine-toggle').onclick=switchEngine;
+  setEngineUI();
+  if(!LOCAL_ONLY)request('prefs',{}).then(result=>{
+    const running=result&&result.engine;
+    if(ENGINES.includes(running)){
+      engineRunning=running;
+      engineSaved=ENGINES.includes(result.prefs&&result.prefs.engine)?result.prefs.engine:running;
+      setEngineUI();
+    }
+  }).catch(()=>{});
   document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='l'){event.preventDefault();$('address').focus();$('address').select();}});
   const heartbeat=()=>request('heartbeat',{clients:[...tabs.values()].filter(tab=>tab.controller.serverState).map(tab=>tab.controller.clientId)}).then(result=>{
     for(const tab of tabs.values())if(result.expired?.includes(tab.controller.clientId))reopen(tab);

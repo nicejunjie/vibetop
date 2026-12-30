@@ -756,8 +756,13 @@ class BrowserGateway {
       return {shortcuts:this.shortcutStore.load()};
     }
     if(command==='prefs') {
-      if(body.save!==undefined){const prefs=this.prefsStore.save(body.save);if(prefs)this.applyPrefs(prefs);return {saved:!!prefs,prefs:prefs||this.prefsStore.load()};}
-      return {prefs:this.prefsStore.load()};
+      // `engine` is the engine this process is actually running, which after a save of the
+      // `engine` pref is not yet what was just saved: the switch writes the file, then the
+      // manager restarts this unit for it to take effect. The UI shows the running one and
+      // can say "pending" when the two disagree — a settings screen that shows what it
+      // *wanted* is how a user ends up debugging the engine they thought they turned off.
+      if(body.save!==undefined){const prefs=this.prefsStore.save(body.save);if(prefs)this.applyPrefs(prefs);return {saved:!!prefs,prefs:prefs||this.prefsStore.load(),engine:this.engine};}
+      return {prefs:this.prefsStore.load(),engine:this.engine};
     }
     if(command==='heartbeat') {
       if(!Array.isArray(body.clients)||body.clients.length>128)throw new Error('Invalid browser heartbeat');

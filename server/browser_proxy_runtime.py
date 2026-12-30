@@ -268,6 +268,25 @@ TimeoutStopSec=10
             self._systemctl("stop", *(name + ".socket" for name in names.values()))
             self._systemctl("stop", *(name + ".service" for name in names.values()))
 
+    def restart(self, claims):
+        """Restart one user's rewrite unit so it boots with what it now prefers.
+
+        The door chooses its engine when the process starts — the codec is memoised per
+        choice for the life of the process — so the toolbar switch saves a preference and
+        asks for this. Only the rewrite unit restarts: the egress guard knows nothing about
+        engines and holds pooled tunnels, so stopping it would cost every tab its live
+        connections for nothing. `ready` stays as it is — same epoch, same revision, same
+        root-owned sockets, which a restart does not recreate.
+        """
+        uid = claims["uid"]
+        with self.locks[uid]:
+            self._validate(claims)
+            name = self.names(uid)["rewrite"] + ".service"
+            # A unit that crash-looped and tripped its start limit refuses even a restart
+            # until the failure is cleared, which is the same guard `ensure` performs.
+            self.execute(["systemctl", "reset-failed", name], capture_output=True, timeout=30)
+            self._systemctl("restart", name)
+
     def call(self, claims, command, body):
         if command not in ("open", "approve", "close", "heartbeat", "logins", "tabs", "shortcuts", "prefs") or not isinstance(body, dict):
             raise ValueError("Invalid browser control")

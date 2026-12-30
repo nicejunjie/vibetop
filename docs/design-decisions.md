@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_677 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_679 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -700,6 +700,8 @@ _677 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a site is told the requester's own origin, for a request and for a socket alike](#browser-lite-a-site-is-told-the-requesters-own-origin-for-a-request-and-for-a-socket-alike)
 - [Browser Lite: a page names a stranger's realm itself, and its config is a script a worker can run](#browser-lite-a-page-names-a-strangers-realm-itself-and-its-config-is-a-script-a-worker-can-run)
 - [Browser Lite: a module's static specifier is fetched by the browser, and the inline body that never reached a JS pass](#browser-lite-a-modules-static-specifier-is-fetched-by-the-browser-and-the-inline-body-that-never-reached-a-js-pass)
+- [Browser Lite: the engine switch is decided before the door is loaded, and shows what is running](#browser-lite-the-engine-switch-is-decided-before-the-door-is-loaded-and-shows-what-is-running)
+- [The public browser harness needs a scratch directory outside every home it masks](#the-public-browser-harness-needs-a-scratch-directory-outside-every-home-it-masks)
 
 <!-- END TOC -->
 
@@ -25768,3 +25770,76 @@ on its way out. So the splice order is load-bearing in a new way: `engine/inject
 before the first script inside `<head>` and at the front of the document otherwise, and
 `gateway-native.test.cjs` asserts that ordering against a page with an inline module rather than
 trusting the comment that promises it.
+
+## Browser Lite: the engine switch is decided before the door is loaded, and shows what is running
+
+**Symptom.** Two engines now live in one door and a user can pick between them, but the
+pick had nowhere to live: `VT_BROWSER_ENGINE` is read once per process, the door is a
+systemd unit nobody but the manager may restart, and a toolbar switch that "changes the
+back end" either lies about when it took effect or resets a second setting nobody touched.
+
+**Cause.** Three things that are each reasonable alone and wrong together. **(1)**
+`gateway.cjs` reads the choice at *require* time (`const nativeDoor = engineChoice() ===
+'native'`, and two module-scope blocks that follow it), so a runtime that applied the
+saved preference inside `main()` — where everything else is read — would set it after
+`require('./gateway.cjs')` had already built half the module for the other engine.
+**(2)** `PrefsStore.clean()` built its answer from the keys a save *sent*, and the UI
+saves one checkbox at a time: persisting the ad-block toggle alone wrote a file with no
+engine in it, so the next restart silently reverted a user's engine choice with nothing on
+screen to explain it. **(3)** A saved choice is not a running engine. The codec is
+memoised per choice for the life of the process, so a switch that displayed the value it
+had just written would show `native` while the hammerhead door was still serving every
+byte.
+
+**Fix.** `runtime.cjs` decides the engine in `chooseEngine()`, called at module scope
+before `gateway.cjs` is required: an explicit `VT_BROWSER_ENGINE` in the unit's environment
+wins (that is how an operator pins a host and how the harness boots one column), and
+otherwise the preference saved beside the cookie jar says. `PrefsStore` now merges a save
+over what is stored, so naming one key leaves the other alone, and it refuses an engine
+name the switch does not know rather than defaulting it. `control('prefs')` answers with
+`engine` — the engine the *process* is running — next to `prefs`, so the UI can show the
+running one and mark it pending when the file disagrees. Switching is two calls: save the
+preference, then `POST /api/restart`, which is not a control command at all but
+`Runtime.restart()`: `systemctl restart` of the **rewrite** unit only, since the egress
+guard knows nothing about engines and holds every pooled tunnel. The tabs then reload
+through `reopen()`, and the manager's `_exchange` already retries `open` for five seconds,
+which is what makes a reload into a door that is still booting rather than an error strip.
+The script-worker pool is built only for the engine that calls it, so a native door starts
+on a host where the old engine is not installed at all.
+
+**Rejected.** A per-tab engine, which would mean a codec per request and a tab that cannot
+load a page from the other engine's cache; the door exiting itself on a `restart` control
+command, which works in the harness but puts process lifecycle in the process being
+replaced and leaves the manager's `ready` route pointing at a socket that a moment later
+belongs to a new process; and having the UI resend the whole prefs object on every change,
+which hides the merge bug instead of fixing it for the next caller.
+
+**Trap worth naming.** `restart` is in `browser_proxy.py`'s command allow-list but *not* in
+`Runtime.call()`'s: a reviewer who adds it to both will make the manager send a control
+message to the door it has just killed, and get a 500 that only appears when the timing
+loses the race.
+
+## The public browser harness needs a scratch directory outside every home it masks
+
+**Symptom.** `public-harness.cjs` printed `Isolated runtime did not start:
+vibetop-browser-proxy-e2e-<pid>` after a ten-second wait, twice, on the reference host,
+with the reason visible only in the journal: `Failed to set up mount namespacing:
+/home/<user>/…/vt-public-browser-XXXX: No such file or directory`, then `Failed at step
+NAMESPACE`.
+
+**Cause.** The harness makes its scratch directory under `os.tmpdir()` and hands it to the
+unit as `ReadWritePaths=`, while also asking for `ProtectHome=tmpfs`. On this host `$TMPDIR`
+*is* inside a home (per-user state, not `/tmp`), so systemd masks the very directory it has
+been told to bind — the source does not exist inside the namespace it is setting up. The
+harness's own wait loop cannot see any of that: the unit is gone before the socket it polls
+for could appear.
+
+**Fix.** `scratchBase()` picks the first candidate that exists and is outside
+`os.homedir()` (`VT_PUBLIC_BROWSER_TMP`, `/var/tmp`, `/tmp`, then `$TMPDIR` as a last
+try), so the harness no longer inherits a host's choice of scratch directory, and says so
+loudly if there is nowhere to put it.
+
+**Rejected.** Exporting `TMPDIR=/var/tmp` at every call site — which is what the memory
+note said to do, and which is exactly the kind of thing the next caller forgets; and
+dropping `ProtectHome=tmpfs`, which is the point of the unit: the rewriter is in a
+namespace with no user home access *before* any public page loads.

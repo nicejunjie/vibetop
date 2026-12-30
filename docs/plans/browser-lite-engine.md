@@ -380,6 +380,19 @@ door's own URL vocabulary to come from the choice rather than from the engine be
 landed is the point of the switch: `gateway.cjs` still requires the old engine at module
 scope, so a native-only host cannot start yet (the remaining gaps below).
 
+**The switch is now a user's, not only a developer's.** A chip in the tab strip (next to
+`+`, so it is reachable with a page open — the welcome screen is not) names the engine the
+door is *running* and switches it on tap: save the `engine` preference, `POST
+/api/restart`, reload the tabs. `runtime.cjs` decides the engine in `chooseEngine()` at
+module scope — before `gateway.cjs` is required, because that module reads the choice at
+require time — with the unit's environment outranking the saved preference, and builds the
+hammerhead script-worker pool only for the engine that calls it, so a native door starts on
+a host with no old engine installed. `control('prefs')` answers with the running `engine`
+beside the saved `prefs`, which is how the chip can say *pending* instead of lying.
+`Runtime.restart()` restarts the rewrite unit only; the egress guard keeps its pooled
+tunnels. Why the restart is a manager action and why a save now merges, see
+`docs/design-decisions.md`.
+
 ## First milestone (deliberately tiny)
 
 Prove the seam before writing much code: one fixture page opened through the real
@@ -723,6 +736,23 @@ says which it is.
   SPA, one worker/WASM app) through `public-harness.cjs`, booted once per engine,
   printing a two-column verdict table; extend `check-public.py`, which already
   carries a per-site verdict list.
+  **Measured 2026-12-30**, one harness boot per engine, fresh profile each, WebKit
+  (this host's Playwright Chromium cannot sandbox), no Google:
+
+  | site (`check-public.py`) | hammerhead | native |
+  |---|---|---|
+  | wikipedia — search, article, portrait image | PASS | PASS |
+  | github — hydrated button, blob navigation, Back | PASS | PASS |
+  | codemirror — edit in the sandbox frame | FAIL | FAIL |
+
+  The third column is the interesting one: the two engines fail with the *same* page
+  errors, so this is not a native-engine gap. `https://codemirror.net/try/` keeps its
+  editor in a `sandbox="allow-scripts"` iframe (an opaque origin, no `allow-same-origin`)
+  that loads an **import map** and an inline module; through Lite a module in that frame
+  throws `__vt$top is not a function` while the frame's own `window` has the helper
+  defined, and the module the door serves for that URL carries no rewrite at all — two
+  copies of `style-mod.js` with different contents, one executed where the helper is
+  missing. Tracked as its own unit; it costs the same user on either engine.
 - A checked-in **known-gaps list** for the native engine — explicit, not silently
   failing — and deleting hammerhead requires every isolation assertion to pass on
   the native engine first.

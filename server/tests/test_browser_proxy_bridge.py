@@ -324,6 +324,37 @@ def test_adblock_pref_passes_through_to_the_user_runtime():
     assert "cookies" not in calls[0][1]
 
 
+def post_to(bridge, lease, path, body=b"{}"):
+    outgoing = []
+    handler = SimpleNamespace(path="/__browser_proxy/ui", command="POST",
+        headers=headers(Host="browser-lite.example.com", X_Forwarded_Proto="https", X_Original_URI=path,
+                        Origin=bridge.auth.ui_origin, Sec_Fetch_Site="same-origin", Content_Type="application/json",
+                        Content_Length=str(len(body)), Cookie=UI_COOKIE + "=" + bridge.auth.mint("ui", lease)),
+        connection=SimpleNamespace(settimeout=lambda value: None), rfile=io.BytesIO(body), wfile=io.BytesIO(),
+        send_response=outgoing.append, send_header=lambda *args: None, end_headers=lambda: None)
+    bridge.handle(handler)
+    return outgoing
+
+
+def test_restarting_the_engine_is_the_manager_restarting_a_unit_not_a_message_to_the_door():
+    # The door cannot restart itself into a different engine (it picks one at boot, and it
+    # is the process that would have to be replaced), so this is a lifecycle command: the
+    # manager restarts the unit and answers, without a control round trip.
+    bridge, lease = setup()
+    seen, called = [], []
+    bridge.runtime.call = lambda *args: called.append(args) or (200, {})
+    bridge.runtime.restart = lambda claims: seen.append(claims["uid"])
+    assert post_to(bridge, lease, "/api/restart") == [200]
+    assert len(seen) == 1, "the restart is performed for the user whose session asked"
+    assert called == [], "and never sent to the door, which is the process being replaced"
+
+
+def test_an_unknown_control_command_is_still_not_forwarded():
+    bridge, lease = setup()
+    bridge.runtime.call = lambda claims, command, body: (200, {})
+    assert post_to(bridge, lease, "/api/reboot") == [404]
+
+
 def test_browser_logins_skips_users_without_a_browser_profile_and_caches_answers(monkeypatch, tmp_path):
     import pwd
     import subprocess

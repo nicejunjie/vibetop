@@ -352,7 +352,7 @@ class Bridge:
                 return self.reply(handler, 200, content, mime)
             self.check_post_origin(handler.headers)
             command = target.path.removeprefix("/api/")
-            if command not in ("open", "approve", "close", "heartbeat", "tabs", "shortcuts", "prefs", "logins-check"):
+            if command not in ("open", "approve", "close", "heartbeat", "tabs", "shortcuts", "prefs", "restart", "logins-check"):
                 return self.reply(handler, 404)
             # Saved tabs (with back/forward lists) outgrow a control command;
             # the welcome-screen shortcut list is small but still over the base.
@@ -363,6 +363,12 @@ class Bridge:
                 url = body.get("url") if isinstance(body, dict) else None
                 return self.reply(handler, 200, {"digest": self.logins_digest(claims["uid"], url) if isinstance(url, str) else ""},
                                   headers=self.cookies(claims["lease"]))
+            if command == "restart":
+                # Not a control command: there is nobody to tell. The door reads its engine at
+                # boot, so switching back ends means a new process, and the manager is the one
+                # who starts units. The preference was saved by the call before this one.
+                self.runtime.restart(claims)
+                return self.reply(handler, 200, {"restarted": True}, headers=self.cookies(claims["lease"]))
             if isinstance(body, dict):
                 # Only the manager supplies cookies, never the client.
                 body.pop("cookies", None)

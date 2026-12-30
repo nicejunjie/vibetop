@@ -202,3 +202,26 @@ test('the guard refuses both spellings, so a bare require cannot slip past it',(
   assert.equal(cp.execFileSync(process.execPath,['-e',script],{encoding:'utf8'}).trim(),'both refused',
     'and an ordinary dependency still resolves — the guard refuses two packages, not node_modules');
 });
+
+test('the door reports the engine it is running, which is not always the one saved',()=>{
+  // The toolbar switch has two states to show: what is running now, and whether a
+  // restart is owed because the saved choice differs. Both come from the one control
+  // answer, so the screen cannot show two different truths about the same door.
+  const fs=require('node:fs'),os=require('node:os');
+  const {BrowserGateway}=require('./gateway.cjs');
+  const {RealmOrigins}=require('./realm-origins.cjs');
+  const running=engineChoice(),other=CHOICES.find(name=>name!==running);
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'vt-engine-prefs-'));
+  const gateway=new BrowserGateway({
+    registry:new RealmOrigins({uid:1000,profile:'a'.repeat(32),secret:'test',domain:'realms.proxy.example.com'}),
+    externalProxy:'http://127.0.0.1:1',parentOrigin:'https://ui.example.com',
+    relayCapability:'relay',engineSessionId:'enginePrefs',cookieFile:path.join(directory,'cookies.json')});
+  try {
+    assert.equal(gateway.control('prefs',{}).engine,running,'the answer is the process, not the file');
+    const saved=gateway.control('prefs',{save:{engine:other}});
+    assert.equal(saved.prefs.engine,other,'the choice is saved at once');
+    assert.equal(saved.engine,running,'and the running engine is still what it booted as — the switch shows this as pending');
+    assert.equal(gateway.control('prefs',{save:{adblock:false}}).prefs.engine,other,
+      'saving the ad-block switch must not quietly undo the engine choice');
+  } finally {fs.rmSync(directory,{recursive:true,force:true});}
+});
