@@ -715,6 +715,27 @@ class BrowserGateway {
       // The old engine's rule, whose `ctx.isPage` is what this pipeline calls kind `page`.
       document:result.kind === 'page' || descriptor.iframe || descriptor.eventSource,
     });
+    // Diagnostics only (`VT_BROWSER_DIAGNOSTICS=1`), and the sibling of the egress's
+    // `Browser upstream` line: when a site answers badly, the status names the request but
+    // not the reason — Google's `$rpc` 404 reads as a routing failure until you see it says
+    // "Method Not Found" (2026-12-30). This is the one place every answer passes: a buffered
+    // kind is already bytes, and a raw one is tapped beside the `pipe` — a second `data`
+    // listener sees the same chunks, so the tab's bytes are not held. Status, URL and the
+    // first 300 bytes, never a header.
+    if (process.env.VT_BROWSER_DIAGNOSTICS === '1' && result.statusCode >= 400) {
+      const answer = (bytes) => console.error('Browser answer ' + result.statusCode + ' '
+        + String(parsed.destUrl).slice(0, 160) + ' :: ' + bytes.replace(/\s+/g, ' '));
+      if (result.kind === 'raw') {
+        let seen = '', done = false;
+        const flush = () => { if (!done && seen) { done = true; answer(seen); } };
+        result.res.on('data', (chunk) => {
+          if (done) return;
+          seen = (seen + chunk.toString('latin1')).slice(0, 300);
+          if (seen.length >= 300) flush();
+        });
+        result.res.on('end', flush);
+      } else answer(result.body.toString('latin1').slice(0, 300));
+    }
     if (result.kind === 'raw') {
       // Bytes the door does not read: a video keeps its `206`, its `Content-Range` and its
       // `Content-Encoding`, and it is never buffered here. Either end hanging up ends the
