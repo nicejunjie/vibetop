@@ -429,6 +429,11 @@ function render(source, edits, lo, hi) {
     let j = i + 1;
     while (j < edits.length && edits[j].start < edit.end) j++;
     out += source.slice(pos, edit.start);
+    // A wrap must not glue onto the word before it: minified `return(0,r.H)().location`
+    // starts its span at `(`, and inserting `__vt$loc(` there made the lexer read one
+    // identifier `return__vt$loc` (live.com, 2026-12-30). A space between a keyword and
+    // the expression that follows it is always free.
+    if (edit.start > 0 && /[\w$]/.test(source[edit.start - 1])) out += ' ';
     out += edit.text !== undefined ? edit.text
       : edit.prefix + render(source, edits.slice(i + 1, j), edit.start, edit.end) + edit.suffix;
     pos = edit.end;

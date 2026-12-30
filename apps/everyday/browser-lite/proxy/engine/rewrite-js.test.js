@@ -176,6 +176,16 @@ test('an arrow parameter binds, whatever the arrow is doing', () => {
     'a superclass is a read — and a ClassDeclaration has no params to ask, which used to throw out of decide');
 });
 
+test('a wrap never glues onto the word before it', () => {
+  // Minified `return(0,r.H)().location` starts its span at `(`, so the wrap landed flush
+  // against `return` and the lexer read one identifier `return__vt$loc` — live.com's
+  // router module, 2026-12-30, "ReferenceError: Can't find variable: return__vt$loc".
+  assert.equal(run('function o(){return(0,r.H)().location}'), 'function o(){return __vt$loc((0,r.H)().location)}');
+  assert.equal(run('switch(x){case[1].location:break}'), 'switch(x){case __vt$loc([1].location):break}');
+  assert.equal(run('var x = location.href;'), 'var x = __vt$loc(location).href;',
+    'where a space already exists, the edit does not add a second one');
+});
+
 test('a shorthand property is a read wearing a key', () => {
   assert.equal(run('var o = {top};'), 'var o = {top: __vt$top(top)};');
   assert.equal(run('var o = {location};'), 'var o = {location: __vt$loc(location)};');
