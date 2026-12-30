@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_685 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_686 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -708,6 +708,7 @@ _685 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An import map is data the browser fetches, so its values are URLs](#an-import-map-is-data-the-browser-fetches-so-its-values-are-urls)
 - [A name the rewrite table inherits is not a name in the table](#a-name-the-rewrite-table-inherits-is-not-a-name-in-the-table)
 - [A script that declares no charset is UTF-8; only markup defaults to ISO-8859-1](#a-script-that-declares-no-charset-is-utf-8-only-markup-defaults-to-iso-8859-1)
+- [A page may hand our own proxy URL back, and it is not another origin](#a-page-may-hand-our-own-proxy-url-back-and-it-is-not-another-origin)
 
 <!-- END TOC -->
 
@@ -26038,3 +26039,33 @@ of errors is a signal, not a score.
 genuinely latin-1 page means); leaving scripts as untouched bytes (the rewrite needs text, and
 something still has to decide how it was written); and keeping the meta pass for scripts, which is
 a second guess stacked on the first rather than a source of truth.
+
+## A page may hand our own proxy URL back, and it is not another origin
+
+**Symptom.** GitHub under the native engine threw, on load, a `SecurityError` from our own code:
+`history.replaceState refused https://bl-u1000-….vt-proxy.example.com/Cm8ErPF02p… — a realm page
+may only push an address of its own site`. It was the only page error on a page that otherwise
+worked, and hammerhead had none.
+
+**Cause.** `window.location` is unforgeable, so the engine virtualises a bare `location` with a
+server-side span edit (`__vt$loc(location)`) and cannot reach `window.location.href` at all. A page
+reading *that* reads the browser's address, which is one of our proxy URLs, and GitHub normalises
+its address on load: it reads what it has and hands it straight back to `replaceState`. The shim
+resolved the value against the realm's *destination* — an absolute URL resolves to itself — and
+compared origins: the realm host against `https://github.com`. Our own encoding, read as a foreign
+site.
+
+**Fix.** `plan` decodes an address that fails the origin test through the same `parseProxyUrl` the
+`popstate` re-read uses, and accepts it when the destination inside is this site — so the currency
+is translated before origins are compared, not after. A proxy URL carrying a *different* site is
+still refused: the encoding is not a licence, and a router must not be able to move a realm to
+another origin by naming it in ours, where naming it plainly would throw. Measured: GitHub's page
+errors go 2 → 0, which also cleared the second one (`this.location.href` on an undefined `this`) —
+it was the router running on a state the refused call had left behind.
+
+**Rejected.** Making the client virtualise `window.location` (it cannot: the property is
+non-configurable on `Window`, which is the whole reason the design uses span edits for the bare
+identifier and a runtime realm for everything else); letting *any* URL through and letting
+`realm.record` sort it out (that silently moves the realm where a browser throws, and the shim's own
+header names a router that re-pushes forever as the failure mode); and refusing it with a nicer
+message, which leaves GitHub's router broken on every navigation.

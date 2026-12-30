@@ -46,8 +46,12 @@
   // address is the one thing that does throw, a `SecurityError` like a browser's,
   // because `realm.record` names that as the caller's job to raise and because a
   // router that expects a throw and gets a silent move would re-push the same route
-  // forever. And `hashchange` is not re-fired here: a realm page's hash writes go
-  // through the realm's `location`, which keeps them same-document on its own.
+  // forever. An address that is already one of our proxy URLs is the exception, and not a
+  // new permission: it is the page's own site in the encoding the door gave it, and `plan`
+  // decodes it before it compares origins — `window.location` is unforgeable, so a page can
+  // read that address without ever asking us, and GitHub's load-time normalisation does. And
+  // `hashchange` is not re-fired here: a realm page's hash writes go through the realm's
+  // `location`, which keeps them same-document on its own.
 
   const HISTORY_METHODS = ['pushState', 'replaceState'];
 
@@ -92,7 +96,19 @@
       let next;
       try { next = new URL(realm.resolve(address)); }
       catch { return null; }                   // unplaceable: keep the address, take the state
-      if (next.origin !== realm.location.origin) throw securityError(kind, String(address));
+      if (next.origin !== realm.location.origin) {
+        // Our own currency. `window.location` is unforgeable, so the server's span edits
+        // virtualise a bare `location` and cannot reach `window.location.href` — which means a
+        // page may read a proxy URL and hand it straight back, exactly as GitHub does when it
+        // normalises its address on load. Unreadable, or one of ours for a *different* site, is
+        // still the SecurityError: a router must not be able to move the realm to another origin
+        // by naming it in our encoding, where it would be refused for naming it plainly.
+        const ours = read(next.href);
+        if (!ours || !ours.destUrl || new URL(ours.destUrl).origin !== realm.location.origin) {
+          throw securityError(kind, String(address));
+        }
+        return ours.destUrl;
+      }
       return next.href;
     }
 

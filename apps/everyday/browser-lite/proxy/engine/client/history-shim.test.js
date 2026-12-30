@@ -90,6 +90,27 @@ test('a cross-origin address throws SecurityError and moves nothing', () => {
   assert.equal(realm.location.href, 'https://site.example/a/b?x=1', 'the realm stayed: ' + realm.location.href);
 });
 
+// `window.location` is unforgeable, so the server's span edits virtualise a bare `location` and
+// cannot reach `window.location.href` — which a page can therefore read as one of our proxy URLs
+// and hand straight back. GitHub does exactly that when it normalises its address on load, and the
+// refusal was a page error on every GitHub navigation: our own currency, read as another origin.
+test('an address in our own encoding is the same site, decoded before it is compared', () => {
+  const { realm, globals, calls } = harness();
+  globals.history.replaceState(null, '', url('https://site.example/next'));
+  assert.equal(calls.length, 1, 'the native method answered: ' + JSON.stringify(calls));
+  assert.equal(codec.parseProxyUrl(calls[0].address).destUrl, 'https://site.example/next',
+    'and what the browser was told is a proxy URL of the site address, not of the realm path');
+  assert.equal(realm.location.href, 'https://site.example/next', 'the realm read it back: ' + realm.location.href);
+
+  // The permission is not widened: a *different* site is still refused, whether the page names it
+  // plainly or hands us ours with their destination inside it.
+  const refused = harness();
+  assert.throws(() => refused.globals.history.replaceState(null, '', url('https://elsewhere.test/x')),
+    error => error.name === 'SecurityError',
+    'encoding is not a licence: this is the same cross-origin pushState the test above refuses');
+  assert.equal(refused.calls.length, 0, 'and nothing moved: ' + JSON.stringify(refused.calls));
+});
+
 test('an address the shim cannot place keeps the URL and still takes the state', () => {
   // The browser would throw SyntaxError; the conservative answer is the one the other
   // shims give: rewrite nothing you cannot read back, and let the entry happen.
