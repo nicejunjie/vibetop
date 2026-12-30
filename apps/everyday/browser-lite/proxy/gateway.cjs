@@ -427,10 +427,22 @@ class BrowserGateway {
   // header decisions that used to live inside the old engine's pipeline
   // (`native-request.cjs`).
   async serveNative(req,res) {
-    // A POST is the pipeline's `body` argument, which nothing fills yet, and a form Lite has
-    // not rewritten would reach the site with no body at all. Refuse it by name: the
-    // alternative is a site that answers a request nobody made.
-    if (req.method !== 'GET' && req.method !== 'HEAD') return deny(res,501);
+    // A method that is not a read has a body, and the bytes have to be *had* before they can
+    // travel — otherwise a form submit reaches the site as a POST with nothing in it, which is
+    // a request nobody made. A navigation the door captured already has them: `gate()` read
+    // them into the navigation ledger and hung the replayed copy on this request (with its
+    // `Content-Length` corrected to match). Anything else still sits on the socket, so it is
+    // read here, with the same budget the old path reads a navigation with and the same answer
+    // when it cannot be taken (`captureNavigation`'s 400, not a 500 — the tab asked for
+    // something this door will not carry, and the door is fine). `GET`/`HEAD` wait for nothing,
+    // so a plain page read is byte-for-byte what it was before a body existed on this path.
+    let body = null;
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      try {
+        body = this.replayBodies.has(req) ? this.replayBodies.get(req)
+          : await this.bodyBudget.read(req,this.navigations.maxBytesPerTab);
+      } catch { return deny(res,400); }
+    }
     const physical = this.registry.protocol+'//'+req.headers.host;
     const parsed = urls.parseProxyUrl(physical+req.url);
     if (!parsed?.destUrl) return deny(res,400);
@@ -478,6 +490,7 @@ class BrowserGateway {
       method:req.method,
       headers:upstreamHeaders({headers:req.headers,cookie,destination:parsed.destUrl}),
       ajax:descriptor.ajax,
+      body,
       requested:descriptor.requested,
       redirectContext:descriptor.redirectContext,
     });

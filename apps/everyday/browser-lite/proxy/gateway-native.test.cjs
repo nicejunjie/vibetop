@@ -37,6 +37,11 @@ const UPSTREAM={
   // Not text, and not the whole file: what a media request must come back as.
   '/clip.mp4':{status:206,headers:{'content-type':'video/mp4','content-range':'bytes 0-3/8','content-encoding':'gzip','cache-control':'public, max-age=86400'},body:'abcd'},
   '/arrived':{status:200,headers:{'content-type':'text/html'},body:'<p>here</p>'},
+  // What a form submit answers: the page below, so a POST's reply is proven *rewritten* and
+  // not merely delivered — a pipeline that special-cased a body-carrying request into a
+  // pass-through would pass a status-only assertion.
+  '/submit':{status:200,headers:{'content-type':'text/html; charset=utf-8','cache-control':'no-store'},
+    body:'<title>Posted</title><img src="/sent.png">'},
   // A cookie scoped to a path no other request is on, so that "the jar was fed" cannot be
   // proved by a cookie that would have travelled anyway.
   '/private':{status:200,headers:{'content-type':'text/html','set-cookie':'priv=1; Path=/private'},body:'<p>private</p>'},
@@ -51,9 +56,18 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     source=http.createServer((req,res)=>{
       const route=UPSTREAM[req.url];
       if(!route){res.writeHead(404,{'content-type':'text/plain'});res.end('no route '+req.url);return;}
-      seen.push({url:req.url,headers:req.headers});
-      res.writeHead(route.status,{...route.headers,'content-length':Buffer.byteLength(route.body)});
-      res.end(route.body);
+      // A method that is not a read carries bytes the tests want to see, so the stub takes
+      // them before it answers and can say what arrived — which is how the POST assertions
+      // read the site's own view of the request rather than the door's account of it.
+      const chunks=[];
+      req.on('data',chunk=>chunks.push(chunk));
+      req.on('end',()=>{
+        const text=Buffer.concat(chunks).toString('utf8');
+        seen.push({url:req.url,headers:req.headers,body:text});
+        const body=typeof route.body==='function'?route.body(text):route.body;
+        res.writeHead(route.status,{...route.headers,'content-length':Buffer.byteLength(body)});
+        res.end(body);
+      });
     });
     await new Promise(resolve=>source.listen(0,'127.0.0.1',resolve));
     egress=new EgressProxy({resolve:async()=>[{address:'1.1.1.1',family:4}],
@@ -69,16 +83,21 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // `cookie` replaces the tab's whole `Cookie` header (a test asking the door to read a
     // mirror copy out of it sends the realm's own session cookie beside that copy);
     // `image:true` asks as an image would, which is how a resource-only realm is reached.
-    door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false}={})=>new Promise((resolve,reject)=>{
+    door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,body=null,
+      contentType='application/x-www-form-urlencoded'}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
         headers:{...identityHeaders,Host:url.host,'X-VT-Browser-Role':'auth',Accept:'text/html,application/xhtml+xml',
           'User-Agent':'Mozilla/5.0 (test)',
           ...(image?{'Sec-Fetch-Dest':'image','Sec-Fetch-Mode':'no-cors'}:{'Sec-Fetch-Dest':'iframe','Sec-Fetch-Mode':'navigate'}),
           'Sec-Fetch-Site':'same-site',
+          // A body is announced the way a browser announces one. The door reads the bytes and
+          // forwards this header rather than re-deriving it, so a wrong length here is a wrong
+          // request upstream — which is exactly what the oversize test is about.
+          ...(body===null?{}:{'Content-Type':contentType,'Content-Length':String(Buffer.byteLength(body))}),
           Referer:referer,Cookie:cookie,...(range?{Range:range}:{})}},res=>{
             const chunks=[];res.on('data',chunk=>chunks.push(chunk));
             res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString('utf8')}));});
-      request.on('error',reject);request.end();});
+      request.on('error',reject);request.end(body===null?undefined:body);});
     // One tab, navigating: the door refuses a stale epoch, so each open is a newer one. The
     // scope is the ingress's own — `open()` records the lease the entry request must carry.
     door.open=async(sitePath='/')=>{
@@ -281,10 +300,43 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.ok(arrived.text.includes('<p>here</p>'),'and the tab lands on the site, through the same door');
   });
 
-  test('a method the pipeline cannot carry yet is refused by name, not answered wrongly',async()=>{
-    const {location}=await door.open();
-    const posted=await door.get(new URL(location),{method:'POST'});
-    assert.equal(posted.status,501,'a form POST says what is missing: '+posted.status+' '+posted.text);
-    assert.equal(posted.headers['cache-control'],'no-store');
+  test('a form submit reaches the site with its bytes, and its answer is rewritten like any other page',async()=>{
+    const {location}=await door.open('/submit');
+    const asked=seen.filter(entry=>entry.url==='/submit').length;
+    const posted=await door.get(new URL(location),{method:'POST',body:'q=search&x=1'});
+    assert.equal(posted.status,200,'a POST is answered by the site, not by the door: '+posted.status+' '+posted.text);
+    const upstream=seen.filter(entry=>entry.url==='/submit').pop();
+    assert.equal(upstream.body,'q=search&x=1','the bytes arrived: '+JSON.stringify(upstream.body));
+    assert.equal(upstream.headers['content-type'],'application/x-www-form-urlencoded',
+      'and so did the type the tab announced: '+upstream.headers['content-type']);
+    // Not merely delivered: a submit's reply is a document, and a document gets the same pass
+    // a GET's document gets. A pipeline that special-cased a body-carrying request into a
+    // pass-through would answer 200 with a site path the realm cannot serve.
+    const rewritten=[...posted.text.matchAll(/<img src="(https:\/\/[^"]+)"/g)].map(match=>match[1]);
+    assert.equal(rewritten.length,1,'the submit answer is rewritten: '+posted.text);
+    assert.equal(codec.parseProxyUrl(rewritten[0]).destUrl,SITE+'/sent.png','and reads back: '+rewritten[0]);
+    // A POST with nothing in it is still a POST: the door must not read "no bytes" as "no
+    // body" and quietly turn the request into a read the site answers with a page.
+    const empty=await door.get(new URL(location),{method:'POST',body:''});
+    assert.equal(empty.status,200,empty.text);
+    assert.equal(seen.filter(entry=>entry.url==='/submit').pop().body,'','an empty body travels as empty, not as absent');
+    assert.equal(seen.filter(entry=>entry.url==='/submit').length,asked+2,'both submits reached the site: '+asked);
+  });
+
+  test('a body the door will not carry is refused before the site is asked',async()=>{
+    const {location}=await door.open('/submit');
+    const asked=seen.filter(entry=>entry.url==='/submit').length;
+    const limit=gateway.navigations.maxBytesPerTab;      // the door's own knob, turned for the test
+    gateway.navigations.maxBytesPerTab=32;
+    let oversize;
+    try { oversize=await door.get(new URL(location),{method:'POST',body:'x'.repeat(64)}); }
+    finally { gateway.navigations.maxBytesPerTab=limit; }
+    assert.equal(oversize.status,400,'the budget names its own answer: '+oversize.status+' '+oversize.text);
+    assert.equal(oversize.headers['cache-control'],'no-store','a refusal is still an answer the tab may not cache');
+    // The point of reading the body *before* dialling: the alternative is a site that gets a
+    // truncated request and answers it as if it were whole.
+    assert.equal(seen.filter(entry=>entry.url==='/submit').length,asked,
+      'the site was never asked with half a body: '
+      +JSON.stringify(seen.filter(entry=>entry.url==='/submit').map(entry=>entry.body)));
   });
 });

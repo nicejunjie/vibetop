@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_667 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_668 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -690,6 +690,7 @@ _667 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the engine seam `__vtEngine` is an alias on the hammerhead path, because the live product may not blink](#browser-lite-the-engine-seam-vtengine-is-an-alias-on-the-hammerhead-path-because-the-live-product-may-not-blink)
 - [Browser Lite: the door's own client bundle sits on the static list, because it holds no document's cookies](#browser-lite-the-doors-own-client-bundle-sits-on-the-static-list-because-it-holds-no-documents-cookies)
 - [Browser Lite: the native cookie mirror escapes `%` and `;`, where the old engine mirrors jar values raw](#browser-lite-the-native-cookie-mirror-escapes-and-where-the-old-engine-mirrors-jar-values-raw)
+- [Browser Lite: a native POST is read before it is dialled, and its budget is the door's existing one](#browser-lite-a-native-post-is-read-before-it-is-dialled-and-its-budget-is-the-doors-existing-one)
 
 <!-- END TOC -->
 
@@ -25344,3 +25345,36 @@ normalising the wire so both engines could share one realm's copies — the engi
 choice, so no two engines ever share a jar, and the only crossing is an engine switch on a
 deploy, where existing copies are re-read under the new escaping and are ten-minute-bounded
 anyway.
+
+## Browser Lite: a native POST is read before it is dialled, and its budget is the door's existing one
+
+**Symptom.** On the native path every method that was not `GET` or `HEAD` was answered
+`501 Not Implemented` — including a form submit, which is the commonest way a browser sends a
+body at all. The site never saw the request.
+
+**Cause.** The pipeline was ready long before the door was: `native-serve.cjs` took a `body`
+argument and `native-upstream.cjs` wrote it (`request.end(body)`) from the first commit. What was
+missing was someone to *have* the bytes, and that turned out to be a door job for two reasons.
+A navigation the door had already captured had its body read once by `gate()` into the navigation
+ledger, with the replayed copy hung on the request and its `Content-Length` corrected to match —
+so a second read would have blocked forever on a socket that had nothing left. And the limit for
+a navigation body is not on `BodyBudget`, whose 64 MB is a whole-process cap, but on the ledger's
+`maxBytesPerTab`, per tab.
+
+**Fix.** `serveNative` reads a body for any method that is not a read: the replayed copy when the
+door has one, the socket when it does not, bounded by `navigations.maxBytesPerTab`, and answers
+`400` when the read refuses — the door's existing answer for a body it cannot take, the one
+`captureNavigation` gives. The read happens **before** dialling, because the alternative is a site
+that receives half a form and answers it as if it were whole.
+
+**Rejected.** `413 Payload Too Large` (the more exact code, and a second answer for one condition:
+the other engine's path answers 400 here, and the two engines are meant to be indistinguishable
+from the tab); keeping the 501 for anything but `POST` (the pipeline carries `PUT`/`PATCH`/`DELETE`
+unchanged, and a named refusal is for something missing rather than something uncommon); and
+buffering against `BodyBudget.maxBytes` (that number is the process's total, so one large submit
+would be free to crowd out every other tab's upload).
+
+**Trap worth naming.** `GET` deliberately does not read a body even though one is legal. That is
+the old path's behaviour too, and it is what keeps an ordinary page request from awaiting a
+stream that will never end — so "the door reads bodies" does not mean "every request pays for a
+read".

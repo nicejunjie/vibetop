@@ -424,7 +424,7 @@ says which it is.
   is still missing is everything the *bridge* does today: Lite's own page shims
   (`client-bridge.js` and the eight beside it) are not injected on the native path, because
   they read `window['%hammerhead%']`, so a native page has its realm shim and nothing else.
-- **A native page's cookies go both ways, and there is still no POST.** Three pieces, all three
+- **A native page's cookies go both ways, and so does its form data.** Three pieces, all three
   landed. **(1) The jar is fed:** `gateway.serveNative()` asks it for the site's own address
   and sends that upstream, and puts the response's `Set-Cookie` into it instead of dropping it,
   while the tab still receives none (`gateway-native.test.cjs`: a `sid` comes back on a later
@@ -446,13 +446,21 @@ says which it is.
   reaches the site under the site's own name, `a%3Bb%25c` arrives as `a;b%c`, a tombstone removes
   `sid` from the jar and the removal outlives the request that carried it — and
   `native-cookie.test.cjs` pins the format against the *shim* rather than against a description of
-  it, including the door's key being equal to the shim's own `keyFor` output. What is left: a form
-  POST is still answered 501, so a page-set cookie cannot ride a submit yet; a stale `cw` copy can
-  outrank a server re-set until the page next touches `document.cookie` (the old engine deleted
-  stale copies at response time, the shim dedupes at read time); and this path shares one jar
-  across realms where the old engine used a per-context one, so tough-cookie's domain matching is
-  the only fence. A WebSocket upgrade is still answered by the old engine, harmlessly, because it
-  carries no body to rewrite.
+  it, including the door's key being equal to the shim's own `keyFor` output. What is left: a
+  stale `cw` copy can outrank a server re-set until the page next touches `document.cookie` (the
+  old engine deleted stale copies at response time, the shim dedupes at read time); and this path
+  shares one jar across realms where the old engine used a per-context one, so tough-cookie's
+  domain matching is the only fence. A WebSocket upgrade is still answered by the old engine,
+  harmlessly, because it carries no body to rewrite.
+- **A submit's body travels.** `serveNative` reads one for any method that is not `GET`/`HEAD` —
+  the replayed copy when `gate()` already captured the navigation, the socket otherwise, bounded by
+  the ledger's `maxBytesPerTab` and refused with the door's existing 400 rather than a 500 — and
+  reads it *before* dialling, so a body the door will not carry never reaches the site half-done.
+  The pipeline needed nothing for this (`native-serve.cjs` had a `body` argument and
+  `native-upstream.cjs` wrote it from the first commit); what was missing was the door having the
+  bytes. `gateway-native.test.cjs` proves a form POST arrives with its bytes and its announced
+  type, that its **reply is rewritten** and not merely delivered, that an empty body travels as
+  empty rather than absent, and that an over-budget one is refused with the site never asked.
 - **The switch is read, and the gateway forks on it.** `proxy/engine-choice.cjs` is where
   `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by name, and a
   gateway constructor that refuses one too), and it answers the door's codec names from
