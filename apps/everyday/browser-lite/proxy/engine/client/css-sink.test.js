@@ -71,13 +71,27 @@ function cssWindow() {
   globals.Node.prototype = {
     get textContent() { return box.textContent === undefined ? '' : box.textContent; },
     set textContent(value) { box.textContent = String(value); },
+    // The child-list calls, in the shape a browser has them: the node comes back from the native
+    // half, and what that half was handed is what a test can read.
+    appendChild(child, reference) { seen.push(['appendChild', child, reference]); return child; },
+    insertBefore(child, reference) { seen.push(['insertBefore', child, reference]); return child; },
   };
+  // `append`/`prepend` live on the `ParentNode` mixin in a browser, one level above `Element`, so
+  // the fixture chains them the same way: an element built from `Element.prototype` has to answer
+  // all four calls, or the sink's report would be a story about the fixture.
+  globals.ParentNode = function ParentNode() {};
+  globals.ParentNode.prototype = Object.create(globals.Node.prototype);
+  Object.assign(globals.ParentNode.prototype, {
+    append(...children) { seen.push(['append', ...children]); },
+    prepend(...children) { seen.push(['prepend', ...children]); },
+  });
   globals.Element = function Element() {};
-  globals.Element.prototype = {
+  globals.Element.prototype = Object.create(globals.ParentNode.prototype);
+  Object.assign(globals.Element.prototype, {
     setAttribute(name, value) { box['attr:' + name] = String(value); },
     setAttributeNS(ns, name, value) { box['attr:' + name] = String(value); },
     getAttribute(name) { const value = box['attr:' + name]; return value === undefined ? null : value; },
-  };
+  });
   return globals;
 }
 
@@ -245,6 +259,62 @@ test('a style attribute set by hand is CSS too', () => {
   assert.match(globals.box['attr:style'], /url\(https:\/\/bl-u1000-3f/, 'the namespaced spelling too');
 });
 
+test('a stylesheet filled by appending a text node is CSS too', () => {
+  // The MathJax case. It builds its `@font-face` rules as a string and hands them to the browser
+  // with `style.appendChild(document.createTextNode(css))` — not `textContent`, not `innerHTML`,
+  // not `insertRule` — so the rules reached the parser holding the site's own font URLs and the
+  // browser fetched eight of them past the door: `403` from the CDN, formulas in a fallback font,
+  // measured on math.stackexchange 2026-12-30 while the engine being replaced asked for them
+  // through itself.
+  const globals = cssWindow();
+  sink({ globals }).patch();
+  const style = Object.create(globals.Element.prototype);
+  style.tagName = 'STYLE';
+  const node = {nodeType: 3, data: '@font-face{src:url(/fonts/f.woff)}'};
+  assert.equal(style.appendChild(node), node, 'the node comes back from the native call, as a browser returns it');
+  assert.equal(destinationOf(last(globals, 'appendChild')[1].data.match(/url\(([^)]+)\)/)[1]),
+    'https://site.example/fonts/f.woff', 'the text the browser will parse names the door: ' + node.data);
+  assert.equal(last(globals, 'appendChild')[1], node, 'and it is the same node, not a replacement under the page');
+});
+
+test('the same call on anything else is the page\'s own text', () => {
+  // `appendChild` is the hottest call in a page that builds its DOM, so the guard has to fail for
+  // everything that is not a stylesheet's text — and say nothing while doing it.
+  const globals = cssWindow();
+  sink({ globals }).patch();
+  const div = Object.create(globals.Element.prototype);
+  div.tagName = 'DIV';
+  div.appendChild({nodeType: 3, data: 'url(/not-css.png)'});
+  assert.equal(last(globals, 'appendChild')[1].data, 'url(/not-css.png)', 'a text node in a div is not CSS');
+  const parent = Object.create(globals.Element.prototype);      // a document or a fragment: no tagName
+  parent.appendChild({nodeType: 1, data: 'url(/x.png)'});
+  assert.equal(last(globals, 'appendChild')[1].data, 'url(/x.png)', 'and an element is not a text node');
+  const style = Object.create(globals.Element.prototype);
+  style.tagName = 'STYLE';
+  style.appendChild({nodeType: 8, data: 'url(/x.png)'});
+  assert.equal(last(globals, 'appendChild')[1].data, 'url(/x.png)', 'nor is a comment');
+});
+
+test('insertBefore and the two mixin calls answer a stylesheet the same way', () => {
+  const globals = cssWindow();
+  sink({ globals }).patch();
+  const style = Object.create(globals.Element.prototype);
+  style.tagName = 'STYLE';
+  const node = {nodeType: 3, data: 'a{background:url(/x.png)}'};
+  const reference = {nodeType: 3, data: 'unchanged'};
+  style.insertBefore(node, reference);
+  assert.equal(destinationOf(last(globals, 'insertBefore')[1].data.match(/url\(([^)]+)\)/)[1]),
+    'https://site.example/x.png');
+  assert.equal(last(globals, 'insertBefore')[2], reference, 'the reference node is the native call\'s business, not ours');
+  style.append('b{background:url(/y.png)}', node);
+  const appended = last(globals, 'append');
+  assert.equal(destinationOf(appended[1].match(/url\(([^)]+)\)/)[1]), 'https://site.example/y.png',
+    'a string becomes a text node, so the string is what gets rewritten');
+  assert.equal(appended[2], node, 'and a node in the same call is left as it is');
+  style.prepend('c{background:url(/z.png)}');
+  assert.equal(destinationOf(last(globals, 'prepend')[1].match(/url\(([^)]+)\)/)[1]), 'https://site.example/z.png');
+});
+
 test('every surface is reported, patched or skipped', () => {
   const globals = cssWindow();
   const report = sink({ globals }).patch();
@@ -252,7 +322,8 @@ test('every surface is reported, patched or skipped', () => {
   for (const label of ['FontFace', 'CSSStyleSheet.insertRule', 'CSSStyleSheet.replace', 'CSSStyleSheet.replaceSync',
     'CSSStyleDeclaration.cssText', 'CSSStyleDeclaration.getPropertyValue', 'CSSStyleDeclaration.setProperty',
     'Element.setAttribute(style)', 'Element.setAttributeNS(style)', 'Element.getAttribute(style)',
-    'Node.textContent'])
+    'Node.textContent', 'Node.appendChild(<style> text)', 'Node.insertBefore(<style> text)',
+    'ParentNode.append(<style> text)', 'ParentNode.prepend(<style> text)'])
     assert.ok(report.patched.includes(label), label + ' should be patched: ' + report.patched.join(', '));
   for (const name of URL_PROPS)
     assert.ok(report.patched.includes('CSSStyleDeclaration.' + name) || report.skipped.includes('CSSStyleDeclaration.' + name),

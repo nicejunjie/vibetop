@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_718 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_719 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -741,6 +741,7 @@ _718 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A word in `Content-Encoding` the door has never heard of is the site saying "not encoded"](#a-word-in-content-encoding-the-door-has-never-heard-of-is-the-site-saying-not-encoded)
 - [A feature WebKit lacks may still be answered, but it has to be answered in its own shape](#a-feature-webkit-lacks-may-still-be-answered-but-it-has-to-be-answered-in-its-own-shape)
 - [A candidate list is a URL attribute too, so the page that assigns one at runtime needs the door's splitter](#a-candidate-list-is-a-url-attribute-too-so-the-page-that-assigns-one-at-runtime-needs-the-doors-splitter)
+- [A stylesheet has more than one front door, and a text node is one of them](#a-stylesheet-has-more-than-one-front-door-and-a-text-node-is-one-of-them)
 
 <!-- END TOC -->
 
@@ -27388,3 +27389,37 @@ page differently. Doing it in the bridge instead, which is shared page code and 
 of the URL vocabulary the engine already has. And copying the old engine's mechanism, a walk over inserted
 elements, which needs a mutation observer on the hot path of every DOM change to catch a thumbnail a page
 assigns after insertion.
+
+## A stylesheet has more than one front door, and a text node is one of them
+
+**Symptom.** On math.stackexchange the formulas rendered in a fallback font on the native engine. The
+ledger behind it: eight `cdnjs.cloudflare.com/…/mathjax/2.7.5/fonts/…woff|otf` requests, every one of
+them answered `403`, and — the tell — none of them carrying a realm host in its address. They had never
+asked the door.
+
+**Cause.** MathJax builds its `@font-face` rules as a *string* and hands them to the browser with
+`style.appendChild(document.createTextNode(css))`. The CSS sink watches the ways a page hands the CSS
+engine a string it built later — `FontFace`, `insertRule`/`replace`/`replaceSync`, the URL-bearing style
+properties, `setAttribute('style')`, and a `<style>` filled with `textContent` — and every one of those
+is a property or a method a CSS string has to pass through. Appending a text node is none of them: the
+string goes into a node first and into the element second, and by then the CSS pass had been asked and
+had said nothing. So the rules reached the parser with the site's own font URLs, the browser fetched
+them directly, and the CDN refused a request whose `Referer` was a realm host. The engine being replaced
+has no such gap because its style processor runs over a `<style>` *when the element is inserted*,
+whatever put the text inside it.
+
+**Fix.** `css-sink.js` watches the child list of a `<style>`: `appendChild` and `insertBefore` rewrite a
+`nodeType === 3` child's `data` in place — in place, so the node the page holds is the node that gets
+inserted — and `ParentNode.append`/`prepend`, which take strings the browser turns into text nodes
+itself, rewrite the string. The guard is two tests (`nodeType`, `tagName`) on the hottest call in a page
+that builds its DOM, and it is why `appendChild` is wrapped with a fixed-arity function rather than a
+rest argument: an array allocated per call would make every DOM build in the page pay for MathJax. A
+`<style>` arriving in a document needs nothing, because its text already came through one of the doors
+above. Pinned in `engine/client/css-sink.test.js`; measured afterwards, the same question has no raw
+request left, the fonts answer `200` through the door, and the page's ledger of 400-or-worse is empty.
+
+**Rejected.** A `MutationObserver` over inserted `<style>` elements, which is the old engine's shape and
+pays a callback per mutation to catch a case that two tests answer at write time. Rewriting at
+`document.head.appendChild(style)` instead (the style entering the document rather than its text entering
+the style), which misses the page that fills a stylesheet already in the document. And `replaceChild`,
+which is a third wrapper on that hot path for a shape no measured page uses.

@@ -9,12 +9,14 @@
   //
   // `engine/rewrite-css.cjs` runs over the `.css` bodies the door fetches; `dom-urls.js`
   // virtualises the URL an element is assigned one at a time. Neither of them sees a CSS
-  // *string* the page builds later and gives straight to the CSS engine, and a page does that
-  // in five ways it cannot avoid: `new FontFace(name, src)`; `insertRule` / `replace` /
+  // *string* the page builds later and gives straight to the CSS engine, and a page does that in
+  // ways it cannot avoid: `new FontFace(name, src)`; `insertRule` / `replace` /
   // `replaceSync` on a constructed stylesheet; `el.style.background = 'url(/x.png)'` (and the
   // same through `setProperty` or `cssText`); `el.setAttribute('style', …)`; and a `<style>`
-  // element filled with `textContent` before it is inserted. (The third of those is a property
-  // the browser may not have as a property at all, which is what `namedOnto` below is for.)
+  // element filled before it is inserted — with `textContent`, with `innerHTML`, or by appending
+  // a text node, which is the spelling that has no property to hook (the bottom of `patch`). (One
+  // of those is a property the browser may not have as a property at all, which is what
+  // `namedOnto` below is for.)
   //
   // Two failures, not one. An absolute site URL in such a string is fetched *directly* — out
   // of the door, so on a real host it leaves for the open internet and on the test proxy it
@@ -64,6 +66,11 @@
   // `innerText` on a `<style>` (the older, layout-forcing spelling of `textContent`, which a
   // stylesheet never needs) and `document.fonts.add`/`load`, which take a `FontFace` or a font
   // shorthand and no URL.
+  //
+  // `replaceChild` on a `<style>`: a page that changes a stylesheet's text replaces the element far
+  // more often than it replaces its text node, and the two doors above cover the text either way —
+  // adding this one is a third call on `appendChild`'s hot path for a shape nobody was measured
+  // using.
   //
   // And a `<link rel=stylesheet>` the page creates: its `href` is a DOM URL property, which is
   // `dom-urls.js`'s, and the sheet it loads is served bytes.
@@ -371,6 +378,65 @@
           patched.push('Node.textContent');
         } catch { skipped.push('Node.textContent'); }
       } else skipped.push('Node.textContent');
+
+      // The same element filled one API call differently: a **text node appended to it**, which is
+      // how MathJax hands the browser the `@font-face` rules it built as a string
+      // (`style.appendChild(document.createTextNode(css))`) and which touches none of the doors
+      // above. Measured on math.stackexchange 2026-12-30: eight `woff`/`otf` requests left for the
+      // CDN with the realm host for their `Referer` and came back `403`, the formulas rendering in a
+      // fallback font, while the engine being replaced asks for them through the door — its style
+      // processor runs over a `<style>` when the element is inserted, whatever put the text inside.
+      //
+      // The guard is the shape of the one above and cheaper: `nodeType === 3` on the incoming child
+      // and a `tagName` test on the parent, both of which fail for the ordinary DOM build. A text
+      // node is rewritten *in place*, so the node the page holds is the node that gets inserted and
+      // no identity is swapped under it; and a `<style>` arriving in a document needs nothing here,
+      // because its text reached it through one of the doors above.
+      const styleText = (parent, child) => parent && child && child.nodeType === 3
+        && String(parent.tagName || '').toUpperCase() === 'STYLE' && (child.data = rewrite(child.data));
+      const childInto = (owner, name, label) => {
+        const found = owner && Object.getOwnPropertyDescriptor(owner, name);
+        if (!found || typeof found.value !== 'function') return skipped.push(label);
+        const native = found.value;
+        try {
+          Object.defineProperty(owner, name, {
+            configurable: true, enumerable: found.enumerable, writable: found.writable,
+            // Fixed arity on purpose: this is `appendChild`, the hottest call in a page that builds
+            // its DOM, and a rest argument would allocate an array on every one of them.
+            value: function (child, reference) {
+              styleText(this, child);
+              return native.call(this, child, reference);
+            },
+          });
+          patched.push(label);
+        } catch { skipped.push(label); }
+      };
+      childInto(text, 'appendChild', 'Node.appendChild(<style> text)');
+      childInto(text, 'insertBefore', 'Node.insertBefore(<style> text)');
+
+      // `append` and `prepend` take strings, which the browser turns into text nodes itself, so the
+      // string is what has to be rewritten here. They are variadic, and a page does not build a
+      // stylesheet in a loop, so the argument walk costs what the pair above does not.
+      const parent = win.ParentNode && win.ParentNode.prototype;
+      const stringsInto = (name, label) => {
+        const found = parent && Object.getOwnPropertyDescriptor(parent, name);
+        if (!found || typeof found.value !== 'function') return skipped.push(label);
+        const native = found.value;
+        try {
+          Object.defineProperty(parent, name, {
+            configurable: true, enumerable: found.enumerable, writable: found.writable,
+            value: function (...children) {
+              if (this && String(this.tagName || '').toUpperCase() === 'STYLE')
+                for (let i = 0; i < children.length; i++)
+                  children[i] = typeof children[i] === 'string' ? rewrite(children[i]) : children[i];
+              return native.apply(this, children);
+            },
+          });
+          patched.push(label);
+        } catch { skipped.push(label); }
+      };
+      stringsInto('append', 'ParentNode.append(<style> text)');
+      stringsInto('prepend', 'ParentNode.prepend(<style> text)');
 
       return {patched, skipped};
     }
