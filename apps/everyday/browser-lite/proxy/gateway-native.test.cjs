@@ -285,6 +285,30 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'the jar was fed even though the mirror was not sent: '+upstream.headers.cookie);
   });
 
+  test('a resource another context owns is refused, and the site is never dialled for it',async()=>{
+    // The milestone's own words: a denied resource produces **zero upstream requests**. A second
+    // document, on a realm of its own under a different top site, asks for the shop's script — so
+    // the realm host says whose bytes are wanted, the referer says who asked, and
+    // `realm-gate.cjs` compares the two by context key. This is the fence and not the fallback:
+    // an *anonymous* ask is admitted (the pixel test above is what that answer looks like), so a
+    // 403 here means the two contexts were read and found to differ.
+    //
+    // The count is the assertion, not the status. A refusal that still dialled the site would
+    // leak a request — with the context's cookies on it — for bytes the tab will never see, and
+    // it would look exactly like this 403 from the tab's side.
+    const opened=registry.scope.run({authorization},()=>gateway.open('http://other.example/',{tabId:'tab-3',epoch:++epoch}));
+    const entry=await door.get(new URL(opened.entry));
+    const foreign=await door.get(new URL(entry.headers.location));
+    assert.equal(foreign.status,200,'the second document is a real page on its own realm: '+foreign.status);
+    const before=seen.filter(entry=>entry.url==='/app.js').length;
+    assert.ok(before,'the shop script was fetched upstream once already, so the count below means something');
+    const refused=await door.get(new URL(door.scriptUrl),{referer:entry.headers.location});
+    assert.equal(refused.status,403,
+      'a document from another context does not get to read these bytes: '+refused.status);
+    assert.equal(seen.filter(entry=>entry.url==='/app.js').length,before,
+      'and the refusal happened before the dial — the site saw no request for bytes it was never asked for');
+  });
+
   test('a redirect becomes a proxy URL the tab can follow, and lands on the site',async()=>{
     const {page,host}=await door.open('/moved');
     assert.equal(page.status,302,page.text.slice(0,200));
