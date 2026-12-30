@@ -33,6 +33,21 @@ const temporary=fs.mkdtempSync(path.join(scratchBase(),'vt-public-browser-'));
 // everything but `temporary` read-only, so the seed must live inside it.
 if(process.env.VT_LITE_COOKIE_SEED)fs.copyFileSync(process.env.VT_LITE_COOKIE_SEED,path.join(temporary,'cookies.json'));
 const unit='vibetop-browser-proxy-e2e-'+process.pid;
+// Which engine this run tests is the caller's choice, but a transient systemd unit does not
+// inherit this process's environment, so asking for it by name is the only thing that makes
+// `VT_BROWSER_ENGINE=native` reach the door at all. And once it has booted, the door's own
+// report is the truth: a harness that prints a column for the engine it *asked* for while the
+// door silently ran the default produces two identical columns and an hour spent reading
+// meaning into them. So the request is validated, the reply is checked against it, and the
+// answer is printed beside every other address. The same file is where a door that never
+// boots said why — which the wait loop below used to swallow.
+const {CHOICES}=require(path.join(proxyRoot,'engine-choice.cjs'));
+const requestedEngine=process.env.VT_BROWSER_ENGINE;
+if(requestedEngine!==undefined&&!CHOICES.includes(requestedEngine))
+  throw new Error('vt-public-browser: unknown VT_BROWSER_ENGINE "'+requestedEngine+'" (this harness can test '+CHOICES.join(' or ')+')');
+const doorLog=path.join(temporary,'door.log');
+const doorReport=()=>{try{return /ready engine=(\S+)/.exec(fs.readFileSync(doorLog,'utf8'))?.[1]??null;}catch{return null;}};
+const doorTail=()=>{try{return fs.readFileSync(doorLog,'utf8').trim().split('\n').slice(-4).join(' | ');}catch{return '(no output captured)';}};
 const parentOrigin='https://ui.vt-proxy.example.com';
 // As on a real host, HTTPS tunnels get a Chrome ClientHello through the
 // prebuilt helper when this checkout has one (VT_LITE_NO_CHROMETLS=1 keeps
@@ -72,11 +87,17 @@ async function main() {
   execFileSync('sudo',['-n','systemd-run','--quiet','--collect','--unit='+unit,'--uid='+process.getuid(),'--gid='+process.getgid(),
     '-p','PrivateNetwork=yes','-p','NoNewPrivileges=yes','-p','ProtectSystem=strict','-p','ProtectHome=tmpfs',
     '-p','BindReadOnlyPaths='+proxyRoot,'-p','ReadWritePaths='+temporary,'-p','CapabilityBoundingSet=',
-    '-p','RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6','/usr/bin/node',path.join(proxyRoot,'runtime.cjs'),path.join(temporary,'config.json')]);
+    '-p','RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
+    ...(requestedEngine?['-p','Environment=VT_BROWSER_ENGINE='+requestedEngine]:[]),
+    '-p','StandardOutput=append:'+doorLog,'-p','StandardError=append:'+doorLog,
+    '/usr/bin/node',path.join(proxyRoot,'runtime.cjs'),path.join(temporary,'config.json')]);
   for(let i=0;!fs.existsSync(config.controlSocket);i++){
-    if(i>100)throw new Error('Isolated runtime did not start: '+unit);
+    if(i>100)throw new Error('Isolated runtime did not start: '+unit+' — '+doorTail());
     await new Promise(r=>setTimeout(r,100));
   }
+  const engine=doorReport();
+  if(requestedEngine&&engine!==requestedEngine)
+    throw new Error('Isolated runtime is running engine "'+engine+'", not the requested "'+requestedEngine+'" — '+doorTail());
   ingress=https.createServer(tls,(req,res)=>{
     const upstream=http.request({socketPath:config.proxySocket,path:req.url,method:req.method,headers:req.headers},reply=>{
       res.writeHead(reply.statusCode,reply.headers);reply.pipe(res);
@@ -128,7 +149,7 @@ async function main() {
     });upstream.on('error',()=>socket.destroy());socket.on('error',()=>upstream.destroy());socket.on('close',()=>upstream.destroy());
   });
   await new Promise(r=>browserProxy.listen(18996,'127.0.0.1',r));
-  console.log(JSON.stringify({parent:parentOrigin,browserProxy:'http://127.0.0.1:18996',unit}));
+  console.log(JSON.stringify({parent:parentOrigin,browserProxy:'http://127.0.0.1:18996',unit,engine:engine||'unknown'}));
 }
 for(const signal of ['SIGINT','SIGTERM'])process.on(signal,close);
 main().catch(error=>{console.error(error.message);close()});

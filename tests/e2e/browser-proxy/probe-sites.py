@@ -26,6 +26,16 @@ SITES = [
     ('codemirror', 'https://codemirror.net/try/', '.cm-content', 'console.log'),
     ('excalidraw', 'https://excalidraw.com/', 'canvas', None),
     ('geogebra', 'https://www.geogebra.org/calculator', 'ggb-toolbar, .ggb-toolbar, [class*=toolbar]', None),
+    # The two the operator reported broken, added because they are the reason this probe
+    # exists. Both selectors are server-rendered, so a PASS here means the document and its
+    # rewriting arrived — which is a weaker claim than the named-interaction gate makes, and
+    # deliberately so: these two are here to separate "the door never delivered the page"
+    # from "the page arrived and its own JavaScript disagreed with the door". For YouTube the
+    # interesting field is not this one either: a poster frame and a stalled player both have
+    # a <video>, so read `page_errors` and run the playback check (tests/e2e/browser-proxy/
+    # README.md) before believing either verdict.
+    ('github', 'https://github.com/nodejs/node', 'text=Pull requests', None),
+    ('youtube', 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', 'video', None),
 ]
 SETTLE_MS = 15000
 
@@ -64,7 +74,23 @@ async def main():
                 await page.goto((config['parent'] + '/app?url=' + quote(url, safe='')) if config else url,
                                 wait_until='domcontentloaded')
                 await page.wait_for_timeout(SETTLE_MS)
+                # The outer page is Lite's shell, so its title is always "Browser Lite" — which
+                # is what this column used to report for every site, telling nothing. The frame
+                # that carries the destination address is the one whose title the site set.
                 title = await page.title()
+                host = urlsplit(url).hostname or ''
+                for frame in page.frames:
+                    # Match on the destination's host, not on the shape of a proxy URL: the
+                    # old engine keeps an extra transport frame of its own whose address also
+                    # carries `https://`, and reading *its* title is how a run came back
+                    # reporting a site called `quFN_WzNzO4rJNiT_jd_NmWB`.
+                    if host not in frame.url:
+                        continue
+                    try:
+                        title = await frame.title()
+                    except Exception:
+                        continue
+                    break
                 workers = len(page.workers)
                 if selector:
                     for frame in page.frames:

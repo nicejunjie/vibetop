@@ -749,7 +749,9 @@ says which it is.
   printing a two-column verdict table; extend `check-public.py`, which already
   carries a per-site verdict list.
   **Measured 2026-12-30**, one harness boot per engine, fresh profile each, WebKit
-  (this host's Playwright Chromium cannot sandbox), no Google:
+  (this host's Playwright Chromium cannot sandbox), no Google. Read this table knowing the
+  harness of that day silently dropped `VT_BROWSER_ENGINE` for its first runs — the native
+  column below was re-measured afterwards, the ones above it were not:
 
   | site (`check-public.py`) | hammerhead | native |
   |---|---|---|
@@ -769,48 +771,44 @@ says which it is.
   whose text claims the pass was green) fails the same way, and the same site renders
   correctly in the same WebKit build with no proxy at all. So the pass was green *earlier*
   than the sentence said, and the bug is Lite's, of unknown vintage.
-- **The wider sweep the old engine got, now given to the new one** — seven sites chosen for
+- **The wider sweep the old engine got, now given to the new one** — nine sites chosen for
   what they exercise (a module worker that renders, a canvas app, a sandboxed editor, a WASM
-  calculator) rather than for fame, by `tests/e2e/browser-proxy/probe-sites.py`, one harness
-  boot per engine, fresh profile each, WebKit, no Google. **The two columns were
-  byte-identical** — same verdicts, same page errors, same worker counts, zero escaped
-  requests on either side:
+  calculator, the two sites the operator actually uses) rather than for fame, by
+  `tests/e2e/browser-proxy/probe-sites.py`, one harness boot per engine, fresh profile each,
+  WebKit, no Google.
 
-  The first run, before anything was fixed:
+  **The first version of this bullet is retracted.** It reported the two columns
+  byte-identical and read that as parity; in fact `systemd-run` had quietly dropped
+  `VT_BROWSER_ENGINE` and the harness had booted **hammerhead twice** — which is also why
+  nothing in it explained the operator's report that GitHub would not load and YouTube would
+  not play on the native engine. See *"An A/B harness has to report the engine it ran, not the
+  one it asked for"*; the harness now forwards the choice, refuses to run when the door
+  disagrees, and prints the engine it is running.
+
+  The two real columns, both engines, same host, same probe, after the two rewrite bugs were
+  fixed (the script-header shadow, and the destructuring target — both in the decisions doc):
 
   | site (`probe-sites.py`) | hammerhead | native |
   |---|---|---|
-  | hnews, python docs, w3s-tryit | PASS | PASS |
-  | codemirror — the editor text exists | PASS, throwing | PASS, throwing |
-  | geogebra calculator | PASS | PASS |
-  | pdf.js viewer (module worker) | FAIL | FAIL |
-  | Excalidraw (canvas SPA) | FAIL | FAIL |
+  | hnews, python docs, geogebra, github | PASS | PASS |
+  | w3s-tryit (srcdoc editor) | PASS, JSON parse error | PASS, different parse error |
+  | codemirror (sandboxed module) | PASS | PASS |
+  | Excalidraw (canvas SPA) | PASS | PASS, `Can't find variable: action` |
+  | YouTube (watch page) | PASS, `play()` resolves, 2 workers | PASS, **`play()` never resolves** |
+  | pdf.js viewer (module worker) | FAIL | FAIL, different error, 2 workers not 3 |
 
-  Two readings this table is worth buying. A **PASS here is weaker than a PASS in
-  `check-public.py`**: codemirror passes because the probe only asks for the editor's text,
-  and it still throws — the named-interaction check above is the one that notices. And the
-  two FAILs threw the same `__vt$top is not a function` as codemirror, on both engines. So
-  the sweep's verdict on the native engine was that it is **not the cause of anything
-  observed** — and that the one defect it shares is Lite's `top`/`parent` rewrite, not a
-  native gap.
+  The verdicts now agree 8 of 9, and the interesting content is in the disagreements, which
+  the verdict column alone would have hidden: the native door lets **2-3 raw origin URLs
+  escape** per site (GitHub's `githubassets.com` chunks, YouTube's `i.ytimg.com` thumbnail,
+  Excalidraw's font CDN) where the old engine escapes none; its `video.play()` promise never
+  settles, which is precisely the operator's "无法播放"; and it reaches pdf.js further — the
+  file now parses and two workers start — but not as far as the old engine's three.
 
-  That defect was then found and fixed the same day (see the design decision *"A declaration
-  in the engine's script header is a declaration of the page's script"*): the engine's script
-  header declared the helper, and because the header has no function wrapper around the body,
-  every **module** the door served read its own `undefined` binding instead of the client's
-  helper. Re-running the identical probe afterwards:
-
-  | same probe, after the header fix | hammerhead | native |
-  |---|---|---|
-  | the five above, plus Excalidraw | PASS | PASS |
-  | codemirror | PASS, no longer throwing | PASS, no longer throwing |
-  | pdf.js viewer | FAIL, no page errors | FAIL, no page errors |
-
-  The columns are still identical, which is the point of printing them side by side. What is
-  left is one site on both engines and no exception in it: the pdf.js viewer loads, its three
-  workers start, and the rendered page's text is never found — while the same WebKit build
-  renders it with no proxy at all. So it is Lite's, and it is its own unit, not the header
-  bug wearing a different hat.
+  Two standing cautions about this table. A **PASS here is weaker than a PASS in
+  `check-public.py`**: the probe asks only that a selector exists in some frame, not that the
+  site did the thing. And a selector can lie in the other direction too — this probe's GitHub
+  row failed on both engines until it stopped asserting on an `href`, which Lite rewrites, and
+  started asserting on text.
 - A checked-in **known-gaps list** for the native engine — explicit, not silently
   failing — and deleting hammerhead requires every isolation assertion to pass on
   the native engine first.
