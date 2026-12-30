@@ -119,6 +119,29 @@ test('a literal dynamic import is resolved by the server, an expression by the h
     'a no-substitution template is still an expression to this pass');
 });
 
+test('a static import or export specifier is fetched by the browser, so the server resolves it', () => {
+  // The fixture's `#module`, measured 2026-12-30: an absolute specifier is fetched *exactly* as
+  // written, so `http://c.source-three.test/module.js` reached an HTTPS realm as a bare http URL
+  // and Chromium refused it as mixed content. A relative one happens to work — a module's own
+  // address is a proxy URL whose last path segment is the site's URL, so `./x.js` lands in the
+  // right directory by construction — which is why this was never a total failure and why the
+  // absolute case is the one to pin.
+  assert.equal(run('import {message} from "http://cdn.example/module.js";'),
+    'import {message} from "P<http://cdn.example/module.js>";');
+  assert.equal(run('import "./chunk.js";'), 'import "P<https://site.example/app/chunk.js>";',
+    'a side-effect import is the same fetch, with no binding to distract from the specifier');
+  assert.equal(run('export * from "./api.js";'), 'export * from "P<https://site.example/app/api.js>";',
+    'a barrel file names none of the other constructs, so the cheap pre-filter has to know `export`');
+  assert.equal(run('export {a as b} from "/store.js";'), 'export {a as b} from "P<https://site.example/store.js>";',
+    'an absolute-path specifier is the other one the browser cannot resolve against a proxy URL');
+  assert.equal(run('import {x} from "chalk";'), 'import {x} from "chalk";',
+    'a bare name is an import map\'s business (module-specifier.cjs: keep bare names bare)');
+  assert.equal(run('import {x} from `./t.js`;'), 'import {x} from `./t.js`;',
+    'a template specifier is left alone, as the old engine\'s transformer leaves it');
+  assert.equal(run('const importFrom = 1;'), 'const importFrom = 1;',
+    'a name that merely contains the word is not a declaration');
+});
+
 test('without the server pieces, imports go through the helper rather than being skipped', () => {
   assert.equal(rewriteJs('import("./chunk.js");', {baseUrl: BASE}),
     'import(__vt$moduleUrl("./chunk.js", "https://site.example/app/main.js"));');
@@ -141,10 +164,16 @@ test('import.meta.url becomes the script destination', () => {
     'the WASM-worker idiom: the replacement lands inside the wrap, not instead of it');
 });
 
-test('static import and export specifiers travel untouched', () => {
-  assert.equal(run('import def from "./other.js"; export {def};'),
-    'import def from "./other.js"; export {def};',
-    'the browser resolves a static specifier against the module proxy URL; that is runtime, not this list');
+test('a declaration with no source has no specifier to resolve', () => {
+  // This test used to read "static import and export specifiers travel untouched" and pinned the
+  // opposite of the one above: the specifier was deferred to runtime. It was deferred because
+  // nothing was *asking* for it — the only module in the fixture is inline, and the inline body
+  // never reached this pass (rewrite-html.cjs defers `<script>` bodies). The specifier is on the
+  // list now, so what is left to pin is the shape with no `from` clause at all: `export {def}`
+  // re-exports a local binding, there is no module to fetch and no source node to edit.
+  assert.equal(run('const def = 1; export {def};'), 'const def = 1; export {def};');
+  assert.equal(run('export default location;'), 'export default __vt$loc(location);',
+    'the rewrite reaches the expression next to the untouched keyword');
 });
 
 test('eval keeps its callee and the string goes to the helper', () => {
@@ -181,6 +210,7 @@ const CORPUS = [
   'const location = {href: "x"}; function f(loc) { return loc.location; }',
   'var o = {location: 1, top: 2, parent};',
   'await import("./chunk.js"); import(name).then(go);',
+  'import {m} from "http://cdn.example/m.js"; export * from "./api.js";',
   'const u = import.meta.url; import(import.meta.url);',
   'eval("x" + location.href); new Function("a", "return a");',
   'if (typeof top === "undefined" || delete parent) go();',

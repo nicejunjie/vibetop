@@ -34,6 +34,10 @@ const UPSTREAM={
   '/':{status:200,headers:{'content-type':'text/html; charset=utf-8','x-frame-options':'DENY','set-cookie':'sid=1; Path=/','cache-control':'public, max-age=120'},
     body:'<!doctype html><title>Shop</title><script src="/app.js"></script><img src="/i.png"><a href="/next">next</a>'},
   '/app.js':{status:200,headers:{'content-type':'application/javascript','cache-control':'public, max-age=600'},body:'import("/chunk.js")'},
+  // A module, whose *static* specifiers the browser fetches itself before any of its code runs.
+  // The door never sees those requests — it only has to hand back names the browser can request.
+  '/entry.js':{status:200,headers:{'content-type':'text/javascript'},
+    body:'import {m} from "./chunk.js"; export * from "http://cdn.example/lib.js"; import chalk from "chalk";'},
   '/moved':{status:302,headers:{'content-type':'text/html','location':'/arrived','cache-control':'no-cache'},body:'<p>gone</p>'},
   // Not text, and not the whole file: what a media request must come back as.
   '/clip.mp4':{status:206,headers:{'content-type':'video/mp4','content-range':'bytes 0-3/8','content-encoding':'gzip','cache-control':'public, max-age=86400'},body:'abcd'},
@@ -227,6 +231,33 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(asset.text.split('http://shop.example/chunk.js').length-1,1,
       'the chunk appears once, as the destination inside one proxy URL: '+asset.text);
     assert.ok(host,'the realm host the page is on: '+host);
+  });
+
+  test('a module\'s static specifiers leave as addresses the browser can request',async()=>{
+    // The browser fetches `import … from "…"` itself, before a line of the module runs, so no
+    // runtime shim can intercept it: the door has to have written the answer. This is the fixture's
+    // `#module` failure seen from the door — there it was an absolute specifier reaching an HTTPS
+    // realm as a bare `http://` URL and being refused as mixed content.
+    const {host,location}=door.opened;
+    const entry=await door.get(new URL(door.scriptUrl.replace(/\/app\.js$/,'/entry.js')),{referer:location});
+    assert.equal(entry.status,200,entry.text);
+    const specifiers=[...entry.text.matchAll(/from "([^"]+)"/g)].map(match=>match[1]);
+    assert.equal(specifiers[2],'chalk','a bare name stays bare — applying an import map is the browser\'s job: '+entry.text);
+    const resolved=specifiers.slice(0,2).map(value=>codec.parseProxyUrl(value));
+    assert.deepEqual(resolved.map(parsed=>parsed&&parsed.destUrl),
+      ['http://shop.example/chunk.js','http://cdn.example/lib.js'],
+      'relative and absolute both became proxy URLs — the absolute one is the case that was broken: '+entry.text);
+    assert.deepEqual([...new Set(resolved.map(parsed=>parsed&&parsed.sessionId))],['stableTestEngine'],
+      'one session, the door\'s own');
+    assert.deepEqual([...new Set(specifiers.slice(0,2).map(value=>new URL(value).hostname))].length,2,
+      'and each origin got its *own* realm host — the module graph crosses origins, so one host for the '
+      + 'page would have put a stranger\'s bytes on the page\'s own origin: '+specifiers.join(' '));
+    assert.equal(new URL(specifiers[0]).host,host,
+      'the module that shares the document\'s origin shares its realm, so the import is same-origin to the tab');
+    assert.equal(entry.text.split('http://shop.example/chunk.js').length-1,1,
+      'each site URL appears once, inside one proxy URL: '+entry.text);
+    assert.equal(seen.filter(entry=>entry.url==='/chunk.js').length,0,
+      'the door resolved the name; it did not fetch it');
   });
 
   test('a media request is piped, not read: its 206 and its bytes survive untouched',async()=>{

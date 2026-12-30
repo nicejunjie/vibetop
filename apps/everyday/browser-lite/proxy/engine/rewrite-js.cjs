@@ -35,6 +35,7 @@
 //   top / parent   → __vt$top(top) / __vt$parent(parent)
 //   import(expr)   → import("<resolved>") for a literal specifier, else
 //                    import(__vt$moduleUrl(expr, "<baseUrl>"))
+//   import "…"     → import "<resolved>"   (and `export … from "…"`, `export * from "…"`)
 //   import.meta.url → "<baseUrl>"           (a literal, not a helper call)
 //   eval(code)     → eval(__vt$code(code)), and likewise the last argument of
 //                    new Function(…) — the body is the only URL-bearing part.
@@ -87,15 +88,23 @@
 // WHAT IS DELIBERATELY NOT HERE
 //
 // Member access (`window.location`, `a.top`) — the realm shim answers those
-// properties at runtime. Static `import`/`export` specifiers — the browser
-// resolves them against the module's own proxy URL, and specifier
-// normalisation is `module-specifier.cjs`'s problem to match, not this pass's.
-// `import.meta` besides `.url`. Destructuring targets (`{location} = o`) and
-// every other binding position. `typeof`/`delete` of a name — `typeof top` in
+// properties at runtime. **Bare** module specifiers (`import {x} from 'chalk'`) —
+// an import map is the browser's to apply, and rewriting the name would take that
+// decision away; `module-specifier.cjs`, which the old engine's module patches run,
+// is what says keep bare names bare. (Absolute and relative specifiers *are* on the
+// list now: the browser fetches them itself, and an absolute one is fetched exactly
+// as written.) `import.meta` besides `.url`. Destructuring targets (`{location} = o`)
+// and every other binding position. `typeof`/`delete` of a name — `typeof top` in
 // a dedicated worker must stay `typeof` to be safe at all. And a parse failure
 // of any kind, which is the whole script unchanged.
 
 const acorn = require('./vendor/acorn.js');
+// Lite's own rule for what a module specifier even is, shared with the old engine's module patches
+// (`modern-script-patch.cjs`, `worker-origin-patch.cjs`, `worker-module-runtime.cjs`) so that one
+// question — is `chalk` a URL? — has one answer in this product. The engine's independence rule is
+// about the engine it replaces, not about Lite's own modules, and this is the same kind of sharing
+// that put `realm-host.js` in the client bundle.
+const {normalizeModuleSpecifier} = require('../module-specifier.cjs');
 
 // The globals the rewritten text names; the client bundle owes all five.
 const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$moduleUrl', '__vt$code'];
@@ -105,6 +114,11 @@ const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$moduleUrl', '__
 const NAMES = {location: '__vt$loc', top: '__vt$top', parent: '__vt$parent'};
 
 const FUNCTION_TYPES = /^(?:Function|Class)(?:Declaration|Expression)$/;
+
+// The three declarations whose `source` is a module the browser will fetch: `import x from "…"`,
+// `import "…"`, `export * from "…"`, `export {a} from "…"`. Same three the old engine's
+// `static-import` transformer matches, which is the parity statement.
+const STATIC_SPECIFIER = /^(?:Import|Export(?:All|Named))Declaration$/;
 
 function isNode(value) {
   return value !== null && typeof value === 'object' && typeof value.type === 'string';
@@ -196,6 +210,26 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
     && parent.property && parent.property.name === 'url')
     return {start: parent.start, end: parent.end, text: JSON.stringify(baseUrl)};
 
+  // A static `import … from "…"`, `export … from "…"` or side-effect `import "…"` names a module
+  // the browser fetches **itself**, before one line of the page's code runs — so this one is not a
+  // runtime question a shim can answer, and the specifier has to leave this pass as an address the
+  // browser can request. The relative case is the quiet one that makes it worth doing: a module's
+  // own address is a proxy URL with the site's URL at the end of its path, so `./other.js` happens
+  // to resolve to the right destination by accident — while an absolute specifier is fetched
+  // exactly as written, which is how the fixture's `#module` came to ask an HTTPS realm for
+  // `http://c.source-three.test/module.js` and be refused it as mixed content (measured 2026-12-30).
+  // A *bare* specifier stays bare: applying an import map is the browser's job, and
+  // `module-specifier.cjs` — the rule three of the old engine's module patches already run — says
+  // keep bare names bare.
+  if (STATIC_SPECIFIER.test(node.type) && node.source && node.source.type === 'Literal'
+    && typeof node.source.value === 'string' && typeof resolve === 'function') {
+    const specifier = normalizeModuleSpecifier(node.source.value);
+    if (!specifier) return null;
+    const resolved = resolve(specifier);
+    if (!resolved || resolved === node.source.value) return null;
+    return {start: node.source.start, end: node.source.end, text: JSON.stringify(resolved)};
+  }
+
   if (node.type === 'ImportExpression' && node.source) {
     const arg = node.source;
     if (arg.type === 'CallExpression' && arg.callee && arg.callee.type === 'Identifier'
@@ -276,8 +310,10 @@ function render(source, edits, lo, hi) {
 function rewriteJs(source, {sourceType = 'script', baseUrl = null, resolve = null} = {}) {
   if (!source || typeof source !== 'string') return source;
   // A script that never mentions one of the named constructs needs no parse:
-  // this test is cheap and the parse is not.
-  if (!/\b(?:location|top|parent|eval|Function|import)\b/.test(source)) return source;
+  // this test is cheap and the parse is not. `export` is on the list because a
+  // barrel file — `export * from "./a.js"` — carries a specifier and none of the
+  // other names.
+  if (!/\b(?:location|top|parent|eval|Function|import|export)\b/.test(source)) return source;
   let ast = parseScript(source, sourceType);
   if (!ast && sourceType !== 'module') ast = parseScript(source, 'module');
   if (!ast) return source;   // grammar the vendored parser predates: untouched, not a 500
