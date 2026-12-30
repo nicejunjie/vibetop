@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_679 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_680 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -702,6 +702,7 @@ _679 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a module's static specifier is fetched by the browser, and the inline body that never reached a JS pass](#browser-lite-a-modules-static-specifier-is-fetched-by-the-browser-and-the-inline-body-that-never-reached-a-js-pass)
 - [Browser Lite: the engine switch is decided before the door is loaded, and shows what is running](#browser-lite-the-engine-switch-is-decided-before-the-door-is-loaded-and-shows-what-is-running)
 - [The public browser harness needs a scratch directory outside every home it masks](#the-public-browser-harness-needs-a-scratch-directory-outside-every-home-it-masks)
+- [A declaration in the engine's script header is a declaration of the page's script](#a-declaration-in-the-engines-script-header-is-a-declaration-of-the-pages-script)
 
 <!-- END TOC -->
 
@@ -25843,3 +25844,43 @@ loudly if there is nowhere to put it.
 note said to do, and which is exactly the kind of thing the next caller forgets; and
 dropping `ProtectHome=tmpfs`, which is the point of the unit: the rewriter is in a
 namespace with no user home access *before* any public page loads.
+
+## A declaration in the engine's script header is a declaration of the page's script
+
+**Symptom.** `TypeError: __vt$top is not a function. (In '__vt$top(top)', '__vt$top' is
+undefined)` at the top level of a served script — in the frame whose own `window.__vt$top`
+was a function, measured at the moment of the throw by a `window.onerror` listener installed
+before any script ran. It cost Excalidraw and pdf.js their pages and CodeMirror its sandbox
+frame, identically on both Lite engines, and it survived an init script that installed an
+identity `__vt$top` in every frame, which is the measurement that ruled out "the client had
+not loaded yet".
+
+**Cause.** `header.add` is `header + code`: the engine prepends its header, there is no
+function wrapper around the body. So a `var` in the header is a declaration *of the script
+being served* — and the helper patch put one there, in the header's no-window branch, whose
+assignment a page never reaches. In a classic script that is harmless (a `var` naming an
+existing global leaves the client's value alone), but in a **module** a top-level `var` is a
+module-scope binding that exists whether or not the branch ran. Every module the door served
+therefore read its own `undefined` binding instead of the helper on `window`, and threw.
+Only modules: which is why plain-HTML sites were fine, and why the frame looked healthy by
+the time anything asked.
+
+**Fix.** Assign instead of declare, and on `self` — `if (typeof self !== 'undefined' &&
+!self.__vt$top) self.__vt$top = …` — so the header introduces no binding at all, a page
+finds the client's helper, and a dedicated worker still gets identity (a worker's `self` is
+not a WindowProxy; there is no tab root to reconcile). Pinned in `top-level.test.cjs` by
+serving a script *through* `header.add` and running the result in a VM context whose
+`window` is the global, plus a second context with no `window` for the worker branch: the
+first test fails on the previous text and passes on this one.
+
+**Rejected.** Making the rewriter emit a `typeof`-guarded call (`typeof __vt$top==='function'
+? … : top`) — it pays at every read site to work around a binding the header should not have
+created, and re-enters the transformer's own "do not rewrite the callee" guard. And
+installing the helpers from the client earlier in the frame: the helper was never missing in
+the failing frame, only unreachable from the module's scope.
+
+**Trap worth naming.** `build-release.py --reuse` copies the installed `node_modules` and
+then runs `build-engine.cjs` over it, so a patch guarded by `if (!code.includes(marker))`
+keeps the *previous release's text* forever: change a patch's emitted text and it silently
+does not ship. `patchTopLevel`'s header edit now rewrites its own line when the marker is
+there but the text differs, the way the `tabRoot` edit already did.

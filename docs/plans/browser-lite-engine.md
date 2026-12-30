@@ -535,13 +535,18 @@ says which it is.
   bare because an import map is the browser's to apply. What the pass does not reach is named in
   that file's own header: member access (`window.location`), bare specifiers, binding positions,
   `typeof`/`delete`, and `import.meta` besides `.url`.
-  **And one gap found from the other end** (the sweep below, 2026-12-30): "a page cannot be
-  handed a rewritten script without them" is true of the realm the bundle installs in, and
-  unproven of a realm that runs a rewritten script *before* the bundle reaches it — pdf.js,
-  Excalidraw and codemirror's sandbox frame each throw `__vt$top is not a function` on the
-  native engine exactly as they do on hammerhead. The rewrite is not the difference between
-  the engines; whichever realm owns the script is. So the helper's availability in a child
-  realm is a claim the native engine has to *test*, not one it inherits from being smaller.
+  **And one claim the sweep tested from the other end** (2026-12-30): three sites threw
+  `__vt$top is not a function` on the native engine exactly as on hammerhead, which looked
+  like the claim above being false for a realm that runs a script before its bundle arrives.
+  It was not — the realm had the helper, and the engine's *script header* was hiding it with
+  a declaration of its own (see the design decision *"A declaration in the engine's script
+  header is a declaration of the page's script"*). Worth keeping in the gap list anyway, for
+  two reasons: the native path still runs scripts through the old engine's processor, so it
+  inherited that bug rather than causing it, and it will inherit whatever the next one is —
+  which is job 2, not a reason to trust the seam. And `rewrite-js.cjs` emits the same
+  `__vt$top(top)` shape, so when the native path owns the whole script pass, the test that
+  pins this (`top-level.test.cjs`: serve a script *through* the header, run the result) is
+  the pattern to copy — the bug was invisible to every test that only looked at the body.
 - **`engine/client/`** — the realm's `location`, the DOM URL properties, the
   `fetch`/`XMLHttpRequest` shim and `document.cookie` exist (all as shims to be installed,
   the first two with their tables pinned against the old engine's), and now so do the
@@ -771,10 +776,12 @@ says which it is.
   byte-identical** — same verdicts, same page errors, same worker counts, zero escaped
   requests on either side:
 
+  The first run, before anything was fixed:
+
   | site (`probe-sites.py`) | hammerhead | native |
   |---|---|---|
   | hnews, python docs, w3s-tryit | PASS | PASS |
-  | codemirror — the editor text exists | PASS | PASS |
+  | codemirror — the editor text exists | PASS, throwing | PASS, throwing |
   | geogebra calculator | PASS | PASS |
   | pdf.js viewer (module worker) | FAIL | FAIL |
   | Excalidraw (canvas SPA) | FAIL | FAIL |
@@ -782,11 +789,28 @@ says which it is.
   Two readings this table is worth buying. A **PASS here is weaker than a PASS in
   `check-public.py`**: codemirror passes because the probe only asks for the editor's text,
   and it still throws — the named-interaction check above is the one that notices. And the
-  two FAILs are the same bug as codemirror's, on both engines: `__vt$top is not a function`.
-  So the sweep's verdict on the native engine is that it is **not the cause of anything
+  two FAILs threw the same `__vt$top is not a function` as codemirror, on both engines. So
+  the sweep's verdict on the native engine was that it is **not the cause of anything
   observed** — and that the one defect it shares is Lite's `top`/`parent` rewrite, not a
-  native gap. Read that as a floor on the native engine, not as parity on the hard sites:
-  the sites that pass are sites where either engine does nothing interesting.
+  native gap.
+
+  That defect was then found and fixed the same day (see the design decision *"A declaration
+  in the engine's script header is a declaration of the page's script"*): the engine's script
+  header declared the helper, and because the header has no function wrapper around the body,
+  every **module** the door served read its own `undefined` binding instead of the client's
+  helper. Re-running the identical probe afterwards:
+
+  | same probe, after the header fix | hammerhead | native |
+  |---|---|---|
+  | the five above, plus Excalidraw | PASS | PASS |
+  | codemirror | PASS, no longer throwing | PASS, no longer throwing |
+  | pdf.js viewer | FAIL, no page errors | FAIL, no page errors |
+
+  The columns are still identical, which is the point of printing them side by side. What is
+  left is one site on both engines and no exception in it: the pdf.js viewer loads, its three
+  workers start, and the rendered page's text is never found — while the same WebKit build
+  renders it with no proxy at all. So it is Lite's, and it is its own unit, not the header
+  bug wearing a different hat.
 - A checked-in **known-gaps list** for the native engine — explicit, not silently
   failing — and deleting hammerhead requires every isolation assertion to pass on
   the native engine first.

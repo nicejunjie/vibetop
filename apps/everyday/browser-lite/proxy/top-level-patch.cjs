@@ -96,15 +96,34 @@ function patchTopLevel(engineRequire) {
   // The window client defines the helpers, but a dedicated worker has no
   // window and worker-hammerhead.js does not define them either, so the first
   // read of a bound `top` died with ReferenceError: __vt$top is not defined.
-  // The script header's worker branch — which no page script ever runs —
-  // defines them as identity: a worker's self is not a WindowProxy, there is
-  // no tab root to reconcile, the value is already correct (as in
-  // worker-module-runtime.cjs, whose scripts get no header at all).
+  // This anchor is the header's no-window branch — the one a dedicated worker
+  // takes and a page skips. A `var` here was the bug: `header.add` is
+  // `header + code` with no function wrapper, so a declaration in the header is a
+  // declaration *of the script being served*. In a classic script that is
+  // harmless (a `var` naming an existing global leaves the client's value alone,
+  // and the branch's assignment never runs), but in a **module** it is a
+  // module-scope binding that exists whether or not the branch ran — so the
+  // module's own `__vt$top` was `undefined`, `__vt$top(top)` threw, and
+  // `window.__vt$top` was a function the whole time: codemirror's sandbox frame,
+  // pdf.js and Excalidraw, on either engine. Assign instead of declare, and on
+  // `self`, since this is the branch where `window` may not exist at all. The
+  // worker still gets identity, because a worker's self is not a WindowProxy and
+  // there is no tab root to reconcile (as in worker-module-runtime.cjs, whose
+  // scripts get no header at all).
   const header=lib('processing/script/header.js');
   code=fs.readFileSync(header,'utf8');
-  if(!code.includes(marker))
-    fs.writeFileSync(header,edit(code,"        ${IMPORT_WORKER_HAMMERHEAD}",
-      "        "+marker+" var __vt$top = function (v) { return v; }, __vt$parent = function (v) { return v; };\n        ${IMPORT_WORKER_HAMMERHEAD}",header));
+  // Match the whole line, not just the marker: an update reuses an installed
+  // release's node_modules and runs this patch over it again, so a patch that only
+  // asks "is the marker there?" silently keeps the previous release's text. (The
+  // tabRoot below already rewrites itself for the same reason.)
+  const headerLine=marker+" if (typeof self !== 'undefined' && !self.__vt$top) self.__vt$top = function (v) { return v; }, self.__vt$parent = function (v) { return v; };";
+  if(!code.includes(headerLine)) {
+    if(code.includes(marker)) {
+      const at=code.indexOf(marker), end=code.indexOf("\n",at);
+      code=code.slice(0,at)+headerLine+code.slice(end);
+    } else code=edit(code,"        ${IMPORT_WORKER_HAMMERHEAD}","        "+headerLine+"\n        ${IMPORT_WORKER_HAMMERHEAD}",header);
+    fs.writeFileSync(header,code);
+  }
   const client=lib('client/hammerhead.js');
   code=fs.readFileSync(client,'utf8');
   if(!code.includes(marker)) {

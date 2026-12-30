@@ -69,6 +69,28 @@ test('a local `top` or `parent` keeps its own value and every syntax form still 
   const {root,context}=tabWorld();const ctx=context(root);vm.runInNewContext(code,ctx);
   assert.equal(JSON.stringify(ctx.result),'[3,3,4,1,"object","5px",7]');
 });
+// A script the door serves with the engine's header on the front is the one place the
+// helper can go missing: header.add is `header + code`, with no function wrapper, so a
+// declaration in the header is a declaration of the script itself — and in a module a
+// top-level `var` is a module-scope binding that exists whether or not the branch that
+// assigns it ran. codemirror's sandbox frame, pdf.js and Excalidraw all read
+// `__vt$top(top)` against that undefined binding while window.__vt$top was a function.
+const {add}=require(engineRequire.resolve('testcafe-hammerhead/lib/processing/script/header.js'));
+const wrapped=()=>add(processed('var result=[typeof __vt$top,__vt$top(top)===top,__vt$parent(parent)===parent];'),false,null,false,null,'window');
+test('a header does not hide the helper from the script it is served with',()=>{
+  assert.doesNotMatch(wrapped(),/\b(?:var|let|const)\s+__vt\$top\b/,'a declaration in the header is a binding in the page\'s own scope');
+  // window is the global object in a browser, so a page context makes it one.
+  const ctx={top:'the-native-top',parent:'the-native-parent',importScripts(){},__vt$top:v=>v,__vt$parent:v=>v};
+  ctx.window=ctx;ctx.self=ctx;
+  vm.runInNewContext(wrapped(),vm.createContext(ctx));
+  assert.equal(JSON.stringify(ctx.result),'["function",true,true]','the body reached the client helper, not a shadow of it');
+});
+test('a worker with no window still gets the helpers, as identity',()=>{
+  const ctx={top:'the-native-top',parent:'the-native-parent',importScripts(){}};
+  ctx.self=ctx;
+  vm.runInNewContext(wrapped(),vm.createContext(ctx));
+  assert.equal(JSON.stringify(ctx.result),'["function",true,true]','the no-window branch defines both helpers on self');
+});
 test('the client bundle carries the same transformer and its helpers',()=>{
   const client=fs.readFileSync(engineRequire.resolve('testcafe-hammerhead/lib/client/hammerhead.js'),'utf8');
   assert.equal(client.split("name: 'vt-top-parent-get'").length,2);
