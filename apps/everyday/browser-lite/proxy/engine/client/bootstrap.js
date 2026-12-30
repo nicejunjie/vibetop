@@ -85,7 +85,7 @@
       ['vibetopRewriteCss', 'rewriteCss'], ['vibetopCssSink', 'createCssSink'],
       ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim'],
       ['vibetopDocumentUri', 'createDocumentUri'], ['vibetopPerformance', 'createPerformanceShim'],
-      ['vibetopSri', 'createSriShim']];
+      ['vibetopSocketShim', 'createSocketShim'], ['vibetopSri', 'createSriShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -102,6 +102,7 @@
     const createReferrerShim = globals.vibetopReferrer.createReferrerShim;
     const createDocumentUri = globals.vibetopDocumentUri.createDocumentUri;
     const createPerformanceShim = globals.vibetopPerformance.createPerformanceShim;
+    const createSocketShim = globals.vibetopSocketShim.createSocketShim;
     const createSriShim = globals.vibetopSri.createSriShim;
     const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
     const rewriteCss = globals.vibetopRewriteCss.rewriteCss;
@@ -340,6 +341,18 @@
       parse: codec.parseProxyUrl,
     });
 
+    // The page's `WebSocket` (`engine/client/socket-shim.js`). It gets the bundle's builder
+    // like every other network sink — so a socket to a stranger's origin is addressed at the
+    // stranger's realm and the door dials it — plus one thing no other sink needs: the
+    // *connect* scheme, which is the realm's (`wss:` on an https page) whatever the
+    // destination's socket scheme is, because the CSP lets sockets through only to realm
+    // hosts and the plain-or-secure choice downstream is the door's `upgrade()` to make.
+    const socketShim = createSocketShim({
+      realm, url, parse: codec.parseProxyUrl,
+      socketType: codec.resourceTypeString({ isWebSocket: true }),
+      proxyProtocol: physical.split(':')[0] === 'https' ? 'wss:' : 'ws:',
+    });
+
     // Both ends of `postMessage` (`engine/client/message-shim.js`). It is constructed with the
     // window alone and asked for nothing else, because the conversions belong to the bridge —
     // which realm, which relationship — and the bridge is spliced *after* this bundle. So the
@@ -392,6 +405,7 @@
     const names = jsHelpers.patch(globals, adoptSinks);
     const hist = historyShim.patch(globals);
     const workers = workerShim.patch(globals);
+    const sockets = socketShim.patch(globals);
     const markup = htmlSink.patch(globals);
     const styles = cssSink.patch(globals);
     const messages = messageShim.patch(globals);
@@ -423,7 +437,7 @@
     });
 
     const report = {
-      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink, cssSink, messageShim, referrer,
+      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, socketShim, htmlSink, cssSink, messageShim, referrer,
       documentUri, performanceShim, sriShim,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
@@ -434,9 +448,9 @@
       destination: parsed.destUrl,
       session, window,
       installed: dom.patched.concat(attrs.patched, ctors.patched, integrity.patched, net.patched, jar.patched, names.patched, hist.patched,
-        workers.patched, markup.patched, styles.patched, messages.patched, refs.patched, uris.patched, timings.patched),
+        workers.patched, sockets.patched, markup.patched, styles.patched, messages.patched, refs.patched, uris.patched, timings.patched),
       skipped: dom.skipped.concat(attrs.skipped, ctors.skipped, integrity.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
-        workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped),
+        workers.skipped, sockets.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped),
       // Not a snapshot: frames are adopted as the page reaches them, so this object's two arrays
       // grow after the report is built, and a diagnostics read of `__vtClient.frames.patched`
       // answers what the page's own frames have been given *so far*. (`names.frames` is the

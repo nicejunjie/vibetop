@@ -223,11 +223,12 @@ async def main():
             assert isolation == ['SecurityError'] * 3, isolation
             # Exercise browser API → origin rewrite → actual upstream upgrade,
             # including binary frames. An nginx-only echo cannot cover this.
-            # Asked last on purpose: it is the one capability the native page cannot yet
-            # construct — a bare `ws://` reaches the native `WebSocket` unwritten and the
-            # browser refuses it as insecure-from-HTTPS, the same gap family as workers —
-            # and a refusal must not hide the twelve verdicts behind it. (The door itself
-            # answers an upgrade since 9fcd812; what is missing is the construction shim.)
+            # Asked last on purpose: on native this rides the newest shim — a bare `ws://`
+            # from an HTTPS realm page used to reach the native `WebSocket` unwritten and
+            # die at the realm CSP as a console message no load-only probe sees (ChatGPT's
+            # conduit, 2026-12-30); the socket shim now dials it through the door — and a
+            # refusal must not hide the twelve verdicts behind it. (The door itself
+            # answers an upgrade since 9fcd812.)
             # A working socket is still the claim — a refusal stays a refusal, untolerated.
             socket_result = await frame.locator('body').evaluate('''()=>new Promise((resolve,reject)=>{
                 const socket=new WebSocket('ws://a.source-one.test/socket');socket.binaryType='arraybuffer';

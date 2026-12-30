@@ -178,7 +178,7 @@ const CLIENT_BUNDLE = ['../url-codec.cjs', '../../realm-host.js', 'realm.js', 'd
   'referrer-shim.js', 'document-uri.js',
   'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js',
   '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'css-sink.js', 'message-shim.js',
-  'performance-shim.js', 'sri-shim.js', 'engine-api.js', 'bootstrap.js'];
+  'performance-shim.js', 'socket-shim.js', 'sri-shim.js', 'engine-api.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway

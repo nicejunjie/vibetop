@@ -20,6 +20,7 @@ const { createWorkerShim } = require('./worker-shim.js');
 const { createHtmlSink } = require('./html-sink.js');
 const { createCssSink } = require('./css-sink.js');
 const { createMessageShim } = require('./message-shim.js');
+const { createSocketShim } = require('./socket-shim.js');
 const { createSriShim } = require('./sri-shim.js');
 const { rewriteHtml, encodeAttributeValue } = require('../rewrite-html.cjs');
 const { rewriteCss } = require('../rewrite-css.cjs');
@@ -79,6 +80,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopCssSink: {createCssSink},
     vibetopMessageShim: {createMessageShim},
     vibetopPerformance: {createPerformanceShim},
+    vibetopSocketShim: {createSocketShim},
     vibetopSri: {createSriShim},
     // The window's own history, and the listener registry a `popstate` arrives
     // through: what the history shim compares `this` against, and what it must not
@@ -92,6 +94,18 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     open(method, address, async) { calls.push({ via: 'open', method, address, async }); },
     send(body) { calls.push({ via: 'send', body }); },
   };
+  // The socket surface, in the shape a browser has it: a constructor that records the
+  // address it was dialled at, and prototype accessors behind a brand check.
+  globals.WebSocket = function FakeWebSocket(address) {
+    if (new.target === undefined) throw new TypeError('Failed to construct');
+    this._address = address; calls.push({ via: 'websocket', input: address });
+  };
+  globals.WebSocket.OPEN = 1;
+  globals.WebSocket.prototype = {};
+  Object.defineProperty(globals.WebSocket.prototype, 'url', {
+    get() { if (this._address === undefined) throw new TypeError('Illegal invocation'); return this._address; },
+    configurable: true, enumerable: true,
+  });
   globals.History.prototype = {
     pushState(state, title, address) { calls.push({ via: 'pushState', state, title, address }); },
     replaceState(state, title, address) { calls.push({ via: 'replaceState', state, title, address }); },
@@ -318,10 +332,22 @@ test('CSS the page hands the browser after the sheets were served goes through t
 test('the report says what was installed and what was not', () => {
   const { installed: names, skipped } = installed();
   for (const name of ['fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.send', 'HTMLAnchorElement.href', 'HTMLImageElement.src',
-    'Element.setAttribute', 'Element.getAttribute', 'History.pushState', 'History.replaceState', 'popstate'])
+    'Element.setAttribute', 'Element.getAttribute', 'History.pushState', 'History.replaceState', 'popstate', 'WebSocket'])
     assert.ok(names.includes(name), name + ' should be installed: ' + names.join(', '));
   assert.ok(skipped.includes('HTMLTrackElement.src'),
     'an interface without the property is reported rather than faked: ' + skipped.join(', '));
+});
+
+test('a socket the page constructs is dialled through the door, and reads back as a socket', () => {
+  const { globals } = installed();
+  assert.equal(globals.WebSocket.OPEN, 1, 'the statics ride the wrapper');
+  const socket = new globals.WebSocket('wss://ws.chatgpt.com/p3/1');
+  const parsed = codec.parseProxyUrl(socket._address);
+  assert.ok(parsed, 'the address the browser dials is one of ours: ' + socket._address);
+  assert.ok(socket._address.startsWith('wss://' + REALM_HOST), 'on the realm’s own secure scheme: ' + socket._address);
+  assert.equal(parsed.destUrl, 'https://ws.chatgpt.com/p3/1');
+  assert.equal(parsed.resourceType, codec.resourceTypeString({ isWebSocket: true }), 'and it says it is a socket');
+  assert.equal(socket.url, 'wss://ws.chatgpt.com/p3/1', 'the page reads back the socket address it named');
 });
 
 test('pushState takes the site address and leaves the browser a proxy URL', () => {
