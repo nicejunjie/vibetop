@@ -535,6 +535,13 @@ says which it is.
   bare because an import map is the browser's to apply. What the pass does not reach is named in
   that file's own header: member access (`window.location`), bare specifiers, binding positions,
   `typeof`/`delete`, and `import.meta` besides `.url`.
+  **And one gap found from the other end** (the sweep below, 2026-12-30): "a page cannot be
+  handed a rewritten script without them" is true of the realm the bundle installs in, and
+  unproven of a realm that runs a rewritten script *before* the bundle reaches it — pdf.js,
+  Excalidraw and codemirror's sandbox frame each throw `__vt$top is not a function` on the
+  native engine exactly as they do on hammerhead. The rewrite is not the difference between
+  the engines; whichever realm owns the script is. So the helper's availability in a child
+  realm is a claim the native engine has to *test*, not one it inherits from being smaller.
 - **`engine/client/`** — the realm's `location`, the DOM URL properties, the
   `fetch`/`XMLHttpRequest` shim and `document.cookie` exist (all as shims to be installed,
   the first two with their tables pinned against the old engine's), and now so do the
@@ -753,6 +760,33 @@ says which it is.
   defined, and the module the door serves for that URL carries no rewrite at all — two
   copies of `style-mod.js` with different contents, one executed where the helper is
   missing. Tracked as its own unit; it costs the same user on either engine.
+  **Not from this week's engine work**, measured: the same check at `b9af9ba` (the commit
+  whose text claims the pass was green) fails the same way, and the same site renders
+  correctly in the same WebKit build with no proxy at all. So the pass was green *earlier*
+  than the sentence said, and the bug is Lite's, of unknown vintage.
+- **The wider sweep the old engine got, now given to the new one** — seven sites chosen for
+  what they exercise (a module worker that renders, a canvas app, a sandboxed editor, a WASM
+  calculator) rather than for fame, by `tests/e2e/browser-proxy/probe-sites.py`, one harness
+  boot per engine, fresh profile each, WebKit, no Google. **The two columns were
+  byte-identical** — same verdicts, same page errors, same worker counts, zero escaped
+  requests on either side:
+
+  | site (`probe-sites.py`) | hammerhead | native |
+  |---|---|---|
+  | hnews, python docs, w3s-tryit | PASS | PASS |
+  | codemirror — the editor text exists | PASS | PASS |
+  | geogebra calculator | PASS | PASS |
+  | pdf.js viewer (module worker) | FAIL | FAIL |
+  | Excalidraw (canvas SPA) | FAIL | FAIL |
+
+  Two readings this table is worth buying. A **PASS here is weaker than a PASS in
+  `check-public.py`**: codemirror passes because the probe only asks for the editor's text,
+  and it still throws — the named-interaction check above is the one that notices. And the
+  two FAILs are the same bug as codemirror's, on both engines: `__vt$top is not a function`.
+  So the sweep's verdict on the native engine is that it is **not the cause of anything
+  observed** — and that the one defect it shares is Lite's `top`/`parent` rewrite, not a
+  native gap. Read that as a floor on the native engine, not as parity on the hard sites:
+  the sites that pass are sites where either engine does nothing interesting.
 - A checked-in **known-gaps list** for the native engine — explicit, not silently
   failing — and deleting hammerhead requires every isolation assertion to pass on
   the native engine first.

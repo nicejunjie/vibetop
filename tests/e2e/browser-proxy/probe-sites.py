@@ -1,0 +1,90 @@
+"""How far does an engine get on real sites that are not in the acceptance pass?
+One JSON line per site, so two engines' columns can be read side by side. This is a
+probe, not a gate: it records what a site does, and the interesting column is usually
+the errors rather than the verdict. Start public-harness.cjs and pass its JSON, or pass
+--plain to see the same site with no proxy at all (what the site does to a real browser).
+"""
+import asyncio
+import argparse
+import json
+import sys
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+from engines import CHROMIUM, WEBKIT
+from playwright.async_api import async_playwright
+
+# (name, url, selector to look for in any frame, text that selector must contain).
+# Chosen for what they exercise rather than for how famous they are: a module worker that
+# renders (pdf.js), a worker + WASM calculator, a canvas app, an editor in a sandboxed
+# iframe, and two sites whose pages are mostly plain HTML, which is the baseline an
+# engine fails when it breaks something simple.
+SITES = [
+    ('hnews', 'https://news.ycombinator.com/', '.hnname', 'Hacker News'),
+    ('python', 'https://docs.python.org/3/library/stdtypes.html', 'a:has-text("str")', None),
+    ('pdfjs', 'https://mozilla.github.io/pdf.js/web/viewer.html', '#viewerContainer', 'Figure'),
+    ('w3s-tryit', 'https://www.w3schools.com/html/tryit.asp?filename=tryhtml_default', 'iframe', None),
+    ('codemirror', 'https://codemirror.net/try/', '.cm-content', 'console.log'),
+    ('excalidraw', 'https://excalidraw.com/', 'canvas', None),
+    ('geogebra', 'https://www.geogebra.org/calculator', 'ggb-toolbar, .ggb-toolbar, [class*=toolbar]', None),
+]
+SETTLE_MS = 15000
+
+
+async def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('engine', choices=['chromium', 'webkit'])
+    parser.add_argument('config_file', nargs='?', default=None)
+    parser.add_argument('--plain', action='store_true', help='no proxy: the site as a real browser sees it')
+    parser.add_argument('--sites', nargs='+', default=None)
+    args = parser.parse_args()
+    if not args.plain and not args.config_file:
+        parser.error('pass the harness JSON file, or --plain')
+    config = None if args.plain else json.loads(Path(args.config_file).read_text().strip().splitlines()[-1])
+    selected = set(args.sites) if args.sites else None
+    async with async_playwright() as p:
+        options = dict(headless=True, executable_path=WEBKIT if args.engine == 'webkit' else CHROMIUM)
+        if args.engine == 'chromium':
+            options['chromium_sandbox'] = False
+        if config:
+            options['proxy'] = {'server': config['browserProxy']}
+        browser = await getattr(p, args.engine).launch(**options)
+        device = {k: v for k, v in p.devices['iPhone 13'].items() if k != 'default_browser_type'} if args.engine == 'webkit' else {}
+        for name, url, selector, expected in SITES:
+            if selected and name not in selected:
+                continue
+            context = await browser.new_context(ignore_https_errors=True, **device)
+            page = await context.new_page()
+            errors, worker_errors, escaped = [], [], []
+            page.on('pageerror', lambda e: errors.append(str(e)[:300]))
+            page.on('worker', lambda w: w.on('error', lambda e: worker_errors.append(f'{w.url.rsplit("/", 1)[-1][:40]}: {str(e)[:200]}')))
+            page.on('request', lambda r: escaped.append(r.url) if urlsplit(r.url).scheme in ('http', 'https', 'ws', 'wss')
+                    and config and not (urlsplit(r.url).hostname or '').endswith('.vt-proxy.example.com') else None)
+            found, title, workers = None, '', 0
+            try:
+                await page.goto((config['parent'] + '/app?url=' + quote(url, safe='')) if config else url,
+                                wait_until='domcontentloaded')
+                await page.wait_for_timeout(SETTLE_MS)
+                title = await page.title()
+                workers = len(page.workers)
+                if selector:
+                    for frame in page.frames:
+                        try:
+                            locator = frame.locator(selector).first
+                            if not await locator.count():
+                                continue
+                            text = (await locator.inner_text(timeout=3000)) if expected else ' '
+                        except Exception:
+                            continue
+                        if expected is None or expected in text:
+                            found = frame.url.rsplit('/', 1)[-1][:40] or frame.url[:40]
+                            break
+                verdict = 'PASS' if found else 'FAIL'
+            except Exception as exc:
+                verdict, errors = 'FAIL', errors + [str(exc)[:300]]
+            print(json.dumps({'site': name, 'status': verdict, 'matchedIn': found, 'title': title[:60],
+                              'workers': workers, 'page_errors': errors[:4], 'worker_errors': worker_errors[:4],
+                              'escaped': escaped[:3]}), flush=True)
+            await context.close()
+        await browser.close()
+
+asyncio.run(main())
