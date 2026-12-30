@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_715 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_716 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -738,6 +738,7 @@ _715 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The version of HTTP the site is dialled in decides whether Cloudflare answers with the page](#the-version-of-http-the-site-is-dialled-in-decides-whether-cloudflare-answers-with-the-page)
 - [A frame the page names is handed to the door on the page's own realm](#a-frame-the-page-names-is-handed-to-the-door-on-the-pages-own-realm)
 - [The browser's own record of how the document arrived answers in the wrong currency](#the-browsers-own-record-of-how-the-document-arrived-answers-in-the-wrong-currency)
+- [A word in `Content-Encoding` the door has never heard of is the site saying "not encoded"](#a-word-in-content-encoding-the-door-has-never-heard-of-is-the-site-saying-not-encoded)
 
 <!-- END TOC -->
 
@@ -27297,3 +27298,30 @@ would be a third answer nobody has. Rewriting the entry on the door — it is th
 the name, after the door has long finished with the bytes. And patching `Performance.prototype` rather
 than the instance — the same reach either way, and an instance property keeps a worker that lacks the
 patched class from inheriting a half-install.
+
+## A word in `Content-Encoding` the door has never heard of is the site saying "not encoded"
+
+**Symptom.** Desmos loaded on the native engine — calculator, canvas, everything — except one red line in
+the console: a telemetry beacon answered `500 Browser request unavailable`, the door's own words for "I
+threw". The engine being replaced answered the same beacon `204` and said nothing. The door log named the
+throw: `The site sent a body encoded as none, which this process cannot decode`.
+
+**Cause.** `Content-Encoding: none` is a real server's spelling of "not encoded" — not an RFC token, but a
+word in use. The native serve path treated every value of that header as an encoding to undo and threw on
+one it had no decoder for; a plain browser ignores a word it does not know and reads the bytes, which is
+why the same response reaches a tab unchanged on both the site's origin and the old engine. The buffered
+`fetch()` path already tolerated the unknown token — but it then *deleted* the `content-encoding` header
+anyway, which would have handed the browser encoded bytes labelled plain had the word ever named a real
+encoding it did not know.
+
+**Fix.** One rule in both places: only a body that was actually undone loses its `Content-Encoding` and
+`Content-Length`; an unknown token passes through with its header and its bytes, and a *known* encoding
+that fails to decode still throws — corrupt gzip is a failure, an unknown word is a vocabulary the site
+speaks. The rewrite still runs underneath the kept header, and the rewrite path sets its own
+`Content-Length`, so nothing stale rides along. Pinned in `native-serve.test.cjs`; measured afterwards,
+the beacon answers `204` with the site's own empty body.
+
+**Rejected.** Adding `none` to the decoder table as an identity mapping — that fixes the one word measured
+today and leaves the next unknown token (a future `br2`, a typo) to throw the same 500; the rule is about
+*unknown*, not about `none`. And refusing the response outright — the engine being replaced delivers these
+bodies, and a door that 500s what a browser renders has raised a parity gap in the wrong direction.

@@ -33,7 +33,7 @@
 
 const {charsetFromMeta, PRIORITY} = require('./engine/request-path.cjs');
 const {injectScripts, dropMetaPolicy} = require('./engine/inject.cjs');
-const {decodeBody} = require('./native-upstream.cjs');
+const {decodeBody, DECODERS} = require('./native-upstream.cjs');
 const {rewritePlaylist} = require('./hls-patch.cjs');
 
 function collect(response) {
@@ -154,11 +154,18 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
     if (kind === 'raw') return result;
 
     const transfer = String(upstream.headers['content-encoding'] || '').toLowerCase().split(/[,;]\s*/)[0];
-    // A body this pipeline means to rewrite has to be undone first, and an encoding it
-    // has no decoder for is a failure rather than a pass-through: the alternative is
-    // rewriting bytes as if they were text and calling the result a page.
-    const bytes = decodeBody(await collect(upstream.res), transfer);
-    if (transfer) { delete result.headers['content-encoding']; delete result.headers['content-length']; }
+    // A body this pipeline means to rewrite has to be undone first. An encoding it has a
+    // decoder for but cannot undo is a failure — rewriting corrupt bytes as if they were
+    // text would call the result a page. An encoding it has never *heard* of is something
+    // else: `Content-Encoding: none` is a real server's spelling of "not encoded", a plain
+    // browser ignores the word and reads the bytes, and the engine being replaced delivers
+    // such a body today — refusing it here answered Desmos's telemetry beacon with a 500
+    // (measured 2026-12-30) while the old column was silent. So an unknown token passes
+    // through with its header and its bytes, and only a body that was actually undone loses
+    // them.
+    const undone = DECODERS[transfer] ? transfer : '';
+    const bytes = decodeBody(await collect(upstream.res), undone);
+    if (undone) { delete result.headers['content-encoding']; delete result.headers['content-length']; }
     result.bytes = bytes;
 
     const declared = engine.charsetOf({contentType, url: destination, bytes, requested, kind});

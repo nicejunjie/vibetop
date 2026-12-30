@@ -164,6 +164,21 @@ test('bytes the pipeline does not read keep everything they had',async()=>{
   } finally {await site.close();}
 });
 
+test('a body labelled with a word the door does not know is served, not refused',async()=>{
+  // `Content-Encoding: none` is a real server's spelling of "not encoded". Throwing on the
+  // unknown word answered Desmos's telemetry beacon with a 500 (measured 2026-12-30) where
+  // the engine being replaced delivers the body — a plain browser ignores a word it does not
+  // know and reads the bytes, so the door passes them through with the word attached, and
+  // the rewrite still runs underneath.
+  const site=await up((req,res)=>{res.writeHead(200,{'content-type':'text/html','content-encoding':'none'});res.end(PAGE);});
+  try {
+    const page=await site.serve({url:'http://site.example/a/b'});
+    assert.equal(page.kind,'page','the body was read, not refused');
+    assert.ok(page.body.toString().includes('https://realm.test/sess1/http://site.example/a/p.png'),'and rewritten: '+page.body);
+    assert.equal(page.headers['content-encoding'],'none','the word the site used travels on: '+JSON.stringify(page.headers['content-encoding']));
+  } finally {await site.close();}
+});
+
 test('an XHR that answers HTML is data, not a document',async()=>{
   const site=await up((req,res)=>{res.writeHead(200,{'content-type':'text/html'});res.end(PAGE);});
   try {

@@ -343,7 +343,10 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
     const encoding = String(response.headers['content-encoding'] || '').toLowerCase().split(/[,;]\s*/)[0];
     const decoded = decodeBody(body, DECODERS[encoding] ? encoding : '');
     const headers = {...response.headers};
-    if (encoding) { delete headers['content-encoding']; delete headers['content-length']; }
+    // Only a body that was actually undone loses its header: a token with no decoder left the
+    // bytes as the site sent them, and stripping the header would hand the browser encoded
+    // bytes labelled plain — the opposite of the pass-through the comment above promises.
+    if (DECODERS[encoding]) { delete headers['content-encoding']; delete headers['content-length']; }
     return {statusCode: response.statusCode, headers, body: decoded, encoding: encoding || null, url: request.url};
   }
 
@@ -455,4 +458,4 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
 }
 
 module.exports = {createNativeUpstream, parseEgressProxy, acceptEncoding, forwardHeaders, header, decodeBody, egressRefusal,
-  http2Headers, http2Retryable, HOP_BY_HOP, H2_FORBIDDEN};
+  http2Headers, http2Retryable, HOP_BY_HOP, H2_FORBIDDEN, DECODERS};
