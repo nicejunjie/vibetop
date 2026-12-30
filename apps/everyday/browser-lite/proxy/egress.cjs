@@ -330,7 +330,10 @@ class EgressProxy {
     await new Promise(resolve => this.server.close(resolve));
   }
 }
-module.exports = {EgressProxy, publicAddress};
+// `failedKind` is exported because the door's own socket answer (`native-websocket.cjs`)
+// reports a dial failure under the same header name and with the same words this process's
+// `X-VT-Failed` already uses — one vocabulary for "why the site was not reached".
+module.exports = {EgressProxy, publicAddress, failedKind};
 if (require.main === module) {
   const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   if (!config.socket || !/^[a-f0-9]{64}$/.test(config.secret)) throw new Error('Invalid egress configuration');

@@ -405,14 +405,29 @@ what turned "the `#data` element never filled in" into that sentence in one run.
 `CLIENT_BUNDLE` (one wire format, two runtimes — `docs/design-decisions.md`), and
 `bootstrap.js` installs itself, publishing `window.__vtClient` as `{installed, skipped}` or
 `{error}`. Both cookie assertions (`private_a=secret_a`, `visible_a=value_a`) now pass natively:
-`fetch('/api')` leaves the page as a proxy URL. The column stops at the fixture's
+`fetch('/api')` leaves the page as a proxy URL. The column stopped at the fixture's
 `new WebSocket('ws://a.source-one.test/socket')`, which reaches the native constructor as a bare
 `ws://` and is refused by the browser as insecure-from-HTTPS — the same gap family as workers, and
-one the door cannot fix alone: it answers an upgrade with a named 501 today, so a construction
-shim turns that `SecurityError` into a refusal the page can see rather than into a working socket.
-What is left between this column and a page running unaided is therefore **workers**,
-**`postMessage` origins**, and **a WebSocket answer that is not a 501** — all three named, none a
-regression, and the log's only remaining 403s are the worker requests themselves.
+one the door could not fix from the server side while it answered an upgrade with a named 501: the
+refusal happens in the page, before a byte is sent.
+
+**The door's half of that landed the next day.** `serveNativeUpgrade()` dials an admitted upgrade
+through the guarded egress and then gets out of the way: `native-upstream.cjs`'s `upgrade()`
+(absolute-form `ws://` for a plain site, CONNECT-and-talk for a secure one, on a socket pool of its
+own so a long-lived socket cannot eat one of a page's eight request slots), and
+`native-websocket.cjs` for everything the pipe does not decide — the site's own `Host` and `Origin`,
+its jar's `Cookie`, no `Referer`, the `101` and the site's `Sec-WebSocket-*` answers written back by
+hand, the handshake's `Set-Cookie` into the jar and back to the tab as mirror copies, and either end
+hanging up ending the other. `websocket-native.test.cjs` is the native twin of
+`websocket-gateway.test.cjs`, asserting the same facts at the site — the socket's own `host`/`origin`
+and no `referer`, a real key verified in the browser, a cookie set by a handshake then sent by the
+next socket, three refusals that cost the site nothing, and `revoke-lease` closing a live socket.
+What the column still stops at is the *page's* half: a **`WebSocket` construction shim** turning
+`new WebSocket('ws://site/socket')` into a proxy URL whose destination slot says `http://…`, because
+the wire format has no slot for a socket scheme (`docs/design-decisions.md`). What is left between
+this column and a page running unaided is therefore **workers**, **`postMessage` origins** and that
+shim — all three named, none a regression, and the log's only remaining 403s are the worker requests
+themselves.
 
 ## What the native engine cannot do yet (the known-gaps list)
 
@@ -487,9 +502,14 @@ says which it is.
   old engine deleted stale copies at response time, the shim dedupes at read time); and this path
   shares one jar across realms where the old engine used a per-context one, so tough-cookie's
   domain matching is the only fence. A WebSocket upgrade on this path is **not** the old
-  engine's any more: `NativeProxy` answers it with 501 and `X-VT-Refused: native-websocket`,
-  which changes native-mode behaviour even on a host that *has* the old engine installed (it
-  used to ride hammerhead's pipeline there) — native mode is a test-only switch today, so
+  engine's any more either: `gateway.serveNativeUpgrade()` answers it and `NativeProxy`'s
+  `_onUpgradeRequest` throws by name instead of answering 501, so a native process neither rides
+  hammerhead's websocket pipeline nor leaves the door's jar out of the handshake — `nativeCookie()`
+  is shared with the page path precisely so a site cannot tell a socket's cookie from the same
+  page's `fetch` cookie (a `wss:` destination counts as secure there, as it does inside the jar),
+  and a handshake's `Set-Cookie` is fed to the jar and handed back as a mirror copy like any other
+  response. That changes native-mode behaviour even on a host that *has* the old engine installed
+  (a socket used to ride hammerhead's pipeline there) — native mode is a test-only switch today, so
   nothing live regressed.
 - **A submit's body travels.** `serveNative` reads one for any method that is not `GET`/`HEAD` —
   the replayed copy when `gate()` already captured the navigation, the socket otherwise, bounded by

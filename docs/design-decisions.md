@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_673 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_675 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -696,6 +696,8 @@ _673 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The fixture check's realm mode came from the shell, so a forgotten variable looked like a broken bridge](#the-fixture-checks-realm-mode-came-from-the-shell-so-a-forgotten-variable-looked-like-a-broken-bridge)
 - [Browser Lite: a native door that booted without rammerhead still reached for it — on the second jar](#browser-lite-a-native-door-that-booted-without-rammerhead-still-reached-for-it-on-the-second-jar)
 - [Browser Lite: the client bundle had never run in a page, and the page had no codec](#browser-lite-the-client-bundle-had-never-run-in-a-page-and-the-page-had-no-codec)
+- [Browser Lite: a native WebSocket is dialled from a URL whose destination says `http`](#browser-lite-a-native-websocket-is-dialled-from-a-url-whose-destination-says-http)
+- [Browser Lite: a handshake's `Origin` is the site's own, and a request's is the realm's](#browser-lite-a-handshakes-origin-is-the-sites-own-and-a-requests-is-the-realms)
 
 <!-- END TOC -->
 
@@ -25549,3 +25551,90 @@ now, and asserts `fetch !== native` afterwards. Two of that file's own tests wer
 install themselves; once the self-install landed, the second install made `pushState` throw
 `SecurityError` on an already-proxied address — the double install was not harmless, which is the
 other reason the old tests never noticed the missing one.
+
+## Browser Lite: a native WebSocket is dialled from a URL whose destination says `http`
+
+**Symptom.** The door had its upgrade path written — `gate()` admitting the socket, a dial built,
+a relay tested against real `net` sockets — and the first end-to-end attempt was refused with a
+`403` before the dial was made. The URL under test had been spelled the obvious way, with the
+socket's own scheme in the destination slot:
+`http://bl-…:7681/<session>!w!ws://a.source-one.test/socket`.
+
+**Cause.** The wire format has no place for a socket's scheme. `parseProxyUrl` ends with
+`SUPPORTED_DESTINATION = /^(?:https?|file):/` and returns **null** for anything else — in the old
+engine's codec exactly as in ours, which `url-codec-parity.test.cjs` would have shown had anyone
+fed it a `ws:` destination. A null parse is not "not one of ours" to `gate()`, it is "a request I
+cannot attribute", and the last line of that function is `if (upgrade || req.method !== 'GET')
+return deny(res)`: an unattributable *upgrade* is refused, where an unattributable page would have
+been served as a bare path on the realm host. So the obvious spelling failed with the door's
+policy answer, not with a parse error, which is what made it look like an admission bug.
+
+**Fix.** Nothing in the format changed, because the format was already right and the live fixture
+proved it: capturing the hammerhead path's own upgrade request line shows
+`…!w!a.source-one.test/http://a.source-one.test/socket`. A WebSocket proxy URL therefore carries
+a **web** destination plus the `!w!` flag, and the scheme is re-derived where it is acted on —
+`native-upstream.cjs`'s `upgrade()` maps `ws:`/`http:` to a plain proxied request with an
+absolute-form `ws://` request line, and `wss:`/`https:` to CONNECT-then-talk. The mapping is
+lossless in the one direction that matters: `webUrl()` in `realm-url.cjs` sends `wss:` to
+`https:`, so a secure site's jar lookup still sees a secure address and still releases its
+`Secure` cookies (tough-cookie agrees, measured: `wss:` is secure to it, `ws:` is not), while
+`ws:` lands on `http:` and correctly withholds them. The dial is where the transport is decided,
+and it is the only place that has to know.
+
+The dial got a pool of its own while at it. Measured: Node does not return an upgraded socket to a
+keep-alive agent — the socket belongs to the conversation now — so a socket dialled through the
+request agent holds one of its `maxSockets: 8` slots for the life of the connection. A page that
+opens four sockets would then have four fewer slots for the fetches it is still making, which is
+an outage caused by a feature working. `createTunnelPool(BROWSER_TLS)` is therefore instantiated
+twice: one for requests, one for upgrades.
+
+**Rejected.** Extending `SUPPORTED_DESTINATION` to `ws(s):` (the format is shared with the old
+engine and with every proxy URL already sitting in a tab's history and a page's cache — a
+destination slot that parses in one engine and not the other is the parity test's whole reason to
+exist, and the change would buy nothing the flag does not already say); putting the scheme in the
+descriptor (a new slot letter, for a fact the `!w!` flag and the proxy scheme already carry
+together); and having the *door* rewrite the destination to `ws:` before dialling, which would put
+the transport decision one layer above the thing that dials and leave `native-upstream`'s
+`upgrade()` unable to answer a `ws:` URL asked of it directly.
+
+**Trap worth naming.** `server.close()` never fires after a socket has been upgraded — the
+listener is gone but the accepted connection is not, and the site's half of a socket the door
+closed stays open until somebody ends it. Three dial tests therefore reported
+`Promise resolution is still pending but the event loop has already resolved` with **zero** failed
+assertions, which reads as a broken test runner rather than as a socket nobody closed; the tests
+now capture the site's sockets and destroy them themselves before awaiting `close()`.
+
+## Browser Lite: a handshake's `Origin` is the site's own, and a request's is the realm's
+
+**Symptom.** None yet — this is a fork taken deliberately, and it looks like a bug to whoever
+reads the two files next to each other. `native-request.cjs` sends the **realm**'s origin for a
+page and its assets; `native-websocket.cjs` sends the **site**'s origin for a handshake, from the
+same tab, on the same door.
+
+**Cause.** The two requests are checked differently upstream. A fetch's `Origin` is a CORS input:
+the site answers in terms of the origin it can see, Lite's CORS policy is written in realm terms,
+and the realm is what the tab really is. A handshake's `Origin` is an *identity* check —
+cross-site WebSocket hijacking is defended by a site comparing this header against the page that
+opened the socket — and the page the site means is `https://site.example`, which it wrote itself,
+not a `bl-…` host it never heard of. Sending the realm's origin there would make every such site
+refuse every socket, in a way that looks like Lite breaking WebSockets.
+
+**Fix.** `upgradeHeaders()` overwrites `origin` with `new URL(destination).origin` — the site's
+own, `wss:` included, because `wss://shop.example:8443` and `https://shop.example:8443` are
+different origins to a site that checks. The old engine sends the destination's origin here and
+`tests/e2e/browser-proxy/check-gateway.py` asserts it at the site, so the fixture is the referee
+rather than a reading of the RFC. `referer` is dropped for the same family of reason: a browser
+sends none with a handshake, and the tab's would be a proxy URL — a `bl-…` address with a session
+id in it that the site could only misread.
+
+**Rejected.** Sending the realm's origin for consistency with the request path (consistency with
+what the site *checks*, not with what the sibling module does); sending both (a site that compares
+`Origin` to `Host` would then fail on one of them, and a handshake has no room for a maybe); and
+rewriting the `Origin` back to the realm on the way out, which the old engine does not do and which
+would need the tab to know what it asked for.
+
+**Trap worth naming.** `Connection: keep-alive, Upgrade` is what a browser writes, and a dial that
+simply forwards the tab's headers can end up asserting nothing — measured, a `GET` with neither
+`connection` nor `upgrade` completes as an ordinary `200`, which relayed as a socket would look
+like a site that switched and then said nothing. The policy therefore *removes* the pair and the
+dial *asserts* it, so the one place that decides the transport is the one place that states it.

@@ -230,3 +230,103 @@ test('the engine\'s fetch slot is filled by this, and only by this',async()=>{
     assert.throws(()=>createNativeEngine({url:()=>''}).fetch({url:'http://site.example/'}),/cannot fetch/);
   } finally {await upstream.close();site.closeAllConnections();await egress.close();await new Promise(r=>site.close(r));}
 });
+
+
+// `upgrade()` — the same way out, without the body handling. The policy around it (which
+// headers the site is given, what the tab is answered with) is `native-websocket.test.cjs`;
+// what is proved here is the dial: the wire form it writes, the socket it hands back, and that a
+// socket it consumed is not left in the request pool for a later page to trip over.
+//
+// Teardown note, because it cost a debugging session: a site that took an upgrade keeps its half
+// of the conversation open after the caller destroys its own socket — the door is what closes it
+// in production, by hanging up at the egress — so these tests end the site's sockets themselves
+// before waiting for `server.close()`.
+
+test('a ws: destination is dialled as an upgrade, and the socket comes back instead of a body',{timeout:20000},async()=>{
+  const seen=[],siteSockets=[];
+  const site=http.createServer();
+  site.on('upgrade',(req,socket,head)=>{
+    siteSockets.push(socket);
+    seen.push({url:req.url,headers:req.headers,head:head.length});
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: abc\r\n\r\n');
+    if(head.length)socket.write(head);
+    socket.on('data',chunk=>socket.write('echo:'+chunk));
+  });
+  const sitePort=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'1.1.1.1',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
+  const upstream=createNativeUpstream({proxy:await egress.listen()});
+  try {
+    // Only the tab's own headers: the dial asserts `Connection`/`Upgrade` itself, so a caller
+    // that forgot them still gets a socket rather than a `200` with a body.
+    const answer=await upstream.upgrade({url:'http://site.example/socket?x=1',headers:{
+      host:'site.example',origin:'http://site.example',cookie:'sid=1',connection:'keep-alive, Upgrade',upgrade:'websocket','sec-websocket-key':'k'}});
+    assert.equal(answer.statusCode,101,'the switch is the answer, not a response with a body');
+    assert.equal(answer.headers['sec-websocket-accept'],'abc','and its headers are handed on for the door to relay');
+    assert.ok(answer.socket,'a socket, which is the rest of the conversation');
+    assert.equal(answer.head.length,0,'no frame had arrived by the time the switch was read');
+    const echoed=await new Promise(resolve=>{answer.socket.once('data',chunk=>resolve(chunk.toString()));answer.socket.write('ping');});
+    assert.equal(echoed,'echo:ping','and the socket speaks for itself from here');
+    assert.equal(seen[0].url,'/socket?x=1','the egress rewrote the absolute form: '+seen[0].url);
+    assert.equal(seen[0].headers.host,'site.example','the site is named, though the socket went to the proxy');
+    assert.equal(seen[0].headers.upgrade,'websocket');
+    assert.equal(seen[0].headers.connection,'Upgrade','the tab wrote `keep-alive, Upgrade`; the site gets the upgrade');
+    assert.equal(seen[0].headers['proxy-authorization'],undefined,'the egress credential stops at the egress');
+    answer.socket.destroy();
+  } finally {
+    await upstream.close();await egress.close();siteSockets.forEach(socket=>socket.destroy());
+    await new Promise(resolve=>site.close(resolve));
+  }
+});
+
+test('a site that answers a handshake like a request is answered, not hung on',{timeout:20000},async()=>{
+  const siteSockets=[];
+  const site=http.createServer((req,res)=>{res.writeHead(401,{'www-authenticate':'Bearer'});res.end('no socket here');});
+  site.on('upgrade',(req,socket)=>{siteSockets.push(socket);socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');});
+  const sitePort=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'1.1.1.1',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
+  const upstream=createNativeUpstream({proxy:await egress.listen()});
+  try {
+    const answer=await upstream.upgrade({url:'ws://site.example/socket'});
+    assert.equal(answer.statusCode,401,'the site\'s own refusal, which the door relays as it is');
+    assert.equal(answer.socket,null,'and no socket to pipe: nobody is reading a handshake\'s error body');
+    await assert.rejects(upstream.upgrade({url:'ftp://site.example/socket'}),/dials ws or wss/,'a scheme that is not a socket is named, not dialled');
+  } finally {
+    await upstream.close();await egress.close();siteSockets.forEach(socket=>socket.destroy());
+    await new Promise(resolve=>site.close(resolve));
+  }
+});
+
+test('a wss socket dials through its own tunnel, and the request pool never sees it',{timeout:30000},async()=>{
+  const {key,cert}=certificate('secure.example');
+  const siteSockets=[];let upgrades=0;
+  const site=https.createServer({key,cert},(req,res)=>{res.writeHead(200);res.end('a page');});
+  site.on('upgrade',(req,socket)=>{
+    upgrades++;siteSockets.push(socket);
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: abc\r\n\r\n');
+    socket.on('data',chunk=>socket.write(chunk));
+  });
+  const sitePort=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
+  const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
+  async function socketRoundTrip(label){
+    const answer=await upstream.upgrade({url:'wss://secure.example/socket'});
+    assert.equal(answer.statusCode,101,label);
+    const echoed=await new Promise(resolve=>{answer.socket.once('data',chunk=>resolve(chunk.toString()));answer.socket.write(label);});
+    assert.equal(echoed,label,'a frame came back over the tunnel: '+echoed);
+    // A WebSocket's socket is its own, to the end: the door destroys it and the tunnel it was
+    // dialled through goes with it, exactly as a browser's would.
+    answer.socket.destroy();
+    await new Promise(resolve=>answer.socket.once('close',resolve));
+  }
+  try {
+    await socketRoundTrip('first');
+    await socketRoundTrip('second');
+    assert.equal(upgrades,2,'two sockets, both dialled: '+upgrades);
+    const page=await upstream.fetch({url:'https://secure.example/'});
+    assert.equal(page.body.toString(),'a page','a page read after two sockets is undamaged: '+page.body.toString());
+    await socketRoundTrip('third');
+  } finally {
+    await upstream.close();await egress.close();siteSockets.forEach(socket=>socket.destroy());
+    await new Promise(resolve=>site.close(resolve));
+  }
+});

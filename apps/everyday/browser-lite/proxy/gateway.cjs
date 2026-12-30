@@ -94,6 +94,9 @@ const {upstreamHeaders, responseHeaders, requestDescriptor} = require('./native-
 // new cookies become on their way to the tab, and the `__Host-c|`/`__Host-cw|` copies the page
 // wrote become a fold on their way to the jar (`native-cookie.cjs`).
 const {serverSyncCookies, clientSyncCopies} = require('./native-cookie.cjs');
+// The native door's own WebSocket answer: dial the site, hand the tab its `101`, then pipe.
+// Not the request path — a socket has no body to rewrite (`native-websocket.cjs`).
+const {relayUpgrade} = require('./native-websocket.cjs');
 // The native door's session (an id and a tough-cookie jar) and its named answer to a WebSocket
 // upgrade — what lets the constructor skip hammerhead's Session/Proxy/JSMemCache entirely,
 // which is the difference between a native-mode host needing the old engine on disk and not
@@ -281,11 +284,12 @@ class BrowserGateway {
     }
     this.installHooks();
     // On the native path the door is the proxy: every admitted request is answered by
-    // `serveNative()`, and the one thing still routed through `this.proxy` is a WebSocket
-    // upgrade, which `NativeProxy` refuses by name (`501 X-VT-Refused: native-websocket`)
-    // until the native engine has an upgrade answer of its own. Keeping hammerhead's answer
-    // here would mean handing hammerhead's websocket pipeline Lite's session and jar, and that
-    // pairing is a later unit's work with its own tests — not a precondition for booting.
+    // `serveNative()` and every admitted upgrade by `serveNativeUpgrade()`, so nothing is left
+    // routed through `this.proxy` — which is why `NativeProxy` can stand in for the old
+    // engine's `Proxy` object without implementing any of it (`native-session.cjs`). Keeping
+    // hammerhead's upgrade answer here would have meant handing its websocket pipeline Lite's
+    // session and jar, and that pairing is a unit's work with its own tests — not a
+    // precondition for booting.
     this.proxy = nativeDoor ? new NativeProxy() : new (oldEngine().Proxy)({dontListen:true,crossDomainPort:null,disableLocalStorageSync:true,disableHttp2:true,
       jsCache:new (oldEngine().JSMemCache)(192*1024*1024),
       getServerInfo:req => {
@@ -449,11 +453,15 @@ class BrowserGateway {
       // for itself, on the other side of admission. An upgrade is a website's
       // WebSocket, so it is never one of these.
       if (!upgrade && this.routes.route(req,res)) return;
-      // An upgrade is a website's WebSocket and stays with the old engine for now: it
-      // carries no body to rewrite, so nothing about the fork changes how it is answered.
-      if (upgrade) this.proxy._onUpgradeRequest(req,res,head);
-      else if (this.native) await this.serveNative(req,res);
-      else this.proxy._onRequest(req,res);
+      // An upgrade is a website's WebSocket. It carries no body to rewrite, so nothing about
+      // the fork changes how it is answered — except that the native door dials its own way
+      // out and holds the socket itself, rather than asking the old engine's pipeline to do
+      // both with Lite's session and jar.
+      if (upgrade) {
+        if (this.native) await this.serveNativeUpgrade(req, res, head);
+        else this.proxy._onUpgradeRequest(req, res, head);
+      } else if (this.native) await this.serveNative(req, res);
+      else this.proxy._onRequest(req, res);
     } catch (error) {
       // A door that throws must not take the runtime down with it: say so, and
       // answer something, as the engine's own last-resort guard does.
@@ -500,30 +508,12 @@ class BrowserGateway {
     // already-proxied URL included. A URL a body carries says its own type and inherits
     // nothing; only a redirect does, and that is `descriptor.redirectContext`.
     const url = (destination,options = {}) => this.url(destination,{windowId,...options});
-    // The jar is the door's, and on this path it is fed and read here. What travels upstream
-    // is what the jar holds for the *site's* address — never the tab's own `Cookie` as written,
-    // whose names are Lite's sync-cookie keys rather than the site's (`sync-cookie-policy.cjs`,
-    // and `native-request.cjs` says why that matters): the page-set copies are folded into the
-    // jar first, so a cookie the page wrote travels under the site's own name, and a tombstone
-    // removes one. The refusals below are the old engine's `_applyClientSyncCookie` checks —
-    // this session's copies only, Secure needs https, SameSite=None needs Secure, and a tainted
-    // (cross-site) context sends only SameSite=None.
-    // The store saves the jar itself: `CookieStore.get` wraps `_set` to do that on a change.
+    // The jar is the door's, and on this path it is fed and read here. One rule with the
+    // socket path (`nativeCookie`); `jar` and `jarHost` are read again below, for the response
+    // side of the same mirror.
     const jar = this.session.cookies;
     let jarHost = ''; try { jarHost = new URL(parsed.destUrl).hostname; } catch {}
-    if (jar && jarHost && req.vtRole === 'auth') {
-      const Cookie = toughCookieFor(this.engine).Cookie;
-      const thirdParty = req.vtRealm && cookieContext(req.vtRealm) === 'none';
-      for (const copy of clientSyncCopies(req.headers.cookie,{sid:this.session.id})) {
-        if (copy.secure && !parsed.destUrl.startsWith('https:')) continue;
-        if (copy.sameSite === 'none' && !copy.secure) continue;
-        if (thirdParty && copy.sameSite !== 'none') continue;
-        jar._set(parsed.destUrl,new Cookie({key:copy.name,value:copy.value,path:copy.path,
-          domain:copy.hostOnly?undefined:copy.domain,
-          expires:copy.expires===null?'Infinity':new Date(copy.expires),secure:copy.secure}),true);
-      }
-    }
-    const cookie = jar && jarHost ? jar.getHeader({url:parsed.destUrl,hostname:jarHost}) : null;
+    const cookie = this.nativeCookie(req,parsed.destUrl);
     const pipeline = this.nativeServe || (options => createNativeServe({
       engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
       inject:this.nativeInject,
@@ -570,6 +560,60 @@ class BrowserGateway {
     }
     res.writeHead(result.statusCode,headers);
     res.end(result.body);
+  }
+  // The site's own `Cookie` line for one admitted native request: the page's mirror copies
+  // folded into the jar first, then the jar asked what it holds for this address. What travels
+  // upstream is never the tab's `Cookie` as written, whose names are Lite's sync-cookie keys
+  // rather than the site's (`sync-cookie-policy.cjs`, and `native-request.cjs` says why that
+  // matters): folding first means a cookie the page wrote travels under the site's own name,
+  // and a tombstone removes one. The refusals are the old engine's `_applyClientSyncCookie`
+  // checks — this session's copies only, Secure needs a secure address (`wss:` counts as one,
+  // as it does inside the jar itself), SameSite=None needs Secure, and a tainted (cross-site)
+  // context sends only SameSite=None. A page and a socket share this because a site must not be
+  // able to tell a WebSocket's cookie from the same page's `fetch` cookie.
+  // The store saves the jar itself: `CookieStore.get` wraps `_set` to do that on a change.
+  nativeCookie(req,destination) {
+    const jar = this.session.cookies;
+    let jarHost = ''; try { jarHost = new URL(destination).hostname; } catch {}
+    if (jar && jarHost && req.vtRole === 'auth') {
+      const Cookie = toughCookieFor(this.engine).Cookie;
+      const secureSite = /^(https|wss):/.test(destination);
+      const thirdParty = req.vtRealm && cookieContext(req.vtRealm) === 'none';
+      for (const copy of clientSyncCopies(req.headers.cookie,{sid:this.session.id})) {
+        if (copy.secure && !secureSite) continue;
+        if (copy.sameSite === 'none' && !copy.secure) continue;
+        if (thirdParty && copy.sameSite !== 'none') continue;
+        jar._set(destination,new Cookie({key:copy.name,value:copy.value,path:copy.path,
+          domain:copy.hostOnly?undefined:copy.domain,
+          expires:copy.expires===null?'Infinity':new Date(copy.expires),secure:copy.secure}),true);
+      }
+    }
+    return jar && jarHost ? jar.getHeader({url:destination,hostname:jarHost}) : null;
+  }
+  // One admitted upgrade, answered without the old engine's pipeline. `gate()` has already
+  // proved this socket belongs to a context that may talk to this site — `realm-gate.cjs`'s
+  // websocket branch, which requires the browser's own `Origin` and refuses a socket that only
+  // possesses a copied proxy URL — so nothing here decides admission again. What is left is the
+  // two facts only the door holds about a socket: which site it is for, and what that site's jar
+  // says to send with it.
+  async serveNativeUpgrade(req,socket,head) {
+    const physical = this.registry.protocol+'//'+req.headers.host;
+    const parsed = urls.parseProxyUrl(physical+req.url);
+    if (!parsed?.destUrl) return deny(socket,400);
+    const destination = parsed.destUrl;
+    const jar = this.session.cookies;
+    let jarHost = ''; try { jarHost = new URL(destination).hostname; } catch {}
+    return relayUpgrade({
+      upstream:this.nativeUpstream,req,socket,head,destination,
+      cookie:this.nativeCookie(req,destination),
+      // A handshake may set a cookie, and the jar is the only place it can go: the tab's realm
+      // cannot hold the site's raw line (`Domain=.example.com` against a `bl-…` host), so what
+      // comes back to the tab is the mirror copy `engine/client/cookie.js` reads.
+      mirror:setCookies => jar && jarHost ? realmSyncCookies(
+        serverSyncCookies(jar._set(destination,setCookies,false),{sid:this.session.id}),
+        this.registry.isRealm?req.vtRealm:null,req.headers.cookie) : [],
+      log:(state,detail) => { if(process.env.VT_BROWSER_DIAGNOSTICS==='1')console.error('WS',state,destination,String(detail&&detail.message||'').slice(0,120)); },
+    });
   }
   async serveWorker(req,res,id) {
     // The page starts the worker before its upload finishes: wait for it.

@@ -33,6 +33,15 @@
 // `sendRequest` to patch the plain-HTTP voice onto the HTTPS one; here it is one
 // answer at the door.
 //
+// THE ONE ANSWER THAT IS NOT A RESPONSE
+//
+// `upgrade()` is here rather than in a file of its own because dialling *is* this file's
+// knowledge: the absolute-form request line that makes a plain request a proxied one, the
+// CONNECT that makes a secure one, the egress credential, and the two voices of a refusal.
+// A WebSocket needs all four and no body handling, so it is the same way out with a
+// different last step; the policy around it — which headers the site is given, what the tab
+// is handed back — is `native-websocket.cjs`.
+
 // WHAT IS NOT HERE YET, AND SAYS SO
 //
 // Untouched media has to be *streamed* with its `206`/`Content-Range` intact rather
@@ -136,8 +145,12 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   // The pool Lite already ships: keep-alive tunnels through the egress, at most 8
   // per host, Chrome's cipher order, and the named errors for a refused CONNECT.
   const agentFor = createTunnelPool(BROWSER_TLS);
+  // A second pool of the same shape, used only by `upgrade()` below, so a tab that holds a
+  // WebSocket open cannot consume the request pool's budget for its site.
+  const upgradedFor = createTunnelPool(BROWSER_TLS);
   const plain = new http.Agent({keepAlive: true, maxSockets, maxFreeSockets: maxSockets, timeout});
   const tunnels = new Map();
+  const upgradedTunnels = new Map();
 
   function destinationOf(url) { return url.hostname + ':' + (url.port || (url.protocol === 'https:' ? '443' : '80')); }
 
@@ -233,14 +246,93 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
     return fetch({...request, stream: true});
   }
 
+  // A WebSocket, dialled. `send()` waits for a response and hands back a body; an upgrade has
+  // no body — the site answers `101 Switching Protocols` and the socket *is* the rest of the
+  // conversation — so this resolves with the live socket:
+  //
+  //   `.upgrade({url, headers, head, signal})` → `{statusCode, headers, socket, head}`
+  //
+  // `socket` is the connection to the site, non-null only when the site switched protocols;
+  // anything else (`401`, `404`, the egress's own `403`) arrives with `socket: null` and the
+  // dial already closed, because nobody is reading a WebSocket handshake's body. `head` is any
+  // frame bytes the site sent inside the same read as its handshake — they belong to the page,
+  // so they travel out with the answer rather than being read here.
+  //
+  // WHY IT DOES NOT BORROW THE POOL ABOVE
+  //
+  // Measured, not assumed: Node does not hand an upgraded socket back to the agent it came
+  // from — after a socket that switched protocols ends, the pool holds none of it, and the next
+  // ordinary request dials fresh — so a borrowed socket would not corrupt a later request. It
+  // would still be the wrong budget: `maxSockets` is 8 per destination, and a tab holds a
+  // WebSocket for as long as the page is open, so a page with one socket would queue its own
+  // ordinary requests behind a connection that is never reused. A browser never multiplexes a
+  // WebSocket onto a keep-alive connection either, so this dials its own: a fresh socket for
+  // `ws:`, and a tunnel pool of its own for `wss:` — the same CONNECT, the same browser
+  // ClientHello and the same egress credential as the request path above.
+  function upgrade({url, headers = {}, head = null, signal = null} = {}) {
+    const target = typeof url === 'string' ? new URL(url) : url;
+    // The destination arrives in its **web** form — `http://site/socket`, even for a `wss:`
+    // socket — because that is what a proxy URL's destination slot carries: a proxy URL whose
+    // slot says `ws:` is one neither engine's codec parses (`realm-url.cjs`'s `webUrl` is what
+    // turns it back for the registry, and this line is what turns it round again). The `ws:`/
+    // `wss:` spellings are accepted too, because a caller holding a socket's own URL should not
+    // have to un-write it.
+    const scheme = {'ws:': 'ws', 'wss:': 'wss', 'http:': 'ws', 'https:': 'wss'}[target.protocol];
+    if (!scheme) return Promise.reject(new Error('A WebSocket dials ws or wss, not ' + target.protocol));
+    const secure = scheme === 'wss';
+    const port = Number(target.port) || (secure ? 443 : 80);
+    // The two headers that *make* it an upgrade are asserted here rather than trusted from the
+    // caller: a dial that forgot them completes as a `200` with a body, which is a wrong answer
+    // nobody would notice until a page's socket hung.
+    const sent = {...headers, connection: 'Upgrade', upgrade: 'websocket'};
+    const options = {method: 'GET', headers: sent, path: target.pathname + target.search, signal, timeout};
+    if (secure) {
+      const key = destinationOf(target);
+      let agent = upgradedTunnels.get(key);
+      if (!agent) { agent = upgradedFor(settings, key); upgradedTunnels.set(key, agent); }
+      Object.assign(options, {agent, hostname: target.hostname, port, servername: target.hostname, ca});
+    } else {
+      // Absolute-form, like the plain branch of `send()`, and with the same reason: the egress
+      // reads the destination out of the request line. It answers an upgrade whose target is
+      // `ws:` or `http:` (`egress.cjs`'s `upgrade()`), rewrites the request line to the site's
+      // own path, and pipes the bytes back — so the scheme the site is dialled under is `ws:`.
+      Object.assign(options, {agent: false, host: settings.hostname, port: Number(settings.port),
+        path: 'ws://' + target.host + target.pathname + target.search});
+      if (settings.authHeader) sent['proxy-authorization'] = settings.authHeader;
+    }
+    return new Promise((resolve, reject) => {
+      const transport = secure ? https : http;
+      const request = transport.request(options);
+      request.once('upgrade', (response, socket, prefix) => {
+        // `timeout` above is a *request* idle timeout; a socket a page leaves quiet for ten
+        // minutes is a healthy socket, not one that took too long to answer.
+        socket.setTimeout(0);
+        resolve({statusCode: response.statusCode, headers: response.headers, socket, head: prefix});
+      });
+      request.once('response', response => {
+        // Not a switch: the site (or the egress) answered the handshake like a request.
+        const refusal = !secure && egressRefusal(response.statusCode, response.headers);
+        response.destroy();
+        if (refusal) reject(Object.assign(new Error(refusal), {blocked: response.headers['x-vt-blocked']}));
+        else resolve({statusCode: response.statusCode, headers: response.headers, socket: null, head: null});
+      });
+      request.once('timeout', () => request.destroy(new Error('Upstream timeout: the site took too long to answer the WebSocket handshake')));
+      request.once('error', reject);
+      request.end(head && head.length ? head : undefined);
+    });
+  }
+
   return {
     proxy: settings,
     fetch,
     stream,
+    upgrade,
     async close() {
       plain.destroy();
       for (const agent of tunnels.values()) agent.destroy();
+      for (const agent of upgradedTunnels.values()) agent.destroy();
       tunnels.clear();
+      upgradedTunnels.clear();
     },
   };
 }

@@ -139,18 +139,15 @@ test('CookieStore saves the native jar on the change serveNative makes, and eith
     'and so can the native one, which is the no-migration claim in both directions');
 });
 
-test('a native door answers a WebSocket upgrade by name: 501, refused as native-websocket, socket closed',()=>{
-  const written=[];
-  new NativeProxy()._onUpgradeRequest({method:'GET'},{end(chunk){written.push(chunk);}});
-  assert.equal(written.length,1,'the refusal ends the socket exactly once: '+written.length);
-  assert.match(written[0],/^HTTP\/1\.1 501 /,'a refusal, not a hang: '+String(written[0]).split('\r\n')[0]);
-  assert.match(written[0],/X-VT-Refused: native-websocket/,'named, so a log and a page agree on what is missing: '+written[0].split('\r\n')[1]);
-  assert.match(written[0],/Connection: close/,'and it does not leave a half-handshake waiting: '+written[0].split('\r\n')[3]);
-});
-
-test('the native door refuses to be asked to answer a request the old engine\'s way',()=>{
+test('the native door refuses to answer either request shape the old engine\'s way',()=>{
+  // Both of the two calls `this.proxy` ever received. Neither is one any more — the door answers
+  // a request in `serveNative()` and an upgrade in `serveNativeUpgrade()` — and a stand-in that
+  // stayed quiet about an upgrade would have let a mis-wiring answer every page `WebSocket` with
+  // the refusal this file used to assert, on a path that can now carry one.
   assert.throws(()=>new NativeProxy()._onRequest(),/native door answers its own requests/,
     'a mis-wiring says so by name instead of as "not a function"');
+  assert.throws(()=>new NativeProxy()._onUpgradeRequest(),/native door answers its own upgrades/,
+    'and so does the socket one, whose answer lives in `native-websocket.cjs`');
 });
 
 test('the hammerhead door still constructs the same objects it did before the native session existed',async()=>{

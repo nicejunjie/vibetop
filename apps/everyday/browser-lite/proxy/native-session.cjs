@@ -1,15 +1,16 @@
 'use strict';
-// The native door's session, its cookie jar, and its one-word answer to a WebSocket upgrade.
+// The native door's session and its cookie jar — plus the two objects the old engine's boot
+// built that this path never reads, standing in for them by name.
 //
 // WHY THIS EXISTS RATHER THAN BUILDING HAMMERHEAD'S SESSION ANYWAY
 //
 // `gateway.cjs`'s constructor built three old-engine objects — hammerhead's `Session`, `Proxy`
 // and `JSMemCache` — before the first request could arrive, and on the native path almost
 // nothing built there is ever read. `serveNative()` asks the session for its **id** (the one
-// every proxy URL carries) and its cookie **jar**; `CookieStore` asks that jar to serialise;
-// `login-import.cjs` finds and puts cookies in it; and an incoming upgrade is the one request
-// shape the door still routes to `this.proxy`. That is the whole surface, and it is Lite's to
-// own. Building the old engine's objects anyway is what made a host without rammerhead
+// every proxy URL carries) and its cookie **jar**, `serveNativeUpgrade()` asks the same jar for
+// a socket's `Cookie` line, `CookieStore` asks that jar to serialise, and `login-import.cjs`
+// finds and puts cookies in it. Nothing asks `this.proxy` anything at all. That is the whole
+// surface, and it is Lite's to own. Building the old engine's objects anyway is what made a host without rammerhead
 // *unable to start* a native door: `require('rammerhead/package.json')` threw in the
 // constructor, before the milestone's first page (docs/plans/browser-lite-engine.md, "First
 // milestone (deliberately tiny)").
@@ -32,13 +33,14 @@
 //
 // WHAT THE DOOR DOES WITH AN UPGRADE, NAMED
 //
-// `NativeProxy` is the native path's `this.proxy`. It proxies nothing: an upgrade gets
-// `HTTP/1.1 501` carrying `X-VT-Refused: native-websocket`, and the socket is closed. Answering
-// an upgrade properly is hammerhead's whole request pipeline wearing a socket — its
-// `_onUpgradeRequest` is `_onRequest` with the head unshifted — and giving the native engine an
-// upgrade answer of its own is a later unit with its own tests. A named refusal is a real
-// answer a page's `WebSocket` can see; `this.proxy === null` would have been a TypeError
-// wearing a 500.
+// `NativeProxy` is the native path's `this.proxy`, and it proxies nothing: an admitted upgrade
+// is answered by `gateway.serveNativeUpgrade()` over `native-websocket.cjs`, which dials the
+// site through the guarded egress and pipes the socket, so neither of the two methods the old
+// engine's `Proxy` is called by is ever called here. They remain, and they throw by name,
+// because that is the difference between a mis-wiring and a silent second answer: had
+// `receive()` gone on routing upgrades to `this.proxy` after growing its own answer, the door
+// would have replied `501` to every socket on a path that can carry one, and only a test that
+// opens a real WebSocket would notice.
 //
 // WHAT IS DELIBERATELY NOT HERE
 //
@@ -146,12 +148,14 @@ class NativeSession {
   }
 }
 
-// The native path's `this.proxy`. One method is ever called (`_onUpgradeRequest`, from
-// `receive()`); `_onRequest` is here so a mis-wiring says so by name instead of as
-// "this.proxy._onRequest is not a function".
+// The native path's `this.proxy`. Neither method is ever called: the door answers a request in
+// `serveNative()` and an upgrade in `serveNativeUpgrade()`. They are here so a mis-wiring says
+// so by name instead of as "this.proxy._onRequest is not a function" — and so that a door which
+// still routed upgrades here fails loudly rather than answering every `WebSocket` with a
+// refusal it no longer needs.
 class NativeProxy {
-  _onUpgradeRequest(req,socket) {
-    socket.end('HTTP/1.1 501 Not Implemented\r\nX-VT-Refused: native-websocket\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nThe native engine has no WebSocket answer yet.\n');
+  _onUpgradeRequest() {
+    throw new Error('the native door answers its own upgrades (serveNativeUpgrade); _onUpgradeRequest is the old engine\'s');
   }
   _onRequest() {
     throw new Error('the native door answers its own requests (serveNative); _onRequest is the old engine\'s');
