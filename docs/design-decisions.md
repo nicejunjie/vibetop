@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_724 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_726 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -747,6 +747,8 @@ _724 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: an arrow parameter is a binding, and wrapping it is a parse error the whole script pays for](#browser-lite-an-arrow-parameter-is-a-binding-and-wrapping-it-is-a-parse-error-the-whole-script-pays-for)
 - [Browser Lite: the translated navigation entry is an impostor to WebKit's brand-checked `toJSON`](#browser-lite-the-translated-navigation-entry-is-an-impostor-to-webkits-brand-checked-tojson)
 - [Browser Lite: a constructor reads its URL argument itself, so `new EventSource(url)` walked past every sink](#browser-lite-a-constructor-reads-its-url-argument-itself-so-new-eventsourceurl-walked-past-every-sink)
+- [Browser Lite: a wrap flush against `return` is one identifier, not two tokens](#browser-lite-a-wrap-flush-against-return-is-one-identifier-not-two-tokens)
+- [Browser Lite: `enumerateDevices` is gated by the permissions policy, not by the prompt](#browser-lite-enumeratedevices-is-gated-by-the-permissions-policy-not-by-the-prompt)
 
 <!-- END TOC -->
 
@@ -27574,3 +27576,48 @@ arrives with no session and no type, which is two guesses the door should not ha
 covering every URL-taking constructor at once (`Worker` already has its own shim, `WebSocket` its
 own patch, `URL` takes no request) — the list is what measurement produced, not what spec-diving
 could enumerate.
+
+## Browser Lite: a wrap flush against `return` is one identifier, not two tokens
+
+**Symptom.** live.com and outlook.com threw `ReferenceError: Can't find variable: return__vt$loc`
+(top-500 sweep, 2026-12-30). The name looked like a typo of our own helper — and it was, but not in
+the source: no file contains `return__vt$loc`.
+
+**Cause.** Minified code writes `return(0,r.H)().location` with no space, so the location wrap's
+span starts at `(` and the inserted `__vt$loc(` landed flush against the word `return`. JavaScript
+lexes greedily: `return__vt$loc` is one identifier, the keyword never appears, and the module that
+resolves the current location threw on first call. Every other wrapped position had a natural
+separator (`=`, `(`, `,`, a space); `return` before a parenthesised callee is the one place minified
+source puts a keyword directly against an expression the rewriter claims.
+
+**Fix.** `applyEdits` inserts a space whenever the character before an edit's start is a word
+character. A space between a keyword and the expression after it is always free — it cannot start a
+new token, cannot end one that the lexer reads differently (the preceding word already ended at the
+span boundary, or the original code would not have parsed), and cannot change an ASI decision
+because no newline is introduced.
+
+**Rejected.** Rewrapping with `!` or `void` prefixes, and teaching the wrap to attach only to
+identifier-led spans — the first changes precedence for `typeof`-like contexts, the second would
+leave `(0,r.H)().location` unwrapped, which is the exact read this pass exists to translate.
+
+## Browser Lite: `enumerateDevices` is gated by the permissions policy, not by the prompt
+
+**Symptom.** linkedin, twitter/x, ebay, mts.ru, oracle and godaddy threw `Not allowed to call
+enumerateDevices` on load through Lite — on both engines (top-500 sweep, 2026-12-30). The same page
+in a plain WebKit tab answered.
+
+**Cause.** The realm iframe is cross-origin from the shell, and the default permissions policy for
+`camera`/`microphone` is `self` — so inside the frame both features are disabled before any
+question of user consent, and `MediaDevices.enumerateDevices()` refuses outright. Sites call it on
+load merely to count devices; they never ask for a stream. The allow list had excluded camera and
+microphone on the theory that they need a prompt — true for `getUserMedia`, wrong for enumeration,
+which is policy-gated and prompt-free.
+
+**Fix.** Both surfaces that mount a realm iframe (`browser-lite.html`, `wrapper.js`'s `ALLOW`) pass
+`camera *; microphone *`. The policy opens the door; the prompt still happens per `getUserMedia`
+call, exactly like `fullscreen` before it. `wrapper-allow.test.cjs` now pins the two names *in* the
+list and keeps `clipboard-read`/`geolocation`/`display-capture` out.
+
+**Rejected.** Leaving it refused because a camera prompt inside a proxied tab is awkward — the
+measured cost was not an awkward prompt but a rejected promise on sites that never prompt at all;
+and a door-side UA/feature mask, which would lie about `navigator.mediaDevices` existing.
