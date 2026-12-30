@@ -145,8 +145,9 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   // The pool Lite already ships: keep-alive tunnels through the egress, at most 8
   // per host, Chrome's cipher order, and the named errors for a refused CONNECT.
   const agentFor = createTunnelPool(BROWSER_TLS);
-  // A second pool of the same shape, used only by `upgrade()` below, so a tab that holds a
-  // WebSocket open cannot consume the request pool's budget for its site.
+  // A second pool of the same shape, used only by `upgrade()` below, so a page that opens a
+  // dozen sockets on load cannot queue its own fetches behind its own handshakes (`upgrade()`
+  // says why that is the reason, and why a socket already open is not).
   const upgradedFor = createTunnelPool(BROWSER_TLS);
   const plain = new http.Agent({keepAlive: true, maxSockets, maxFreeSockets: maxSockets, timeout});
   const tunnels = new Map();
@@ -260,15 +261,21 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   //
   // WHY IT DOES NOT BORROW THE POOL ABOVE
   //
-  // Measured, not assumed: Node does not hand an upgraded socket back to the agent it came
-  // from — after a socket that switched protocols ends, the pool holds none of it, and the next
-  // ordinary request dials fresh — so a borrowed socket would not corrupt a later request. It
-  // would still be the wrong budget: `maxSockets` is 8 per destination, and a tab holds a
-  // WebSocket for as long as the page is open, so a page with one socket would queue its own
-  // ordinary requests behind a connection that is never reused. A browser never multiplexes a
-  // WebSocket onto a keep-alive connection either, so this dials its own: a fresh socket for
-  // `ws:`, and a tunnel pool of its own for `wss:` — the same CONNECT, the same browser
-  // ClientHello and the same egress credential as the request path above.
+  // The reason is the handshake, not the open socket — which is the opposite of what this
+  // comment claimed until it was measured. A live upgraded socket costs the pool nothing: Node
+  // takes it out of the agent's accounting the moment it switches protocols, so twelve live
+  // sockets leave the agent counting zero and a page requested over that same agent answers
+  // immediately. A *burst* of handshakes does cost: `tunnel-pool-patch.cjs` holds a placeholder
+  // in `agent.sockets` while each CONNECT is in flight (that is what stops a burst opening one
+  // tunnel per request), so twelve simultaneous upgrades fill the eight slots and the ninth
+  // waits for one to clear — measured as two waves, with a page issued in the same tick ending
+  // up thirteenth in the queue. A page that opens a dozen sockets on load is exactly that
+  // burst, and it would then be waiting for its own assets behind its own handshakes.
+  //
+  // So this dials its own: a fresh socket for `ws:`, and a tunnel pool of its own for `wss:` —
+  // the same CONNECT, the same browser ClientHello and the same egress credential as the
+  // request path above. Borrowing the request pool would also couple the two lifetimes:
+  // `close()` drops one pool's tunnels without touching sockets a page is still using.
   function upgrade({url, headers = {}, head = null, signal = null} = {}) {
     const target = typeof url === 'string' ? new URL(url) : url;
     // The destination arrives in its **web** form — `http://site/socket`, even for a `wss:`

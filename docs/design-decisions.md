@@ -25581,12 +25581,21 @@ lossless in the one direction that matters: `webUrl()` in `realm-url.cjs` sends 
 `ws:` lands on `http:` and correctly withholds them. The dial is where the transport is decided,
 and it is the only place that has to know.
 
-The dial got a pool of its own while at it. Measured: Node does not return an upgraded socket to a
-keep-alive agent — the socket belongs to the conversation now — so a socket dialled through the
-request agent holds one of its `maxSockets: 8` slots for the life of the connection. A page that
-opens four sockets would then have four fewer slots for the fetches it is still making, which is
-an outage caused by a feature working. `createTunnelPool(BROWSER_TLS)` is therefore instantiated
-twice: one for requests, one for upgrades.
+The dial got a pool of its own, for a reason that had to be measured twice. The first
+justification — that a live socket would hold one of the request agent's `maxSockets: 8` slots for
+as long as the page keeps it — is **false**, and would have shipped as a comment and a commit
+message: Node takes an upgraded socket out of the agent's accounting the moment it switches
+protocols, so twelve live sockets leave the agent counting zero and a page requested over that same
+agent answers in milliseconds. What a handshake does hold is a slot for the duration of the CONNECT
+(that is what `tunnel-pool-patch.cjs`'s placeholder exists for), which is milliseconds, and a burst
+of twelve upgrades was measured finishing in two waves without pushing a page behind it.
+`createTunnelPool(BROWSER_TLS)` is nevertheless instantiated twice, one pool for requests and one
+for upgrades, because the two lifetimes differ: a request pool is keep-alive and hands its tunnels
+to the next request, while a socket's tunnel belongs to one conversation until either end hangs up,
+and `close()` drops one without touching the other. So the second pool is isolation and bookkeeping
+hygiene, not capacity — and `native-upstream.test.cjs` pins the user-visible property (a page is
+dialled while a dozen handshakes are in flight) rather than the existence of the second pool, which
+this Node gives for free.
 
 **Rejected.** Extending `SUPPORTED_DESTINATION` to `ws(s):` (the format is shared with the old
 engine and with every proxy URL already sitting in a tab's history and a page's cache — a

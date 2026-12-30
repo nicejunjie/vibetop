@@ -330,3 +330,42 @@ test('a wss socket dials through its own tunnel, and the request pool never sees
     await new Promise(resolve=>site.close(resolve));
   }
 });
+
+test('a page is not queued behind a dozen sockets opening at once',{timeout:30000},async()=>{
+  // The property the socket path is built to keep: a tab's sockets never hold up its page. A
+  // chat page opens a dozen on load and keeps fetching besides, and a fetch that waited for a
+  // handshake to finish would look like a site that had stopped answering.
+  //
+  // Measured, and it is not the queueing story this file first claimed for itself. A live
+  // upgraded socket leaves its agent's accounting the moment it switches — twelve live ones
+  // leave the agent counting zero, and a page over that same agent answers in milliseconds — and
+  // a burst of handshakes holds a slot only for the CONNECT, which is milliseconds here. So
+  // sharing the request pool passes this test today as well; what the second pool actually buys
+  // is the lifetime isolation `upgrade()`'s header describes. This assertion guards the property,
+  // which is the thing a future change could break (an upgrade dialling through an agent whose
+  // budget binds is enough) rather than the existence of a second Map.
+  //
+  // The site answers every handshake 120 ms late so the ordering says something: if the page
+  // ever has to wait for a socket, it arrives after the first switch and this fails.
+  const {key,cert}=certificate('secure.example');
+  const siteSockets=[];
+  const site=https.createServer({key,cert},(req,res)=>{res.writeHead(200,{'content-type':'text/plain'});res.end('a page');});
+  site.on('upgrade',(req,socket)=>{siteSockets.push(socket);
+    setTimeout(()=>socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: abc\r\n\r\n'),120);});
+  const sitePort=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
+  const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
+  let opening;
+  try{
+    opening=Array.from({length:12},()=>upstream.upgrade({url:'wss://secure.example/socket'}));
+    const raced=await Promise.race([upstream.fetch({url:'https://secure.example/'}).then(page=>'page '+page.body.toString(),()=>'the page failed'),
+      Promise.race(opening).then(()=>'a socket switched first')]);
+    assert.equal(raced,'page a page','the page was dialled while every slot was still held by a handshake: '+raced);
+    const answers=await Promise.all(opening);
+    assert.deepEqual(answers.map(answer=>answer.statusCode),Array(12).fill(101),'and every socket still switched');
+    answers.forEach(answer=>answer.socket.destroy());
+  }finally{
+    await upstream.close();await egress.close();siteSockets.forEach(socket=>socket.destroy());
+    await new Promise(resolve=>site.close(resolve));
+  }
+});
