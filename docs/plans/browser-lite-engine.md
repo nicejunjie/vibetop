@@ -391,20 +391,21 @@ needs the old engine, the seam is in the wrong place and we learn it for free.
 Explicit, so that a failure is a gap and not a surprise. Each is pinned by a test that
 says which it is.
 
-- **`rewrite-js.cjs`** — the rewriter exists and is **not wired**, so a script body still
-  travels untouched and `location`, bare `top`/`parent`, dynamic `import()` and
-  `import.meta.url` are not yet virtualised in a page. It is vendored acorn 8.19.2
+- **`rewrite-js.cjs`, wired.** The rewriter is vendored acorn 8.19.2
   (`engine/vendor/acorn.js`, one file with its licence and provenance inside, because
   `independence.test.js` forbids a bare require and a native-only host may have no
-  `node_modules` at all) and **span edits only** — no AST reprint — for the named list, with
-  reads taking their value as an argument (`__vt$top(top)`) so a shadowed binding survives
+  `node_modules` at all) and does **span edits only** — no AST reprint — for the named list,
+  with reads taking their value as an argument (`__vt$top(top)`) so a shadowed binding survives
   without scope analysis, which is the pattern `top-level-patch.cjs` already set. A parse
   failure returns the script untouched rather than a 500: the frozen-parser tax this whole
-  effort exists to pay becomes a missed rewrite. Wiring it is two steps in order: define the
-  five `JS_HELPERS` on the realm window in `engine/client/bootstrap.js`, *then* let
-  `engine/adapter.cjs`'s `rewrite()` call it for kind `script` — three tests
-  (`adapter.test.js`, `native-serve.test.cjs`, `gateway-native.test.cjs`) pin "untouched"
-  until then, and half a JavaScript rewrite is worse than none.
+  effort exists to pay becomes a missed rewrite. Both ends landed, in order:
+  `engine/client/js-helpers.js` defines the five globals on the realm window and is in
+  `CLIENT_BUNDLE`, so a page cannot be handed a rewritten script without them, and only then
+  did `engine/adapter.cjs`'s `rewrite()` start answering kind `script` from the pass. A body
+  naming none of the constructs is returned by a regex before any parse, so an unrelated script
+  costs nothing. What the pass does not reach is named in that file's own header: member access
+  (`window.location`), static `import`/`export` specifiers, binding positions, `typeof`/`delete`,
+  and `import.meta` besides `.url`.
 - **`engine/client/`** — the realm's `location`, the DOM URL properties, the
   `fetch`/`XMLHttpRequest` shim and `document.cookie` exist (all as shims to be installed,
   the first two with their tables pinned against the old engine's); `getAttribute`/
