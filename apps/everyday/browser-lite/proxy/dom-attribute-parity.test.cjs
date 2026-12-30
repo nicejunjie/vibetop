@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const {hammerhead}=require('./engine.cjs');
 const {URL_ATTR_TAGS}=hammerhead('processing/dom/attributes');
 const {URL_ATTRIBUTES}=require('./engine/rewrite-html.cjs');
-const {PROTOTYPE_URL_PROPERTIES}=require('./engine/client/dom-urls.js');
+const {PROTOTYPE_URL_PROPERTIES,URL_ATTRIBUTE_NAMES,URL_LIST_ATTRIBUTE_NAMES}=require('./engine/client/dom-urls.js');
 
 // Which URL attributes the old engine treats as URLs, measured rather than remembered,
 // against the two tables the native engine has: the server's (which attributes of a tag
@@ -30,12 +30,23 @@ const TAG_INTERFACE={
 // table covers them — so what is missing is only the property, which is what a page
 // would otherwise read back as a realm host.
 const ATTRIBUTE_ONLY=[['html','manifest'],['HTMLImageElement','href']];
-// A value that is a list of URLs with descriptors, so the IDL property is a plain
-// string and translating it means splitting the list. Deliberately not in the client
-// table, which is pinned below rather than left to be noticed.
+// A value that is a list of URLs with descriptors, so the IDL property is a plain string and
+// translating it means splitting the list. In the client table they are, since 2026-12-30 —
+// a page that renders in JavaScript assigns `img.srcset` at runtime and a list left alone
+// leaves every candidate a raw site URL the door never admitted (Figma's Community
+// thumbnails, 403 by the dozen) — but they are in it as *lists*, which `dom-urls.js` says
+// with `URL_LIST_ATTRIBUTE_NAMES` and the assertions below pin.
 const CANDIDATE_LISTS=new Set(['srcset','imagesrcset']);
 
-const client=new Map(PROTOTYPE_URL_PROPERTIES.map(([iface,names])=>[iface,new Set(names)]));
+// Merged rather than mapped: an interface can appear twice in the table, once for its URL
+// properties and once for its candidate lists, because the marker that tells the two apart
+// covers a whole entry. A `new Map(…)` would let the second entry overwrite the first and
+// report `img.src` as missing from a table that has it.
+const client=new Map();
+for(const [iface,names] of PROTOTYPE_URL_PROPERTIES){
+  if(!client.has(iface)) client.set(iface,new Set());
+  for(const name of names) client.get(iface).add(name);
+}
 const server=new Map(Object.entries(URL_ATTRIBUTES).map(([tag,names])=>[tag,new Set(names)]));
 
 for(const [attribute,tags] of Object.entries(URL_ATTR_TAGS)){
@@ -45,8 +56,11 @@ for(const [attribute,tags] of Object.entries(URL_ATTR_TAGS)){
       assert.ok(server.has(tag)&&server.get(tag).has(attribute)||CANDIDATE_LISTS.has(attribute),
         `the server must proxy ${tag}.${attribute} or the browser would fetch it directly`);
       if(CANDIDATE_LISTS.has(attribute)){
-        for(const [iface,names] of client) assert.ok(!names.has(attribute),
-          `${iface}.${attribute}: a candidate list is not a single URL, so the property stays the browser's own`);
+        const iface=TAG_INTERFACE[tag];
+        assert.ok(iface&&client.has(iface)&&client.get(iface).has(attribute),
+          `${tag}.${attribute} is a list the old engine rewrites, so the client translates it too — as a list`);
+        assert.ok(URL_LIST_ATTRIBUTE_NAMES.has(attribute)&&!URL_ATTRIBUTE_NAMES.has(attribute),
+          `${iface}.${attribute} is marked a candidate list, so no path wraps "a.png 1x, b.png 2x" as one destination`);
         return;
       }
       const iface=TAG_INTERFACE[tag];
@@ -90,12 +104,15 @@ test('what the native engine knows beyond the old one, recorded rather than assu
   assert.ok(!ours.has('ping'),'so a page that pings still pings the site, or not at all, exactly as it does today');
 });
 
-test('a candidate list is not a URL property, in either engine',()=>{
-  // `srcset` is in the old engine's table as a URL attribute, and the native server
-  // rewrites it, but the IDL property is a plain string holding a list — so the
-  // client leaves it alone. Pinned here because it is the one entry that is in one
-  // table and deliberately not the other.
+test('a candidate list is translated as a list, by the one module that knows how',()=>{
+  // `srcset` is in the old engine's table as a URL attribute, the native server rewrites it,
+  // and the native client translates the property too — but through the door's own splitter
+  // rather than the single-URL path. Pinned here because it is the one entry the client table
+  // holds under a different meaning than its neighbours, and the wrong reading would turn a
+  // thumbnail list into one enormous destination the door cannot serve.
   assert.ok(URL_ATTR_TAGS.srcset.includes('img'),'the old engine rewrites it');
   assert.ok(server.get('img').has('srcset'),'so does ours');
-  for(const [iface,names] of client) assert.ok(!names.has('srcset'),`${iface} must not translate a candidate list as a URL`);
+  assert.ok(URL_LIST_ATTRIBUTE_NAMES.has('srcset'),'the client translates it, as a list');
+  assert.ok(!URL_ATTRIBUTE_NAMES.has('srcset'),
+    'and not as a URL: the splitter is `engine/srcset.cjs`, which `adapter.cjs` loads ahead of the file that calls it');
 });

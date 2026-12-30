@@ -56,12 +56,18 @@
   // shim built without it writes no token, which is what every URL this file wrote
   // before this paragraph existed.
   //
-  // WHAT IS DELIBERATELY NOT HERE
+  // A CANDIDATE LIST IS NOT A URL EITHER
   //
-  // `srcset` and `imagesrcset`: their value is a candidate list, not a URL, and the
-  // IDL property is a plain string, so translating it means splitting the list the
-  // way the server's rewriter does. The server already rewrote them; the property is
-  // left as the browser's own, and `patchAll` skips them by name.
+  // `srcset` and `imagesrcset` are in `table` too, but their value is a candidate list, so
+  // translating one means splitting it the way the server's rewriter does — which is why
+  // they come in through the injected `srcset` scanner (`engine/srcset.cjs`, the door's
+  // own) rather than the plain URL path, and are marked `{srcset: true}` so both doors
+  // know to split. The server rewrites them in served markup; a page that renders in
+  // JavaScript assigns `img.srcset` at runtime, and a list left untranslated leaves every
+  // candidate a raw site URL the door never admitted (measured 2026-12-30: Figma's
+  // Community thumbnails, 403 by the dozen).
+  //
+  // WHAT IS DELIBERATELY NOT HERE
   //
   // SVG's `href` (`<use href="/icons.svg#x">`): the attribute is rewritten, but the
   // IDL property is an `SVGAnimatedString`, not a string, so patching it is a
@@ -117,8 +123,10 @@
   // is missing from what the client translates — a drift between the two is a page
   // that reads back the address it was served.
   // An entry's optional third element is what a construct's URL has to *say* — see the
-  // header: only the frames have an answer today, and `dom-attribute-parity.test.cjs`
-  // pins that a tag the server types is a tag this table types too.
+  // header: `{iframe: true}` for a frame, `{srcset: true}` for a candidate list — and
+  // `dom-attribute-parity.test.cjs` pins that a tag the server types is a tag this table
+  // types too. The marker covers a whole entry, which is why `HTMLImageElement` and friends
+  // appear twice: their `src` is one URL and their `srcset` is a list of them.
   const PROTOTYPE_URL_PROPERTIES = [
     ['HTMLAnchorElement', ['href']],
     ['HTMLAreaElement', ['href']],
@@ -138,12 +146,23 @@
     ['HTMLButtonElement', ['formaction']],
     ['HTMLFormElement', ['action']],
     ['HTMLObjectElement', ['data']],
+    // Candidate lists, not URLs: patched only when the shim was built with the door's
+    // `srcset` scanner to split them with, and marked so both the property path and the
+    // attribute pair run the list through it instead of wrapping the whole value as one URL.
+    ['HTMLImageElement', ['srcset'], {srcset: true}],
+    ['HTMLSourceElement', ['srcset'], {srcset: true}],
+    ['HTMLLinkElement', ['imagesrcset'], {srcset: true}],
   ];
 
   // The attribute names the table reflects: every property name in it, which are all
   // already lower-case, because `setAttribute`/`getAttribute` speak attribute names
-  // and HTML spells those case-insensitively. `dom-urls.test.js` pins the case.
-  const URL_ATTRIBUTE_NAMES = new Set(PROTOTYPE_URL_PROPERTIES.flatMap(([, names]) => names));
+  // and HTML spells those case-insensitively. `dom-urls.test.js` pins the case. The
+  // candidate-list names are kept in their own set — the generic path would wrap a whole
+  // list as one URL.
+  const URL_LIST_ATTRIBUTE_NAMES = new Set(PROTOTYPE_URL_PROPERTIES
+    .flatMap(([, names, where]) => (where && where.srcset ? names : [])));
+  const URL_ATTRIBUTE_NAMES = new Set(PROTOTYPE_URL_PROPERTIES
+    .flatMap(([, names, where]) => (where && where.srcset ? [] : names)));
 
   // The tags whose URL is a *frame*, in the server's own vocabulary
   // (`engine/resource-type.cjs`'s `resourceFlags`). Three paths write an attribute — the
@@ -184,8 +203,11 @@
    *               back, which is enough for a page that only writes URLs.
    * - `iframeType` — the codec's type string for a frame (`'i'`). Optional: without it
    *               nothing is typed, which is the old behaviour rather than a wrong one.
+   * - `srcset`  — the door's candidate-list scanner (`engine/srcset.cjs`'s namespace).
+   *               Optional: without it the `srcset`/`imagesrcset` entries skip, because
+   *               wrapping a whole list as one URL would be worse than wrapping nothing.
    */
-  function createDomUrls({realm, url, parse, iframeType} = {}) {
+  function createDomUrls({realm, url, parse, iframeType, srcset} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the DOM URL shim needs a realm');
     if (typeof url !== 'function') throw new Error('the DOM URL shim needs a proxy-URL builder');
     const read = typeof parse === 'function' ? parse : () => null;
@@ -194,6 +216,10 @@
     // the codec serialises as no type segment at all, the document's own kind.
     const frameType = iframeType || null;
     const typeOptions = where => (frameType && frameConstruct(where) ? {resourceType: frameType} : undefined);
+    // The list splitter, when the shim was given one: `handleUrlsSet(handler, value)` maps
+    // every candidate's URL and rejoins the list with its descriptors intact — the door's
+    // own reading of the same attribute value.
+    const splitLists = srcset && typeof srcset.handleUrlsSet === 'function' ? srcset.handleUrlsSet : null;
 
     // What the page should see. Three shapes arrive: one of ours (the server wrote
     // it), a destination the page wrote itself, and a relative reference — which is
@@ -284,6 +310,24 @@
     function descriptorFor(target, name, where) {
       const native = nativeAccessor(target, name);
       if (!native) return null;
+      // A candidate list: every URL in it goes through the same pair the single-URL
+      // properties use, split and rejoined by the door's own scanner. Without the scanner
+      // the entry skips — `patch` reports it — rather than wrapping `a.png 1x, b.png 2x`
+      // as one enormous destination.
+      if (where && where.srcset) {
+        if (!splitLists) return null;
+        return {
+          configurable: native.configurable !== false,
+          enumerable: native.enumerable !== false,
+          get() {
+            // An unset list is the empty string, which is what a browser answers; handing it
+            // to the scanner would resolve `''` against the document and call that a URL.
+            const raw = native.get.call(this);
+            return raw ? splitLists(value => destinationOf(value), raw) : raw;
+          },
+          set(value) { native.set.call(this, splitLists(v => attributeFor(v, where), value == null ? '' : String(value))); },
+        };
+      }
       return {
         // The native descriptor's own flags, so patching a prototype does not change
         // what `Object.keys` or a `for...in` over an element says.
@@ -379,6 +423,12 @@
           // The element's own tag is what says whether this URL is a frame's — the same
           // word the server's pass reads, so `iframe.setAttribute('src', x)` and a
           // `<iframe src=x>` in served markup reach the door saying the same thing.
+          const attr = String(name).toLowerCase();
+          if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && attr in this)
+            // No tag is handed to `attributeFor` here: a candidate list is only ever a picture,
+            // and no element that takes one is a frame.
+            return nativeSet.call(this, name,
+              splitLists ? splitLists(attributeFor, value == null ? '' : String(value)) : value);
           return nativeSet.call(this, name, reflects(this, name) ? attributeFor(value, {tag: this.tagName}) : value);
         },
       });
@@ -386,7 +436,11 @@
         configurable: true, writable: true, enumerable: proto.propertyIsEnumerable('getAttribute'),
         value: function (name) {
           const raw = nativeGet.call(this, name);
-          return raw === null || !reflects(this, name) ? raw : attributeDestination(raw);
+          if (raw === null) return raw;
+          const attr = String(name).toLowerCase();
+          if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && attr in this)
+            return splitLists ? splitLists(attributeDestination, raw) : raw;
+          return reflects(this, name) ? attributeDestination(raw) : raw;
         },
       });
       return {patched: ['Element.setAttribute', 'Element.getAttribute'], skipped: []};
@@ -394,9 +448,9 @@
 
     return {destinationOf, attributeFor, attributeDestination, urlOf, descriptorFor, partDescriptorFor,
             patch, patchAll, patchAttributes, isProxiable, frameConstruct,
-            URL_PARTS, READ_ONLY_URL_PARTS, URL_ATTRIBUTE_NAMES, table: PROTOTYPE_URL_PROPERTIES};
+            URL_PARTS, READ_ONLY_URL_PARTS, URL_ATTRIBUTE_NAMES, URL_LIST_ATTRIBUTE_NAMES, table: PROTOTYPE_URL_PROPERTIES};
   }
 
-  return {createDomUrls, PROTOTYPE_URL_PROPERTIES, URL_ATTRIBUTE_NAMES, URL_PARTS, READ_ONLY_URL_PARTS,
+  return {createDomUrls, PROTOTYPE_URL_PROPERTIES, URL_ATTRIBUTE_NAMES, URL_LIST_ATTRIBUTE_NAMES, URL_PARTS, READ_ONLY_URL_PARTS,
           IFRAME_TAGS, isProxiable};
 });

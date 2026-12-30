@@ -146,6 +146,22 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
   });
   sandbox.HTMLAnchorElement = anchor;
   sandbox.anchor = Object.create(anchor.prototype);
+  // …and an image, because one element carries both URL shapes: `src` is a single address and
+  // `srcset` is a candidate list. The list is translated by a module the bundle has to have
+  // loaded *before* the installer ran, so this fixture is the only place that can prove the
+  // order rather than assert it.
+  const image = function () {};
+  image.prototype = Object.create(Element.prototype);
+  for (const name of ['src', 'srcset'])
+    Object.defineProperty(image.prototype, name, {
+      // A browser answers `null` for a URL attribute nobody wrote and the empty string for a
+      // list nobody wrote; the shim has to keep that difference.
+      get() { const value = attrs[name]; return value === undefined ? (name === 'srcset' ? '' : null) : value; },
+      set(value) { attrs[name] = String(value); },
+      configurable: true, enumerable: true,
+    });
+  sandbox.HTMLImageElement = image;
+  sandbox.image = Object.create(image.prototype);
   sandbox.historyCalls = [];
   const History = function () {};
   History.prototype = {
@@ -403,6 +419,29 @@ test('a framework that writes the attribute gets the same answer as one that wri
   page.attrs.href = proxied('https://site.example/next');   // what the server's rewrite leaves
   assert.equal(page.anchor.getAttribute('href'), 'https://site.example/next',
     'and a rewritten attribute reads back as the site\'s address through the attribute door too');
+});
+
+test('a candidate list the page assigns is translated in the page, not only in the served bytes', () => {
+  // The wiring a unit test cannot make: `dom-urls.js` splits a list with a module the bundle has
+  // to have loaded *before* the installer ran, and hands it over itself. Without it a page that
+  // renders in JavaScript leaves every thumbnail a raw site address — Figma's Community grid,
+  // 403 by the dozen, measured 2026-12-30 on the engine this one is replacing.
+  const page = asAPage();
+  assert.ok(page.__vtClient.installed.includes('HTMLImageElement.srcset'),
+    'the list property is installed, which it is only if the splitter was already loaded: '
+      + JSON.stringify(page.__vtClient.skipped));
+  page.image.srcset = 'thumb.png 1x, https://cdn.example/b.png 2x';
+  // Spread, because the list was split inside the VM and a cross-context `Array` is not the
+  // prototype `deepEqual` compares against.
+  assert.deepEqual([...page.vibetopSrcset.splitCandidates(page.attrs.srcset)
+      .map(([candidate, descriptor]) => [codec.parseProxyUrl(candidate).destUrl, descriptor])],
+    [['https://site.example/a/thumb.png', '1x'], ['https://cdn.example/b.png', '2x']],
+    'every candidate proxied, every descriptor kept: ' + page.attrs.srcset);
+  assert.equal(page.image.srcset, 'https://site.example/a/thumb.png 1x, https://cdn.example/b.png 2x',
+    'and the page reads back the list it wrote, in site currency');
+  page.image.setAttribute('srcset', 'thumb.png 1x');
+  assert.equal(page.image.getAttribute('srcset'), 'https://site.example/a/thumb.png 1x',
+    'the attribute pair answers the same way as the property: ' + page.attrs.srcset);
 });
 
 test('markup the page assigns at runtime is rewritten by the door\'s own pass, in a page', () => {

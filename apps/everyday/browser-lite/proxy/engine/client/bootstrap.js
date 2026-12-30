@@ -222,7 +222,8 @@
     // The options are threaded rather than dropped because they carry a construct's type:
     // a frame's `src` has to say a frame is coming (`engine/client/dom-urls.js` says when).
     const domUrls = createDomUrls({realm, url: (destination, options) => url(destination, options),
-      parse: codec.parseProxyUrl, iframeType: codec.resourceTypeString({isIframe: true})});
+      parse: codec.parseProxyUrl, iframeType: codec.resourceTypeString({isIframe: true}),
+      srcset: globals.vibetopSrcset});
     const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials});
     // Cookies need a `document`, which a worker does not have: the shim reads the native
     // accessor in order to shadow it, so it is constructed only where there is one to read.

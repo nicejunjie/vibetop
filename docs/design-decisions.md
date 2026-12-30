@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_717 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_718 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -740,6 +740,7 @@ _717 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The browser's own record of how the document arrived answers in the wrong currency](#the-browsers-own-record-of-how-the-document-arrived-answers-in-the-wrong-currency)
 - [A word in `Content-Encoding` the door has never heard of is the site saying "not encoded"](#a-word-in-content-encoding-the-door-has-never-heard-of-is-the-site-saying-not-encoded)
 - [A feature WebKit lacks may still be answered, but it has to be answered in its own shape](#a-feature-webkit-lacks-may-still-be-answered-but-it-has-to-be-answered-in-its-own-shape)
+- [A candidate list is a URL attribute too, so the page that assigns one at runtime needs the door's splitter](#a-candidate-list-is-a-url-attribute-too-so-the-page-that-assigns-one-at-runtime-needs-the-doors-splitter)
 
 <!-- END TOC -->
 
@@ -27351,3 +27352,39 @@ absence is what the shim exists to paper over for pages written against Chrome; 
 keeps the feature test honest. And building the real ancestor list out of the frame tree — the ancestors are
 Lite's own realm hosts, so the list would either leak the realm origin into a site-facing API or need its
 own translation pass, for a value no measured site reads past its length.
+
+## A candidate list is a URL attribute too, so the page that assigns one at runtime needs the door's splitter
+
+**Symptom.** Figma's Community page painted its thumbnails on the engine being replaced and threw dozens of
+`s3-figma-hubfile-images-production-cdn-cgi.figma.com` `403`s on the native one, the thumbnails staying
+empty. The probe that looks at the *physical* URL (`img.currentSrc`, which nothing translates) found the
+chosen candidate on the site's own host rather than on a realm host: those requests had left the door
+altogether, and the CDN answered 403 to a request carrying the realm's `Origin` and none of its cookies.
+
+**Cause.** The server's HTML pass rewrites `srcset`, but a page that renders in JavaScript *assigns*
+`img.srcset`, and `engine/client/dom-urls.js` — the file that translates a runtime URL write — left
+`srcset`/`imagesrcset` out on purpose: the value is a candidate list with descriptors, not a URL, so
+translating it means splitting it first. Left as the browser's own, the attribute kept the site's addresses,
+the browser fetched them itself, and the door was never asked. Lite's own bridge does hook these three
+properties for both engines (`client-bridge.js`'s `hookExtraUrls`), but its hook only routes the write to
+`setAttribute` and the read to `getAttribute` — on the old engine those land on a pair that already
+translates and on a DOM walk that rewrites lists on inserted elements, on the native one they landed on a
+pair that answered both doors in the browser's currency.
+
+**Fix.** The table admits the three list properties marked `{srcset: true}`, and the shim is built with the
+door's own scanner (`engine/srcset.cjs`, which the client bundle already loads ahead of the installer and
+which `rewrite-html.cjs` and the old engine's patch read too), so both doors split a list and rejoin it with
+its descriptors. Given no scanner the entries skip and are reported, rather than wrapping
+`a.png 1x, b.png 2x` as one enormous destination. `URL_ATTRIBUTE_NAMES` and `URL_LIST_ATTRIBUTE_NAMES` are
+what keeps the generic single-URL path from ever seeing a list — the parity test now pins that shape instead
+of the old absence. Pinned in `engine/client/dom-urls.test.js` and, through the concatenated bundle, in
+`engine/client-bundle.test.js`. Measured afterwards: CodePen's three `srcset` thumbnails ask the door on
+either engine (0 escaped, unchanged — the fix costs that page nothing), and the Figma run taken right after
+the change booted with its real title and every image decoded, with no escaped `cdn-cgi` candidate left.
+
+**Rejected.** Splitting on every comma inside the shim — the CDN URL that motivated `srcset-patch.cjs`
+carries commas of its own, and a second reading of one browser rule is how two engines start serving one
+page differently. Doing it in the bridge instead, which is shared page code and would then own a second copy
+of the URL vocabulary the engine already has. And copying the old engine's mechanism, a walk over inserted
+elements, which needs a mutation observer on the hot path of every DOM change to catch a thumbnail a page
+assigns after insertion.

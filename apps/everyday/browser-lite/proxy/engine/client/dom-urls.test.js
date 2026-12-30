@@ -4,6 +4,11 @@ const assert = require('node:assert/strict');
 const { createRealm } = require('./realm.js');
 const { createDomUrls } = require('./dom-urls.js');
 const codec = require('../url-codec.cjs');
+// The door's own candidate-list scanner, the same module the bundle loads ahead of this one
+// (`engine/adapter.cjs`'s `CLIENT_BUNDLE`) and the same one the server's HTML pass reads. The
+// harness hands it over by default, because that is what a page gets; the tests that care about
+// its absence say so.
+const SRCSET = require('../srcset.cjs');
 
 // The translation between what an attribute holds and what a page may read, with the
 // real codec on both sides: the bundle hands the shim the same `proxyUrl` and
@@ -21,9 +26,10 @@ const FRAME = codec.resourceTypeString({ isIframe: true });
 // (`native-request.cjs`'s `parsed.resourceType || ''`).
 const kindOf = value => parse(value).resourceType || '';
 
-function harness({ destination = 'https://site.example/a/b?x=1#top', iframeType = null, tagName = null } = {}) {
+function harness({ destination = 'https://site.example/a/b?x=1#top', iframeType = null, tagName = null,
+  srcset = SRCSET } = {}) {
   const realm = createRealm({ physical: HOST, destination, proxy: url });
-  const shim = createDomUrls({ realm, url, parse, iframeType });
+  const shim = createDomUrls({ realm, url, parse, iframeType, srcset });
   // A stand-in for `HTMLAnchorElement.prototype` and friends: accessors over a
   // content-attribute map, the way a browser's prototype reads and writes attributes
   // — and `Element.prototype`'s attribute pair underneath, because the attribute half
@@ -33,9 +39,16 @@ function harness({ destination = 'https://site.example/a/b?x=1#top', iframeType 
     setAttribute(name, value) { attrs[String(name)] = String(value); },
     getAttribute(name) { const value = attrs[String(name)]; return value === undefined ? null : value; },
   };
-  for (const name of ['href', 'src', 'action', 'poster', 'formaction', 'data']) {
+  // A browser answers the empty string for a candidate list nobody wrote and `null` for a URL
+  // attribute nobody wrote, and the list getter has to keep that difference rather than resolve
+  // `''` against the document.
+  const LIST_PROPERTIES = new Set(['srcset', 'imagesrcset']);
+  for (const name of ['href', 'src', 'action', 'poster', 'formaction', 'data', 'srcset', 'imagesrcset']) {
     Object.defineProperty(proto, name, {
-      get() { return attrs[name] === undefined ? null : attrs[name]; },
+      get() {
+        const value = attrs[name];
+        return value === undefined ? (LIST_PROPERTIES.has(name) ? '' : null) : value;
+      },
       set(value) { attrs[name] = String(value); },
       configurable: true, enumerable: true,
     });
@@ -162,12 +175,95 @@ test('an interface without the property is skipped rather than faked', () => {
 test('the table holds URL properties and nothing else', () => {
   const { shim } = harness();
   const names = new Set(shim.table.flatMap(([, list]) => list));
-  for (const notAUrl of ['target', 'formtarget', 'rel', 'ping', 'type', 'srcset', 'imagesrcset'])
-    assert.ok(!names.has(notAUrl), notAUrl + ' is not a URL property: a candidate list or a keyword, and the IDL shape is a plain string');
+  for (const notAUrl of ['target', 'formtarget', 'rel', 'ping', 'type'])
+    assert.ok(!names.has(notAUrl), notAUrl + ' is not a URL property, and the table is what says so');
   for (const shouldBeThere of ['href', 'src', 'action', 'formaction', 'data', 'poster'])
     assert.ok(names.has(shouldBeThere), shouldBeThere);
+  // `srcset` and `imagesrcset` are in the table as *candidate lists*, and the two sets are the
+  // difference: the generic path would otherwise wrap `a.png 1x, b.png 2x` as one destination
+  // the door cannot serve.
+  for (const list of ['srcset', 'imagesrcset']) {
+    assert.ok(names.has(list), list + ' is in the table, as a list');
+    assert.ok(shim.URL_LIST_ATTRIBUTE_NAMES.has(list), list + ' is in the list set');
+    assert.ok(!shim.URL_ATTRIBUTE_NAMES.has(list), list + ' is not in the single-URL set');
+  }
   assert.ok(!shim.table.some(([iface]) => /^SVG/.test(iface)),
     'SVG\'s href is an SVGAnimatedString rather than a string, so it is patched elsewhere or not at all');
+});
+
+// — the candidate list —
+//
+// `img.srcset` is the URL a JavaScript-rendered page writes and the server's HTML pass never
+// saw. Left as the browser's own, every candidate in it is a raw site address: the door answers
+// 403 to a request it never admitted, which is what Figma's Community thumbnails did on the
+// native engine while the engine being replaced served them (measured 2026-12-30).
+const LISTS = table => table.filter(([, names]) => names.includes('srcset'));
+
+test('a candidate list the page assigns is translated candidate by candidate', () => {
+  const { shim, proto, attrs, element } = harness();
+  const { patched, skipped } = shim.patchAll({ HTMLImageElement: { prototype: proto } }, LISTS(shim.table));
+  assert.deepEqual(patched, ['HTMLImageElement.srcset'], 'the entry exists to patch: ' + JSON.stringify(skipped));
+  element.srcset = 'thumb.png 1x, https://cdn.example/b.png 2x';
+  const stored = SRCSET.splitCandidates(attrs.srcset);
+  assert.deepEqual(stored.map(([, descriptor]) => descriptor), ['1x', '2x'], 'the descriptors ride along: ' + attrs.srcset);
+  assert.deepEqual(stored.map(([candidate]) => parse(candidate).destUrl),
+    ['https://site.example/a/thumb.png', 'https://cdn.example/b.png'],
+    'and every candidate is a URL the door can serve: ' + attrs.srcset);
+  assert.ok(attrs.srcset.startsWith(HOST), 'the browser has addresses it can request: ' + attrs.srcset);
+  assert.equal(element.srcset, 'https://site.example/a/thumb.png 1x, https://cdn.example/b.png 2x',
+    'the page reads the list it wrote back, in site currency');
+});
+
+test('a candidate URL that contains a comma stays one candidate', () => {
+  // Why the splitter is the door's own module and not a `split(',')`: a CDN URL carries its own
+  // commas (`/cdn-cgi/image/w=100,h=50,c_fill/…`), and cutting on each one turned a single
+  // thumbnail into three URLs the door had never heard of — the lesson `srcset-patch.cjs`
+  // records the vendored engine learning the hard way.
+  const { shim, proto, attrs, element } = harness();
+  shim.patchAll({ HTMLImageElement: { prototype: proto } }, LISTS(shim.table));
+  const cdn = 'https://cdn.example/cdn-cgi/image/w=100,h=50,c_fill/https://site.example/x.png';
+  element.srcset = cdn + ' 1x';
+  assert.deepEqual(SRCSET.splitCandidates(attrs.srcset).map(([candidate]) => parse(candidate).destUrl), [cdn],
+    attrs.srcset);
+  assert.equal(element.srcset, cdn + ' 1x');
+});
+
+test('a candidate list round-trips, and an unwritten one stays empty', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patchAll({ HTMLImageElement: { prototype: proto } }, LISTS(shim.table));
+  assert.equal(element.srcset, '', 'a browser answers the empty string for a list nobody wrote, not the document');
+  element.srcset = 'thumb.png 1x';
+  const once = attrs.srcset;
+  element.srcset = element.srcset;          // the copy a page does when it clones an image
+  assert.equal(attrs.srcset, once, 'idempotent, or every round trip would nest another proxy layer');
+  assert.equal(element.srcset, 'https://site.example/a/thumb.png 1x');
+});
+
+test('the attribute pair translates a candidate list the same way the property does', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patchAll({ HTMLImageElement: { prototype: proto } }, LISTS(shim.table));
+  shim.patchAttributes({ Element: { prototype: proto } });
+  element.setAttribute('srcset', 'thumb.png 1x, thumb2x.png 2x');
+  assert.ok(attrs.srcset.startsWith(HOST), 'the attribute holds proxy URLs, not site paths: ' + attrs.srcset);
+  assert.equal(element.getAttribute('srcset'),
+    'https://site.example/a/thumb.png 1x, https://site.example/a/thumb2x.png 2x');
+  assert.equal(element.srcset, element.getAttribute('srcset'), 'the pairs agree — the whole point of installing both');
+  attrs.srcset = url('https://cdn.example/s.png') + ' 320w';   // exactly what the server rewrite leaves
+  assert.equal(element.getAttribute('srcset'), 'https://cdn.example/s.png 320w',
+    'a list the server wrote reads back in site currency through the attribute door too: ' + element.getAttribute('srcset'));
+});
+
+test('without the scanner the candidate-list entries skip, rather than wrapping the list as one URL', () => {
+  // Both prototypes are handed over, so the only reason left to skip is the missing splitter:
+  // `a.png 1x, b.png 2x` wrapped as one destination would be a worse answer than a page that
+  // reads the list as the browser wrote it.
+  const img = harness({ srcset: null }), source = harness({ srcset: null });
+  const { patched, skipped } = img.shim.patchAll(
+    { HTMLImageElement: { prototype: img.proto }, HTMLSourceElement: { prototype: source.proto } },
+    LISTS(img.shim.table));
+  assert.deepEqual(patched, [], 'the native accessors are there to stand on, and nothing was patched');
+  assert.deepEqual(skipped, ['HTMLImageElement.srcset', 'HTMLSourceElement.srcset'],
+    'reported, the way every other skip is: ' + JSON.stringify(skipped));
 });
 
 test('the shim says what it is missing, and can live without a reader', () => {
