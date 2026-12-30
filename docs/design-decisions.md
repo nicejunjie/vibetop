@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_708 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_709 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -731,6 +731,7 @@ _708 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A destination with no origin has no realm of its own](#a-destination-with-no-origin-has-no-realm-of-its-own)
 - [A frame relation the page reads through a property is still the page's own](#a-frame-relation-the-page-reads-through-a-property-is-still-the-pages-own)
 - [A wrapped callee has no `this`](#a-wrapped-callee-has-no-this)
+- [A policy the site wrote about its own origin does not govern Lite's page scripts](#a-policy-the-site-wrote-about-its-own-origin-does-not-govern-lites-page-scripts)
 
 <!-- END TOC -->
 
@@ -26992,3 +26993,43 @@ is not a function to bind), and wrapping the callee with `.call(value)` at the s
 test for whether the value is callable at all. The general rule this settles is worth keeping in mind for the
 next property that needs wrapping: **a rewrite that wraps a member expression has to leave callee position
 alone**, because the wrap is a call and a call has no receiver to give the callee.
+
+## A policy the site wrote about its own origin does not govern Lite's page scripts
+
+(2026-12-30, native engine.)
+
+**Symptom.** CodePen through the native engine sat on Cloudflare's `Just a moment…` document and threw
+`Can't find variable: __vt$loc` — a helper name of ours, in a page error, which is never the site's fault.
+The console said why in four lines: `Refused to load https://bl-u1000-…/__vt/engine/config.js because it
+does not appear in the script-src directive of the Content Security Policy`, and the same for the runtime
+bundle, the per-document config and the bridge. None of Lite's globals existed (`__vtClientConfig`,
+`__vtEngine`, `__vt$loc` all `undefined`) although the four `<script src>` tags were in the `<head>` and
+every one of them answered 200 with its bytes when fetched by hand. The site's own inline script — the one
+the JS rewrite had just put `__vt$loc` into — was the thing that threw.
+
+**Cause.** The document carried a *second* policy, in a `<meta http-equiv="content-security-policy">`:
+`default-src 'none'; script-src 'nonce-8uCBRkbn…' 'unsafe-eval' https://challenges.cloudflare.com; …`.
+Policies intersect rather than override, so this one enforced alongside Lite's. And it was written about
+two things that are no longer true under Lite: the document's origin (codepen.io, where `'self'` and a
+nonce-bearing script set live) and the site's script list, which never counted a proxy's runtime bundle.
+Lite's injected tags carry no nonce, so the meta refused all four, the realm shim never installed, and the
+rewrite's helper calls had nothing to call. The *header* half of the same policy the door had already
+replaced with its own embed policy (`gateway.cjs`'s forced `content-security-policy`, which is
+frame-ancestors + sandbox); the meta had simply been out of sight.
+
+**Fix.** `dropMetaPolicy(html)` in `engine/inject.cjs` — the file that already decides what the document
+gains — removes every `http-equiv` CSP meta, and `native-serve.cjs` calls it for `kind === 'page'` before
+the rewrite, so the markup the browser parses no longer holds it. It walks the document with the same
+scanner the splice uses, so a page holding that text in a JavaScript string keeps its string, and a
+`Content-Security-Policy-Report-Only` meta stays because it blocks nothing. Measured after: Lite's globals
+install (`__vtClientConfig` object, `__vtEngine` object, `__vt$loc` function) and CodePen reads 0 page
+errors. What the fix does *not* buy is the challenge completing: a plain browser from this host gets
+`CodePen - Create a New Pen`, while **both** engines stop at `Just a moment…`, so that is a shared gap and
+is recorded as one rather than as a difference between engines.
+
+**Rejected.** Stamping the site's nonce onto the injected tags — it works only while there is exactly one
+nonce and no `'strict-dynamic'` (which ignores hosts entirely), and it means negotiating a policy Lite has
+already decided to replace. Directive surgery on the meta (`script-src`, and `default-src` too, since
+`default-src 'none'` catches scripts the moment `script-src` goes) reopens directives the site set on
+purpose, for a weaker guarantee than simply letting Lite's own policy be the one that enforces. And moving
+Lite's page code into an inline `<script nonce>` — Lite adds no inline scripts to a document, on purpose.

@@ -32,7 +32,7 @@
 // declares its encoding only in a meta is not.
 
 const {charsetFromMeta, PRIORITY} = require('./engine/request-path.cjs');
-const {injectScripts} = require('./engine/inject.cjs');
+const {injectScripts, dropMetaPolicy} = require('./engine/inject.cjs');
 const {decodeBody} = require('./native-upstream.cjs');
 const {rewritePlaylist} = require('./hls-patch.cjs');
 
@@ -176,6 +176,12 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
         result.charset = fromMeta;
       }
     }
+
+    // The other meta the door has to settle before the browser parses anything: a policy the site wrote
+    // about the origin it was authored for, on a document that now lives on a realm origin and carries
+    // scripts the site never counted. `dropMetaPolicy` has the measured case; what it replaces is already
+    // this door's decision for the header half of the same policy.
+    if (kind === 'page') text = dropMetaPolicy(text);
 
     if (REDIRECT.test(String(upstream.statusCode)) && upstream.headers.location) {
       // A redirect is the browser's to follow, so the address it is handed has to be a

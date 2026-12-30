@@ -107,4 +107,39 @@ function injectScripts(html, urls) {
   return text.slice(0, at) + injected + text.slice(at);
 }
 
-module.exports = {injectScripts, endOfTag, childTags};
+// `http-equiv` is case-insensitive, its value may be unquoted, and spaces may sit around the `=`. The
+// negative lookahead is what keeps a `Content-Security-Policy-Report-Only` meta, which blocks nothing.
+const META_POLICY = /\bhttp-equiv\s*=\s*(?:"|')?\s*content-security-policy(?![\w-])/i;
+
+/**
+ * `dropMetaPolicy(html)` — every `<meta http-equiv="Content-Security-Policy">`, removed in place.
+ *
+ * A meta is a second policy on the same document, and it is the *site's*, written about the origin the
+ * site was authored for. Under Lite neither half of that survives: the document lives on a realm origin,
+ * and it carries scripts the site never counted — the runtime bundle, the door's per-document config,
+ * the bridge. Cloudflare's managed challenge is the measured case (codepen.io, 2026-12-30): its meta
+ * says `default-src 'none'; script-src 'nonce-…' 'unsafe-eval' https://challenges.cloudflare.com`, and
+ * a nonce refuses every one of Lite's four injected `<script src>` tags — WebKit logged four `Refused to
+ * load … does not appear in the script-src directive`, no Lite global installed at all, and the
+ * challenge's own nonced script then threw `Can't find variable: __vt$loc`, the name the JS rewrite had
+ * just put in its body. The page could not leave the challenge.
+ *
+ * The door already makes this decision for the header half of the same policy (`gateway.cjs`'s forced
+ * `content-security-policy`, which replaces the site's with Lite's embed policy). A meta is the same
+ * instrument on the same document, so it goes the same way; what Lite enforces is Lite's own policy, and
+ * the sandbox that keeps a realm document off its parent does not come from the site's.
+ */
+function dropMetaPolicy(html) {
+  const text = String(html === null || html === undefined ? '' : html);
+  const spans = [];
+  for (const tag of childTags(text, 0, text.length)) {
+    if (tag.name !== 'meta' || tag.end < 0) continue;
+    if (META_POLICY.test(text.slice(tag.start, tag.end))) spans.push([tag.start, tag.end]);
+  }
+  if (!spans.length) return text;
+  let out = '', at = 0;
+  for (const [start, end] of spans) { out += text.slice(at, start); at = end; }
+  return out + text.slice(at);
+}
+
+module.exports = {injectScripts, dropMetaPolicy, endOfTag, childTags};

@@ -36,6 +36,15 @@ SITES = [
     # README.md) before believing either verdict.
     ('github', 'https://github.com/nodejs/node', 'text=Pull requests', None),
     ('youtube', 'https://www.youtube.com/watch?v=aqz-KE-bpKQ', 'video', None),
+    # Added 2026-12-30 because the two things this probe was missing are the two things that broke.
+    # Wikipedia is the jQuery-shaped site — a bundle full of methods, which is how a rewrite that wraps
+    # member reads found a callee and called a method with no `this` (the named-interaction gate caught
+    # it; the nine rows above did not, so now the row exists in both places). CodePen is the nested-frame
+    # site: its editor is an iframe inside an iframe and it lives on `window.parent` postMessage, which is
+    # what the frame-relation rules answer, so a divergence there is a difference in *where the page
+    # thinks it is* rather than a failed request.
+    ('wikipedia', 'https://en.wikipedia.org/wiki/Ada_Lovelace', '#firstHeading', 'Ada Lovelace'),
+    ('codepen', 'https://codepen.io/pen/', 'iframe', None),
 ]
 SETTLE_MS = 15000
 

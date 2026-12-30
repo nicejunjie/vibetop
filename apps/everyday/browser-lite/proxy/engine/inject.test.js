@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { injectScripts, endOfTag, childTags } = require('./inject.cjs');
+const { injectScripts, dropMetaPolicy, endOfTag, childTags } = require('./inject.cjs');
 
 const BUNDLE = ['/__vt/realm.js', '/__vt/bridge.js'];
 const MARK = '<script src="/__vt/realm.js"></script>';
@@ -79,4 +79,41 @@ test('a rewritten document and its bundle compose without either knowing about t
 
 test('a malformed head tag does not hang the scanner', () => {
   assert.equal(injectScripts('<html><head', ['/a.js']), '<html><script src="/a.js"></script><head');
+});
+
+test('a site\'s own policy in a meta is taken out of the document Lite serves', () => {
+  // Cloudflare's managed challenge, measured on codepen.io 2026-12-30: this meta refused every one of
+  // Lite's injected scripts (`script-src 'nonce-…'`), so no realm shim installed and the challenge's own
+  // script threw on a helper name the rewrite had just put in its body.
+  const html = '<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">'
+    + '<meta http-equiv="content-security-policy" content="default-src \'none\'; script-src \'nonce-8uCBRk\' '
+    + '\'unsafe-eval\' https://challenges.cloudflare.com"><title>Just a moment...</title></head><body>x</body></html>';
+  const out = dropMetaPolicy(html);
+  assert.ok(!out.includes('nonce-8uCBRk'), 'the policy is gone: ' + out);
+  assert.ok(out.includes('Content-Type'), 'the metas that gate nothing stay');
+  assert.ok(out.includes('<title>'), 'and nothing else moved');
+});
+
+test('the meta is recognised the way HTML is written, and a report-only policy is left alone', () => {
+  assert.equal(dropMetaPolicy('<META HTTP-EQUIV=CONTENT-SECURITY-POLICY content="x">'), '',
+    'case and quotes are the author\'s');
+  assert.equal(dropMetaPolicy('<meta http-equiv = "Content-Security-Policy" content="x">'), '',
+    'spaces around the `=` are legal');
+  assert.equal(dropMetaPolicy('<meta http-equiv="Content-Security-Policy-Report-Only" content="x">'),
+    '<meta http-equiv="Content-Security-Policy-Report-Only" content="x">',
+    'a reporting policy blocks nothing, so it cannot refuse the bundle');
+  assert.equal(dropMetaPolicy('<p>hi</p>'), '<p>hi</p>', 'a document with none comes back as the same string');
+});
+
+test('a policy inside a script body is a string, not the document\'s policy', () => {
+  // The scanner walks markup and skips raw-text elements, so a page holding this text in a JS string —
+  // which is exactly what a framework writing a CSP meta at runtime does — keeps its string.
+  const html = '<html><head><script>var tag = \'<meta http-equiv="content-security-policy" content="x">\';</script></head></html>';
+  assert.equal(dropMetaPolicy(html), html);
+});
+
+test('two policies are two metas, and both go', () => {
+  const out = dropMetaPolicy('<meta http-equiv="content-security-policy" content="a"><p>x</p>'
+    + '<meta http-equiv="Content-Security-Policy" content="b">');
+  assert.equal(out, '<p>x</p>');
 });
