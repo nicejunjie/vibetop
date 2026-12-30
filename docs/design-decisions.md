@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_704 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_705 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -727,6 +727,7 @@ _704 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An error the site wrote for itself is not Lite's to swallow](#an-error-the-site-wrote-for-itself-is-not-lites-to-swallow)
 - [A body the browser cannot put on the wire is read on this side of it](#a-body-the-browser-cannot-put-on-the-wire-is-read-on-this-side-of-it)
 - [A style property the browser resolves dynamically has no descriptor to stand in front of](#a-style-property-the-browser-resolves-dynamically-has-no-descriptor-to-stand-in-front-of)
+- [Two workers on the engine's side of the seam are not two workers on the site's side](#two-workers-on-the-engines-side-of-the-seam-are-not-two-workers-on-the-sites-side)
 
 <!-- END TOC -->
 
@@ -26848,3 +26849,21 @@ cached per element anyway). Teaching the door to serve an escaped foreign-host r
 image load and leave the escape count where it is, and the count is the instrument that finds the next hole.
 Subclassing `CSSStyleDeclaration` (the browser hands out its own instances). And patching the prototype with
 a `with`-style sandbox like the engine being replaced, which is the 590 KB answer to a 13-name table.
+
+## Two workers on the engine's side of the seam are not two workers on the site's side
+
+(2026-12-30, native engine.)
+
+**Symptom.** The parity sweep counts workers, and YouTube read `workers: 2` under the engine being replaced
+against `workers: 0` on the native engine — which looks like a page whose workers failed to start, the kind
+of failure that never appears in the error list because a worker script that is never asked for throws
+nothing.
+
+**Cause.** Both workers are `transport-worker.js`, on the engine's own realm host: they are the vendored
+engine's transport, which moves the page's requests through a worker. The native engine has no transport
+worker to start — the fetch shim and the door do that work — so it reports none on every site measured.
+
+**Verdict.** Nothing to fix, and the sweep's column is read accordingly: a worker count is a measure of the
+*engine's* architecture as much as the page's, and the two engines are not comparable in it. Verified by
+naming them (`page.on('worker')` → two `transport-worker.js` URLs, zero worker-script requests of the site's
+own) rather than by assuming it.
