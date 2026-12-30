@@ -1,0 +1,110 @@
+'use strict';
+// Putting the client bundle into a document, without parsing the document.
+//
+// The rewrite pass (`rewrite-html.cjs`) changes URL values and adds nothing, on the
+// grounds that a proxy URL carries its own destination so there is no author's value
+// to keep alongside it. The bundle is the exception, and the plan says so: part 4 is
+// "the bundle(s) prepended to every document". This is that splice.
+//
+// WHERE, AND WHY THERE
+//
+// Measured off the engine being replaced rather than invented: its `_addPageResources`
+// calls `insertBeforeFirstScript(node, head)` for every injectable script, which is
+// "before the first `<script>` in `<head>`, or at the end of `<head>` if it has none".
+// That position is the whole point — the realm shim has to run before any page script,
+// and a page script in `<head>` would otherwise beat it to `location`. So this file
+// implements the same rule over the author's bytes, and `inject-parity.test.cjs`
+// asserts the rule matches, not the bytes: the old engine re-serialises the document
+// through parse5 (which rewrites `<!doctype html>` and wraps a bare `<div>` in
+// `<html><head><body>`) and this one does not, on purpose.
+//
+// WHAT IS NOT HERE
+//
+// A `charset` attribute on the injected `<script>`, which the old engine adds: it
+// declares the encoding of a *fetched* script, and Lite's own responses say UTF-8 in
+// the header. And no re-serialisation, so a document keeps its unquoted attributes,
+// its case and its whitespace — the same reason `rewrite-html.cjs` is a scanner.
+
+// Elements whose text is not markup: a `<style>` naming a `"<script"` selector is not
+// a script, and stopping there would push the bundle below a page script.
+// `noscript` is raw text in a browser with scripting on — which is the only kind of
+// browser Lite serves — so a `<script>` inside it is not the first script either.
+const RAW_TEXT = new Set(['style', 'title', 'textarea', 'xmp', 'noembed', 'noframes', 'script', 'noscript']);
+const TAG = /<([a-zA-Z][a-zA-Z0-9:-]*)/y;
+
+// The end of an opening tag, honouring quotes: `<img alt=">">` does not end at the
+// first `>`. Returns the index just past `>`, or -1 for a malformed tag.
+function endOfTag(html, start) {
+  let quote = null;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i];
+    if (quote) { if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '>') return i + 1;
+  }
+  return -1;
+}
+
+// Walk the children of one element, stopping at its closing tag. Yields the index of
+// every tag that starts a new element, and skips the content of raw-text elements.
+function* childTags(html, from, to) {
+  let i = from;
+  while (i < to) {
+    const lt = html.indexOf('<', i);
+    if (lt < 0 || lt >= to) return;
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4);
+      i = end < 0 ? to : end + 3;   // a commented-out script is not a script
+      continue;
+    }
+    if (html[lt + 1] === '/') {
+      const end = html.indexOf('>', lt + 2);
+      i = end < 0 ? to : end + 1;
+      continue;
+    }
+    TAG.lastIndex = lt;
+    const found = TAG.exec(html);
+    if (!found) { i = lt + 1; continue; }
+    const name = found[1].toLowerCase();
+    const after = endOfTag(html, lt);
+    if (after < 0) { yield { name, start: lt, end: -1 }; return; }   // a tag that never closes
+    yield { name, start: lt, end: after };
+    i = after;
+    if (RAW_TEXT.has(name)) {
+      const close = html.toLowerCase().indexOf('</' + name, i);
+      i = close < 0 || close >= to ? to : close;
+    }
+  }
+}
+
+/**
+ * `injectScripts(html, urls)` — the urls, in order, as `<script src>` tags at the
+ * position the old engine uses. An empty list returns the document untouched, because
+ * a document with no bundle to load should not even gain a newline.
+ */
+function injectScripts(html, urls) {
+  if (!Array.isArray(urls) || !urls.length) return html;
+  const text = String(html === null || html === undefined ? '' : html);
+  const tags = [];
+  for (const tag of childTags(text, 0, text.length)) tags.push(tag);
+
+  // Where the splice goes, in the order a browser's parser would have found things.
+  let at = -1;
+  const head = tags.find(tag => tag.name === 'head');
+  if (head && head.end > 0) {
+    const closeIndex = text.toLowerCase().indexOf('</head', head.end);
+    const headEnd = closeIndex < 0 ? text.length : closeIndex;
+    // Before the first page script inside head — the rule that makes the bundle run
+    // first — and otherwise at the end of head.
+    const first = [...childTags(text, head.end, headEnd)].find(tag => tag.name === 'script');
+    at = first ? first.start : headEnd;
+  } else {
+    const html5 = tags.find(tag => tag.name === 'html');
+    at = html5 && html5.end > 0 ? html5.end : 0;   // a fragment gets it at the very front
+  }
+
+  const injected = urls.map(url => '<script src="' + String(url).replace(/"/g, '&quot;') + '"></script>').join('');
+  return text.slice(0, at) + injected + text.slice(at);
+}
+
+module.exports = {injectScripts, endOfTag, childTags};

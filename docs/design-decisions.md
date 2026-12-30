@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_646 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_647 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -669,6 +669,7 @@ _646 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native engine uses `TextDecoder` as its charset-label table, rather than shipping one](#browser-lite-the-native-engine-uses-textdecoder-as-its-charset-label-table-rather-than-shipping-one)
 - [Browser Lite: the native engine's way out is `proxy/native-upstream.cjs`, not a file in `engine/`](#browser-lite-the-native-engines-way-out-is-proxynative-upstreamcjs-not-a-file-in-engine)
 - [Browser Lite: a test in `engine/client/` ran in `./run-tests.sh` and silently did not run in the release build](#browser-lite-a-test-in-engineclient-ran-in-run-testssh-and-silently-did-not-run-in-the-release-build)
+- [Browser Lite: the native engine's client bundle is spliced before the page's first script, a position measured off the old engine](#browser-lite-the-native-engines-client-bundle-is-spliced-before-the-pages-first-script-a-position-measured-off-the-old-engine)
 
 <!-- END TOC -->
 
@@ -24493,3 +24494,40 @@ directory is the plan's, and a test belongs beside the module it tests); running
 whole suite twice in the build (it already runs every proxy `.test.cjs`, and the
 bundle's own run is the proof); trusting `./run-tests.sh` to cover it (it never runs
 inside the bundle, where `engine/` is resolved as a directory the release built).
+
+## Browser Lite: the native engine's client bundle is spliced before the page's first script, a position measured off the old engine
+
+**Symptom.** Part 4 of the engine interface is "the bundle(s) prepended to every
+document", and `rewrite-html.cjs` had just decided that the native page pass *adds
+nothing*. So the bundle needed its own pass, and the obvious position — the end of
+`<head>`, where a probe of the old engine's page pass appeared to put its nodes — is
+wrong in the one way that matters.
+
+**Cause.** The probe was misleading: what it showed at the end of `<head>` was
+hammerhead's own origin/title notification script. The scripts a session actually
+registers (Lite's `prependScripts: ['/__vt/client.js','/__vt/bridge.js']` become
+`session.injectable.scripts`, which is the same list) go through
+`PageProcessor._addPageResources`, whose last line is
+`for (i = length-1; i > -1; i--) parse5Utils.insertBeforeFirstScript(node, head)` —
+**before the first `<script>` in `<head>`, or at the end of head if it has none**. That
+position is not cosmetic: a page script sitting early in `<head>` would otherwise run
+against a real `location`, before the realm shim has replaced it, and would write the
+realm host into the first URL it touches.
+
+**Fix.** `engine/inject.cjs` implements that rule by splicing over the author's bytes.
+`proxy/inject-parity.test.cjs` then asserts the *rule* against the old engine over a
+corpus, not the bytes: parse5 re-serialises, so the old engine rewrites `<!doctype
+html>`, wraps a bare `<div>` in a whole synthesised document and drops inter-tag
+whitespace, while the native document keeps all three. Both outputs are judged with one
+shared definition of "a script the page wrote" — the scanner's own — because a `<script`
+inside a comment, a `style` body or a `noscript` block is text, and a naive regex counts
+it and reports the native engine as placing the bundle too late.
+
+**Rejected.** Appending at the end of `<head>` (what the first probe suggested, and
+wrong for a page with an early head script); byte-level parity with parse5's output
+(it would mean re-serialising, which is the thing `rewrite-html.cjs` exists to avoid);
+reusing the old engine's injectable machinery for the native path (that machinery is
+`Session.injectable` plus a parse5 tree, i.e. the dependency this engine is written to
+drop); marking the injected `<script>` with `charset="UTF-8"` as the old engine does
+(it declares the encoding of a fetched script, and Lite's own responses already say
+UTF-8 in the header).

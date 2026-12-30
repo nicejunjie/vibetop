@@ -7,8 +7,10 @@ engine's wire format, plus `rewrite-css.cjs`, `rewrite-html.cjs` and
 test, and `adapter.cjs` holding them behind the four-part interface — Lite's own
 routes are answered at the gateway's door, the adapter's third job has a real `fetch`
 through the guarded egress (`proxy/native-upstream.cjs`), and the fourth has its first
-piece (`engine/client/realm.js`, the virtual `location`). Of the four jobs, only the
-client bundle still throws by name — as a whole; it is no longer empty.
+two pieces: `engine/client/realm.js` (the virtual `location`) and `engine/inject.cjs`
+(where a bundle is put into a document, measured off the old engine rather than
+invented). Of the four jobs, only the client bundle still throws by name — as a whole;
+it is no longer empty.
 Nothing user-visible changes until the native engine can serve a page, so
 `VERSION`/`sw.js` stay untouched until then.
 
@@ -250,7 +252,13 @@ No build step.
   in the document only if the document is the same, while a `pushState`-style `record`
   always does, and only another origin refuses it. Like `extra-url-attrs.js` it is a
   factory that also exports itself to `module.exports`, because there is no build step
-  and the bundle is these files concatenated.
+  and the bundle is these files concatenated. **`engine/inject.cjs`** is where that
+  bundle enters a document: before the first `<script>` in `<head>` (end of head if it
+  has none), which is the rule the old engine's `insertBeforeFirstScript` implements and
+  which matters because a page script early in head would otherwise reach `location`
+  before the realm shim has replaced it. `proxy/inject-parity.test.cjs` asserts that rule
+  against the old engine over eleven documents — the rule, not the bytes, since parse5
+  re-serialises and this does not.
 - `adapter.cjs` — the four-part interface.
 
 Tests are `engine/**/*.test.js`, which — because the engine has no dependency on
