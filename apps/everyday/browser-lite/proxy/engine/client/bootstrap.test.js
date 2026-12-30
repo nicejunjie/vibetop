@@ -6,6 +6,7 @@ const { createRealm } = require('./realm.js');
 const { createDomUrls } = require('./dom-urls.js');
 const { createFetchShim } = require('./fetch-shim.js');
 const { createCookieShim } = require('./cookie.js');
+const { createJsHelpers } = require('./js-helpers.js');
 const { createClientBundle } = require('./bootstrap.js');
 
 // The whole client, in a window made of the pieces a page actually touches. This is the
@@ -45,6 +46,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopDomUrls: {createDomUrls},
     vibetopFetchShim: {createFetchShim},
     vibetopCookie: {createCookieShim},
+    vibetopJsHelpers: {createJsHelpers},
   };
   globals.XMLHttpRequest.prototype = {
     withCredentials: false,

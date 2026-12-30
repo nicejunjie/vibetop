@@ -42,7 +42,8 @@
     // The namespaces are named in the failure, because the failure is a missing
     // `<script>` and the message should say which one.
     const SHIMS = [['vibetopRealm', 'createRealm'], ['vibetopDomUrls', 'createDomUrls'],
-      ['vibetopFetchShim', 'createFetchShim'], ['vibetopCookie', 'createCookieShim']];
+      ['vibetopFetchShim', 'createFetchShim'], ['vibetopCookie', 'createCookieShim'],
+      ['vibetopJsHelpers', 'createJsHelpers']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -50,6 +51,7 @@
     const createDomUrls = globals.vibetopDomUrls.createDomUrls;
     const createFetchShim = globals.vibetopFetchShim.createFetchShim;
     const createCookieShim = globals.vibetopCookie.createCookieShim;
+    const createJsHelpers = globals.vibetopJsHelpers.createJsHelpers;
 
     const physical = String(globals.location.href);
     const parsed = codec.parseProxyUrl(physical);
@@ -86,16 +88,23 @@
     // context too, and "this window has no document" is not a failure of the bundle.
     const cookies = globals.document ? createCookieShim({realm, document: globals.document, sessionId: session}) : null;
 
+    // The globals a rewritten script body names. Installed unconditionally, because the
+    // rewrite is a server-side decision the page cannot see: if this document's script was
+    // rewritten, `__vt$top(top)` is already in it, and a missing helper is a ReferenceError on
+    // the page's first statement rather than a graceful nothing.
+    const jsHelpers = createJsHelpers({realm, url, globals});
+
     const dom = domUrls.patchAll(globals);
     const net = fetchShim.patch(globals);
     const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
+    const names = jsHelpers.patch(globals);
 
     return {
-      realm, domUrls, fetchShim, cookies,
+      realm, domUrls, fetchShim, cookies, jsHelpers,
       destination: parsed.destUrl,
       session, window,
-      installed: dom.patched.concat(net.patched, jar.patched),
-      skipped: dom.skipped.concat(net.skipped, jar.skipped),
+      installed: dom.patched.concat(net.patched, jar.patched, names.patched),
+      skipped: dom.skipped.concat(net.skipped, jar.skipped, names.skipped),
     };
   }
 

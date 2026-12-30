@@ -36,7 +36,7 @@ test('each file publishes the global the next one looks for', () => {
     return [name, match[1]];
   }));
   assert.deepEqual([...published.values()],
-    ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopClient'],
+    ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopJsHelpers', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
 
   // The installer's own dependency list, read off its source: every global it looks for
@@ -45,7 +45,7 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 4, 'realm, dom-urls, fetch-shim and cookie: ' + JSON.stringify(needs));
+  assert.equal(needs.length, 5, 'realm, dom-urls, fetch-shim, cookie and js-helpers: ' + JSON.stringify(needs));
   const earlier = CLIENT_BUNDLE.slice(0, CLIENT_BUNDLE.length - 1).map(name => published.get(name));
   needs.forEach(([namespace, factoryName], index) => {
     const name = CLIENT_BUNDLE[index];
@@ -74,7 +74,8 @@ function asAPage() {
 test('the bundle loads in a page, and installs itself', () => {
   const page = asAPage();
   for (const [namespace, factoryName] of [['vibetopRealm','createRealm'],['vibetopDomUrls','createDomUrls'],
-    ['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],['vibetopClient','createClientBundle']])
+    ['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],
+    ['vibetopJsHelpers','createJsHelpers'],['vibetopClient','createClientBundle']])
     assert.equal(typeof (page[namespace] || {})[factoryName], 'function', namespace + '.' + factoryName + ' did not reach the global object');
   const attrs = {}, calls = [];
   page.fetch = (input, init) => { calls.push(input); return Promise.resolve('answered'); };

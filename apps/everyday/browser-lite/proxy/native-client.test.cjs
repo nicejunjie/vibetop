@@ -14,7 +14,7 @@ test('the bundle is the files the engine names, joined in that order',()=>{
   // The namespaces, in the order the installer needs them. Their names are pinned in
   // `engine/client-bundle.test.js`; what matters here is that the *served bytes* are in
   // that order, because a page runs one script and cannot reorder it.
-  const NAMESPACES=['vibetopRealm','vibetopDomUrls','vibetopFetchShim','vibetopCookie','vibetopClient'];
+  const NAMESPACES=['vibetopRealm','vibetopDomUrls','vibetopFetchShim','vibetopCookie','vibetopJsHelpers','vibetopClient'];
   const source=clientBundleSource();
   assert.equal(CLIENT_BUNDLE.length,NAMESPACES.length,'a new shim needs a namespace here too');
   let at=-1;
@@ -23,7 +23,7 @@ test('the bundle is the files the engine names, joined in that order',()=>{
     assert.ok(found>at,`${name} should publish ${NAMESPACES[index]}, after the file before it (at ${at}, found ${found})`);
     at=found;
   });
-  assert.ok(source.length>4000,'five shims is not a stub: '+source.length+' bytes');
+  assert.ok(source.length>4000,'six shims is not a stub: '+source.length+' bytes');
 });
 
 test('a client file that is not a UMD factory is refused by name',()=>{
