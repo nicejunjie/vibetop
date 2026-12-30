@@ -114,6 +114,8 @@
     const session = sessionId || parsed.sessionId;
     const window = windowId || parsed.windowId;
     const proxy = parsed.proxy || {};
+    // The type string a frame's `src` carries (`dom-urls.js` passes it, `url` below reads it).
+    const frameType = codec.resourceTypeString({isIframe: true});
 
     // Which realm host *another* origin's bytes live on. The address above is enough to know
     // where this document is served; it says nothing about a second origin, and a realm host is
@@ -164,14 +166,26 @@
     // The one place a destination becomes an address the browser can request. Every
     // shim gets this, so every shim's URLs carry the same session and window — and a
     // cross-origin one carries the realm it belongs to.
+    //
+    // A frame's `src` is the exception, and is named on *this* page's host instead. The
+    // child realm's address is not the destination origin alone: it is the destination
+    // digested with the child context — this document's context, plus the trip across
+    // site — and the context token is signed, so the page cannot compute that host
+    // synchronously. It hands the frame to the door standing on its own realm; the door
+    // mints the child address and 302s the frame to it (`bindChildFrame`, gateway.cjs),
+    // admitting the follow-up on the grant it just recorded. Measured 2026-12-30 the
+    // other way: CodePen's Result pane names `cdpn.io` from a script, and digested at
+    // the destination's own realm it arrived as a cross-site iframe the gate refused —
+    // five frames on this engine where the engine being replaced loads six.
     function url(destination, options) {
+      const framed = !!(options && options.resourceType === frameType);
       return codec.proxyUrl(destination, Object.assign({
         sessionId: session,
         windowId: window,
         proxyProtocol: physical.split(':')[0] + ':',
         proxyHostname: proxy.hostname,
         proxyPort: proxy.port,
-      }, realmOf(destination) || {}, options || {}));
+      }, (framed ? null : realmOf(destination)) || {}, options || {}));
     }
 
     // The same address read the other way: what a URL written on this page *means* as a site

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_713 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_714 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -736,6 +736,7 @@ _713 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A page that writes cookies with `document.domain` is writing with the host we told it](#a-page-that-writes-cookies-with-documentdomain-is-writing-with-the-host-we-told-it)
 - [A page's delete has to say which domain it means, or the next load hands the cookie back](#a-pages-delete-has-to-say-which-domain-it-means-or-the-next-load-hands-the-cookie-back)
 - [The version of HTTP the site is dialled in decides whether Cloudflare answers with the page](#the-version-of-http-the-site-is-dialled-in-decides-whether-cloudflare-answers-with-the-page)
+- [A frame the page names is handed to the door on the page's own realm](#a-frame-the-page-names-is-handed-to-the-door-on-the-pages-own-realm)
 
 <!-- END TOC -->
 
@@ -27228,3 +27229,37 @@ either, and the probe here is one CONNECT whose cost the pool's backoff already 
 `ca` to match the tunnel's — the deployment that would need it is the one where the pool already trusts the
 local hop, the old engine's pool has the same shape, and a door that verified differently from the engine it
 replaces is exactly the difference being removed.
+
+## A frame the page names is handed to the door on the page's own realm
+
+**Symptom.** CodePen's editor loads on the native engine — its own panes, its own textarea — but the
+Result pane stays missing: five frames in the tab where the engine being replaced loads six, and the door's
+diagnostics name the sixth as a gate refusal (`Browser gate refused`, `dest=iframe`, the `cdpn.io` document).
+Nothing else on the page was refused; the frame was the only cross-site navigation.
+
+**Cause.** A realm host is a digest of origin *and* context, and a new cross-origin iframe's context is the
+*child* context — the parent's context plus the trip across site — whose context token is signed. The page
+cannot compute that address synchronously, but the client's local realm map did not know frames were
+special and digested the destination origin with *this document's* context. The browser then saw a
+cross-site iframe (its realm host differs from the page's), so `Gateway.bindChildFrame` — which fires
+exactly on a frame hop that is `sec-fetch-site: same-origin` — declined to bind it, and the gate's iframe
+rule refused it: the realm the URL named was `(cdpn.io, parent context)`, which is resource-only, while
+`authorizeChild` asked for `childContext(parent, cdpn.io)`. The two keys can never agree, so no amount of
+approval would have let that URL through.
+
+**Fix.** `engine/client/bootstrap.js`'s `url()` names a frame destination on the realm the page is standing
+on — the same answer the old engine's bridge gives (`client-bridge.js`: "A new iframe is named on this
+document's own host; the server sends that navigation on to the child realm"). The browser requests it
+same-origin, `bindChildFrame` mints the child address with the server's secret, records a one-shot grant and
+302s the frame onto it, and the follow-up is admitted on that grant. Only the frame construct is special:
+an asset of the same foreign origin still digests to its own realm, where the page's `Origin` header
+matches what the door will dial. Pinned in `engine/client/bootstrap.test.js` (a script-assigned
+`frame.src` lands on this page's host typed `i` and reads back as the site address; a `fetch` of another
+origin does not). Measured afterwards: six frames on both engines, the `cdpn.io` frame carrying the tainted
+child-context token, and zero `Browser gate refused` lines in the door log for the whole load.
+
+**Rejected.** Loosening `authorizeChild` to admit the parent-context realm — the token inside that URL is
+still the parent's, so every later rule that reads the realm's context (cookies, `document.domain`, nested
+children) would read the wrong one. And a synchronous `/__vt/map?kind=iframe` round trip per new iframe
+origin — that is the per-origin sync XHR that blocked weather.com for ~14 s on the engine being replaced,
+paid again on every page that builds iframes in a loop.

@@ -5,7 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const codec = require('../url-codec.cjs');
+const realmHost = require('../../realm-host.js');
 const { createRealm } = require('./realm.js');
+const { createRealmMap } = require('./realm-map.js');
 const { createDomUrls } = require('./dom-urls.js');
 const { createFetchShim } = require('./fetch-shim.js');
 const { createCookieShim } = require('./cookie.js');
@@ -153,6 +155,13 @@ function fakeWindow({ href = PHYSICAL } = {}) {
   };
   frame.Navigator.prototype = { sendBeacon(address) { frame.calls.push({ via: 'beacon', address }); return true; } };
   globals.HTMLIFrameElement = proto('HTMLIFrameElement');
+  // The `src` the page writes is a URL the door has to see (`dom-urls.js` types it a frame),
+  // so the fixture has the accessor a browser has.
+  Object.defineProperty(globals.HTMLIFrameElement.prototype, 'src', {
+    get() { return attrs.src === undefined ? '' : attrs.src; },
+    set(value) { attrs.src = String(value); },
+    configurable: true, enumerable: true,
+  });
   Object.defineProperty(globals.HTMLIFrameElement.prototype, 'contentWindow',
     { get() { return frame; }, configurable: true, enumerable: true });
   Object.defineProperty(globals.HTMLIFrameElement.prototype, 'contentDocument',
@@ -231,6 +240,39 @@ test('a navigation is a proxy URL without the data type', () => {
   assert.equal(parsed.destUrl, 'https://site.example/next');
   assert.ok(!parsed.resourceType, 'a document is not an ajax request: ' + JSON.stringify(parsed.resourceType));
   assert.equal(parsed.windowId, '1~2~3', 'and it stays in the same tab');
+});
+
+test('a frame the page names is handed to the door on this page\'s own realm', () => {
+  // The CodePen case. A realm host digests origin *and* context, and a child frame's
+  // context — this document's context plus the trip across site — carries the signed
+  // context token, so the page cannot compute the child realm's address synchronously.
+  // It names the frame on the host it is standing on, and the door mints the child
+  // address and 302s the frame there (`bindChildFrame`, gateway.cjs). Measured
+  // 2026-12-30 the other way: digested at the destination's own realm, the frame
+  // arrived as a cross-site iframe the gate refused — CodePen's Result pane left the
+  // page with five frames where the engine being replaced loads six.
+  const KEY = 'dGVzdA';
+  const AFFIXES = {prefix: 'https://bl-u1000-', suffix: '.vt-proxy.example'};
+  const globals = fakeWindow();
+  globals.__vtClientConfig = {
+    documentOrigin: 'https://site.example', resourceKey: KEY, realmHost: AFFIXES,
+    self: {physical: 'https://' + REALM_HOST, windowId: '1~2~3'},
+  };
+  globals.vibetopRealmMap = {createRealmMap};
+  globals.vibetopRealmHost = realmHost;
+  createClientBundle({globals, codec});
+  const frame = Object.create(globals.HTMLIFrameElement.prototype);
+  frame.src = 'https://cdpn.io/pen/debug/abc';
+  const parsed = codec.parseProxyUrl(globals.attrs.src);
+  assert.equal(parsed.destUrl, 'https://cdpn.io/pen/debug/abc', 'the frame still asks for the site\'s document');
+  assert.equal(parsed.resourceType, codec.resourceTypeString({isIframe: true}), 'and says a frame is coming');
+  assert.equal(parsed.proxy.hostname, REALM_HOST,
+    'on the realm this page is standing on, where the door can bind it: ' + parsed.proxy.hostname);
+  assert.equal(frame.src, 'https://cdpn.io/pen/debug/abc', 'and the page reads back the site address');
+  globals.fetch('https://cdn.example/x.js');
+  const asset = codec.parseProxyUrl(globals.calls.find(entry => entry.via === 'fetch').input);
+  assert.equal(asset.proxy.hostname, realmHost(KEY, 'https://cdn.example', AFFIXES).slice('https://'.length),
+    'while an asset of another origin is digested as usual — the frame rule is the frame\'s: ' + asset.proxy.hostname);
 });
 
 test('CSS the page hands the browser after the sheets were served goes through the door', () => {
