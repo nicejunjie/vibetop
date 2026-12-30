@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_729 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_730 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -752,6 +752,7 @@ _729 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a realm page's raw `wss:` dies at the CSP wall, so the socket shim dials it through the door](#browser-lite-a-realm-pages-raw-wss-dies-at-the-csp-wall-so-the-socket-shim-dials-it-through-the-door)
 - [Browser Lite: the options shape of `postMessage` carries its origin and its ports in the dictionary, so the bridge reads them there](#browser-lite-the-options-shape-of-postmessage-carries-its-origin-and-its-ports-in-the-dictionary-so-the-bridge-reads-them-there)
 - [Browser Lite: a blank frame stands in its parent's origin, so the parent's message seams go on it when the page first touches it](#browser-lite-a-blank-frame-stands-in-its-parents-origin-so-the-parents-message-seams-go-on-it-when-the-page-first-touches-it)
+- [Browser Lite: an optional-chain member read cannot be wrapped when the chain continues, because the next link would read the call result instead of the short circuit](#browser-lite-an-optional-chain-member-read-cannot-be-wrapped-when-the-chain-continues-because-the-next-link-would-read-the-call-result-instead-of-the-short-circuit)
 
 <!-- END TOC -->
 
@@ -27731,3 +27732,37 @@ whole stance is patching in place, and a stand-in breaks identity comparisons th
 and serving a blank frame a realm of its own (the adapter's `about:` decision — a wrapped blank
 frame is cross-origin from its creator, which is the SecurityError that kills the
 write-into-the-frame pattern this is for).
+
+## Browser Lite: an optional-chain member read cannot be wrapped when the chain continues, because the next link would read the call result instead of the short circuit
+
+**Symptom.** ChatGPT on the native engine never mounted its composer: the page painted, the
+socket connected, and minutes later the reply stream was fine in the door's logs — but no
+message box. The console showed one `TypeError` from a minified geolocation module, then a
+cascade of `ERR_ABORTED` as React unmounted the root. The same bundle loaded direct with a
+session worked; the same bundle on the engine being replaced failed too (a separate question,
+still open). Diffing the bytes the door served against the same file fetched direct showed the
+rewrite had edited one expression: `x()?.location.locationAccuracy` had become
+`__vt$loc(x()?.location).locationAccuracy`.
+
+**Cause.** `a?.location.b` short-circuits: when `a` is nullish the *whole chain* evaluates to
+`undefined` and `.b` is never touched. Wrapping the optional link turns that link into a call
+result — `__vt$loc(undefined)` hands back `undefined` and the non-optional `.b` after it throws
+where the page wrote a short circuit. ChatGPT's module reads `locationAccuracy` off
+`x()?.location` and `x()` is nullish on every page without the `oai-ll` cookie, so the crash was
+deterministic, and the member-wrap commit that wrapped `.location` on *any* receiver introduced
+it. The helper was never the problem: it passes nullish through unchanged.
+
+**Fix.** `rewrite-js.cjs` leaves an optional member unwrapped when what stands before it can be
+nullish and the next link is not optional (`wrapBreaksShortCircuit`). Receivers a browser document
+always defines (`window`, `self`, `globalThis`, `document`) are exempt — their `?.` cannot
+short-circuit, so `window?.location.hash` stays virtualised like every other read. A chain that
+continues *optionally* (`a?.location?.b`) stays wrapped too: the `?.b` travels in the source text
+after the wrap, so the wrapped value is only ever read optionally. The leak the guard reopens —
+a window reached through `?.` answering its physical location — is rarer than the crash it
+prevents, and is the behavior from before the member rule existed.
+
+**Rejected.** Making the helper's output chain-safe by rewriting `a?.location.b` to
+`__vt$loc(a?.location)?.b` (it turns a page-thrown `TypeError` into a silent `undefined` when
+the location itself is nullish, and cannot form an assignment target at all); and never wrapping
+`?.location` regardless of what follows (it would un-virtualise the common defensive
+`window?.location` reads for a case that cannot crash).

@@ -200,6 +200,34 @@ function isCodeCall(node) {
     && node.callee.name === '__vt$code';
 }
 
+// The receivers a browser document always defines. What stands before `?.` cannot be nullish
+// when it is one of these names, so the chain cannot short-circuit and wrapping it is just a
+// read — `window?.location.hash` stays virtualised like every other `window.location` read.
+// (An undeclared name in a worker throws its ReferenceError from the same spot either way:
+// `?.` never rescues an unbound binding, wrapped or not.)
+const NEVER_NULLISH_RECEIVERS = new Set(['window', 'self', 'globalThis', 'document']);
+
+// True when wrapping this optional member would break the short circuit the page wrote.
+// `a?.location.b` evaluates to `undefined` when `a` is nullish — the whole chain is skipped.
+// Wrapping it makes the next link read the *call's* result: `__vt$loc(undefined)` hands back
+// `undefined` and `.b` throws where the page wrote none. That is not hypothetical: ChatGPT's
+// geolocation module reads `x()?.location.locationAccuracy`, `x()` is nullish on every page
+// without the `oai-ll` cookie, and the wrapped read was a TypeError that unmounted the React
+// root — the composer never mounted (2026-12-30, from the bytes the door served for
+// ChatGPT's own bundle against the same file fetched direct). So an
+// optional link that can short-circuit and whose next link is not optional is left as written;
+// the leak that reopens (a window reached through `?.`) is rarer than the crash it prevents,
+// and is the behavior from before the member rule existed. `a?.location?.b` stays wrapped: the
+// `?.b` travels in the source text after the wrap, so the wrapped value is only ever read
+// optionally, and the helper passes nullish through unchanged.
+function wrapBreaksShortCircuit(node, parent) {
+  if (!parent || !node.optional) return false;
+  if (node.object.type === 'Identifier' && NEVER_NULLISH_RECEIVERS.has(node.object.name)) return false;
+  // Only a member link can be reached here: a call with this member as its callee is
+  // already answered by `isCallee`, before this guard runs.
+  return parent.type === 'MemberExpression' && parent.object === node && !parent.optional;
+}
+
 // The body of a `Function(...)` sink: wrap the last argument, which is the
 // only part that can carry a URL. Zero arguments, or a spread tail, or a body
 // already wrapped — no edit.
@@ -297,6 +325,7 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
       || parent.type === 'UpdateExpression')) return null;
     if (isHelperArgument(node, parent)) return null;   // `__vt$loc(window.location)`, one pass ago
     if (isCallee(node, parent, grand)) return null;    // `history.location()` is somebody's own method
+    if (wrapBreaksShortCircuit(node, parent)) return null;   // `a?.location.b` short-circuits; a call result cannot
     if (parent && (parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression')
       && parent.left === node) {
       if (!(node.object.type === 'Identifier' && LOCATION_WRITE_RECEIVERS.has(node.object.name))) return null;
@@ -326,6 +355,7 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
       || parent.type === 'UpdateExpression')) return null;
     if (isHelperArgument(node, parent)) return null;   // `__vt$parent(window.parent)`, one pass ago
     if (isCallee(node, parent, grand)) return null;    // `stack.parent()` is a method, and a wrapped callee has no `this`
+    if (wrapBreaksShortCircuit(node, parent)) return null;   // `a?.parent.frames` short-circuits; a call result cannot
     if (parent && (parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression')
       && parent.left === node) return null;
     return {start: node.start, end: node.end,

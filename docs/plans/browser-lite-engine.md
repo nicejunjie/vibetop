@@ -575,7 +575,10 @@ says which it is.
   legacy slots, so a transferred `MessageChannel` port arrived empty), and a blank frame the door
   never served gets the parent's message seams when the page first touches it (it stands in the
   parent's origin, and WebKit's per-window `postMessage` meant the parent's patch reached nobody
-  else's window). **Mapping an origin to its realm now does**:
+  else's window). And the JS rewrite stopped wrapping an optional-chain member whose chain
+  continues: the wrapped `x()?.location.locationAccuracy` read the helper's `undefined` where
+  ChatGPT had written a short circuit, and that one `TypeError` unmounted the composer on every
+  page without the location cookie. **Mapping an origin to its realm now does**:
   `nativeInject` is `[config, bundle]` — `/__vt/engine/config.js` first, because the installer
   reads `window.__vtClientConfig` while it installs — and `engine/client/realm-map.js` names a
   stranger's host locally from the `resourceKey` and `realmHost` affixes that config carries, so a

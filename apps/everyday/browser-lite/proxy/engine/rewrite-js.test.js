@@ -96,6 +96,10 @@ test('a .top or .parent read is the same family as .location, because a window c
       + '`this.length`)` for exactly that (2026-12-30, the same page passing on the engine being replaced)');
   assert.equal(run('o.parent?.(); o?.top();'), 'o.parent?.(); o?.top();',
     'an optional call is a call; `o?.top()` never read a frame in the first place');
+  assert.equal(run('a?.parent.frames; window?.top.x;'), 'a?.parent.frames; __vt$top(window?.top).x;',
+    'a chain that continues past an optional frame read is left as written — wrapping it makes '
+      + '`.frames` read the call\'s `undefined` where the page wrote a short circuit — unless the '
+      + 'receiver is a name the browser always defines, which cannot short-circuit');
   assert.equal(run('window.parent.postMessage(m, "*");'), '__vt$parent(window.parent).postMessage(m, "*");',
     'a call *on* the parent window is still a read *of* it — only the member being called is left alone');
   assert.equal(run('view.location();'), 'view.location();',
@@ -118,7 +122,21 @@ test('a .location read is virtualised under whatever name the window has', () =>
   assert.equal(run('var o = globalThis.location.origin;'), 'var o = __vt$loc(globalThis.location).origin;');
   assert.equal(run('document.location.href;'), '__vt$loc(document.location).href;',
     '`document.location` is the same object, and just as unforgeable');
-  assert.equal(run('window?.location.hash;'), '__vt$loc(window?.location).hash;');
+  assert.equal(run('window?.location.hash;'), '__vt$loc(window?.location).hash;',
+    'a name the browser always defines cannot be the nullish one, so this `?.` cannot short-circuit '
+      + 'and the read is still virtualised');
+  assert.equal(run('x()?.location.locationAccuracy;'), 'x()?.location.locationAccuracy;',
+    'the chain\'s short circuit is the page\'s: ChatGPT\'s geolocation module reads this with `x()` '
+      + 'nullish on every page without the `oai-ll` cookie, and the wrapped chain read '
+      + '`.locationAccuracy` off the helper\'s `undefined` — the TypeError that unmounted the React '
+      + 'root so the composer never mounted (2026-12-30)');
+  assert.equal(run('cfg?.location.href;'), 'cfg?.location.href;',
+    'a page variable can be the nullish one too, and a continued chain is left as written whatever it is');
+  assert.equal(run('x()?.location?.y;'), '__vt$loc(x()?.location)?.y;',
+    'an optional continuation travels in the text after the wrap, so the wrapped value is only ever '
+      + 'read optionally and cannot throw');
+  assert.equal(run('let v = a?.location;'), 'let v = __vt$loc(a?.location);',
+    'nothing follows this chain, so nothing can read the helper\'s `undefined`');
   assert.equal(run('frame.location.href; a.location;'), '__vt$loc(frame.location).href; __vt$loc(a.location);',
     'any receiver — the helper tests the value, so an object that is not this window passes straight through');
   // Assigning to the location navigates, and a call is not a left-hand side: the edit has to say
