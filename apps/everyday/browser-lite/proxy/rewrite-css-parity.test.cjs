@@ -44,6 +44,17 @@ const CORPUS=[
   ['a{background:url(  a.png  )}',           ['a.png'],['a.png']],
   ['a{background:url(a.png),url("b.png")}',  ['a.png','b.png'],['a.png','b.png']],
   ['a{mask-image:image-set(url(a.png) 1x,url(b.png) 2x)}',['a.png','b.png'],['a.png','b.png']],
+  // A candidate in `image-set()` may be a bare quoted string instead of `url()`, and
+  // neither engine proxies it: the old one matches `url(` and so does ours. Measured
+  // 2026-12-30 rather than assumed, because `-webkit-image-set("x.png" 1x)` is
+  // idiomatic on the iPhone Lite serves. It is not broken either — the candidate
+  // resolves against the stylesheet's proxy URL, which carries the site URL as a
+  // path prefix (`/s1*w1!css/https://site.test/dir/page.css`), so a sibling path
+  // still parses as a site URL and routes through the door — it is simply a form
+  // neither door reads.
+  ['a{mask-image:image-set("a.png" 1x,"b2x.png" 2x)}',[],[]],
+  ['a{mask-image:-webkit-image-set("a.png" 1x)}',[],[]],
+  ['a{mask-image:image-set(url(a.png) 1x,"b.png" 2x)}',['a.png'],['a.png']],
   ['@import "o.css";',                       ['o.css'],['o.css']],
   ['@import url(o.css) screen and (min-width:600px);',['o.css'],['o.css']],
   ['a{background:url(/absolute.png)}',       ['/absolute.png'],['/absolute.png']],
