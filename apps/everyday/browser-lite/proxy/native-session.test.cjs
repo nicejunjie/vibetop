@@ -1,0 +1,175 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {NativeSession,NativeCookieJar,NativeProxy}=require('./native-session.cjs');
+const {CookieStore}=require('./cookie-store.cjs');
+const {engineRequire,hammerhead}=require('./engine.cjs');
+const {toughCookie}=require('./engine-choice.cjs');
+const {RealmOrigins}=require('./realm-origins.cjs');
+// Said before `gateway.cjs` is required: this file's last test boots a hammerhead door, and the
+// engine is a process choice — the file must not inherit whatever the host it runs on set.
+process.env.VT_BROWSER_ENGINE='hammerhead';
+const {BrowserGateway}=require('./gateway.cjs');
+
+// The native door's session and jar, tested the way the rest of the native engine is tested:
+// against the thing it replaces, not against a description of it. The jar's whole claim is that
+// the door can stop building hammerhead's `Cookies` class without the profile on disk, the
+// store's eviction, or `login-import.cjs` noticing — so the assertions drive this jar and
+// hammerhead's own class with the same corpus and require the same answer, and hand each
+// direction's `serializeJar()` to the other class. The claim that a *native door boots* with the
+// old engine unresolvable lives where it can be made true — a child process with the resolver
+// guard, in `gateway-native.test.cjs` — because in this process the old engine is installed and
+// "nothing asked for it" would be unfalsifiable.
+
+const Cookie=toughCookie('native').Cookie;
+const DEST='https://shop.example/app.js';
+// The shapes `serveNative()` actually feeds: a site's `Set-Cookie` lines (server, `isClient`
+// false) and a page-folded `Cookie` (client). The unparseable, oversized and localhost entries
+// are the three places hammerhead's class does something other than store-and-forget.
+const CASES=[
+  {line:'sid=1; Path=/',url:DEST},
+  {line:'theme=dark',url:DEST},                                        // no Path: the request's directory becomes it
+  {line:'priv=1; Path=/private',url:'https://shop.example/private'},
+  {line:'sec=1; Path=/; Secure',url:DEST},
+  {line:'only=1; Path=/; HttpOnly',url:DEST},
+  {line:'inf=1; Path=/; Expires=Wed, 09 Jun 2100 10:18:14 GMT',url:DEST},
+  {line:'gone=1; Path=/; Expires=Thu, 01 Jan 1970 00:00:01 GMT',url:DEST},
+  {line:'dom=1; Domain=shop.example; Path=/',url:DEST},                  // a domain cookie, not host-only
+  {line:'weird',url:DEST},                                             // not a pair at all
+  {line:'eq=a=b; Path=/',url:DEST},
+  {line:'pct=a%3Bb; Path=/',url:DEST},
+  {line:'big='+('x'.repeat(4096))+'; Path=/',url:DEST},                // over the 4096-byte budget
+  {line:'loc=1; Domain=localhost; Path=/',url:'http://localhost/x'},    // GH-1491: domain stripped
+  {line:'loc2=1; Domain=localhost; Path=/',url:'http://other.example/'},// and rejected off-host
+];
+// Where the stored corpus is read back: the paths and hosts the door asks about, the http origin
+// that must not see a Secure cookie, and the deeper host a Domain=shop.example cookie must reach.
+const CHECKS=[
+  {url:'https://shop.example/app.js',hostname:'shop.example'},
+  {url:'https://shop.example/private',hostname:'shop.example'},
+  {url:'https://shop.example/private/deep',hostname:'shop.example'},
+  {url:'https://shop.example/',hostname:'shop.example'},
+  {url:'http://shop.example/',hostname:'shop.example'},
+  {url:'https://deep.shop.example/',hostname:'deep.shop.example'},
+  {url:'https://example.com/',hostname:'example.com'},
+  {url:'http://localhost/x',hostname:'localhost'},
+];
+// `creation` and `lastAccessed` are "now" in whichever jar stored the cookie; every other field
+// of tough-cookie's serialisation is a fact about the cookie, and byte equality on the rest is
+// what "no data migration" means.
+const stripClocks=value => value.replace(/"(creation|lastAccessed)":"[^"]*"/g,'"$1":"-"');
+
+test('a native session is the two facts the native door reads: the id in every proxy URL, and a jar it can feed',()=>{
+  const session=new NativeSession({id:'stableBootTest'});
+  assert.equal(session.id,'stableBootTest','gate() compares this against every proxy URL it parses');
+  assert.ok(session.cookies instanceof NativeCookieJar,'and the jar is Lite-owned, not asked of the old engine: '+session.cookies.constructor.name);
+});
+
+test('the native jar and the old engine\'s store the same cookies and send the same Cookie line, from one corpus',()=>{
+  const Cookies=hammerhead('session/cookies');
+  const mine=new NativeCookieJar(),theirs=new Cookies();
+  for(const {line,url} of CASES) {
+    const storedMine=mine._set(url,line,false),storedTheirs=theirs._set(url,line,false);
+    assert.equal(storedMine.length,storedTheirs.length,
+      'stored count for '+JSON.stringify(line.slice(0,40))+': native '+storedMine.length+', engine '+storedTheirs.length);
+  }
+  for(const check of CHECKS)
+    assert.equal(mine.getHeader(check),theirs.getHeader(check),
+      'the Cookie line for '+check.url+': '+JSON.stringify(mine.getHeader(check)));
+  assert.equal(stripClocks(mine.serializeJar()),stripClocks(theirs.serializeJar()),
+    'and the bytes CookieStore would write are the same bytes, clocks aside');
+});
+
+test('a jar saved by the old engine\'s class loads into the native one, and back, with nothing lost',()=>{
+  const Cookies=hammerhead('session/cookies');
+  const theirs=new Cookies();
+  for(const {line,url} of CASES) theirs._set(url,line,false);
+  const mine=new NativeCookieJar();
+  mine.setJar(theirs.serializeJar());
+  const carried=mine.getHeader(CHECKS[0]);
+  assert.equal(carried,theirs.getHeader(CHECKS[0]),
+    'reading the engine\'s own bytes back gives the engine\'s own answer: '+JSON.stringify(carried));
+  assert.ok(carried&&carried.includes('sid=1'),'and it is not an empty agreement: '+JSON.stringify(carried));
+  const back=new Cookies();
+  back.setJar(mine.serializeJar());
+  assert.equal(back.getHeader(CHECKS[0]),mine.getHeader(CHECKS[0]),
+    'and the old engine can read what the native jar saved: '+JSON.stringify(back.getHeader(CHECKS[0])));
+});
+
+test('getHeader says null, not empty, when the jar holds nothing for a destination',()=>{
+  const answer=new NativeCookieJar().getHeader({url:'https://shop.example/',hostname:'shop.example'});
+  assert.equal(answer,null,'serveNative hands this answer straight to native-request.cjs: '+JSON.stringify(answer));
+});
+
+test('the jar keeps a Path=/private cookie off a request to /app.js — the matching is the jar\'s, not the door\'s',()=>{
+  const jar=new NativeCookieJar();
+  jar._set('https://shop.example/private',['priv=1; Path=/private','sid=1; Path=/'],false);
+  assert.equal(jar.getHeader({url:'https://shop.example/app.js',hostname:'shop.example'}),'sid=1',
+    'the scoped cookie stays out: '+jar.getHeader({url:'https://shop.example/app.js',hostname:'shop.example'}));
+  assert.equal(jar.getHeader({url:'https://shop.example/private/deep',hostname:'shop.example'}),'priv=1; sid=1',
+    'and is back on its own path, longest path first: '+jar.getHeader({url:'https://shop.example/private/deep',hostname:'shop.example'}));
+});
+
+test('a tombstone the shim writes removes the cookie from the jar and leaves nothing behind',()=>{
+  const jar=new NativeCookieJar();
+  jar._set(DEST,['sid=1; Path=/'],false);
+  // The shape `serveNative()` folds from an expired `__Host-cw|…` copy: the name and scope, an
+  // empty value, an expiry already past — and `isClient` true, so it enters as a `Cookie`.
+  const tombstone=jar._set(DEST,new Cookie({key:'sid',value:'',path:'/',expires:new Date(Date.now()-1000)}),true);
+  assert.equal(tombstone.length,1,'tough-cookie hands the tombstone back having removed what it names: '+tombstone.length);
+  assert.equal(jar.getHeader({url:DEST,hostname:'shop.example'}),null,
+    'and the next request to the same site carries nothing: '+JSON.stringify(jar.getHeader({url:DEST,hostname:'shop.example'})));
+});
+
+test('CookieStore saves the native jar on the change serveNative makes, and either engine can load the profile',()=>{
+  const file=path.join(fs.mkdtempSync(path.join(os.tmpdir(),'vt-native-jar-')),'cookies.json');
+  const store=new CookieStore({file});
+  const jar=new NativeCookieJar();
+  store.get('main',jar);
+  jar._set('https://shop.example/',['sid=1; Path=/'],false); // the store wraps `_set` to save on change
+  const profile=JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(profile.jars.length,1,'one partition, written without anyone calling save(): '+JSON.stringify(profile.jars.map(entry=>entry[0])));
+  assert.match(profile.jars[0][1],/^\{"version":"tough-cookie@/,'the profile names the cookie format the old engine wrote: '+profile.jars[0][1].slice(0,48));
+  const fromEngine=new CookieStore({file}).get('main',new (hammerhead('session/cookies'))());
+  assert.equal(fromEngine.getHeader({url:'https://shop.example/app.js',hostname:'shop.example'}),'sid=1',
+    'the old engine\'s class can load what the native jar saved: '+fromEngine.getHeader({url:'https://shop.example/app.js',hostname:'shop.example'}));
+  const fromNative=new CookieStore({file}).get('main',new NativeCookieJar());
+  assert.equal(fromNative.getHeader({url:'https://shop.example/app.js',hostname:'shop.example'}),'sid=1',
+    'and so can the native one, which is the no-migration claim in both directions');
+});
+
+test('a native door answers a WebSocket upgrade by name: 501, refused as native-websocket, socket closed',()=>{
+  const written=[];
+  new NativeProxy()._onUpgradeRequest({method:'GET'},{end(chunk){written.push(chunk);}});
+  assert.equal(written.length,1,'the refusal ends the socket exactly once: '+written.length);
+  assert.match(written[0],/^HTTP\/1\.1 501 /,'a refusal, not a hang: '+String(written[0]).split('\r\n')[0]);
+  assert.match(written[0],/X-VT-Refused: native-websocket/,'named, so a log and a page agree on what is missing: '+written[0].split('\r\n')[1]);
+  assert.match(written[0],/Connection: close/,'and it does not leave a half-handshake waiting: '+written[0].split('\r\n')[3]);
+});
+
+test('the native door refuses to be asked to answer a request the old engine\'s way',()=>{
+  assert.throws(()=>new NativeProxy()._onRequest(),/native door answers its own requests/,
+    'a mis-wiring says so by name instead of as "not a function"');
+});
+
+test('the hammerhead door still constructs the same objects it did before the native session existed',async()=>{
+  // The other half of the claim: this change is a fork, not a rename. A hammerhead-mode gateway
+  // must hold hammerhead's `Session`, its `Cookies` jar and its `Proxy` — the objects every
+  // hammerhead-path test and every production host depends on. (One gateway per process, so
+  // this file boots exactly one, and it is this one.)
+  const registry=new RealmOrigins({uid:1000,profile:'a'.repeat(32),secret:'test',domain:'realms.proxy.example.com'});
+  const identity={uid:1000,profile:'a'.repeat(32),epoch:1};
+  const gateway=new BrowserGateway({registry,ingressIdentity:identity,engineSessionId:'stableBootTest',
+    externalProxy:'http://127.0.0.1:1',parentOrigin:'https://ui.proxy.example.com'});
+  try {
+    assert.ok(gateway.session instanceof engineRequire('./src/classes/RammerheadSession'),
+      'the hammerhead door still builds the old engine\'s Session: '+gateway.session.constructor.name);
+    assert.ok(gateway.session.cookies instanceof hammerhead('session/cookies'),
+      'and its jar: '+gateway.session.cookies.constructor.name);
+    assert.ok(gateway.proxy instanceof engineRequire('./src/classes/RammerheadProxy'),
+      'and its Proxy: '+gateway.proxy.constructor.name);
+    assert.equal(gateway.proxy.openSessions.get('stableBootTest'),gateway.session,
+      'and registers the session in it, where the engine\'s routes look an id up');
+  } finally { await gateway.close(); }
+});

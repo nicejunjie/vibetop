@@ -94,6 +94,11 @@ const {upstreamHeaders, responseHeaders, requestDescriptor} = require('./native-
 // new cookies become on their way to the tab, and the `__Host-c|`/`__Host-cw|` copies the page
 // wrote become a fold on their way to the jar (`native-cookie.cjs`).
 const {serverSyncCookies, clientSyncCopies} = require('./native-cookie.cjs');
+// The native door's session (an id and a tough-cookie jar) and its named answer to a WebSocket
+// upgrade — what lets the constructor skip hammerhead's Session/Proxy/JSMemCache entirely,
+// which is the difference between a native-mode host needing the old engine on disk and not
+// needing it at all (`native-session.cjs`).
+const {NativeSession, NativeProxy} = require('./native-session.cjs');
 // Which physical host a destination is served from — the door's own policy, and the reason
 // `realm-origins.cjs` and `realm-policy.cjs` exist. It used to live inside a monkeypatch of
 // the old engine's URL builder; see the header of `realm-url.cjs` for why that changed.
@@ -211,10 +216,20 @@ class BrowserGateway {
     if(registry.isRealm)registry.relayCapability=this.relayCapability;
     // The stable engine ID retains cookie identity across restart. The expiring
     // public-only relay credential has its own field in the proxy descriptor.
-    this.session = new (oldEngine().Session)({id:registry.isRealm?(engineSessionId||authority.engineSessionId()):this.relayCapability, disableShuffling:true,
-      prependScripts:['/__vt/client.js','/__vt/bridge.js']});
-    this.session.setExternalProxySettings(externalProxy.replace(/^http:\/\//,''));
-    this.session.disableHttp2();
+    const sessionId = registry.isRealm?(engineSessionId||authority.engineSessionId()):this.relayCapability;
+    // The native path reads two facts off a session — the id every proxy URL carries, and the
+    // jar `serveNative()` feeds — and builds none of the request pipeline hammerhead's `Session`
+    // exists to run. `native-session.cjs` is those two facts, with a jar whose serialisation is
+    // tough-cookie's own JSON: the same bytes hammerhead's `Cookies` class has always written to
+    // the profile, so a host can change its mind about an engine without a data migration.
+    // Building hammerhead's session here anyway is what made a host without rammerhead unable
+    // to *start* a native door; on this path `oldEngine()` is never called.
+    this.session = nativeDoor ? new NativeSession({id:sessionId})
+      : new (oldEngine().Session)({id:sessionId, disableShuffling:true, prependScripts:['/__vt/client.js','/__vt/bridge.js']});
+    if(!nativeDoor) {
+      this.session.setExternalProxySettings(externalProxy.replace(/^http:\/\//,''));
+      this.session.disableHttp2();
+    }
     this.cookieStore=new CookieStore({file:cookieFile});
     this.tabStore=new TabStore(cookieFile?path.join(path.dirname(cookieFile),'tabs.json'):null);
     this.shortcutStore=new ShortcutStore(cookieFile?path.join(path.dirname(cookieFile),'shortcuts.json'):null);this.cookieStore.get('main',this.session.cookies);
@@ -224,9 +239,14 @@ class BrowserGateway {
     this.loginSync=new SyncTimes(cookieFile?path.join(path.dirname(cookieFile),'login-sync.json'):null);
     this.prefsStore=new PrefsStore(cookieFile?path.join(path.dirname(cookieFile),'prefs.json'):null);
     this.applyPrefs(this.prefsStore.load());
-    this.session.requestHookEventProvider.hasRequestEventListeners = () => true;
-    this.session.handleServiceMessage = async () => { throw new Error('Unsupported browser service command'); };
-    if(registry.isRealm) {
+    if(!nativeDoor) {
+      // Both are knobs of the old engine's request pipeline, which this path does not run: the
+      // first makes every response a candidate for its per-document cookie list, the second
+      // answers TestCafe's service messages, which a native document never sends.
+      this.session.requestHookEventProvider.hasRequestEventListeners = () => true;
+      this.session.handleServiceMessage = async () => { throw new Error('Unsupported browser service command'); };
+    }
+    if(registry.isRealm&&!nativeDoor) {
       const task=this.session.getTaskScript;
       this.session.getTaskScript=async options=>{
         const req=registry.scope.getStore()?.req;
@@ -238,20 +258,30 @@ class BrowserGateway {
         return task.call(session,options);
       };
     }
-    // A site that cannot be reached gets an error page the tab can show and
-    // the toolbar understands (page-error.cjs). A 502 never reached the tab:
-    // Cloudflare swaps in its own page, which refuses to be framed.
-    this.session.handlePageError = (ctx, error) => {
-      if (ctx.res.headersSent) { ctx.res.end(); return; }
-      const tab=registry.isRealm?this.tabTokens.get(String(ctx.windowId||'').split('~')[1]):null;
-      const navigation=tab && tab.physical===ctx.req.vtRealm?.physical?{tabId:tab.tabId,epoch:tab.epoch}:null;
-      const page=renderPageError({url:ctx.dest.url,error,navigation,parentOrigin:this.parentOrigin});
-      ctx.res.writeHead(page.status,{...page.headers,'Content-Security-Policy':page.headers['Content-Security-Policy']
-        +'; frame-ancestors '+[this.parentOrigin,...this.trustedAncestors].join(' ')});
-      ctx.res.end(page.body);
-    };
+    if(!nativeDoor) {
+      // A site that cannot be reached gets an error page the tab can show and
+      // the toolbar understands (page-error.cjs). A 502 never reached the tab:
+      // Cloudflare swaps in its own page, which refuses to be framed. Called by
+      // the old engine's pipeline as `ctx.session.handlePageError`; the native
+      // path's failures are answered at the door (`deny()`, `native-request.cjs`).
+      this.session.handlePageError = (ctx, error) => {
+        if (ctx.res.headersSent) { ctx.res.end(); return; }
+        const tab=registry.isRealm?this.tabTokens.get(String(ctx.windowId||'').split('~')[1]):null;
+        const navigation=tab && tab.physical===ctx.req.vtRealm?.physical?{tabId:tab.tabId,epoch:tab.epoch}:null;
+        const page=renderPageError({url:ctx.dest.url,error,navigation,parentOrigin:this.parentOrigin});
+        ctx.res.writeHead(page.status,{...page.headers,'Content-Security-Policy':page.headers['Content-Security-Policy']
+          +'; frame-ancestors '+[this.parentOrigin,...this.trustedAncestors].join(' ')});
+        ctx.res.end(page.body);
+      };
+    }
     this.installHooks();
-    this.proxy = new (oldEngine().Proxy)({dontListen:true,crossDomainPort:null,disableLocalStorageSync:true,disableHttp2:true,
+    // On the native path the door is the proxy: every admitted request is answered by
+    // `serveNative()`, and the one thing still routed through `this.proxy` is a WebSocket
+    // upgrade, which `NativeProxy` refuses by name (`501 X-VT-Refused: native-websocket`)
+    // until the native engine has an upgrade answer of its own. Keeping hammerhead's answer
+    // here would mean handing hammerhead's websocket pipeline Lite's session and jar, and that
+    // pairing is a later unit's work with its own tests — not a precondition for booting.
+    this.proxy = nativeDoor ? new NativeProxy() : new (oldEngine().Proxy)({dontListen:true,crossDomainPort:null,disableLocalStorageSync:true,disableHttp2:true,
       jsCache:new (oldEngine().JSMemCache)(192*1024*1024),
       getServerInfo:req => {
         let hostname='invalid';try {hostname=new URL(registry.protocol+'//'+req.headers.host).hostname;}catch{}
@@ -265,25 +295,33 @@ class BrowserGateway {
     this.server = http.createServer({maxHeaderSize:80*1024},(req,res) => this.receive(req,res));
     this.server.on('upgrade',(req,socket,head) => this.receive(req,socket,head));
     if(registry.isRealm)registry.wrap(this.server);
-    // The engine's own bundles (hammerhead.js alone is 590 KB) are addressed with
-    // ?v=<etag>, so a new build is a new URL: let the browser keep them instead
-    // of revalidating every 30 s, a round trip per script on every page load.
-    // This is the engine router's setting — Lite's routes carry their own.
-    this.proxy.options.staticContentCaching={maxAge:31536000,mustRevalidate:false};
-    // Upstream "disabled" logging currently logs everything (rank 0). Avoid
-    // putting browsing URLs and capabilities in the service journal.
-    this.proxy.logger.logger = () => {};
-    // Rammerhead would otherwise decide response headers inside its own request
-    // handler; the gateway has just decided them for every answer it gives.
-    this.proxy.rewriteServerHeaders = {};
+    if(!nativeDoor) {
+      // The engine's own bundles (hammerhead.js alone is 590 KB) are addressed with
+      // ?v=<etag>, so a new build is a new URL: let the browser keep them instead
+      // of revalidating every 30 s, a round trip per script on every page load.
+      // This is the engine router's setting — Lite's routes carry their own.
+      this.proxy.options.staticContentCaching={maxAge:31536000,mustRevalidate:false};
+      // Upstream "disabled" logging currently logs everything (rank 0). Avoid
+      // putting browsing URLs and capabilities in the service journal.
+      this.proxy.logger.logger = () => {};
+      // Rammerhead would otherwise decide response headers inside its own request
+      // handler; the gateway has just decided them for every answer it gives.
+      this.proxy.rewriteServerHeaders = {};
+    }
     // Rammerhead installs compatibility transforms in its constructor/module;
     // override CORS only after loading it, using original upstream permission.
     this.installCors();
-    this.proxy.openSessions.set(this.session.id,this.session);
+    // The engine's session table is where its routes look an id up (`/api/shuffleDict`,
+    // `syncLocalStorage`); the native door has no engine routes to look anything up in.
+    if(!nativeDoor) this.proxy.openSessions.set(this.session.id,this.session);
     // Lite's own routes, answered at the door before an engine is asked — the
     // engine's router served them only because it owned the request.
     this.routes=new GatewayRoutes();
-    this.routes.GET(workerModule().runtimePath,(req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, max-age=31536000, immutable');res.end(workerModule().source);});
+    // The hammerhead module-worker runtime is an engine bundle: its path is a hash of the
+    // bundle hammerhead's `worker-hammerhead.js` is spliced into, so naming the route resolves
+    // the old engine. The native path has its own worker story (still a named gap) and does
+    // not register it, which is what keeps `new BrowserGateway` free of the engine.
+    if(!nativeDoor) this.routes.GET(workerModule().runtimePath,(req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, max-age=31536000, immutable');res.end(workerModule().source);});
     this.routes.GET('/__vt/bridge.js',{content:Buffer.from(bridgeSource),contentType:'application/javascript; charset=utf-8'});
     // The native engine's client bundle, concatenated from `engine/client/` at boot. It
     // is served whether or not this process chose that engine: four files, no behaviour,
@@ -1086,7 +1124,11 @@ class BrowserGateway {
     // below: it is the same bytes for every tab (cache-busted by content hash) and carries no
     // per-document state, so — like `/__vt/bridge.js` — it needs no document proof to be read.
     // The realm host in front of it was already verified above; the path is the only new fact.
-    const staticPaths = [workerModule().runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js',clientBundlePath];
+    // `workerModule().runtimePath` is a hash of the old engine's worker bundle, so asking for it
+    // resolves the engine: on the native path that bundle has no route to match it (see the
+    // constructor), and a native-only host must be able to read its own client bundle without
+    // ever naming the engine's.
+    const staticPaths = [nativeDoor?null:workerModule().runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js',clientBundlePath];
     if (staticPaths.includes(location.pathname)) return false;
     if (!auth) return deny(res);
     if(this.registry.isRealm && req.vtRealm.resourceOnly)return deny(res);
