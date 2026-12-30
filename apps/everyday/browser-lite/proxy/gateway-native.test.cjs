@@ -36,6 +36,9 @@ const UPSTREAM={
   // Not text, and not the whole file: what a media request must come back as.
   '/clip.mp4':{status:206,headers:{'content-type':'video/mp4','content-range':'bytes 0-3/8','content-encoding':'gzip','cache-control':'public, max-age=86400'},body:'abcd'},
   '/arrived':{status:200,headers:{'content-type':'text/html'},body:'<p>here</p>'},
+  // A cookie scoped to a path no other request is on, so that "the jar was fed" cannot be
+  // proved by a cookie that would have travelled anyway.
+  '/private':{status:200,headers:{'content-type':'text/html','set-cookie':'priv=1; Path=/private'},body:'<p>private</p>'},
 };
 
 describe('a request the native engine answers',{timeout:25000},()=>{
@@ -139,7 +142,8 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(upstream.headers.host,'shop.example','the site sees its own Host, though the socket goes to the proxy');
     assert.equal(upstream.headers['user-agent'],'Mozilla/5.0 (test)','the tab\'s own headers travel — the UA Google and the egress care about');
     assert.equal(upstream.headers.accept,'text/html,application/xhtml+xml');
-    assert.equal(upstream.headers.cookie,undefined,'a tab\'s Cookie names the realm path space, and no jar feeds this path yet');
+    assert.equal(upstream.headers.cookie,undefined,
+      'the tab\'s own Cookie names the realm path space and does not travel, and this origin had no cookie stored yet');
   });
 
   test('a sub-resource is asked for with the type its construct said, and is not rewritten as a page',async()=>{
@@ -165,6 +169,25 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(media.headers['cache-control'],'private, max-age=86400','an asset keeps the site\'s freshness');
     const upstream=seen.filter(entry=>entry.url==='/clip.mp4').pop();
     assert.equal(upstream.headers.range,'bytes=0-3','and the tab\'s range reached the site');
+  });
+
+  test('the jar is fed from this path: what a site set comes back, and only where it belongs',async()=>{
+    const {location}=door.opened;
+    // `/` set `sid=1; Path=/` on the way in and the tab never saw it (the realm's cookie space
+    // is not the site's), so the only way it can reach the site again is through the door's jar.
+    await door.get(new URL(door.scriptUrl),{referer:location});
+    const upstream=seen.filter(entry=>entry.url==='/app.js').pop();
+    assert.equal(upstream.headers.cookie,'sid=1','the site gets its own cookie back: '+upstream.headers.cookie);
+    const priv=await door.get(new URL(door.scriptUrl.replace('/app.js','/private')),{referer:location});
+    assert.equal(priv.status,200,priv.text);
+    const privUpstream=seen.filter(entry=>entry.url==='/private').pop();
+    assert.equal(privUpstream.headers.cookie,'sid=1','a second request to the same origin carries it too: '+privUpstream.headers.cookie);
+    await door.get(new URL(door.scriptUrl),{referer:location});
+    const again=seen.filter(entry=>entry.url==='/app.js').pop();
+    assert.equal(again.headers.cookie,'sid=1',
+      'and a cookie scoped to Path=/private is not sent for /app.js — the jar is doing the matching, not the door: '+again.headers.cookie);
+    const tab=await door.get(new URL(door.scriptUrl),{referer:location});
+    assert.equal(tab.headers['set-cookie'],undefined,'the tab still sees no cookie of the site\'s: '+JSON.stringify(tab.headers['set-cookie']));
   });
 
   test('a redirect becomes a proxy URL the tab can follow, and lands on the site',async()=>{

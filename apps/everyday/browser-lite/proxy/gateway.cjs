@@ -441,6 +441,17 @@ class BrowserGateway {
     // already-proxied URL included. A URL a body carries says its own type and inherits
     // nothing; only a redirect does, and that is `descriptor.redirectContext`.
     const url = (destination,options = {}) => this.url(destination,{windowId,...options});
+    // The jar is the door's, and on this path it is fed here. What travels upstream is what
+    // the jar holds for the *site's* address — never the tab's own `Cookie`, whose names are
+    // Lite's sync-cookie keys rather than the site's (`sync-cookie-policy.cjs`, and
+    // `native-request.cjs` says why that matters). What the site answers with goes back into the
+    // jar rather than to the tab: a `Domain=.example.com` cookie would be refused against a
+    // `bl-…` realm host anyway, and the sync-cookie mirror above is a hammerhead transform this
+    // path does not run yet, so a native tab has no `document.cookie` to be wrong about.
+    // The store saves the jar itself: `CookieStore.get` wraps `_set` to do that on a change.
+    const jar = this.session.cookies;
+    let jarHost = ''; try { jarHost = new URL(parsed.destUrl).hostname; } catch {}
+    const cookie = jar && jarHost ? jar.getHeader({url:parsed.destUrl,hostname:jarHost}) : null;
     const pipeline = this.nativeServe || (options => createNativeServe({
       engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
       inject:this.nativeInject,
@@ -448,11 +459,16 @@ class BrowserGateway {
     const result = await pipeline({
       url:parsed.destUrl,
       method:req.method,
-      headers:upstreamHeaders({headers:req.headers,destination:parsed.destUrl}),
+      headers:upstreamHeaders({headers:req.headers,cookie,destination:parsed.destUrl}),
       ajax:descriptor.ajax,
       requested:descriptor.requested,
       redirectContext:descriptor.redirectContext,
     });
+    // Into the jar, and out of the tab's headers: `responseHeaders` drops `set-cookie` because
+    // the realm's cookie space is not the site's, which is only honest while something keeps
+    // the value — that something is this line.
+    if (jar && jarHost && result.headers && result.headers['set-cookie'])
+      jar._set(parsed.destUrl,[].concat(result.headers['set-cookie']),false);
     const headers = responseHeaders(result,{
       registry:this.registry,parentOrigin:this.parentOrigin,trustedAncestors:this.trustedAncestors,
       realmOrigin:physical,role:req.vtRole,anonymous:!!req.vtAnonymous,workerCsp:req.vtWorkerCsp||null,

@@ -17,9 +17,10 @@
 //
 // `server-headers.cjs` (referrer-policy, permissions-policy, the reporting headers) is
 // applied by the gateway to every answer it gives, engine included, so it is not repeated
-// here. And the cookie *jar* is not here either: a native request sends no `Cookie` and
-// drops every `Set-Cookie` until the jar is fed from this path, which is a named gap
-// rather than a silent one — see `upstreamHeaders` and `DROPPED`.
+// here. And the cookie *jar* is not here either: the door hands `upstreamHeaders` the header
+// the jar produced for the site's address, and puts the response's `Set-Cookie` back into that
+// jar itself — a jar is state, and this module is a policy: it decides what a request and a
+// response look like and holds nothing between the two.
 //
 // ONE DECISION THAT IS NOT ABOUT HEADERS
 //
@@ -37,9 +38,12 @@ const {parseResourceType} = require('./engine/url-codec.cjs');
 // A response header the door decides for itself, whatever the site sent.
 //   x-frame-options — a realm tab is framed by Lite, not by the site, and the old
 //     engine drops it for the same reason (gateway.cjs's `installCors`).
-//   set-cookie — the realm's jar owns cookies and is not yet fed from this path. A
-//     `Domain=.example.com` cookie set against a `bl-…` realm host would be refused by
-//     the browser anyway, so dropping it is the honest answer rather than a wrong one.
+//   set-cookie — the realm's jar owns cookies, and `gateway.serveNative` feeds that jar from
+//     this path, which is what makes dropping it honest rather than lossy: the value is kept,
+//     just not where the site expects. A `Domain=.example.com` cookie would be refused against
+//     a `bl-…` realm host anyway. What a realm page still cannot do is read or write its own
+//     cookies: the sync-cookie shim that lets it (`client-bridge.js`) reads `%hammerhead%`, so
+//     a native page has no `document.cookie` yet.
 const DROPPED = new Set(['x-frame-options', 'set-cookie']);
 
 // The sandbox the embed policy is enforced with, even when a site finds a URL the
@@ -55,8 +59,14 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * site should see for this tab — one site, one realm — so rewriting them to the
  * destination's origin would make every same-site request look cross-site.
  *
- * `cookie` is the one the door owns: with no jar behind this path yet, a tab's own
- * `Cookie` header (which names the *realm* path space) must not reach the site.
+ * `cookie` is the header the door's jar produced for the destination's address, and a tab's own
+ * `Cookie` is deliberately never used. The browser's cookie for a realm is not the site's: raw
+ * `Set-Cookie` lines never reach the tab, which instead holds the *sync* cookies
+ * (`__Host-s|<session>|<name>|<site>|…`, `sync-cookie-policy.cjs`) that let a first-party page
+ * read `document.cookie` synchronously. Forwarding the tab's header would therefore introduce
+ * the site to a list of names Lite invented and hide the cookies it actually set. Passing the
+ * jar's answer in as an argument, rather than reading a jar here, is what keeps this module a
+ * policy that holds no state between requests.
  */
 function upstreamHeaders({headers = {}, cookie = null, destination = ''} = {}) {
   const out = {};

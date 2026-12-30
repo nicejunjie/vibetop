@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_660 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_661 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -683,6 +683,7 @@ _660 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: one srcset parser, and the engine patch that inlines its source text](#browser-lite-one-srcset-parser-and-the-engine-patch-that-inlines-its-source-text)
 - [Browser Lite: the engine is a process choice, because the door's URL vocabulary is](#browser-lite-the-engine-is-a-process-choice-because-the-doors-url-vocabulary-is)
 - [Browser Lite: loading the door without the old engine installed, and what booting still wants](#browser-lite-loading-the-door-without-the-old-engine-installed-and-what-booting-still-wants)
+- [Browser Lite: the native path had no cookies, and the tab's `Cookie` header was the wrong thing to send](#browser-lite-the-native-path-had-no-cookies-and-the-tabs-cookie-header-was-the-wrong-thing-to-send)
 
 <!-- END TOC -->
 
@@ -25060,3 +25061,48 @@ process-wide by nature, and one process holds one gateway); leaving `engine.cjs`
 adding a `native`-only require shim beside it (two doors to the same engine, and the second
 would drift); and asserting only the positive half in the test — without the `hammerhead`
 control, a guard that never bites would pass it forever.
+
+
+## Browser Lite: the native path had no cookies, and the tab's `Cookie` header was the wrong thing to send
+
+**Symptom.** A site served by the native engine behaved as though nobody had ever visited it
+before. Nothing failed and nothing was logged: a site that sets a session cookie and redirects
+until it comes back looked like a loop, and a site that personalises from a cookie served its
+first-visit page every time. The requests were reaching the site; the site could not see anyone.
+
+**Cause.** The jar was the *pipeline's*, not the door's. One realm holds one jar
+(`cookie-store.cjs`), and on the hammerhead path the engine's request pipeline read it before
+each request and wrote it after each response. `serveNative()` answers a request without ever
+entering that pipeline, so the jar was neither read nor written: the request went out with
+whatever the tab had carried, and the response's `Set-Cookie` was dropped on the floor by
+`native-request.cjs`'s `DROPPED`. The obvious repair — forward the tab's `Cookie` header — is
+wrong in a way the realm architecture hides: **the browser does not hold the site's cookies.**
+Raw `Set-Cookie` lines are dropped toward the tab, and what a first-party realm tab holds instead
+is Lite's *sync* cookies, whose names are `__Host-s|<session>|<name>|<site>|…`
+(`sync-cookie-policy.cjs`). Forwarding that header would introduce the site to a list of names
+Lite invented while hiding every cookie the site itself had set.
+
+**Fix.** `serveNative()` asks the jar what it holds for the **site's** address —
+`getHeader({url,hostname})` with the destination's URL, so the jar does the path matching — and
+hands the answer to `upstreamHeaders()` as an argument, which is what keeps `native-request.cjs`
+a policy with no state between requests. The response's `Set-Cookie` goes back into the jar with
+`_set(destUrl, […], false)`; `CookieStore.get` already wraps `_set` to save the jar when it
+changes, so nothing new had to be persisted. The tab still receives no `set-cookie`, which is now
+honest rather than lossy: the value is kept, just not where the site expects.
+`gateway-native.test.cjs` pins the three edges against a `/private` stub route: a `sid` set by
+the page comes back on a later same-origin script, a `Path=/private` cookie is *not* sent for
+`/app.js`, and the tab sees no `set-cookie`.
+
+**What is still missing, and it is a client job.** The sync-cookie mirror is a hammerhead header
+transform, so the native path produces none: a native page can neither read nor write
+`document.cookie`, because the shim that lets it (`client-bridge.js`) reads
+`window['%hammerhead%']`. A site that checks a cookie server-side now works; a page script that
+checks one does not. That is task #19 in `docs/plans/browser-lite-engine.md`, not a server gap.
+
+**Rejected.** Forwarding the tab's `Cookie` (it answers the wrong question, above); feeding the
+jar inside `native-serve.cjs` (that pipeline is built per request and bound to the request's
+window, while a jar is per-realm state — the door owns state, the pipeline does not); giving the
+tab the site's raw `Set-Cookie` (a `Domain=.example.com` line is refused against a `bl-…` realm
+host anyway, and it would deposit the site's cookies into the browser's shared jar, where the
+whole point of a realm is that the browser does not hold them); and leaving the gap named-but-
+unfixed, which costs the next reader an hour of reading request headers to notice.

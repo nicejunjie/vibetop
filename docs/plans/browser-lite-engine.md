@@ -408,11 +408,17 @@ says which it is.
   is still missing is everything the *bridge* does today: Lite's own page shims
   (`client-bridge.js` and the eight beside it) are not injected on the native path, because
   they read `window['%hammerhead%']`, so a native page has its realm shim and nothing else.
-- **A native page has no cookies, and no POST.** The path sends no `Cookie` and drops every
-  `Set-Cookie` (`native-request.cjs`'s `DROPPED`), because the jar is the door's and is fed
-  from the old engine's pipeline; a form POST is answered 501 rather than forwarded with a
-  body nobody read; and a WebSocket upgrade is still answered by the old engine, which is
-  harmless because it carries no body to rewrite. Three named gaps, each with a test.
+- **A native page cannot read its own cookies, and has no POST.** The *jar* is fed from the
+  native path now: `gateway.serveNative()` asks it for the site's own address and sends that
+  upstream — never the tab's `Cookie`, which names the realm host and would be a cookie the site
+  never set — and puts the response's `Set-Cookie` into the jar instead of dropping it, while the
+  tab still receives none (`gateway-native.test.cjs`: a `sid` comes back on a later same-origin
+  request, a `Path=/private` cookie is not sent for `/app.js`, and the tab sees no `set-cookie`).
+  So a native site that checks a cookie on the server works; what it cannot do is *see* its
+  cookies, because the shim that gives a page synchronous `document.cookie` (`client-bridge.js`)
+  reads `window['%hammerhead%']` — the client half of task #19, not a server gap. A form POST is
+  still answered 501 rather than forwarded with a body nobody read; a WebSocket upgrade is still
+  answered by the old engine, harmlessly, because it carries no body to rewrite.
 - **The switch is read, and the gateway forks on it.** `proxy/engine-choice.cjs` is where
   `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by name, and a
   gateway constructor that refuses one too), and it answers the door's codec names from
