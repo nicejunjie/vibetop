@@ -50,7 +50,14 @@ const {parseResourceType} = require('./engine/url-codec.cjs');
 //     sight. On the old engine the same job is hammerhead's cookie sandbox reading the
 //     `__Host-s|…` copies its pipeline generates, and `engine/client/cookie.js` is the
 //     native page's reader of them.
-const DROPPED = new Set(['x-frame-options', 'set-cookie']);
+//   content-security-policy-report-only — the site's *reporting* policy, which blocks nothing
+//     and asks to be told about violations of a policy the door has just replaced. Under Lite
+//     the violations it would report are Lite's (a realm host, a rewritten URL), and the report
+//     is a POST to the site's own analytics endpoint, written as a site URL — so it leaves the
+//     door. Measured on YouTube: three `csp.withgoogle.com` POSTs per load where the engine
+//     being replaced sends none. Dropping it is the same decision the line below makes for
+//     enforcement, one header later: the realm's policy is the door's to decide.
+const DROPPED = new Set(['x-frame-options', 'set-cookie', 'content-security-policy-report-only']);
 
 // The sandbox the embed policy is enforced with, even when a site finds a URL the
 // rewrite did not reach (gateway.cjs's forced `content-security-policy`).

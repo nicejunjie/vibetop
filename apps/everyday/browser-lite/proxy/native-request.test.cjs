@@ -135,7 +135,7 @@ test('`Sec-Fetch-Dest: iframe` is not the door\'s answer to "is this document ne
     'the URL saying iframe — an iframe the page\'s own rewriting mapped — still does');
 });
 
-test('the two headers the door decides for itself are gone, whatever the site sent',()=>{
+test('the headers the door decides for itself are gone, whatever the site sent',()=>{
   const out=responseHeaders(answer({'x-frame-options':'DENY','set-cookie':'a=1; Path=/','content-type':'text/html; charset=utf-8',
     'content-encoding':'gzip','content-length':'2048'}),{...AT,document:true});
   assert.equal(out['x-frame-options'],undefined,'a realm tab is framed by Lite, not by the site');
@@ -157,6 +157,20 @@ test('the embed sandbox is enforced whether or not the site has a policy',()=>{
   assert.equal(responseHeaders(answer({'content-security-policy':'default-src \'none\''}),
     {...AT,workerCsp:"default-src 'self'"})['content-security-policy'],"default-src 'self'",
     'a worker\'s own policy is the whole answer, sandbox included or not (gateway.cjs: `ctx.req.vtWorkerCsp || …`)');
+});
+
+test('the site\'s report-only policy does not travel, because its reports would', () => {
+  // Measured on YouTube: the enforcing header is replaced by the door's own, but the site's
+  // *report-only* policy survived — and with it its `report-uri`, a site URL the browser POSTs
+  // to directly. Three such reports per load left the door on the native engine where the engine
+  // being replaced sends none. A report-only policy blocks nothing, so dropping it costs the page
+  // no behaviour — only telemetry about Lite, sent to the site's analytics.
+  const out = responseHeaders(answer({
+    'content-security-policy': "script-src 'nonce-abc'; report-uri https://csp.example/report",
+    'content-security-policy-report-only': "img-src https://img.example; report-uri https://csp.example/report",
+  }), {...AT, document: true});
+  assert.equal(out['content-security-policy-report-only'], undefined, 'dropped with the rest the door decides');
+  assert.ok(out['content-security-policy'].includes('frame-ancestors'), 'and the realm\'s policy still answers');
 });
 
 test('a CORS answer is converted into the currency the browser checks it in',()=>{

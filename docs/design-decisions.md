@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_696 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_697 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -719,6 +719,7 @@ _696 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A module worker gets the page's own runtime, as an `import`, because that is the only position that runs first](#a-module-worker-gets-the-pages-own-runtime-as-an-import-because-that-is-the-only-position-that-runs-first)
 - [A name the served bytes call has to exist in the frames the page makes for itself](#a-name-the-served-bytes-call-has-to-exist-in-the-frames-the-page-makes-for-itself)
 - [A CSS string the page hands the browser is a request waiting to escape](#a-css-string-the-page-hands-the-browser-is-a-request-waiting-to-escape)
+- [A policy that reports is a policy that sends, and Lite's violations are not the site's to hear](#a-policy-that-reports-is-a-policy-that-sends-and-lites-violations-are-not-the-sites-to-hear)
 
 <!-- END TOC -->
 
@@ -26515,3 +26516,38 @@ values too, and a broad restore would answer them in a currency the page never w
 nothing else (an absolute CDN URL still escapes), and it changes what every URL the door left alone
 resolves against. And rewriting `el.style` properties was measured as unused by all three gate sites —
 kept anyway, because the failure is a silently missing image and the engine being replaced covers it.
+
+## A policy that reports is a policy that sends, and Lite's violations are not the site's to hear
+
+(2026-12-30, native engine.)
+
+**Symptom.** Three `POST`s to `https://csp.withgoogle.com/csp/report/…` on every YouTube load on the
+native engine, marked `DIRECT` by the escaped-request counter (method `POST`, resource type `ping`) — and
+**no page call named them**: every sink the runtime hooks (`fetch`, `XMLHttpRequest.open`,
+`navigator.sendBeacon`, `img.src`) recorded nothing for them. The engine being replaced sent none.
+
+**Cause.** The door replaces the site's `content-security-policy` with its own, but the site's
+*report-only* policy travelled through untouched — and with it its `report-uri`. A report-only policy
+blocks nothing, yet it still finds violations, and under Lite the violations it finds are Lite's (a
+`bl-…` realm host, a URL the rewrite changed). The report itself is the problem: the browser POSTs it to
+the site's own endpoint, an address **written in site currency** in a header no page-side sink ever
+touches. It is the one request a page makes without the page — so no client shim can be the place it is
+caught, and it walks out of the door to tell the site about a policy the door had just replaced.
+
+**Fix.** `content-security-policy-report-only` joins `DROPPED` in `native-request.cjs` — the same
+decision the file already makes for the enforcing header, one header later: the realm's policy is the
+door's to decide. Dropping a *report-only* policy costs the page no behaviour, because it blocked nothing
+to begin with.
+
+**Measured.** Before, on YouTube: `csp.withgoogle.com: direct=3 proxied=0`. After:
+`csp.withgoogle.com: direct=0 proxied=0`, the realm's own policy still answering with `frame-ancestors`,
+and the rest of the probe table unchanged.
+
+**Rejected.** Rewriting `report-uri` into a proxy URL, so the report came back through the door: Lite
+reads no CSP reports, so the door would forward a POST only to discard the answer — and the report would
+still describe a realm, which is not a page the site could act on. Stripping `report-uri` alone and
+keeping the policy: the violations then go to the browser console instead, which under Lite are Lite's
+violations too, so it is the same noise minus one POST and one more header rule to explain. And doing
+nothing because "report-only blocks nothing": true for the page, false for the *counter* — an escaped
+request is what the parity table is measured by, and this one fired three times per load on a site every
+release pass opens.
