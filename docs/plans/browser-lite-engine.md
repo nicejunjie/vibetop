@@ -386,6 +386,21 @@ the guarded egress — with **rammerhead and testcafe-hammerhead absent** from t
 process, and a denied resource producing **zero upstream requests**. If that
 needs the old engine, the seam is in the wrong place and we learn it for free.
 
+**Measured, 2026-12-30, and the seam held.** The door half passes: a gateway built with
+`engine:'native'` in a process where rammerhead cannot be resolved boots, serves the entry
+redirect and a rewritten page, loads the client bundle, and gets the site's own cookie back on
+the next request (`gateway-native.test.cjs`, which runs the hammerhead control in the same
+guarded process and must fail on the guard). The page half stops one step later than the
+milestone assumed, and for a reason worth having written down: the fixture's `fetch('/api')`
+arrives at the door as a bare path and is refused, because in a real browser
+`window.fetch` is still `[native code]` — the client bundle is fetched and its namespaces are
+defined, but nothing in the page ever *called* the installer (`bootstrap.js` only exported
+`createClientBundle`, and the page had no codec to hand it). So the seam is not in the wrong
+place; the missing piece is that the client has never run end to end in a page, which no unit
+test could see because every client test calls the installer itself. `check-gateway.py` now
+prints which engine produced a verdict and dumps the page errors when a run fails, which is
+what turned "the `#data` element never filled in" into that sentence in one run.
+
 ## What the native engine cannot do yet (the known-gaps list)
 
 Explicit, so that a failure is a gap and not a surprise. Each is pinned by a test that
@@ -408,9 +423,17 @@ says which it is.
   and `import.meta` besides `.url`.
 - **`engine/client/`** — the realm's `location`, the DOM URL properties, the
   `fetch`/`XMLHttpRequest` shim and `document.cookie` exist (all as shims to be installed,
-  the first two with their tables pinned against the old engine's); `getAttribute`/
-  `setAttribute`, `history.pushState`, worker construction and `postMessage` origins do
-  not, so no page can run unaided yet. `engine/client/cookie.js` is the cookie shim: a
+  the first two with their tables pinned against the old engine's), and now so do the
+  attribute pair and the router: `patchAttributes` virtualises `Element.prototype`
+  `setAttribute`/`getAttribute` through the *same* closures as the property pair (gated on the
+  element's own reflected property, so `<div data>` stays a string and `<object data>` is a
+  URL, and names matched case-insensitively), with a not-a-request guard because the codec will
+  build a proxy URL for `javascript:void(0)` and `parseProxyUrl` cannot read one back; and
+  `history-shim.js` calls the native `pushState`/`replaceState` with the **proxy** URL of the
+  destination, then records the realm, so the address bar reloads through the same door and
+  `location.href` reads the site address afterwards. Worker construction and `postMessage`
+  origins still do not, so no page can run unaided yet — nor, until the bundle installs itself
+  in a page (the milestone note above), does anything else. `engine/client/cookie.js` is the cookie shim: a
   realm page's `document.cookie` is decoded out of the sync-cookie mirror rather than read
   off the browser's jar, and it keeps the page-visible jar **in memory** because the
   physical one truncates, evicts and refuses values — see
@@ -450,8 +473,11 @@ says which it is.
   stale `cw` copy can outrank a server re-set until the page next touches `document.cookie` (the
   old engine deleted stale copies at response time, the shim dedupes at read time); and this path
   shares one jar across realms where the old engine used a per-context one, so tough-cookie's
-  domain matching is the only fence. A WebSocket upgrade is still answered by the old engine,
-  harmlessly, because it carries no body to rewrite.
+  domain matching is the only fence. A WebSocket upgrade on this path is **not** the old
+  engine's any more: `NativeProxy` answers it with 501 and `X-VT-Refused: native-websocket`,
+  which changes native-mode behaviour even on a host that *has* the old engine installed (it
+  used to ride hammerhead's pipeline there) — native mode is a test-only switch today, so
+  nothing live regressed.
 - **A submit's body travels.** `serveNative` reads one for any method that is not `GET`/`HEAD` —
   the replayed copy when `gate()` already captured the navigation, the socket otherwise, bounded by
   the ledger's `maxBytesPerTab` and refused with the door's existing 400 rather than a 500 — and
@@ -468,8 +494,10 @@ says which it is.
   where testcafe-hammerhead cannot be resolved, and so does the whole native request path
   (`engine/url-codec.cjs`, `native-upstream.cjs`, `native-serve.cjs`, `native-request.cjs`,
   `realm-url.cjs`, `engine/adapter.cjs` — pinned by `engine-choice.test.cjs`). `gateway.cjs`
-  itself still requires the old engine at module scope (nine modules before any request
-  exists), which is the last thing between a native-mode process and a native-only host.
+  itself still names the old engine at module scope, but naming it is not reaching for it: with
+  the native engine chosen the door neither resolves it at boot nor on the request path, and what
+  stood between a native-mode process and a native-only host was the constructor, not the require
+  — see the bullet below on booting.
 - **The door's URLs come from the seam; its nine built modules do not.** `gateway.cjs` used to
   call `hammerhead('utils/url')` seventeen times over five names (`parseProxyUrl` 8,
   `parseResourceType` 6, `getResourceTypeString` 3, `getProxyUrl` 2, `handleUrlsSet` 1), so even
@@ -494,19 +522,33 @@ says which it is.
   `cookie-store.cjs`, `worker-module-runtime.cjs`, `engine.cjs` — now *loads* in a process where
   rammerhead cannot be resolved at all (`engine-choice.test.cjs`, with a `hammerhead`-chosen
   control that must fail). `engine.cjs` resolving `rammerhead/package.json` at load was what
-  coupled all 51 modules to it; the engine is resolved on first use now. **What still reaches
-  for it is booting, in two places:** the constructor builds hammerhead's `Session` and `Proxy`
-  (the native path needs only the session's id, and WebSockets are still the old engine's
-  answer) and the cookie jar is hammerhead's class. Settle those two and a native-only host is
-  real — which is the milestone's central claim, not a performance idea.
-- **What the door still needs the old engine for is its cookie jar.** The dependency
+  coupled all 51 modules to it; the engine is resolved on first use now. **Booting is settled:**
+  the native path never calls `oldEngine()` at all — `proxy/native-session.cjs` supplies the
+  session's two readable facts (id, jar), a stand-in `this.proxy` answers the one upgrade, and
+  the third coupling, which only a real boot found, is gone: `workerModule().runtimePath` is a
+  hash of hammerhead's worker bundle and `gate()`'s static-admission list reads it, so *every*
+  `/__vt/engine/client.js` fetch used to resolve the engine being replaced. Two per-request
+  couplings remain on a native-only host, both lazy and both named: a **module worker**
+  (`!sm` URLs and `POST /__vt/worker`) still resolves the worker module, which is the plan's
+  worker gap; and a **partition jar** — `gateway.cjs`'s `jar(record)` asks
+  `cookieStore.get('partition:'+topSite)` with no jar to adopt, and `CookieStore.get` falls back
+  to `new (cookieJar())()`, hammerhead's class (`cookie-store.cjs:30`). The main jar never takes
+  that branch, because `gateway.cjs` hands the store `this.session.cookies` as the jar to adopt —
+  which is why the boot test passes and why the partition branch is a *named* gap rather than a
+  measured one: nothing in the fixture opens a partitioned context.
+- **The jar is Lite's now; what the door still reaches for is a *fallback* jar.** The dependency
   question is closed: `tough-cookie` is declared in `proxy/package.json` (at the version
   the old engine already used, so the public-suffix list and the parser are the same
   bytes either way), `engine-choice.cjs` answers it per choice, and `cookie-policy.cjs`,
   `realm-policy.cjs` and `login-import.cjs` now load in a process where
-  testcafe-hammerhead cannot be resolved. What is left is `cookie-store.cjs`, which *is*
-  hammerhead's `Cookies` class, and `gateway.cjs`'s module-scope require — both pinned by
-  `engine-choice.test.cjs`. `cookie-library.test.cjs` pins the hazard that made this worth
+  testcafe-hammerhead cannot be resolved. The door's jar stopped being hammerhead's class when
+  `proxy/native-session.cjs` landed — it is Lite's own, on the same `tough-cookie`, whose
+  serialisation is the format already on disk. What is left of this bullet is therefore narrower
+  than its old title: `cookie-store.cjs` keeps hammerhead's `Cookies` behind a lazy
+  `cookieJar()`, and that branch is taken only when `CookieStore.get` is handed no jar to adopt
+  — the main jar is adopted from the session, so the branch that still resolves the old engine is
+  the partition one (see the booting bullet). `gateway.cjs`'s module-scope require and the
+  choice-seam claims are pinned by `engine-choice.test.cjs`. `cookie-library.test.cjs` pins the hazard that made this worth
   a seam of its own: tough-cookie refuses a `Cookie` built by another copy of itself, so
   the two choices must keep resolving to one module object.
 - **A dependency change is a deploy of its own.** `build-release.py` compares
@@ -533,6 +575,15 @@ says which it is.
   (`tests/e2e/browser-proxy/gateway-fixture.cjs`) with the behavioural assertions
   both engines must share; run the two engines in **separate processes with fresh
   profiles** so nothing leaks between them.
+  **Partly landed:** `check-gateway.py` now takes the engine from `VT_BROWSER_ENGINE`
+  (its verdict prints `proxyEngine`), speaks the seam (`window.__vtEngine`) rather than the old
+  engine's private name, admits the native bundle in the engine-script assertion beside
+  `hammerhead.js`, launches the fixture in realm mode itself, and prints the collected page
+  errors when a run fails — so `VT_BROWSER_ENGINE=native … check-gateway.py chromium` is a real
+  second column rather than an intention. It is not yet a *fair* one: the realm block still
+  reaches for `nativeMethods.getAttribute`/`messageEventDataGetter`, which the native seam does
+  not answer in the same shape, and the fixture has no partitioned context and no cross-realm
+  `postMessage` case, which is where the two engines are most likely to disagree.
 - Real sites: three named-interaction smoke tests (one content site, one heavy
   SPA, one worker/WASM app) through `public-harness.cjs`, booted once per engine,
   printing a two-column verdict table; extend `check-public.py`, which already
