@@ -1,0 +1,115 @@
+'use strict';
+// The native engine, seen from the gateway: one object with the four jobs an engine
+// has, so the gateway can hold either this or the old one without knowing which.
+//
+//   url(destination, options)            — the proxy URL a page should be sent to
+//   kind(headers) / charsetOf(...) /     — what a response is, and how to read it
+//   decode(bytes, charset)
+//   rewrite({kind, text, baseUrl})       — the body, with its URLs rewritten
+//   injectables() / fetch(request)       — the client bundle, and the upstream call
+//
+// The first three are wired. The last two are the parts that do not exist yet — the
+// client realm shim that replaces the old engine's 590 KB in-page bundle, and the
+// upstream call through Lite's egress — and they fail by name rather than by
+// pretending, so a gateway that asks for them too early says so in its log.
+//
+// WHAT THIS FILE OWNS
+//
+// The resolver. Every rewriting module in this directory takes a function that turns
+// a URL as written into the URL to write back, and each of them could decide for
+// itself what is not a request. That is how two passes end up disagreeing about
+// `data:` URIs, so the decision lives here once:
+//
+//   * an empty value and a bare `#fragment` name something the browser already
+//     resolves — the document itself, or a place in it;
+//   * a scheme that is not http(s) is not this proxy's to fetch (`data:` is already
+//     the bytes, `mailto:` is the mail client, `javascript:` is a script);
+//   * everything else is resolved against the document's own destination and handed
+//     to the codec.
+//
+// That policy is one place where the native engine differs from the one it replaces,
+// and the difference is in CSS: the old pass proxies `url(data:…)` and `url(#blur)`,
+// so an inline icon becomes a request and an SVG filter becomes a cross-document URL
+// that silently stops applying. Both are left alone here. For HTML attributes the
+// answer matches the old engine, including the part that is surprising — it proxies
+// `about:blank`, so a frame gets a realm instead of a bare `about:`.
+
+const codec = require('./url-codec.cjs');
+const {rewriteHtml} = require('./rewrite-html.cjs');
+const {rewriteCss} = require('./rewrite-css.cjs');
+const {resourceKind, charsetOf, decoderFor, isTextual} = require('./request-path.cjs');
+
+const ABSOLUTE = /^[a-z][a-z0-9+.-]*:/i;
+// The schemes this proxy will take a body for. `about:` is on the list because the
+// engine being replaced proxies `about:blank` so that a frame gets a realm rather
+// than a bare `about:`, and that area of Lite has had enough care spent on it
+// (srcdoc-patch.cjs) to be worth matching until the fixture says otherwise.
+const PROXIED_SCHEME = /^(https?:|about:)/i;
+
+// True when a URL as written needs no proxy: the document itself, a place in it, or
+// a scheme that is somebody else's to serve.
+function isNonRequest(value) {
+  if (!value) return true;
+  if (value[0] === '#') return true;
+  return ABSOLUTE.test(value) && !PROXIED_SCHEME.test(value);
+}
+
+// `url` is a bound codec.proxyUrl: the gateway's session, realm and window are
+// already in it, because a rewriting pass has no business deriving them.
+function createResolver({baseUrl, url}) {
+  const base = baseUrl;
+  return function resolve(value, where = {}) {
+    if (isNonRequest(value)) return value;
+    // Resolved against the document's *own* destination — never against the proxy URL
+    // it is served from, which is the realm's address and not the site's. One call
+    // covers the three shapes: an absolute URL passes through, a protocol-relative
+    // one takes the document's scheme, a relative one its directory. A value the URL
+    // parser cannot place is left exactly as the author wrote it.
+    let destination;
+    try { destination = new URL(value, base).href; } catch { return value; }
+    return url(destination, {where});
+  };
+}
+
+// The body, rewritten according to what it is. A body whose kind is not a text
+// format comes back as it went in — the caller decides what to do with bytes.
+function rewrite({kind, text, baseUrl, url, style}) {
+  if (!isTextual(kind) || text === null || text === undefined) return text;
+  const resolve = createResolver({baseUrl, url});
+  if (kind === 'page') return rewriteHtml(text, {url: resolve, style});
+  if (kind === 'css') return rewriteCss(text, resolve);
+  // script: rewrite-js's, and until that exists a script must travel untouched —
+  // half a JavaScript rewrite is worse than none, because it can break a page in a
+  // way a missing icon cannot. text and manifest are not URL-bearing formats.
+  return text;
+}
+
+// `url` is required: the gateway owns the session, the realm host and the window, so
+// it binds its own proxy-URL builder rather than having this one guess.
+function createNativeEngine({url, injectables, fetch} = {}) {
+  if (typeof url !== 'function') throw new Error('the native engine needs a proxy-URL builder');
+  return {
+    name: 'native',
+    // Part 1 of the four: the wire format, so a caller can also read a proxy URL
+    // back (a tab's address, a probe, a URL a page handed back to us).
+    codec,
+    url,
+    kind: resourceKind,
+    charsetOf,
+    decode: (bytes, charset) => decoderFor(charset).decode(bytes),
+    rewrite: options => rewrite({...options, url}),
+    // The client bundle that has to exist before a page can run: the realm shim that
+    // virtualises `location`, `fetch`, `document.cookie` and worker construction in
+    // place of the old engine's in-page sandbox.
+    injectables: injectables ?? (() => {
+      throw new Error('the native engine has no client bundle yet (engine/client/)');
+    }),
+    // Upstream I/O through Lite's own guarded egress, which is the other half of
+    // request-path.cjs and lands with the adapter that owns a connection.
+    fetch: fetch ?? (request => {
+      throw new Error(`the native engine cannot fetch ${request && request.url} yet (engine/adapter.cjs)`);
+    }),
+  };
+}
+
+module.exports = {createNativeEngine, createResolver, rewrite, isNonRequest, codec};

@@ -1,0 +1,79 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { createNativeEngine, createResolver, rewrite, isNonRequest } = require('./adapter.cjs');
+
+// A stand-in for the gateway's bound proxy-URL builder: the adapter must not care
+// what the format is, only when to call it and with what destination.
+const url = destination => `P/${destination}`;
+const PAGE = 'https://site.test/dir/page.html';
+const engine = createNativeEngine({url});
+
+test('the engine presents the four jobs, and says which two are not written yet', () => {
+  assert.equal(engine.name, 'native');
+  for (const part of ['codec', 'url', 'kind', 'charsetOf', 'decode', 'rewrite', 'injectables', 'fetch'])
+    assert.ok(engine[part], `an engine must offer ${part}`);
+  assert.throws(() => engine.injectables(), /no client bundle yet/);
+  assert.throws(() => engine.fetch({url: 'https://site.test/a'}), /cannot fetch https:\/\/site\.test\/a yet/);
+  assert.throws(() => createNativeEngine({}), /proxy-URL builder/, 'a gateway that forgets to bind one fails at once');
+});
+
+test('a URL is resolved against the document, not against the realm it is served from', () => {
+  const resolve = createResolver({baseUrl: PAGE, url});
+  assert.equal(resolve('a.css'), 'P/https://site.test/dir/a.css');
+  assert.equal(resolve('../up.png'), 'P/https://site.test/up.png');
+  assert.equal(resolve('/absolute.png'), 'P/https://site.test/absolute.png');
+  assert.equal(resolve('https://cdn.test/i.png'), 'P/https://cdn.test/i.png');
+  assert.equal(resolve('//cdn.test/i.png'), 'P/https://cdn.test/i.png', 'a protocol-relative URL takes the document\'s scheme');
+  assert.equal(resolve('i%20already.png'), 'P/https://site.test/dir/i%20already.png', 'an escaped URL stays escaped');
+  assert.equal(resolve('nonsense:'), 'nonsense:', 'a URL the parser cannot place is left as written');
+});
+
+test('what needs no proxy is left exactly as written', () => {
+  for (const value of ['', '#frag', '#', 'data:image/png;base64,AA', 'mailto:a@b.test', 'javascript:void(0)',
+    'tel:12345', 'blob:https://site.test/uuid', 'filesystem:https://site.test/temporary/x'])
+    assert.equal(isNonRequest(value), true, value);
+  for (const value of ['a.png', '/a.png', 'https://site.test/a', 'http://site.test/a', '//cdn.test/a', 'about:blank'])
+    assert.equal(isNonRequest(value), false, value);
+  const resolve = createResolver({baseUrl: PAGE, url});
+  assert.equal(resolve('#frag'), '#frag');
+  assert.equal(resolve('data:image/png;base64,AA'), 'data:image/png;base64,AA');
+  assert.equal(resolve('about:blank'), 'P/about:blank', 'a frame is proxied, as the engine being replaced does');
+});
+
+test('a page is rewritten with the resolver, and its inline CSS follows it', () => {
+  const html = `<a href="x">l</a><img src="data:image/gif,x"><div style="background:url('bg 1.png')">`;
+  assert.equal(engine.rewrite({kind: 'page', text: html, baseUrl: PAGE}),
+    '<a href="P/https://site.test/dir/x">l</a><img src="data:image/gif,x">'
+    + '<div style="background:url(\'P/https://site.test/dir/bg%201.png\')">');
+});
+
+test('a stylesheet is rewritten, and everything else travels untouched', () => {
+  assert.equal(engine.rewrite({kind: 'css', text: 'a{background:url(i.png)}', baseUrl: 'https://site.test/dir/p.css'}),
+    'a{background:url(P/https://site.test/dir/i.png)}');
+  for (const kind of ['script', 'text', 'manifest', 'raw']) {
+    const body = kind === 'script' ? 'const a = "</a>";' : 'nothing to rewrite: url(x.png)';
+    assert.equal(engine.rewrite({kind, text: body, baseUrl: PAGE}), body, kind);
+  }
+  assert.equal(engine.rewrite({kind: 'raw', text: null, baseUrl: PAGE}), null, 'bytes are the caller\'s business');
+});
+
+test('a caller may bring its own stylesheet story', () => {
+  const style = css => css.replace('url(', 'url(CUSTOM/');
+  assert.equal(engine.rewrite({kind: 'page', text: '<div style="background:url(a.png)">', baseUrl: PAGE, style}),
+    '<div style="background:url(CUSTOM/a.png)">');
+});
+
+test('classification and charset come through from request-path', () => {
+  assert.equal(engine.kind({contentType: 'text/html; charset=utf-8'}), 'page');
+  assert.equal(engine.kind({contentType: 'application/octet-stream', requested: 'script'}), 'script');
+  assert.equal(engine.charsetOf({contentType: 'text/html; charset=UTF-8'}).charset, 'utf-8');
+  assert.equal(engine.decode(Buffer.from([0xe9]), 'iso-8859-1'), 'é');
+  assert.equal(engine.decode(Buffer.from([0xef, 0xbb, 0xbf, 0x61]), 'utf-8'), 'a',
+    'the decoder consumes the BOM, so it does not reach the text as a stray character');
+});
+
+test('rewrite does not invent a body', () => {
+  for (const text of ['', undefined, null])
+    assert.equal(engine.rewrite({kind: 'page', text, baseUrl: PAGE}), text);
+});

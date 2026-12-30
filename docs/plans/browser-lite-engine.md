@@ -1,10 +1,11 @@
 # Browser Lite: a self-developed rewrite engine
 
 Status: **approved and in progress** (started 2026-12-29). Milestone 0 has landed
-and shipped; four engine modules are in — `url-codec.cjs`, pinned to the old
+and shipped; five engine modules are in — `url-codec.cjs`, pinned to the old
 engine's wire format, plus `rewrite-css.cjs`, `rewrite-html.cjs` and
 `request-path.cjs`, each pinned to the old engine's *answers* by a differential
-test — and Lite's own routes are answered at the gateway's door.
+test, and `adapter.cjs` holding them behind the four-part interface — and Lite's own
+routes are answered at the gateway's door.
 Nothing user-visible changes until the native engine can serve a page, so
 `VERSION`/`sw.js` stay untouched until then.
 
@@ -219,6 +220,19 @@ Tests are `engine/*.test.js`, which — because the engine has no dependency on
 `node_modules` — lets them join the hermetic `./run-tests.sh` JS tier that globs
 `*.test.js` (and so misses every proxy `.test.cjs`). `build-release.py` stages the
 directory and runs them again inside the bundle.
+
+- `adapter.cjs` — the four jobs behind one object, so the gateway can hold either
+  engine without knowing which: `codec`/`url` (part 1), `rewrite` (part 2, dispatching
+  on the kind `request-path.cjs` decided), `kind`/`charsetOf`/`decode` (part 3's
+  classification — its `fetch` throws by name until it owns a connection), and
+  `injectables` (part 4, throwing until `engine/client/` exists). **In** as a shape.
+  It also owns the one policy every pass would otherwise decide for itself: what is
+  not a request. An empty value, a bare `#fragment` and any scheme that is not
+  http(s) or `about:` stay as written — which is where the native engine differs from
+  the old one in CSS (`url(data:…)` stops being a request, and `url(#blur)` stops
+  becoming a cross-document URL that silently stops applying its filter) and matches
+  it in HTML, `about:blank` proxied included, because that corner of Lite has already
+  had the care spent on it (`srcdoc-patch.cjs`).
 
 ### Decoupling the page code
 
