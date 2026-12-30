@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_680 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_682 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -703,6 +703,8 @@ _680 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the engine switch is decided before the door is loaded, and shows what is running](#browser-lite-the-engine-switch-is-decided-before-the-door-is-loaded-and-shows-what-is-running)
 - [The public browser harness needs a scratch directory outside every home it masks](#the-public-browser-harness-needs-a-scratch-directory-outside-every-home-it-masks)
 - [A declaration in the engine's script header is a declaration of the page's script](#a-declaration-in-the-engines-script-header-is-a-declaration-of-the-pages-script)
+- [A destructuring target is not a read, renamed or not](#a-destructuring-target-is-not-a-read-renamed-or-not)
+- [An A/B harness has to report the engine it ran, not the one it asked for](#an-ab-harness-has-to-report-the-engine-it-ran-not-the-one-it-asked-for)
 
 <!-- END TOC -->
 
@@ -25884,3 +25886,59 @@ then runs `build-engine.cjs` over it, so a patch guarded by `if (!code.includes(
 keeps the *previous release's text* forever: change a patch's emitted text and it silently
 does not ship. `patchTopLevel`'s header edit now rewrites its own line when the marker is
 there but the text differs, the way the `tabRoot` edit already did.
+
+## A destructuring target is not a read, renamed or not
+
+**Symptom.** On the native engine only: CodeMirror's page was blank with `Can't find
+variable: CM`, pdf.js answered `Cannot destructure property 'AbortException'`, and neither
+had a failed request or a bad status anywhere — the HTML arrived, the scripts arrived, and the
+app was simply not there. V8 called the same file `Assigning to rvalue`.
+
+**Cause.** `rewrite-js.cjs` rewrites a bare `top`/`parent`/`location` read into a helper call
+by span edit, and it had a rule for a *shorthand* property inside a pattern (`{parent}` binds)
+but not for the **renamed** one. CodeMirror's minified `({index, _parent: parent} =
+this._tree)` is that renamed shape, so the pass wrapped the binding target itself:
+`_parent: __vt$parent(parent)`. A call expression is not a valid assignment target, so the
+whole 1.6 MB file failed to parse — and because a parse failure returns the script untouched
+rather than a 500, the door served it happily and the site died on its own.
+
+**Fix.** Hoist the pattern check above the shorthand branch so it covers both shapes: a
+Property's value inside an `ObjectPattern` binds, whatever the shape, while the same node in an
+object *literal* stays a read (`f({a: parent})` → `f({a: __vt$parent(parent)})`). Pinned by
+assertions for both patterns and for the literal, which is the half a naive fix loses.
+
+**Rejected.** Skipping every Property value — it would silently stop rewriting the literal
+case, which is a real read; and re-printing from the AST instead of span-editing, which is the
+design this pass exists to avoid.
+
+**Trap worth naming.** A rewrite bug in a *binding* position is invisible to every test that
+only reads a script, and invisible to the door's own health: no request fails, no status is
+wrong, the document is complete, and the page is blank. The only artefact that showed it was
+running the served bytes through a parser — which is why `probe-sites.py` prints page errors
+rather than only a verdict.
+
+## An A/B harness has to report the engine it ran, not the one it asked for
+
+**Symptom.** The two-engine site sweep printed two byte-identical columns — same verdicts,
+same page errors, same worker counts — and the reading was "parity". It was not parity: it was
+one engine, twice.
+
+**Cause.** `public-harness.cjs` boots the door with `systemd-run`, and a transient *service*
+does not inherit the caller's environment. `VT_BROWSER_ENGINE=native node public-harness.cjs`
+therefore booted the default engine every time, and nothing in the harness looked to see. The
+output carried no engine field, so both columns were labelled by the caller's memory.
+
+**Fix.** Forward the choice explicitly (`Environment=VT_BROWSER_ENGINE=`), validate the name
+against the engine's own `CHOICES` so a typo fails instead of defaulting, capture the door's
+stdout and stderr into the scratch directory (`StandardOutput=append:`), read the running
+engine off the door's own `Browser proxy ready engine=` line, refuse to run if it disagrees
+with what was asked, and print `engine` in the harness's JSON so every driver records which
+column it wrote. The same file now supplies the reason when a door never boots, which the wait
+loop used to swallow into `Isolated runtime did not start`.
+
+**Rejected.** Trusting the environment variable — it is the thing that lied; and asking
+journald for the truth, which makes the harness need a journal and tells you nothing about a
+process that died before it journalled anything.
+
+**Trap worth naming.** A parity claim is only as good as the independence of its two runs.
+When two columns agree *exactly*, suspect the harness before crediting the engine.

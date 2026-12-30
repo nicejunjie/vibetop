@@ -87,6 +87,18 @@ test('a shorthand property is a read wearing a key', () => {
   assert.equal(run('var o = {location};'), 'var o = {location: __vt$loc(location)};');
 });
 
+test('a destructuring target binds on its value side, renamed or not', () => {
+  // A call cannot sit where a target must. CodeMirror's minified `({index, _parent: parent} = this._tree)`
+  // was the renamed case the shorthand rule missed: the wrapped file did not parse, so the
+  // editor never defined `CM` and the page was blank on a site whose HTML was fine.
+  assert.equal(run('({index, _parent: parent} = tree);'), '({index, _parent: parent} = tree);');
+  assert.equal(run('({a: location} = o);'), '({a: location} = o);');
+  assert.equal(run('({a: {b: top}} = o);'), '({a: {b: top}} = o);');
+  assert.equal(run('for (;top;({index, parent} = y)) {}'), 'for (;__vt$top(top);({index, parent} = y)) {}');
+  // The other side of the same node type: in a literal, the value *is* a read.
+  assert.equal(run('f({a: parent});'), 'f({a: __vt$parent(parent)});');
+});
+
 test('typeof and delete keep the name bare, and so does a label', () => {
   assert.equal(run('if (typeof top === "undefined") go();'), 'if (typeof top === "undefined") go();',
     'a dedicated worker has no `top`; typeof is the only safe read of it');

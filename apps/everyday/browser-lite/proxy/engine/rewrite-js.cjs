@@ -174,8 +174,12 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
     if ((parent.type === 'Property' || parent.type === 'MethodDefinition' || parent.type === 'PropertyDefinition')
       && parent.key === node && !parent.computed) return null;
     // `{location}` in a literal is a read wearing a key; in a pattern it binds.
+    // A pattern binds on its value side whatever the shape — `{location}` and
+    // `{from: location}` are both targets — and CodeMirror's minified
+    // `({index, _parent: parent} = this._tree)` is the renamed one: wrapping it made
+    // the whole file fail to parse (`Assigning to rvalue`), which cost the editor.
+    if (parent.type === 'Property' && parent.value === node && grand && grand.type === 'ObjectPattern') return null;
     if (parent.type === 'Property' && parent.shorthand && parent.value === node) {
-      if (grand && grand.type === 'ObjectPattern') return null;
       return {start: node.start, end: node.end, text: node.name + ': ' + helper + '(' + node.name + ')'};
     }
     // Binding positions: the name is being introduced, not read.
