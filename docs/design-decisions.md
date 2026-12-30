@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_723 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_724 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -746,6 +746,7 @@ _723 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a rewritten script cannot keep its `integrity`, because the hash describes bytes the door already changed](#browser-lite-a-rewritten-script-cannot-keep-its-integrity-because-the-hash-describes-bytes-the-door-already-changed)
 - [Browser Lite: an arrow parameter is a binding, and wrapping it is a parse error the whole script pays for](#browser-lite-an-arrow-parameter-is-a-binding-and-wrapping-it-is-a-parse-error-the-whole-script-pays-for)
 - [Browser Lite: the translated navigation entry is an impostor to WebKit's brand-checked `toJSON`](#browser-lite-the-translated-navigation-entry-is-an-impostor-to-webkits-brand-checked-tojson)
+- [Browser Lite: a constructor reads its URL argument itself, so `new EventSource(url)` walked past every sink](#browser-lite-a-constructor-reads-its-url-argument-itself-so-new-eventsourceurl-walked-past-every-sink)
 
 <!-- END TOC -->
 
@@ -27543,3 +27544,33 @@ making the test fixture's `toJSON` brand-check like WebKit's, so the existing
 would then see a proxy's traps, and `instanceof` questions arrive at the handler); and leaving the
 entry untranslated with only `name` shadowed by an own property — which is exactly the shape, brand
 check and all, that produced the measured error.
+
+## Browser Lite: a constructor reads its URL argument itself, so `new EventSource(url)` walked past every sink
+
+**Symptom.** epicgames.com's realm leaked a request to `clientstream.launchdarkly.com/eval/…` that
+answered 403 — the site's own wall, not the door — while the engine being replaced carried the same
+stream through with no escape (top-500 sweep, 2026-12-30). `new Audio(src)` is the same shape.
+
+**Cause.** The realm translates URLs at three doors — the property table, the attribute pair, the
+HTML/CSS sinks — and a constructor walks past all three: the browser reads the argument, resolves it
+against the realm's own address and starts the request before any patched setter runs. LaunchDarkly
+hands an absolute URL, so the stream simply left; a relative one would have resolved against the
+realm host and arrived at the door wearing no session. The old engine overrides the constructor
+(`overrideEventSourceInWindow`) and types the URL `isEventSource`; the codec always had the `e`
+segment and the door always honoured it (`native-request.cjs` sets the event-source flag) — only the
+client never built one.
+
+**Fix.** `dom-urls.js` gains `patchConstructors`: `EventSource` and `Audio` (installed under both
+browser names, whose identity the wrapper preserves) are wrapped so argument zero goes through
+`attributeFor` — the same resolve-then-build, the same not-a-request guard, the same
+already-one-of-ours idempotence the property path uses — with `{eventsource: true}` typing the
+stream's URL `e` and media asking for no type, exactly as the server's pass types an `<audio src>`.
+The instance is the native one with the caller's (or a subclass's) prototype restored, so
+`instanceof EventSource` and the `CONNECTING` statics ride on unchanged; the `url` read is translated,
+because the spec says it is the resolved address and the page named the site's.
+
+**Rejected.** Waiting for the door to recognise escaped EventSource requests — an escaped stream
+arrives with no session and no type, which is two guesses the door should not have to make; and
+covering every URL-taking constructor at once (`Worker` already has its own shim, `WebSocket` its
+own patch, `URL` takes no request) — the list is what measurement produced, not what spec-diving
+could enumerate.

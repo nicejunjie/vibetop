@@ -249,6 +249,7 @@
     // a frame's `src` has to say a frame is coming (`engine/client/dom-urls.js` says when).
     const domUrls = createDomUrls({realm, url: (destination, options) => url(destination, options),
       parse: codec.parseProxyUrl, iframeType: codec.resourceTypeString({isIframe: true}),
+      eventsourceType: codec.resourceTypeString({isEventSource: true}),
       srcset: globals.vibetopSrcset});
     const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials});
     // Cookies need a `document`, which a worker does not have: the shim reads the native
@@ -384,6 +385,7 @@
 
     const dom = domUrls.patchAll(globals);
     const attrs = domUrls.patchAttributes(globals);
+    const ctors = domUrls.patchConstructors(globals);   // EventSource/Audio read their URL argument natively
     const integrity = sriShim.patch(globals);   // after `attrs`: it wraps the attribute API that patched
     const net = fetchShim.patch(globals);
     const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
@@ -431,9 +433,9 @@
       realmMap: realms,
       destination: parsed.destUrl,
       session, window,
-      installed: dom.patched.concat(attrs.patched, integrity.patched, net.patched, jar.patched, names.patched, hist.patched,
+      installed: dom.patched.concat(attrs.patched, ctors.patched, integrity.patched, net.patched, jar.patched, names.patched, hist.patched,
         workers.patched, markup.patched, styles.patched, messages.patched, refs.patched, uris.patched, timings.patched),
-      skipped: dom.skipped.concat(attrs.skipped, integrity.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
+      skipped: dom.skipped.concat(attrs.skipped, ctors.skipped, integrity.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
         workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped),
       // Not a snapshot: frames are adopted as the page reaches them, so this object's two arrays
       // grow after the report is built, and a diagnostics read of `__vtClient.frames.patched`

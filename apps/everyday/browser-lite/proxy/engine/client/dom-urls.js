@@ -203,11 +203,13 @@
    *               back, which is enough for a page that only writes URLs.
    * - `iframeType` — the codec's type string for a frame (`'i'`). Optional: without it
    *               nothing is typed, which is the old behaviour rather than a wrong one.
+   * - `eventsourceType` — the codec's type string for a stream (`'e'`), used only by the
+   *               `EventSource` constructor in `patchConstructors`. Optional, same shape.
    * - `srcset`  — the door's candidate-list scanner (`engine/srcset.cjs`'s namespace).
    *               Optional: without it the `srcset`/`imagesrcset` entries skip, because
    *               wrapping a whole list as one URL would be worse than wrapping nothing.
    */
-  function createDomUrls({realm, url, parse, iframeType, srcset} = {}) {
+  function createDomUrls({realm, url, parse, iframeType, eventsourceType, srcset} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the DOM URL shim needs a realm');
     if (typeof url !== 'function') throw new Error('the DOM URL shim needs a proxy-URL builder');
     const read = typeof parse === 'function' ? parse : () => null;
@@ -215,7 +217,11 @@
     // that was built without a codec to ask, and for every construct but a frame — which
     // the codec serialises as no type segment at all, the document's own kind.
     const frameType = iframeType || null;
-    const typeOptions = where => (frameType && frameConstruct(where) ? {resourceType: frameType} : undefined);
+    const streamType = eventsourceType || null;
+    const typeOptions = where => {
+      if (where && where.eventsource && streamType) return {resourceType: streamType};
+      return frameType && frameConstruct(where) ? {resourceType: frameType} : undefined;
+    };
     // The list splitter, when the shim was given one: `handleUrlsSet(handler, value)` maps
     // every candidate's URL and rejoins the list with its descriptors intact — the door's
     // own reading of the same attribute value.
@@ -446,8 +452,69 @@
       return {patched: ['Element.setAttribute', 'Element.getAttribute'], skipped: []};
     }
 
+    /**
+     * Install the URL-taking constructors over a `globals`-like object.
+     *
+     * A constructor reads its argument itself: the browser resolves it against the realm's
+     * own address and asks the network before any patched setter runs, so the property table
+     * and the attribute pair never see these values. Two exist on a realm page —
+     * `new EventSource(url)` (LaunchDarkly's stream, measured escaping to
+     * `clientstream.launchdarkly.com` and answered 403 by the site's own wall on 2026-12-30,
+     * where the engine being replaced carries the request through the door: it overrides the
+     * same constructor and types the URL `e`) and `new Audio(src)`. Media asks for no type
+     * segment, which is what the server's pass gives an `<audio src>` (`resource-type.cjs`:
+     * media requests nothing), and EventSource asks for the codec's `e`.
+     *
+     * `Audio` and `HTMLAudioElement` are the same function in a browser, so the wrapper is
+     * installed under both names and that identity survives.
+     */
+    function patchConstructors(globals) {
+      const patched = [], skipped = [];
+      const rewrap = (Native, label, build) => {
+        if (typeof Native !== 'function') { skipped.push(label); return null; }
+        function VtConstructor(...args) {
+          if (args.length && args[0] !== null && args[0] !== undefined) args[0] = build(args[0]);
+          const instance = new Native(...args);
+          // The page's `new` asked for the wrapper's (or a subclass's) prototype; the native
+          // constructor made the object, so give it that prototype before handing it back —
+          // `instanceof EventSource` has to keep answering true, and `EventSource.prototype`
+          // below is the native one, so nothing else about the instance changes.
+          Object.setPrototypeOf(instance, (new.target && new.target.prototype) || Native.prototype);
+          return instance;
+        }
+        VtConstructor.prototype = Native.prototype;
+        Object.setPrototypeOf(VtConstructor, Native);   // statics — `EventSource.CONNECTING` — ride the chain
+        return VtConstructor;
+      };
+
+      const events = rewrap(globals.EventSource, 'EventSource', address => attributeFor(address, {eventsource: true}));
+      if (events) {
+        globals.EventSource = events;
+        patched.push('EventSource');
+        // The spec's `url` is the resolved address; the browser resolved ours, so the read
+        // comes back translated — the page gets the address it named, as `response.url` does.
+        const found = Object.getOwnPropertyDescriptor(globals.EventSource.prototype, 'url');
+        if (found && typeof found.get === 'function') {
+          Object.defineProperty(globals.EventSource.prototype, 'url', {
+            configurable: true, enumerable: found.enumerable,
+            get: function () { const raw = found.get.call(this); return attributeDestination(raw); },
+          });
+          patched.push('EventSource.url');
+        }
+      }
+
+      const audio = rewrap(globals.Audio, 'Audio', src => attributeFor(src));
+      if (audio) {
+        globals.Audio = audio;
+        if (globals.HTMLAudioElement) globals.HTMLAudioElement = audio;
+        patched.push('Audio');
+      }
+
+      return {patched, skipped};
+    }
+
     return {destinationOf, attributeFor, attributeDestination, urlOf, descriptorFor, partDescriptorFor,
-            patch, patchAll, patchAttributes, isProxiable, frameConstruct,
+            patch, patchAll, patchAttributes, patchConstructors, isProxiable, frameConstruct,
             URL_PARTS, READ_ONLY_URL_PARTS, URL_ATTRIBUTE_NAMES, URL_LIST_ATTRIBUTE_NAMES, table: PROTOTYPE_URL_PROPERTIES};
   }
 

@@ -266,6 +266,51 @@ test('without the scanner the candidate-list entries skip, rather than wrapping 
     'reported, the way every other skip is: ' + JSON.stringify(skipped));
 });
 
+test('the URL-taking constructors go through the door too', () => {
+  // `new EventSource(url)` and `new Audio(src)` are read by the browser's constructor
+  // itself — no patched setter runs first — and on 2026-12-30 the sweep measured the
+  // consequence: LaunchDarkly's stream asked `clientstream.launchdarkly.com` directly and
+  // its wall answered 403, where the engine being replaced (which overrides the same
+  // constructor and types the URL `e`) carries it through.
+  const realm = createRealm({ physical: HOST, destination: 'https://site.example/a/b', proxy: url });
+  const EVENTSOURCE = codec.resourceTypeString({ isEventSource: true });
+  const shim = createDomUrls({ realm, url, parse, eventsourceType: EVENTSOURCE });
+  class NativeEventSource {
+    constructor(address, options) { this._address = address; this.options = options; }
+    get url() { return this._address; }
+  }
+  NativeEventSource.CONNECTING = 0;
+  class NativeAudio { constructor(src) { this._src = src; } }
+  const globals = { EventSource: NativeEventSource, Audio: NativeAudio, HTMLAudioElement: NativeAudio };
+  const report = shim.patchConstructors(globals);
+  assert.deepEqual(report.patched, ['EventSource', 'EventSource.url', 'Audio'], report.patched.join(', '));
+
+  const stream = new globals.EventSource('/stream', { withCredentials: true });
+  assert.ok(stream instanceof NativeEventSource && stream instanceof globals.EventSource,
+    'the page still has one instanceof EventSource, and the wrapper is what the name now means');
+  assert.equal(kindOf(stream._address), EVENTSOURCE, 'the request says it is a stream');
+  assert.equal(parse(stream._address).destUrl, 'https://site.example/stream',
+    'the relative resolved against the realm, not against the realm host');
+  assert.equal(stream.url, 'https://site.example/stream', 'and the read answers the address the page named');
+  assert.equal(stream.options.withCredentials, true, 'the options ride through');
+  assert.equal(globals.EventSource.CONNECTING, 0, 'and so do the statics');
+
+  class MySource extends globals.EventSource {}
+  assert.ok(new MySource('https://site.example/s') instanceof MySource, 'subclassing keeps its prototype');
+  const again = new globals.EventSource(stream.url);
+  assert.equal(parse(again._address).destUrl, 'https://site.example/stream',
+    'a url read back and handed in again wraps once, not twice');
+
+  const audio = new globals.Audio('/a.mp3');
+  assert.equal(parse(audio._src).destUrl, 'https://site.example/a.mp3', 'media is proxied…');
+  assert.equal(kindOf(audio._src), '', '…and asks for no type, exactly as the server gives an <audio src>');
+  assert.equal(globals.Audio, globals.HTMLAudioElement, 'the browser’s identity between the two names survives');
+  assert.equal(new globals.Audio()._src, undefined, 'no argument, nothing to build');
+
+  const worker = shim.patchConstructors({});   // a worker has neither constructor
+  assert.deepEqual(worker.skipped, ['EventSource', 'Audio']);
+});
+
 test('the shim says what it is missing, and can live without a reader', () => {
   assert.throws(() => createDomUrls({}), /needs a realm/);
   const realm = createRealm({ physical: HOST, destination: 'https://site.example/a/', proxy: url });
