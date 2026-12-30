@@ -351,6 +351,14 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
     // bytes as the site sent them, and stripping the header would hand the browser encoded
     // bytes labelled plain — the opposite of the pass-through the comment above promises.
     if (DECODERS[encoding]) { delete headers['content-encoding']; delete headers['content-length']; }
+    // Diagnostics only, the sibling of `noteStatus`: when a site answers badly, the status
+    // and URL name the request but not the reason — Google's `$rpc` 404 reads as a routing
+    // failure until you see it says "Method Not Found" (2026-12-30). Status, URL and the
+    // first 300 bytes of the answer, never a header, and only under `VT_BROWSER_DIAGNOSTICS=1`.
+    if (process.env.VT_BROWSER_DIAGNOSTICS === '1' && response.statusCode >= 400) {
+      console.error('Browser answer ' + response.statusCode + ' ' + String(request.url).slice(0, 160)
+        + ' :: ' + decoded.subarray(0, 300).toString('latin1').replace(/\s+/g, ' '));
+    }
     return {statusCode: response.statusCode, headers, body: decoded, encoding: encoding || null, url: request.url};
   }
 
