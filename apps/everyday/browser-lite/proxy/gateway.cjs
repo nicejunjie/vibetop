@@ -57,6 +57,8 @@ const {redirectTaint,navigationFetchSite,mainFrameFetchDest} = require('./redire
 const {ControlLedger} = require('./control-ledger.cjs');
 const {realmCacheControl} = require('./cache-policy.cjs');
 const {renderPageError} = require('./page-error.cjs');
+const {clientBundleSource, clientBundlePath} = require('./native-client.cjs');
+const nativeClientSource = clientBundleSource();
 const clientSource = fs.readFileSync(path.join(__dirname, 'client-bridge.js'), 'utf8');
 const documentHistorySource=fs.readFileSync(path.join(__dirname,'document-history.js'),'utf8');
 const messageTargetSource=fs.readFileSync(path.join(__dirname,'message-target.js'),'utf8');
@@ -233,6 +235,10 @@ class BrowserGateway {
     this.routes=new GatewayRoutes();
     this.routes.GET(workerModule.runtimePath,(req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, max-age=31536000, immutable');res.end(workerModule.source);});
     this.routes.GET('/__vt/bridge.js',{content:Buffer.from(bridgeSource),contentType:'application/javascript; charset=utf-8'});
+    // The native engine's client bundle, concatenated from `engine/client/` at boot. It
+    // is served whether or not this process chose that engine: four files, no behaviour,
+    // and a route the door answers before an engine is asked either way.
+    this.routes.GET(clientBundlePath,{content:Buffer.from(nativeClientSource),contentType:'application/javascript; charset=utf-8'});
     this.routes.GET('/__vt/client.js',(req,res) => {
       res.setHeader('Content-Type','application/javascript'); res.setHeader('Cache-Control','no-store');
       const params = new URL(req.url,'http://internal').searchParams;

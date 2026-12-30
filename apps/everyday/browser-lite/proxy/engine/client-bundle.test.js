@@ -64,7 +64,10 @@ function asAPage() {
   // are handed in — which is also the honest statement of what the client depends on.
   const sandbox = { URL, location: { href: codec.proxyUrl('https://site.example/a/b', {
     sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 }) } };
-  for (const name of CLIENT_BUNDLE) vm.runInNewContext(read(name), sandbox, { filename: name });
+  // One source, joined in bundle order — because that is what the gateway serves and
+  // what the page runs. Running the files one at a time would let a top-level leak
+  // between them pass here and fail in a browser.
+  vm.runInNewContext(CLIENT_BUNDLE.map(read).join('\n'), sandbox, { filename: 'client.js' });
   return sandbox;
 }
 
@@ -96,11 +99,10 @@ test('the bundle loads in a page, and installs itself', () => {
   assert.equal(codec.parseProxyUrl(calls[0]).destUrl, 'https://site.example/api/x', 'and a fetch asks for the site, not the realm');
 });
 
-test('the bundle is spliced as sources, not as a module graph', () => {
-  // `native-serve.cjs` injects `<script src>` tags, so what a page gets is a URL per
-  // file — and the order above is the order the tags have to arrive in.
+test('the bundle is spliced as one script, not as a module graph', () => {
+  // The gateway concatenates `CLIENT_BUNDLE` and serves the result, so a page gets one
+  // `<script src>` — and the order above is the order the files were joined in.
   const { clientBundle } = require('./adapter.cjs');
-  assert.deepEqual(clientBundle({ prefix: '/__vt/engine' }),
-    ['/__vt/engine/realm.js', '/__vt/engine/dom-urls.js', '/__vt/engine/fetch-shim.js', '/__vt/engine/bootstrap.js']);
+  assert.deepEqual(clientBundle({ prefix: '/__vt/engine' }), ['/__vt/engine/client.js']);
   assert.deepEqual(clientBundle(), clientBundle({}), 'and the default prefix is the one the gateway answers');
 });

@@ -13,9 +13,8 @@ test('the engine presents the four jobs, and says which one it will not do alone
   assert.equal(engine.name, 'native');
   for (const part of ['codec', 'url', 'kind', 'charsetOf', 'decode', 'rewrite', 'injectables', 'fetch'])
     assert.ok(engine[part], `an engine must offer ${part}`);
-  assert.deepEqual(engine.injectables(), ['/__vt/engine/realm.js', '/__vt/engine/dom-urls.js',
-    '/__vt/engine/fetch-shim.js', '/__vt/engine/bootstrap.js'],
-    'the client bundle is a list of sources to splice, in the order their globals depend on each other');
+  assert.deepEqual(engine.injectables(), ['/__vt/engine/client.js'],
+    'one script, concatenated from CLIENT_BUNDLE in order — the way Lite already serves its own bridge');
   assert.deepEqual(createNativeEngine({ url, injectables: () => ['/a.js'] }).injectables(), ['/a.js'],
     'and the gateway decides the prefix, because it owns the routes that serve them');
   assert.throws(() => engine.fetch({url: 'https://site.test/a'}), /cannot fetch https:\/\/site\.test\/a yet/,

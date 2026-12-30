@@ -373,9 +373,11 @@ says which it is.
   their tables pinned against the old engine's); `getAttribute`/`setAttribute`,
   `history.pushState`, `document.cookie`, worker construction and `postMessage` origins do
   not, so no page can run unaided yet. `engine/client/bootstrap.js` installs what does
-  exist, and `adapter.cjs`'s `CLIENT_BUNDLE` is the list to splice — but **the gateway does
-  not serve those URLs yet** (`/__vt/engine/<file>` is a route to add), so the bundle is
-  exercised in a `vm` context and by no browser.
+  exist, and the gateway serves it — `proxy/native-client.cjs` concatenates `CLIENT_BUNDLE`
+  at boot and registers it at `/__vt/engine/client.js`, one script with an etag, the way
+  `/__vt/bridge.js` is served. What is still missing is a document that asks for it:
+  `native-serve.cjs` takes the bundle as its `inject` list, and the gateway does not yet
+  pass it, so the bundle is exercised in a `vm` context and by no browser.
 - **The switch exists, and the gateway does not yet read it.** `proxy/engine-choice.cjs`
   is where `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by
   name) and it answers the door's five codec names from either engine — so

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_652 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_653 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -675,6 +675,7 @@ _652 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: one URL attribute, three tables — so the client's is pinned against the engine being replaced](#browser-lite-one-url-attribute-three-tables-so-the-clients-is-pinned-against-the-engine-being-replaced)
 - [Browser Lite: an XHR's credentials are only known at `send`, so the shim corrects the address there](#browser-lite-an-xhrs-credentials-are-only-known-at-send-so-the-shim-corrects-the-address-there)
 - [Browser Lite: the client bundle is run in a VM, because a `require` cannot see what a page sees](#browser-lite-the-client-bundle-is-run-in-a-vm-because-a-require-cannot-see-what-a-page-sees)
+- [Browser Lite: the client bundle is served as one file, and its shape is checked at boot](#browser-lite-the-client-bundle-is-served-as-one-file-and-its-shape-is-checked-at-boot)
 
 <!-- END TOC -->
 
@@ -24720,3 +24721,35 @@ every test, and puts constants on a callable); letting bootstrap accept *either*
 contract that accepts two has none, and the next module would pick a third); trusting a
 `require` of the files in order (a `require` gives each file its own `module`, which is
 exactly the thing a page does not have).
+
+## Browser Lite: the client bundle is served as one file, and its shape is checked at boot
+
+**Symptom.** The native client bundle was four files and four URLs, so a page needed four
+requests over the tunnel to become interactive — and the order those four arrived in was a
+list in one module that a route in another module had no reason to agree with.
+
+**Cause.** Concatenation is the pattern Lite already uses for its own page code
+(`/__vt/bridge.js` is seven files joined at boot), but it has a precondition the engine's
+files satisfy only by convention: each must be a UMD factory, because joining plain
+CommonJS files leaks their top-level bindings into each other and into the page. Nothing
+checked the convention, and a future `engine/client/*.js` written as an ordinary module
+would have concatenated without complaint and then failed in a browser.
+
+**Fix.** `proxy/native-client.cjs` reads `adapter.cjs`'s `CLIENT_BUNDLE` in order, requires
+each file to open with the UMD prelude (`(function(root,factory){`) and names the offender
+otherwise, and returns one source. `clientBundle()` now yields **one** URL, and the gateway
+registers exactly that path — so the concatenation order is the load order rather than two
+lists to keep in step. Both are read at boot: a missing file is a broken deploy and should
+say so once when the unit starts rather than answer 404 inside every page the user opens.
+The route is a static body, so `GatewayRoutes` hashes it into an etag and a page addresses
+it with `?v=<etag>` — the same content-hash cache-busting the injected `xpra-patches.js` and
+`terminal-kbd.js` get, and the reason a year of `max-age` is safe.
+
+**Rejected.** Four URLs with four etags (four round trips on a phone, and a page that is
+half-installed between them); a route with a `:param` under `/__vt/engine/` (Lite's router
+matches literal paths only, and `:param` would mean serving arbitrary paths from a
+directory — with a path-traversal question to answer); discovering the file list at request
+time (a deploy that lost a file would then fail per page rather than at boot). One lesson
+recorded too: the source-grep test for the route passed while the code had a typo in the
+variable name, because the test had copied it — the assertion that caught the bug was the
+one that asked the router for the URL.

@@ -1,0 +1,82 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const {clientBundleSource,clientBundlePath,CLIENT_BUNDLE,UMD}=require('./native-client.cjs');
+
+// The gateway serves the native engine's client bundle as one script, built at boot from
+// the files the engine names. These are the three things that can go wrong with that: a
+// file missing from the deploy, a file that is not a UMD factory (so concatenation leaks
+// its variables into the page), and the route and the bundle's own list disagreeing about
+// the URL.
+
+test('the bundle is the files the engine names, joined in that order',()=>{
+  // The namespaces, in the order the installer needs them. Their names are pinned in
+  // `engine/client-bundle.test.js`; what matters here is that the *served bytes* are in
+  // that order, because a page runs one script and cannot reorder it.
+  const NAMESPACES=['vibetopRealm','vibetopDomUrls','vibetopFetchShim','vibetopClient'];
+  const source=clientBundleSource();
+  assert.equal(CLIENT_BUNDLE.length,NAMESPACES.length,'a new shim needs a namespace here too');
+  let at=-1;
+  CLIENT_BUNDLE.forEach((name,index)=>{
+    const found=source.indexOf(NAMESPACES[index],at+1);
+    assert.ok(found>at,`${name} should publish ${NAMESPACES[index]}, after the file before it (at ${at}, found ${found})`);
+    at=found;
+  });
+  assert.ok(source.length>4000,'four shims is not a stub: '+source.length+' bytes');
+});
+
+test('a client file that is not a UMD factory is refused by name',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-client-'));
+  try {
+    for(const name of CLIENT_BUNDLE) fs.writeFileSync(path.join(dir,name),UMD+'return{};})()\n');
+    fs.writeFileSync(path.join(dir,'fetch-shim.js'),"'use strict';\nmodule.exports={};\n");
+    assert.throws(()=>clientBundleSource({dir}),
+      /concatenates UMD factories, and fetch-shim.js is not one/,
+      'a plain CommonJS module would concatenate without complaint and then leak into the page');
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('a bundle with a file missing says so at boot, naming the file',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-client-'));
+  try {
+    fs.writeFileSync(path.join(dir,'realm.js'),UMD+'return{};})()\n');
+    assert.throws(()=>clientBundleSource({dir}),/cannot read dom-urls\.js/);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+});
+
+test('the route the gateway registers is the URL the engine lists',()=>{
+  assert.equal(clientBundlePath,'/__vt/engine/client.js');
+  const gateway=fs.readFileSync('gateway.cjs','utf8');
+  assert.match(gateway,/require\('\.\/native-client\.cjs'\)/,'the gateway builds the bundle rather than copying it');
+  assert.match(gateway,/this\.routes\.GET\(clientBundlePath/,'and registers the path the engine gave it, not a literal');
+});
+
+test('the route answers with the bundle, as a request would find it',()=>{
+  // A source grep would have passed with a mistyped variable name; only asking the
+  // router for the URL proves the pair (path, content) the gateway registers.
+  const {GatewayRoutes}=require('./gateway-routes.cjs');
+  const routes=new GatewayRoutes();
+  routes.GET(clientBundlePath,{content:Buffer.from(clientBundleSource()),contentType:'application/javascript; charset=utf-8'});
+  const headers={};let body=null,ended=false;
+  const res={setHeader:(name,value)=>{headers[name.toLowerCase()]=value;},end(content){body=content;ended=true;}};
+  assert.equal(routes.route({method:'GET',url:clientBundlePath+'?v=abc',headers},res),true,'the door answers it');
+  assert.equal(headers['content-type'],'application/javascript; charset=utf-8');
+  assert.match(headers['etag'],/^[0-9a-f]{32}$/,'a static body gets an etag, which is what `?v=` addresses it by');
+  // Bytes, not characters: the sources carry em dashes, and a `content-length` computed
+  // from a string length would be short by the difference on every response.
+  assert.equal(body.length,Buffer.byteLength(clientBundleSource(),'utf8'),'and the whole bundle, not a piece of it');
+  assert.ok(ended);
+  assert.equal(routes.route({method:'GET',url:'/__vt/engine/not-a-shim.js',headers},res),false,
+    'anything else under that prefix is a website request, not one of Lite\'s');
+});
+
+test('the bundle is read once, not per request',()=>{
+  // `GatewayRoutes` hashes a static body into an etag at registration, so a per-request
+  // read would re-read four files on every navigation — and the source is built at
+  // module scope in gateway.cjs, which is what makes it one read for the process.
+  const gateway=fs.readFileSync('gateway.cjs','utf8');
+  const line=gateway.split('\n').findIndex(l=>/const nativeClientSource = clientBundleSource\(\)/.test(l));
+  const route=gateway.split('\n').findIndex(l=>/this\.routes\.GET\(clientBundlePath/.test(l));
+  assert.ok(line>=0&&route>line,'built at module scope, registered in the constructor: '+line+' '+route);
+});

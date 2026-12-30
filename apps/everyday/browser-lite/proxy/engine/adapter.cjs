@@ -94,12 +94,15 @@ function rewrite({kind, text, baseUrl, url, style}) {
 const CLIENT_BUNDLE = ['realm.js', 'dom-urls.js', 'fetch-shim.js', 'bootstrap.js'];
 
 /**
- * The `<script>` sources to splice into a document. `prefix` is where the gateway
- * serves them (Lite's own `/__vt/…` routes, which are answered at the door); the
- * bundle's own order is not the gateway's to decide.
+ * The `<script>` sources to splice into a document: **one** URL, because the gateway
+ * concatenates `CLIENT_BUNDLE` and serves it the way it already serves `/__vt/bridge.js`
+ * — one request instead of four on a phone over a tunnel, and the concatenation order is
+ * the contract above rather than a list to keep in step with it. `prefix` is where the
+ * gateway answers it (Lite's own `/__vt/…` routes, at the door); the bundle's order is not
+ * the gateway's to decide.
  */
 function clientBundle({prefix = '/__vt/engine'} = {}) {
-  return CLIENT_BUNDLE.map(name => prefix + '/' + name);
+  return [prefix + '/client.js'];
 }
 
 // it binds its own proxy-URL builder rather than having this one guess.
