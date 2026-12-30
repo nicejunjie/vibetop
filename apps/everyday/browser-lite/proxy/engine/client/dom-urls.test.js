@@ -18,9 +18,14 @@ function harness({ destination = 'https://site.example/a/b?x=1#top' } = {}) {
   const realm = createRealm({ physical: HOST, destination, proxy: url });
   const shim = createDomUrls({ realm, url, parse });
   // A stand-in for `HTMLAnchorElement.prototype` and friends: accessors over a
-  // content-attribute map, the way a browser's prototype reads and writes attributes.
+  // content-attribute map, the way a browser's prototype reads and writes attributes
+  // — and `Element.prototype`'s attribute pair underneath, because the attribute half
+  // of the contract runs through those, not through the accessors.
   const attrs = {};
-  const proto = {};
+  const proto = {
+    setAttribute(name, value) { attrs[String(name)] = String(value); },
+    getAttribute(name) { const value = attrs[String(name)]; return value === undefined ? null : value; },
+  };
   for (const name of ['href', 'src', 'action', 'poster', 'formaction', 'data']) {
     Object.defineProperty(proto, name, {
       get() { return attrs[name] === undefined ? null : attrs[name]; },
@@ -165,4 +170,105 @@ test('the shim says what it is missing, and can live without a reader', () => {
   assert.equal(writeOnly.destinationOf('/x'), 'https://site.example/x', 'without `parse` a value is only resolved, which is enough to write URLs');
   assert.equal(writeOnly.attributeFor(url('https://site.example/x')).startsWith(HOST), true,
     'but it cannot recognise one of ours, so a round trip of a proxied value would nest — which is why the bundle passes `parse`');
+});
+
+// — the attribute pair —
+//
+// `a.setAttribute('href','/next')` is what frameworks and hand-written code actually
+// do, so the attribute door has to give the same answers as the property one: a write
+// stores what the browser must request, a read answers what the page may see.
+
+test('setAttribute stores a proxy URL the door can serve, and both doors read back the site address', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  shim.patchAttributes({ Element: { prototype: proto } });
+  element.setAttribute('href', '/next');
+  assert.ok(attrs.href.startsWith(HOST), 'the attribute holds a proxy URL, not the site path: ' + attrs.href);
+  assert.equal(parse(attrs.href).destUrl, 'https://site.example/next', 'and the destination is readable from it: ' + attrs.href);
+  assert.equal(element.getAttribute('href'), 'https://site.example/next', 'getAttribute answers the site address');
+  assert.equal(element.href, 'https://site.example/next', 'and so does the property');
+  assert.equal(element.href, element.getAttribute('href'), 'the pairs agree — the whole point of installing both');
+});
+
+test('a server-rewritten attribute reads back as the site address through getAttribute too', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  shim.patchAttributes({ Element: { prototype: proto } });
+  attrs.href = url('https://site.example/next');          // exactly what the server rewrite leaves
+  assert.equal(element.getAttribute('href'), 'https://site.example/next',
+    'no realm host through the attribute door either: ' + element.getAttribute('href'));
+  assert.equal(element.href, element.getAttribute('href'), 'and the two answers are one answer: ' + element.href);
+});
+
+test('a missing attribute answers null, not the document', () => {
+  const { shim, proto, element } = harness();
+  shim.patch(proto, 'href');
+  shim.patchAttributes({ Element: { prototype: proto } });
+  assert.equal(element.getAttribute('href'), null,
+    'a shim that answered the document would invent a URL the page never wrote: ' + element.getAttribute('href'));
+});
+
+test('an attribute the element does not reflect stays exactly as written', () => {
+  const { shim, attrs } = harness();
+  // `<div data="x">` is a string; only `<object data>` is a URL. The gate is the
+  // property the browser put on *this* element, so a div — which reflects neither
+  // `data` nor `href` — keeps its own text.
+  const bare = {
+    setAttribute(name, value) { attrs[String(name)] = String(value); },
+    getAttribute(name) { const value = attrs[String(name)]; return value === undefined ? null : value; },
+  };
+  shim.patchAttributes({ Element: { prototype: bare } });
+  const div = Object.create(bare);
+  div.setAttribute('data', 'x');
+  assert.equal(attrs.data, 'x', 'not proxied, because a div reflects no `data` property: ' + attrs.data);
+  assert.equal(div.getAttribute('data'), 'x', 'and it reads back as written: ' + div.getAttribute('data'));
+  div.setAttribute('href', '/case');
+  assert.equal(attrs.href, '/case', 'a name the element does not reflect is left alone even when the table knows it: ' + attrs.href);
+});
+
+test('attribute names are matched case-insensitively and the table\'s names are all lower-case', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  shim.patchAttributes({ Element: { prototype: proto } });
+  element.setAttribute('HREF', '/next');                  // HTML: `setAttribute('SRC', …)` sets the one `src`
+  assert.ok(attrs.HREF.startsWith(HOST), 'the write was translated: ' + attrs.HREF);
+  assert.equal(element.getAttribute('HREF'), 'https://site.example/next', 'and the read was: ' + element.getAttribute('HREF'));
+  for (const name of shim.URL_ATTRIBUTE_NAMES)
+    assert.equal(name, name.toLowerCase(), 'the set matches lower-cased names, so an upper-case name here is a name nothing matches: ' + name);
+  assert.ok(shim.URL_ATTRIBUTE_NAMES.has('formaction') && shim.URL_ATTRIBUTE_NAMES.has('poster'),
+    'the names are the table\'s: ' + [...shim.URL_ATTRIBUTE_NAMES].join(', '));
+});
+
+test('a value the door cannot serve stays as written, through both doors', () => {
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'href');
+  shim.patchAttributes({ Element: { prototype: proto } });
+  for (const value of ['javascript:void(0)', 'mailto:a@b.c', '#top', '']) {
+    element.setAttribute('href', value);
+    assert.equal(attrs.href, value, JSON.stringify(value) + ' is not a request, so the attribute keeps it verbatim: ' + attrs.href);
+    assert.equal(element.getAttribute('href'), value, 'and getAttribute answers it as written: ' + element.getAttribute('href'));
+  }
+  // The property pair honours the same guard — agreement is the contract — while still
+  // reading a URL where a browser would: `#top` resolves, `javascript:` does not move.
+  element.setAttribute('href', '#top');
+  assert.equal(element.href, 'https://site.example/a/b?x=1#top', 'the property resolves it like a browser: ' + element.href);
+});
+
+test('the not-a-request policy is the server pass\'s policy, copied honestly', () => {
+  // `engine/adapter.cjs` decides this once for every server pass; the client cannot
+  // `require` it, so it keeps a copy — and this is the pin that keeps the copy honest.
+  const { isNonRequest } = require('../adapter.cjs');
+  const { shim } = harness();
+  for (const value of ['', '#frag', 'javascript:void(0)', 'mailto:a@b.c', 'data:image/png;base64,AAA',
+    'about:blank', 'https://site.example/x', 'http://site.example/x', '/rel/x', 'x.html', '//other.example/y'])
+    assert.equal(shim.isProxiable(value), !isNonRequest(value),
+      JSON.stringify(value) + ': client ' + shim.isProxiable(value) + ' vs server ' + !isNonRequest(value));
+});
+
+test('patchAttributes reports the skip when the window has no Element', () => {
+  const { shim } = harness();
+  const report = shim.patchAttributes({});
+  assert.deepEqual(report.patched, []);
+  assert.deepEqual(report.skipped, ['Element.setAttribute', 'Element.getAttribute'],
+    'reported by name, because a silently missing pair shows up as a site bug: ' + report.skipped.join(', '));
 });

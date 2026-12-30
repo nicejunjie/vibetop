@@ -40,10 +40,36 @@
   //
   // SVG's `href` (`<use href="/icons.svg#x">`): the attribute is rewritten, but the
   // IDL property is an `SVGAnimatedString`, not a string, so patching it is a
-  // different shape and is not this module's. Pages read `getAttribute` there.
+  // different shape and is not this module's. Pages read `getAttribute` there — and
+  // `patchAttributes` translates that read, so it answers the site's address.
   //
   // `target`, `rel`, `ping` and every other attribute that is not a URL: untouched,
   // by name rather than by accident — `table` lists what is.
+  //
+  // The namespaced attribute calls (`setAttributeNS`, `getAttributeNS`): an SVG page
+  // writing `xlink:href` writes a *name* this table does not carry, and legacy XLink
+  // is not a reason to translate a name that is not a URL attribute here.
+  //
+  // THE ATTRIBUTE *METHODS* RIDE THE SAME TRANSLATION
+  //
+  // `patchAttributes` puts the translation on `Element.prototype.setAttribute`/
+  // `getAttribute`, because `a.setAttribute('href','/next')` is what frameworks and
+  // hand-written code actually do, and an attribute pair that disagreed with the
+  // property pair is exactly the bug this module exists to kill. It patches the
+  // prototype directly — the indirection the old path needs (`window.vibetopAttributeValue`
+  // called from hammerhead's `setAttributeCore`, because that engine installs its own
+  // `setAttribute` after the page code) is a hammerhead fact, not a native one: on
+  // this path the bundle is the only thing that patches the window, and
+  // `engine/inject.cjs` runs it before the page's first script, so the bundle owns
+  // the pair outright. A value that is not
+  // a request at all — empty, a bare `#fragment`, a `javascript:` or `data:` scheme —
+  // stays exactly as written: the same not-a-request policy `engine/adapter.cjs`
+  // decides for the server pass, deliberately copied rather than required (a client
+  // file cannot `require`, and two tables that drift is how a page ends up with a
+  // link the server left alone and the client wrapped anyway). A `javascript:` href
+  // the door cannot serve is a link that stops being a script the moment something
+  // proxies it, so the guard sits in `attributeFor` and the property pair honours it
+  // too — agreement is the whole contract.
 
   // The parts a browser exposes alongside `href`, on the elements that have them.
   // `origin` is read-only in a browser and so is patched with a getter alone.
@@ -78,6 +104,25 @@
     ['HTMLObjectElement', ['data']],
   ];
 
+  // The attribute names the table reflects: every property name in it, which are all
+  // already lower-case, because `setAttribute`/`getAttribute` speak attribute names
+  // and HTML spells those case-insensitively. `dom-urls.test.js` pins the case.
+  const URL_ATTRIBUTE_NAMES = new Set(PROTOTYPE_URL_PROPERTIES.flatMap(([, names]) => names));
+
+  // The same not-a-request policy `engine/adapter.cjs` decides for the server pass —
+  // copied rather than required, because a client file cannot `require` and the two
+  // tables drifting is how a page ends up with a link the server left alone and the
+  // client wrapped anyway; `dom-urls.test.js` pins the copies against each other over
+  // a corpus. An empty value, a bare `#fragment` and any scheme that is not http(s)
+  // or `about:` is not something the door can serve, and wrapping one is worse than
+  // leaving it: the codec builds a realm URL whose destination it cannot read back.
+  const ABSOLUTE_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+  const PROXIED_SCHEME = /^(https?:|about:)/i;
+  function isProxiable(value) {
+    if (!value || value[0] === '#') return false;
+    return !ABSOLUTE_SCHEME.test(value) || PROXIED_SCHEME.test(value);
+  }
+
   /**
    * `createDomUrls({realm, url, parse})`
    *
@@ -105,14 +150,32 @@
     }
 
     // What the attribute should hold. Already-proxied stays as it is, so that a page
-    // copying an attribute across elements cannot wrap a proxy URL in a proxy URL.
+    // copying an attribute across elements cannot wrap a proxy URL in a proxy URL,
+    // and a value that is not a request (a `#fragment`, a `javascript:` href, a
+    // `mailto:`) stays as written — the door cannot serve it, and the codec cannot
+    // even read a wrapped one back.
     function attributeFor(raw) {
       if (raw === null || raw === undefined) return '';
       const value = String(raw);
       if (value === '') return value;
       const ours = read(value);
       if (ours && ours.destUrl) return value;
+      if (!isProxiable(value)) return value;
       return url(realm.resolve(value));
+    }
+
+    // What `getAttribute` should answer. The property getter *resolves*, because a
+    // browser's URL property is a resolved URL; an attribute is not, so this answers
+    // one of ours with the site address it carries and everything else exactly as
+    // written — which is the browser's own answer for a value nobody proxied, and the
+    // honest answer for one this shim cannot place. Absent stays absent: a shim that
+    // answered the document for a missing attribute would invent a URL the page never
+    // wrote.
+    function attributeDestination(raw) {
+      if (raw === null || raw === undefined) return null;
+      const value = String(raw);
+      const ours = read(value);
+      return ours && ours.destUrl ? ours.destUrl : value;
     }
 
     // The URL a part belongs to, or null when there is no attribute at all — which is
@@ -218,9 +281,50 @@
       return {patched, skipped};
     }
 
-    return {destinationOf, attributeFor, urlOf, descriptorFor, partDescriptorFor, patch, patchAll,
-            URL_PARTS, READ_ONLY_URL_PARTS, table: PROTOTYPE_URL_PROPERTIES};
+    /**
+     * Install the attribute pair over a `globals`-like object: `Element.prototype`'s
+     * `setAttribute`/`getAttribute` translated for the URL attributes, so the pair
+     * agrees with the property pair — a page that writes `setAttribute('href',
+     * '/next')` leaves the door a proxy URL to serve and reads the site address back
+     * from the attribute and the property alike.
+     *
+     * The gate is the element's own chain: `href` is a URL attribute *on the elements
+     * that reflect it*, and `'href' in element` is how the browser itself says so —
+     * `<div data="x">` stays a string while `<object data>` becomes a request, and a
+     * custom element that defines no `href` keeps its attribute as text. Names are
+     * matched case-insensitively because HTML attributes are (`setAttribute('SRC')`
+     * sets the one `src` the table knows — the lesson `srcset-patch.cjs` records the
+     * old engine learning late); the name handed to the native call stays the page's.
+     */
+    function patchAttributes(globals) {
+      const proto = globals && globals.Element && globals.Element.prototype;
+      if (!proto || typeof proto.setAttribute !== 'function' || typeof proto.getAttribute !== 'function')
+        return {patched: [], skipped: ['Element.setAttribute', 'Element.getAttribute']};
+      const nativeSet = proto.setAttribute, nativeGet = proto.getAttribute;
+      const reflects = (element, name) => {
+        const attr = String(name).toLowerCase();
+        return URL_ATTRIBUTE_NAMES.has(attr) && attr in element;
+      };
+      Object.defineProperty(proto, 'setAttribute', {
+        configurable: true, writable: true, enumerable: proto.propertyIsEnumerable('setAttribute'),
+        value: function (name, value) {
+          return nativeSet.call(this, name, reflects(this, name) ? attributeFor(value) : value);
+        },
+      });
+      Object.defineProperty(proto, 'getAttribute', {
+        configurable: true, writable: true, enumerable: proto.propertyIsEnumerable('getAttribute'),
+        value: function (name) {
+          const raw = nativeGet.call(this, name);
+          return raw === null || !reflects(this, name) ? raw : attributeDestination(raw);
+        },
+      });
+      return {patched: ['Element.setAttribute', 'Element.getAttribute'], skipped: []};
+    }
+
+    return {destinationOf, attributeFor, attributeDestination, urlOf, descriptorFor, partDescriptorFor,
+            patch, patchAll, patchAttributes, isProxiable,
+            URL_PARTS, READ_ONLY_URL_PARTS, URL_ATTRIBUTE_NAMES, table: PROTOTYPE_URL_PROPERTIES};
   }
 
-  return {createDomUrls, PROTOTYPE_URL_PROPERTIES, URL_PARTS, READ_ONLY_URL_PARTS};
+  return {createDomUrls, PROTOTYPE_URL_PROPERTIES, URL_ATTRIBUTE_NAMES, URL_PARTS, READ_ONLY_URL_PARTS, isProxiable};
 });

@@ -38,7 +38,7 @@ test('each file publishes the global the next one looks for', () => {
   }));
   assert.deepEqual([...published.values()],
     ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopJsHelpers',
-      'vibetopEngineApi', 'vibetopClient'],
+      'vibetopHistory', 'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
 
   // The installer's own dependency list, read off its source: every global it looks for
@@ -47,7 +47,7 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 5, 'realm, dom-urls, fetch-shim, cookie and js-helpers: ' + JSON.stringify(needs));
+  assert.equal(needs.length, 6, 'realm, dom-urls, fetch-shim, cookie, js-helpers and history: ' + JSON.stringify(needs));
   const earlier = CLIENT_BUNDLE.slice(0, CLIENT_BUNDLE.length - 1).map(name => published.get(name));
   needs.forEach(([namespace, factoryName], index) => {
     const name = CLIENT_BUNDLE[index];
@@ -57,20 +57,57 @@ test('each file publishes the global the next one looks for', () => {
   });
 });
 
+const PROXY = {
+  sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:',
+  proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443,
+};
+const proxied = destination => codec.proxyUrl(destination, PROXY);
+
 // The browser's branch of the UMD: no `module`, so each file assigns onto the global
 // object. Run in a fresh context, in order, with nothing from Node but the codec handed
 // in — which is exactly what the spliced `<script>` tags do.
 function asAPage() {
   // A page's globals are not just the language: `URL` is a web API, and the shims parse
-  // with it. The VM has the builtins and none of the web, so the two the bundle needs
+  // with it. The VM has the builtins and none of the web, so the ones the bundle needs
   // are handed in — which is also the honest statement of what the client depends on.
-  const sandbox = { URL, location: { href: codec.proxyUrl('https://site.example/a/b', {
-    sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 }) } };
+  const sandbox = { URL, location: { href: proxied('https://site.example/a/b') } };
   // A page has a `window`, and one file in the bundle installs itself only when it sees one
   // (`engine-api.js`, which is the seam Lite's own page code asks of an engine). Handing the
   // sandbox its own `window` is what lets this test prove that self-install rather than prove
   // only that the file concatenates.
   sandbox.window = sandbox;
+  // The web APIs the shims stand on, in the shapes the browser gives them: attributes as
+  // a content map behind `Element.prototype` and one interface that reflects `href`, and
+  // history as methods on `History.prototype` with the window's own `history` an instance
+  // of it. A fixture that only ever had the anchor property could not see a shim that
+  // forgot the attribute pair, nor one that patched `pushState` onto nothing.
+  const attrs = {};
+  sandbox.attrs = attrs;
+  const Element = function () {};
+  Element.prototype = {
+    setAttribute(name, value) { attrs[String(name)] = String(value); },
+    getAttribute(name) { const value = attrs[String(name)]; return value === undefined ? null : value; },
+  };
+  sandbox.Element = Element;
+  const anchor = function () {};
+  anchor.prototype = Object.create(Element.prototype);
+  Object.defineProperty(anchor.prototype, 'href', {
+    get() { return attrs.href === undefined ? null : attrs.href; },
+    set(value) { attrs.href = String(value); },
+    configurable: true, enumerable: true,
+  });
+  sandbox.HTMLAnchorElement = anchor;
+  sandbox.anchor = Object.create(anchor.prototype);
+  sandbox.historyCalls = [];
+  const History = function () {};
+  History.prototype = {
+    pushState(state, title, address) { sandbox.historyCalls.push({ kind: 'pushState', state, title, address }); },
+    replaceState(state, title, address) { sandbox.historyCalls.push({ kind: 'replaceState', state, title, address }); },
+  };
+  sandbox.History = History;
+  sandbox.history = Object.create(History.prototype);
+  sandbox.popstate = [];
+  sandbox.addEventListener = (type, handler) => { if (type === 'popstate') sandbox.popstate.push(handler); };
   // One source, joined in bundle order — because that is what the gateway serves and
   // what the page runs. Running the files one at a time would let a top-level leak
   // between them pass here and fail in a browser.
@@ -82,8 +119,8 @@ test('the bundle loads in a page, and installs itself', () => {
   const page = asAPage();
   for (const [namespace, factoryName] of [['vibetopRealm','createRealm'],['vibetopDomUrls','createDomUrls'],
     ['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],
-    ['vibetopJsHelpers','createJsHelpers'],['vibetopEngineApi','createEngineApi'],
-    ['vibetopClient','createClientBundle']])
+    ['vibetopJsHelpers','createJsHelpers'],['vibetopHistory','createHistoryShim'],
+    ['vibetopEngineApi','createEngineApi'],['vibetopClient','createClientBundle']])
     assert.equal(typeof (page[namespace] || {})[factoryName], 'function', namespace + '.' + factoryName + ' did not reach the global object');
   // The seam is not a namespace a caller has to ask: a page that loads the bundle has
   // `__vtEngine` on it before its first script runs, which is the whole claim a bridge
@@ -91,31 +128,62 @@ test('the bundle loads in a page, and installs itself', () => {
   assert.ok(page.__vtEngine, 'the engine seam installed itself, unprompted, on a page');
   for (const part of ['nativeMethods', 'utils', 'processors'])
     assert.ok(page.__vtEngine[part], 'and carries the surface the bridge reads: no ' + part);
-  const attrs = {}, calls = [];
+  const calls = [];
   page.fetch = (input, init) => { calls.push(input); return Promise.resolve('answered'); };
   page.XMLHttpRequest = function () {};
   page.XMLHttpRequest.prototype = { withCredentials: false, open() {}, send() {} };
-  const anchor = function () {};
-  anchor.prototype = {};
-  Object.defineProperty(anchor.prototype, 'href', {
-    get() { return attrs.href === undefined ? null : attrs.href; },
-    set(value) { attrs.href = String(value); },
-    configurable: true, enumerable: true,
-  });
-  page.HTMLAnchorElement = anchor;
 
   const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
   assert.equal(bundle.destination, 'https://site.example/a/b', 'the document read out of its own address');
-  attrs.href = codec.proxyUrl('https://site.example/next', {
-    sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 });
-  const element = Object.create(anchor.prototype);
-  assert.equal(element.href, 'https://site.example/next', 'a rewritten link reads as the site\'s address, in a page');
+  page.attrs.href = proxied('https://site.example/next');
+  assert.equal(page.anchor.href, 'https://site.example/next', 'a rewritten link reads as the site\'s address, in a page');
   page.fetch('/api/x');
   assert.equal(codec.parseProxyUrl(calls[0]).destUrl, 'https://site.example/api/x', 'and a fetch asks for the site, not the realm');
   // This sandbox has no `document`, which is what a worker looks like: the cookie shim is
   // skipped by name rather than the bundle throwing at a window that is simply not a page.
   assert.equal(bundle.cookies, null, 'no document, no cookie shim');
   assert.ok(bundle.skipped.includes('document.cookie'), 'and the report says so: ' + JSON.stringify(bundle.skipped));
+});
+
+test('a framework that writes the attribute gets the same answer as one that writes the property, in a page', () => {
+  // The bundle-level claim, not the unit's: `setAttribute`/`getAttribute` arrive in a
+  // page and install over `Element.prototype`, so the pair a framework uses agrees with
+  // the pair `dom-urls.js` already patched — in a page, not just in Node.
+  const page = asAPage();
+  const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
+  assert.ok(bundle.installed.includes('Element.setAttribute') && bundle.installed.includes('Element.getAttribute'),
+    'the bundle installs the attribute pair: ' + JSON.stringify(bundle.installed));
+  page.anchor.setAttribute('href', '/next');
+  assert.equal(codec.parseProxyUrl(page.attrs.href).destUrl, 'https://site.example/next',
+    'the attribute holds a proxy URL the door can serve: ' + page.attrs.href);
+  assert.equal(page.anchor.getAttribute('href'), 'https://site.example/next',
+    'the read answers the site address the proxy carries');
+  assert.equal(page.anchor.href, page.anchor.getAttribute('href'),
+    'the attribute pair agrees with the property pair: ' + page.anchor.href + ' vs ' + page.anchor.getAttribute('href'));
+  page.attrs.href = proxied('https://site.example/next');   // what the server's rewrite leaves
+  assert.equal(page.anchor.getAttribute('href'), 'https://site.example/next',
+    'and a rewritten attribute reads back as the site\'s address through the attribute door too');
+});
+
+test('a router\'s pushState leaves the browser a reloadable proxy URL and the page the site address', () => {
+  const page = asAPage();
+  const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
+  assert.ok(bundle.installed.includes('History.pushState'), 'the bundle installs it: ' + JSON.stringify(bundle.installed));
+  assert.equal(bundle.installed.includes('popstate'), true, 'and listens for the browser moving on its own');
+  const start = page.location.href;
+  page.history.pushState({ scroll: 0 }, '', '/next');
+  assert.equal(page.historyCalls.length, 1, 'the native History method answered the call');
+  assert.equal(codec.parseProxyUrl(page.historyCalls[0].address).destUrl, 'https://site.example/next',
+    'the browser was told a proxy URL of the site address: ' + page.historyCalls[0].address);
+  assert.deepEqual(page.historyCalls[0].state, { scroll: 0 }, 'the state rides to the native call untouched');
+  assert.equal(bundle.realm.location.href, 'https://site.example/next',
+    'and location.href reads back the site address afterwards: ' + bundle.realm.location.href);
+  // Back: the browser moves the physical address itself and fires popstate. The realm
+  // has no journal, so re-reading its own address is how it keeps up.
+  page.location.href = start;
+  page.popstate.forEach(fn => fn());
+  assert.equal(bundle.realm.location.href, 'https://site.example/a/b',
+    'the realm re-read the address the browser moved to: ' + bundle.realm.location.href);
 });
 
 test('a window with a document gets `document.cookie`, decoded out of the mirror', () => {

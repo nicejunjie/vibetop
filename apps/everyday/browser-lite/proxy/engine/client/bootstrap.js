@@ -21,9 +21,13 @@
   // It does not decide *when* to run. The `<script>` tags that `engine/inject.cjs`
   // splices before the page's own first script are what order this against the
   // document; by the time this runs, `window` is real and the page has read nothing
-  // yet. It does not touch `history` or workers yet — those are the remaining pieces of
-  // job 4, and each will be installed here rather than somewhere else, so that "what the
-  // bundle does" has one answer. `document.cookie` *is* installed here: a realm's cookies
+  // yet. It does not touch workers yet — that is the remaining piece of
+  // job 4, and it will be installed here rather than somewhere else, so that "what the
+  // bundle does" has one answer. `history.pushState`/`replaceState` *are* installed
+  // here (`engine/client/history-shim.js`), and so is the attribute pair
+  // (`Element.prototype.setAttribute`/`getAttribute` from `dom-urls.js`), because a
+  // framework that writes `setAttribute('href', …)` or routes with `pushState` is not
+  // doing anything exotic. `document.cookie` *is* installed here: a realm's cookies
   // live in the server's jar, so a page's view of them is a shim's job and not the
   // browser's, and a window with no `document` (a worker, or a bare VM) is reported as
   // skipping it rather than being thrown at.
@@ -43,7 +47,7 @@
     // `<script>` and the message should say which one.
     const SHIMS = [['vibetopRealm', 'createRealm'], ['vibetopDomUrls', 'createDomUrls'],
       ['vibetopFetchShim', 'createFetchShim'], ['vibetopCookie', 'createCookieShim'],
-      ['vibetopJsHelpers', 'createJsHelpers']];
+      ['vibetopJsHelpers', 'createJsHelpers'], ['vibetopHistory', 'createHistoryShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -52,6 +56,7 @@
     const createFetchShim = globals.vibetopFetchShim.createFetchShim;
     const createCookieShim = globals.vibetopCookie.createCookieShim;
     const createJsHelpers = globals.vibetopJsHelpers.createJsHelpers;
+    const createHistoryShim = globals.vibetopHistory.createHistoryShim;
 
     const physical = String(globals.location.href);
     const parsed = codec.parseProxyUrl(physical);
@@ -94,17 +99,24 @@
     // the page's first statement rather than a graceful nothing.
     const jsHelpers = createJsHelpers({realm, url, globals});
 
+    // The router's address book. It gets the bundle's plain builder — the same one a
+    // clicked link uses, so a pushed address reloads through the same door — and the
+    // codec's reader, so a browser-side traverse can be read back into the realm.
+    const historyShim = createHistoryShim({realm, url, parse: codec.parseProxyUrl, globals});
+
     const dom = domUrls.patchAll(globals);
+    const attrs = domUrls.patchAttributes(globals);
     const net = fetchShim.patch(globals);
     const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
     const names = jsHelpers.patch(globals);
+    const hist = historyShim.patch(globals);
 
     return {
-      realm, domUrls, fetchShim, cookies, jsHelpers,
+      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim,
       destination: parsed.destUrl,
       session, window,
-      installed: dom.patched.concat(net.patched, jar.patched, names.patched),
-      skipped: dom.skipped.concat(net.skipped, jar.skipped, names.skipped),
+      installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched),
+      skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped),
     };
   }
 

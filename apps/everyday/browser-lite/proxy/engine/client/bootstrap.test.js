@@ -7,6 +7,7 @@ const { createDomUrls } = require('./dom-urls.js');
 const { createFetchShim } = require('./fetch-shim.js');
 const { createCookieShim } = require('./cookie.js');
 const { createJsHelpers } = require('./js-helpers.js');
+const { createHistoryShim } = require('./history-shim.js');
 const { createClientBundle } = require('./bootstrap.js');
 
 // The whole client, in a window made of the pieces a page actually touches. This is the
@@ -47,13 +48,27 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopFetchShim: {createFetchShim},
     vibetopCookie: {createCookieShim},
     vibetopJsHelpers: {createJsHelpers},
+    vibetopHistory: {createHistoryShim},
+    // The window's own history, and the listener registry a `popstate` arrives
+    // through: what the history shim compares `this` against, and what it must not
+    // throw at when a context has neither.
+    History: function FakeHistory() {},
+    listeners: {},
+    addEventListener(type, handler) { (this.listeners[type] = this.listeners[type] || []).push(handler); },
   };
   globals.XMLHttpRequest.prototype = {
     withCredentials: false,
     open(method, address, async) { calls.push({ via: 'open', method, address, async }); },
     send(body) { calls.push({ via: 'send', body }); },
   };
-  // The two prototypes a page really reaches for, with the accessors a browser has.
+  globals.History.prototype = {
+    pushState(state, title, address) { calls.push({ via: 'pushState', state, title, address }); },
+    replaceState(state, title, address) { calls.push({ via: 'replaceState', state, title, address }); },
+  };
+  globals.history = Object.create(globals.History.prototype);
+  // The prototypes a page really reaches for, with the accessors a browser has — and
+  // `Element.prototype` under them, because `setAttribute`/`getAttribute` live there
+  // and `patchAttributes` refuses to invent them where the browser has none.
   for (const [name, attribute] of [['HTMLAnchorElement', 'href'], ['HTMLImageElement', 'src']]) {
     const klass = proto(name);
     Object.defineProperty(klass.prototype, attribute, {
@@ -63,6 +78,11 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     });
     globals[name] = klass;
   }
+  globals.Element = proto('Element');
+  globals.Element.prototype = {
+    setAttribute(name, value) { attrs[String(name)] = String(value); },
+    getAttribute(name) { const value = attrs[String(name)]; return value === undefined ? null : value; },
+  };
   globals.HTMLTrackElement = proto('HTMLTrackElement');     // declared, but with no prototype property
   globals.attrs = attrs;
   globals.anchor = Object.create(globals.HTMLAnchorElement.prototype);
@@ -115,10 +135,90 @@ test('a navigation is a proxy URL without the data type', () => {
 
 test('the report says what was installed and what was not', () => {
   const { installed: names, skipped } = installed();
-  for (const name of ['fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.send', 'HTMLAnchorElement.href', 'HTMLImageElement.src'])
+  for (const name of ['fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.send', 'HTMLAnchorElement.href', 'HTMLImageElement.src',
+    'Element.setAttribute', 'Element.getAttribute', 'History.pushState', 'History.replaceState', 'popstate'])
     assert.ok(names.includes(name), name + ' should be installed: ' + names.join(', '));
   assert.ok(skipped.includes('HTMLTrackElement.src'),
     'an interface without the property is reported rather than faked: ' + skipped.join(', '));
+});
+
+test('pushState takes the site address and leaves the browser a proxy URL', () => {
+  const { globals, realm } = installed();
+  globals.history.pushState({ page: 2 }, '', '/next');
+  const call = globals.calls.find(entry => entry.via === 'pushState');
+  assert.ok(call, 'the native History method was reached');
+  const parsed = codec.parseProxyUrl(call.address);
+  assert.equal(parsed.destUrl, 'https://site.example/next',
+    'what the browser holds is the pushed site address, proxied: ' + call.address);
+  assert.ok(!parsed.resourceType, 'a pushed address is a document, not an ajax request: ' + JSON.stringify(parsed.resourceType));
+  assert.deepEqual(call.state, { page: 2 }, 'the state reaches the native call untouched');
+  assert.equal(realm.location.href, 'https://site.example/next',
+    'and the page reads back the site address: ' + realm.location.href);
+});
+
+test('replaceState replaces the realm address the same way', () => {
+  const { globals, realm } = installed();
+  globals.history.replaceState(null, '', '/now');
+  assert.equal(realm.location.href, 'https://site.example/now', 'the realm moved: ' + realm.location.href);
+  const call = globals.calls.find(entry => entry.via === 'replaceState');
+  assert.equal(codec.parseProxyUrl(call.address).destUrl, 'https://site.example/now',
+    'and the browser holds a proxy URL: ' + call.address);
+});
+
+test('a popstate re-reads the realm from the browser address, and a foreign one leaves it alone', () => {
+  const { globals, realm, historyShim } = installed();
+  globals.history.pushState(null, '', '/next');
+  // The browser moves back on its own: the physical address is the previous proxy URL.
+  const back = codec.proxyUrl('https://site.example/a/b?x=1', {
+    sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:', proxyHostname: REALM_HOST, proxyPort: 443,
+  });
+  globals.location.href = back;
+  for (const handler of globals.listeners.popstate) handler();
+  assert.equal(realm.location.href, 'https://site.example/a/b?x=1',
+    'the realm re-read the address the browser moved to: ' + realm.location.href);
+  // A traverse to an address that is not ours (a real cross-document move) is not the
+  // shim's to interpret: the realm keeps what it had rather than inventing one.
+  globals.location.href = 'https://service.example/browser-lite.html';
+  historyShim.onPopState();
+  assert.equal(realm.location.href, 'https://site.example/a/b?x=1',
+    'a foreign address left the realm where it was: ' + realm.location.href);
+});
+
+test('a cross-origin pushState throws SecurityError and moves nothing', () => {
+  const { globals, realm } = installed();
+  assert.throws(() => globals.history.pushState(null, '', 'https://elsewhere.test/x'),
+    error => error.name === 'SecurityError',
+    'a browser refuses it, and a router that expects the throw would re-push forever on a silent move');
+  assert.equal(realm.location.href, 'https://site.example/a/b?x=1', 'the realm stayed: ' + realm.location.href);
+  assert.equal(globals.calls.filter(entry => entry.via === 'pushState').length, 0, 'the native call was not made either');
+});
+
+test('pushState without a URL leaves the browser address exactly as it is', () => {
+  const { globals } = installed();
+  const before = globals.location.href;
+  globals.history.pushState({ s: 1 }, '');
+  const call = globals.calls.find(entry => entry.via === 'pushState');
+  assert.equal(call.address, undefined, 'no third argument reached the native method: ' + JSON.stringify(call.address));
+  assert.equal(globals.location.href, before, 'and the physical address is untouched: ' + globals.location.href);
+});
+
+test('another frame\'s history is passed through untouched', () => {
+  const { globals, realm } = installed();
+  const other = Object.create(globals.History.prototype);
+  other.pushState(null, '', '/elsewhere');
+  const call = globals.calls.find(entry => entry.via === 'pushState');
+  assert.equal(call.address, '/elsewhere', 'the site spelling reaches the native method as written: ' + call.address);
+  assert.equal(realm.location.href, 'https://site.example/a/b?x=1', 'and this realm did not record it: ' + realm.location.href);
+});
+
+test('a window without History reports the skip rather than throwing', () => {
+  const globals = fakeWindow();
+  delete globals.History;
+  delete globals.history;
+  const report = createClientBundle({ globals, codec });
+  for (const name of ['History.pushState', 'History.replaceState'])
+    assert.ok(report.skipped.includes(name), name + ' should be skipped: ' + report.skipped.join(', '));
+  assert.ok(!report.installed.includes('History.pushState'), 'and not claimed installed: ' + report.installed.join(', '));
 });
 
 test('a page that is not proxied is refused by name', () => {

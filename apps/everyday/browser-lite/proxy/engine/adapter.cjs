@@ -13,8 +13,9 @@
 // script to splice into a document. What is thin rather than missing is the *content* of
 // two of them: `rewrite` reaches a named list of JavaScript constructs rather than the whole
 // grammar (see `rewrite-js.cjs`), and the bundle virtualises `location`, the DOM URL
-// properties, `fetch` and `document.cookie`, not `history` or workers. A caller that supplies
-// no `fetch` still gets a failure by name rather than a silent empty body.
+// properties and their attribute pair, `fetch`, `document.cookie` and
+// `pushState`/`replaceState`, not workers and not the tab's history journal. A caller that
+// supplies no `fetch` still gets a failure by name rather than a silent empty body.
 //
 // WHAT THIS FILE OWNS
 //
@@ -113,15 +114,15 @@ function rewrite({kind, text, baseUrl, url, style}) {
 
 // The client bundle, in the order a page needs it. Each file publishes a UMD global
 // and the next one looks for it, so the order is a contract rather than a preference:
-// the five shims, then `engine-api.js` — which installs `window.__vtEngine` the moment
+// the six shims, then `engine-api.js` — which installs `window.__vtEngine` the moment
 // it runs, so the seam exists before the installer and the page's first script do —
 // then `bootstrap.js`, which is the installer that looks for the
-// five. `engine/client-bundle.test.js` pins
+// six. `engine/client-bundle.test.js` pins
 // this against the files themselves — including running them the way a browser does,
 // with no module system — because a renamed global breaks a page in a browser and no
 // Node test would notice.
 const CLIENT_BUNDLE = ['realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js', 'js-helpers.js',
-  'engine-api.js', 'bootstrap.js'];
+  'history-shim.js', 'engine-api.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway
@@ -150,9 +151,10 @@ function createNativeEngine({url, injectables, fetch} = {}) {
     decode: (bytes, charset) => decoderFor(charset).decode(bytes),
     rewrite: options => rewrite({...options, url}),
     // The client bundle that has to exist before a page can run: the realm shim that
-    // virtualises `location`, the URL properties and `fetch`/`XMLHttpRequest` in place
-    // of the old engine's in-page sandbox. `document.cookie`, `history` and workers are
-    // still to come, and will be installed by `bootstrap.js` when they land.
+    // virtualises `location`, the URL properties and their attribute pair,
+    // `fetch`/`XMLHttpRequest`, `document.cookie` and `pushState`/`replaceState` in
+    // place of the old engine's in-page sandbox. Workers are still to come, and will
+    // be installed by `bootstrap.js` when they land.
     injectables: injectables ?? (() => clientBundle()),
     // Upstream I/O through Lite's own guarded egress, which is the other half of
     // request-path.cjs and lands with the adapter that owns a connection.
