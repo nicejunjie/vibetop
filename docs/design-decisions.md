@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_702 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_703 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -725,6 +725,7 @@ _702 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The addresses a page reads about itself are answered from the realm, wherever the browser keeps them](#the-addresses-a-page-reads-about-itself-are-answered-from-the-realm-wherever-the-browser-keeps-them)
 - [A URL written on the realm's own host is a page composing out of the one address Lite cannot virtualise](#a-url-written-on-the-realms-own-host-is-a-page-composing-out-of-the-one-address-lite-cannot-virtualise)
 - [An error the site wrote for itself is not Lite's to swallow](#an-error-the-site-wrote-for-itself-is-not-lites-to-swallow)
+- [A body the browser cannot put on the wire is read on this side of it](#a-body-the-browser-cannot-put-on-the-wire-is-read-on-this-side-of-it)
 
 <!-- END TOC -->
 
@@ -26773,3 +26774,40 @@ precisely the mechanism whose bugs this engine was written to end. Suppressing t
 running the statement: the parity count is a measuring instrument, and muting it teaches nothing. And
 treating it as a Lite defect to keep hunting — the table now reads `excalidraw 1` with a known owner,
 which is the point of keeping the column.
+
+## A body the browser cannot put on the wire is read on this side of it
+
+(2026-12-30, native engine.)
+
+**Symptom.** YouTube's video never played on the native engine: `video.play()` never settled, `readyState`
+stayed 0 and `buffered` stayed empty, and every `videoplayback` request failed at the network with WebKit's
+generic "The URL can't be shown" (6 per load). The engine being replaced, on the same build and the same
+page, resolved `play()` and reached `readyState` 4 with `currentTime` 5.99 six seconds later.
+
+**Cause.** The player writes the request as `new Request(streamUrl, {method: 'POST', body: <ReadableStream>,
+duplex: 'half', mode: 'cors'})` — measured from outside the shim, on both engines, identical in every field.
+This WebKit cannot send a `ReadableStream` request body at all: measured with **no proxy in front of the
+browser** — a page served by a local server fetching its own server — a stream body rejects with "Load
+failed" and the server receives nothing, while the same call with a `Blob` or a string answers 200. So the
+request died inside the browser, and the door never saw it. The native shim hands the caller's `init` and
+`Request` to the native `fetch` untouched, which is correct for every other body type and fatal for this
+one; the engine being replaced reads the body in its own wrapper and so never meets the limitation. Its
+answer to that identical call was 200.
+
+**Fix.** `fetch-shim.js` reads the stream itself — a `getReader()` loop into one `Uint8Array` — for both
+spellings, `init.body` and a `Request`'s body, and hands the browser bytes. The rebuilt `Request` is given
+a plain dictionary of the request's own fields rather than the request itself, because `request.body` hands
+back a *stream* whatever the request was built from: re-wrapping would have put the unreadable body straight
+back again. A stream that is already locked (somebody else is reading it) is left exactly as the page wrote
+it, and a stream that errors rejects the page's promise and dials nothing.
+
+**Measured.** After the change the same load answers 200 (`application/vnd.yt-ump`) for the stream requests,
+`play()` resolves, `readyState` 4, `currentTime` 5.99 after six seconds, `buffered` 50 s, no element error —
+the engine being replaced's reading. The six-site table reads **youtube 0 errors, 0 escaped**.
+
+**Rejected.** Telling the page to buffer: it is not wrong, the spec allows a stream body and other engines
+send one. Buffering at the door: the request never reaches the door. Buffering every body: a `Blob`, string
+or `FormData` stays by reference and the call stays synchronous, which a test now pins. And leaving it
+because "only the player streams" — any page that streams an upload hits the same wall, and the door buffers
+the body on the far side anyway (`BodyBudget.read` concatenates it), so eagerness costs nothing that was kept
+before. Where a browser *can* stream, the read is semantically the same request, one microtask earlier.

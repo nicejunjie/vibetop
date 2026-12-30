@@ -2,7 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createRealm } = require('./realm.js');
-const { createFetchShim } = require('./fetch-shim.js');
+const { createFetchShim, streamBody, readStream, requestFields } = require('./fetch-shim.js');
 const codec = require('../url-codec.cjs');
 
 // The same codec the server reads with, so a test that a request carries `a` is a test
@@ -187,4 +187,115 @@ test('the shim says what it is missing', () => {
   const realm = createRealm({ physical: HOST, destination: 'https://site.example/', proxy: d => url(d) });
   assert.throws(() => createFetchShim({ realm }), /proxy-URL builder/);
   assert.throws(() => createFetchShim({ realm, url }), /credential modes/);
+});
+
+// A `ReadableStream` with the one shape this shim cares about: readable once, in order, and lockable.
+// The real thing is a browser class the fixture cannot carry, and nothing here depends on which it is.
+function streamOf(chunks, { failAfter = null } = {}) {
+  const encoder = new TextEncoder();
+  const stream = { locked: false, getReader() {
+    stream.locked = true;
+    let at = 0;
+    return {
+      read() {
+        if (at >= chunks.length) {
+          return failAfter ? Promise.reject(failAfter) : Promise.resolve({ done: true, value: undefined });
+        }
+        const value = encoder.encode(chunks[at++]);
+        return Promise.resolve({ done: false, value });
+      },
+      releaseLock() { stream.locked = false; },
+    };
+  } };
+  return stream;
+}
+
+test('which body is a stream this browser cannot send', () => {
+  const stream = streamOf(['a']);
+  assert.equal(streamBody(null, undefined), null, 'no body, nothing to do');
+  assert.equal(streamBody(null, { body: 'text' }), null, "a string body is the browser's own");
+  assert.equal(streamBody(null, { body: stream }), stream, 'a stream in the init');
+  const request = { body: stream };
+  assert.equal(streamBody(request, undefined), stream, 'or on the request, when the caller passed no init');
+  assert.equal(streamBody(request, { body: 'text' }), null, 'and `init` wins, as it does in the browser');
+  stream.locked = true;
+  assert.equal(streamBody(request, undefined), null, 'a stream somebody else is reading is left alone');
+  stream.locked = false;
+});
+
+test('a drained stream arrives as one buffer, in order', async () => {
+  const bytes = await readStream(streamOf(['ab', 'cde', '']));
+  assert.equal(new TextDecoder().decode(bytes), 'abcde');
+  assert.equal(bytes.byteLength, 5, 'and not a chunk list a `BodyInit` would have to interpret');
+});
+
+test('a stream that errors mid-read is the page\'s error to receive', async () => {
+  await assert.rejects(() => readStream(streamOf(['a'], { failAfter: new Error('stream went wrong') })),
+    /stream went wrong/);
+});
+
+test('the fields a request carries are copied as a dictionary, because its `body` would come back a stream', () => {
+  const bytes = new Uint8Array([1, 2]);
+  const request = { method: 'POST', mode: 'cors', credentials: 'include', headers: undefined, signal: undefined };
+  assert.deepEqual(requestFields(request, bytes),
+    { method: 'POST', mode: 'cors', credentials: 'include', body: bytes },
+    'present fields carried, absent ones left absent, and the body replaced');
+});
+
+test('a stream body is read here, because this browser cannot put one on the wire', async () => {
+  // Measured with this WebKit and no proxy in front of it: a `fetch` whose body is a stream rejects with
+  // `Load failed` and the server receives nothing. YouTube's player writes exactly this shape for every
+  // stream segment (`new Request(streamUrl, {method: 'POST', body: <stream>, duplex: 'half'})`), so every
+  // one of them failed, `MediaSource` was never fed, and `video.play()` never settled.
+  const { shim } = harness();
+  const globals = fakeGlobals();
+  shim.patch(globals);
+  const request = new globals.Request('PROXY-URL');
+  Object.assign(request, { method: 'POST', mode: 'cors', credentials: 'include', body: streamOf(['hel', 'lo']) });
+  const answered = globals.fetch(request);
+  assert.equal(globals.calls.length, 0, 'reading the body first means the call is one step later, as it is under the engine being replaced');
+  await answered;
+  assert.equal(globals.calls.length, 1, 'and the request does go out');
+  const sent = globals.calls[0].input;
+  assert.equal(sent.constructor, globals.Request, 'a Request stays a Request');
+  assert.ok(sent.url.startsWith(HOST), 'with the proxy address: ' + sent.url);
+  assert.deepEqual(sent.init.body, new TextEncoder().encode('hello'), 'and the body is the bytes the stream carried');
+  assert.equal(sent.init.method, 'POST');
+  assert.equal(sent.init.mode, 'cors', 'mode survives, or the door answers a CORS request as if it were no-cors');
+  assert.equal(sent.init.credentials, 'include', 'and the credential mode the door needs for CORS');
+  assert.equal(sent.init.cache, undefined, 'a field the request never carried is not invented');
+});
+
+test('a stream handed in the init is buffered the same way, and the rest of the init survives', async () => {
+  const { shim } = harness();
+  const globals = fakeGlobals();
+  shim.patch(globals);
+  const body = streamOf(['{}']);
+  await globals.fetch('/api/log', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  const call = globals.calls[0];
+  assert.equal(typeof call.input, 'string', 'a string input stays a string');
+  assert.equal(call.init.method, 'POST');
+  assert.deepEqual(call.init.headers, { 'content-type': 'application/json' });
+  assert.deepEqual(call.init.body, new TextEncoder().encode('{}'));
+  assert.equal(body.locked, false, 'reading the stream leaves it released rather than half-held');
+});
+
+test('a body the browser can send is untouched, and the call stays synchronous', () => {
+  const { shim } = harness();
+  const globals = fakeGlobals();
+  shim.patch(globals);
+  const init = { method: 'POST', body: 'hello' };
+  globals.fetch('/api/log', init);
+  assert.equal(globals.calls.length, 1, 'no promise step is inserted when there is nothing to read');
+  assert.equal(globals.calls[0].init.body, 'hello', "the caller's own body, by reference");
+});
+
+test('a stream that errors never becomes a half-read request', async () => {
+  const { shim } = harness();
+  const globals = fakeGlobals();
+  shim.patch(globals);
+  const answered = globals.fetch('/api/log',
+    { method: 'POST', body: streamOf(['a'], { failAfter: new Error('stream went wrong') }) });
+  await assert.rejects(() => answered, /stream went wrong/);
+  assert.equal(globals.calls.length, 0, 'nothing was dialed with a body that did not finish');
 });

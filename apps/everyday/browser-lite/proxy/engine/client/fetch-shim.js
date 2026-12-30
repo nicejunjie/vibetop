@@ -36,9 +36,23 @@
   // a guess, because a guessed `same-origin` is what turns a credentialed cross-origin
   // call into a CORS failure three sites later.
   //
+  // A STREAM BODY IS READ HERE, NOT HANDED DOWN
+  //
+  // WebKit cannot put a `ReadableStream` request body on the wire. Measured with this browser and no
+  // proxy in front of it at all — a page on `127.0.0.1` fetching its own server — a body that is a
+  // stream rejects with the generic `Load failed` and the server receives nothing, while the same call
+  // with a `Blob` or a string answers 200. It is not a Lite artefact, and it is not the door's: the
+  // request never leaves the browser. YouTube's media player writes exactly this shape
+  // (`new Request(streamUrl, {method: 'POST', body: <stream>, duplex: 'half'})`) for every stream
+  // segment, so on the native engine every one of them failed, `MediaSource` was never fed, and
+  // `video.play()` never settled; the engine being replaced answers 200 for the same request because
+  // its wrapper reads the body rather than passing it along. So read it here and hand the browser
+  // bytes — the same thing the door does on the far side, where `BodyBudget.read` concatenates the
+  // body into one buffer before dialing.
+  //
   // WHAT IS DELIBERATELY NOT HERE
   //
-  // `Request`/`Response` construction itself, `AbortSignal`, streams, and the
+  // `Request`/`Response` construction itself, `AbortSignal`, the *response* stream, and the
   // `document.baseURI` a page can change with `<base>`: this module turns an input into
   // the address to ask for and an answer back into the address to read, and leaves the
   // rest of `fetch` to the browser.
@@ -46,6 +60,52 @@
   const FETCH_CREDENTIALS = {
     include: 'include', omit: 'omit', 'same-origin': 'same-origin',
   };
+
+  // The fields a `Request` carries that a `fetch` has to keep. Listed rather than copied wholesale
+  // because the copy has to be a plain dictionary: `request.body` hands back a *stream* whatever the
+  // request was built from, so re-wrapping a request would put the unreadable body straight back again.
+  const REQUEST_FIELDS = ['method', 'headers', 'mode', 'credentials', 'cache', 'redirect', 'referrer',
+    'integrity', 'keepalive', 'signal'];
+
+  /** The request's body, when it is a stream the browser cannot send and this shim can read. */
+  function streamBody(request, init) {
+    // `init` wins when the caller passed one, as it does in the browser's own `fetch(request, init)`.
+    const body = init && init.body !== undefined ? init.body : (request ? request.body : null);
+    // A locked stream has already been read by somebody else; leave that call exactly as written.
+    return !!(body && typeof body.getReader === 'function') && !body.locked ? body : null;
+  }
+
+  /** Drain a stream into one `Uint8Array` — a `BodyInit` every browser can send. */
+  function readStream(stream) {
+    const reader = stream.getReader();
+    const chunks = [];
+    let size = 0;
+    const next = () => reader.read().then(({done, value}) => {
+      if (done) return undefined;
+      chunks.push(value);
+      size += value.length;
+      return next();
+    });
+    return next().then(() => {
+      reader.releaseLock();
+      const bytes = new Uint8Array(size);
+      let at = 0;
+      for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
+      return bytes;
+    }, (error) => { try { reader.releaseLock(); } catch { /* the caller is about to see `error` */ } throw error; });
+  }
+
+  /** What to hand `new Request(...)` in place of a request, with the body replaced by bytes. */
+  function requestFields(request, bytes) {
+    const out = {};
+    for (const name of REQUEST_FIELDS) {
+      // An explicit `undefined` is treated as absent by the dictionary conversion, but only for members
+      // that have a default — carrying the field only when the request has one keeps that a detail.
+      if (request[name] !== undefined) out[name] = request[name];
+    }
+    out.body = bytes;
+    return out;
+  }
 
   /**
    * `createFetchShim({realm, url, parse, Credentials, resourceType})`
@@ -134,9 +194,18 @@
           // fetch the proxy URL *and* the request as init is how the address changes
           // without any of the rest being rebuilt here.
           const isRequest = input !== null && typeof input === 'object' && typeof input.clone === 'function';
-          if (isRequest && typeof globals.Request === 'function')
-            return nativeFetch.call(this, new globals.Request(request.url, input));
-          return nativeFetch.call(this, request.url, init);
+          const asRequest = isRequest && typeof globals.Request === 'function';
+          const streaming = streamBody(asRequest ? input : null, init);
+          if (!streaming) {
+            if (asRequest) return nativeFetch.call(this, new globals.Request(request.url, input));
+            return nativeFetch.call(this, request.url, init);
+          }
+          // Reading the body makes the call asynchronous by one step, which is what the engine being
+          // replaced does too; a stream that errors is the page's own error to receive, unchanged.
+          const self = this;
+          return readStream(streaming).then((bytes) => (asRequest
+            ? nativeFetch.call(self, new globals.Request(request.url, requestFields(input, bytes)))
+            : nativeFetch.call(self, request.url, Object.assign({}, init, {body: bytes}))));
         };
         patched.push('fetch');
       } else skipped.push('fetch');
@@ -201,8 +270,9 @@
       return {patched, skipped};
     }
 
-    return {credentialsFor, translate, responseUrl, patch, resourceType: kind, FETCH_CREDENTIALS};
+    return {credentialsFor, translate, responseUrl, patch, resourceType: kind, FETCH_CREDENTIALS,
+      streamBody, readStream, requestFields};
   }
 
-  return {createFetchShim, FETCH_CREDENTIALS};
+  return {createFetchShim, FETCH_CREDENTIALS, streamBody, readStream, requestFields};
 });
