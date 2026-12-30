@@ -10,6 +10,9 @@ const workerModule=()=>workerRuntime||(workerRuntime=require('./worker-module-ru
 // PrivateNetwork namespace; the root ingress must authenticate before routing.
 const fs = require('node:fs');
 const http = require('node:http');
+const zlib = require('node:zlib');
+const {promisify} = require('node:util');
+const gzipAsync = promisify(zlib.gzip);
 const path = require('node:path');
 const {Duplex} = require('node:stream');
 const crypto = require('node:crypto');
@@ -648,6 +651,33 @@ class BrowserGateway {
       // `kind === 'page'` bodies only, so a worker or a script never sees it.
       inject: this.nativeDocumentInject(req, parsed.destUrl, {iframe: descriptor.iframe}),
     });
+    // A rewritten body goes back to the tab compressed as well as it arrived at the door.
+    //
+    // The pipeline undoes the site's `Content-Encoding` to read the text and answers plain
+    // UTF-8; on the deployed door, leaving it plain is a decision about the last mile, and
+    // the last mile is the host's uplink to the Cloudflare edge and back on the tab's own
+    // connection. A ChatGPT-class load is ~30 script bundles — ~14 MB plain where gzip
+    // would send ~4 MB — and the tab's small answers queue behind those megabytes: the
+    // 307-byte `conversation/init` (0.4 s direct) was measured arriving 4.6 s late, past
+    // the app's own 5 s timeout, which reads as a broken chat rather than a slow pipe. So
+    // the bytes the rewrite made plain go back on the wire compressed — gzip, because
+    // every browser speaks it, and only when the tab asked for it, because a client that
+    // named no encoding must not be handed one it did not request. Async because a
+    // megabyte-class pass belongs on a worker thread, not the loop the pipeline's `turn()`
+    // just handed back, and only above ~1 KB, under which a frame is not worth compressing. A `raw`
+    // body was never opened here and keeps whatever encoding it arrived with.
+    if (result.body && result.body.length >= 1024 && !result.headers['content-encoding']
+      && /\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
+      result.body = await gzipAsync(result.body);
+      result.headers['content-encoding'] = 'gzip';
+      result.headers['content-length'] = String(result.body.length);
+      // The bytes now depend on a request header, and the edge between here and the tab can
+      // cache: say so, or a shared cache answers a no-gzip client with these bytes.
+      const vary = String(result.headers.vary || '');
+      if (!/(^|,)\s*accept-encoding\s*($|,)/i.test(vary)) {
+        result.headers.vary = vary ? vary + ', accept-encoding' : 'accept-encoding';
+      }
+    }
     // Into the jar, and out of the tab's headers as its mirror: `responseHeaders` drops the
     // site's raw `set-cookie` because the realm's cookie space is not the site's, and what the
     // tab gets instead is one `__Host-s|…` copy per cookie this response put in the jar — for a

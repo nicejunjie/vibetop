@@ -42,6 +42,9 @@ const UPSTREAM={
       // its way out, and this is the shape the fixture's `#module` came to on.
       +'<script type="module">import {m} from "http://cdn.example/lib.js";const here=location.href;</script>'},
   '/app.js':{status:200,headers:{'content-type':'application/javascript','cache-control':'public, max-age=600'},body:'import("/chunk.js")'},
+  // Big enough for the door's compression threshold (~1 KB), for the test that asks for it
+  // once with `Accept-Encoding: gzip` and once without.
+  '/big.js':{status:200,headers:{'content-type':'application/javascript'},body:'location.href;'+'// pad '.repeat(1000)},
   // A module, whose *static* specifiers the browser fetches itself before any of its code runs.
   // The door never sees those requests — it only has to hand back names the browser can request.
   '/entry.js':{status:200,headers:{'content-type':'text/javascript'},
@@ -119,11 +122,12 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // `worker:true` as `new Worker(…)` would, which is the only way to see the banner a
     // classic worker is served.
     door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,script=false,
-      worker=false,fetch=false,origin=null,body=null,
+      worker=false,fetch=false,origin=null,body=null,acceptEncoding=null,
       contentType='application/x-www-form-urlencoded'}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
         headers:{...identityHeaders,Host:url.host,'X-VT-Browser-Role':'auth',Accept:'text/html,application/xhtml+xml',
           'User-Agent':'Mozilla/5.0 (test)',
+          ...(acceptEncoding?{'Accept-Encoding':acceptEncoding}:{}),
           // What the browser wrote, which for a cross-origin `fetch` is the *realm* the page is
           // standing on — the door reads it to find out who is asking, and answers in it.
           ...(origin?{Origin:origin}:{}),
@@ -142,7 +146,8 @@ describe('a request the native engine answers',{timeout:25000},()=>{
           ...(body===null?{}:{'Content-Type':contentType,'Content-Length':String(Buffer.byteLength(body))}),
           Referer:referer,Cookie:cookie,...(range?{Range:range}:{})}},res=>{
             const chunks=[];res.on('data',chunk=>chunks.push(chunk));
-            res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString('utf8')}));});
+            res.on('end',()=>{const bytes=Buffer.concat(chunks);
+        resolve({status:res.statusCode,headers:res.headers,bytes,text:bytes.toString('utf8')});});});
       request.on('error',reject);request.end(body===null?undefined:body);});
     // One tab, navigating: the door refuses a stale epoch, so each open is a newer one. The
     // scope is the ingress's own — `open()` records the lease the entry request must carry. A test
@@ -673,6 +678,35 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'the site was never asked with half a body: '
       +JSON.stringify(seen.filter(entry=>entry.url==='/submit').map(entry=>entry.body)));
   });
+
+  test('a rewritten body the tab can decode goes back compressed, and only to a tab that asked',async()=>{
+    // The door's last mile is the host's uplink to the Cloudflare edge and back, on the
+    // tab's own connection: ChatGPT's ~30 plain-text bundles (~14 MB where gzip sends
+    // ~4 MB) pushed its own 307-byte `conversation/init` answer 4.6 s behind them — past
+    // the app's 5 s timeout — while the same POST direct is 0.4 s. So the bytes the
+    // rewrite made plain go back compressed. And a client that named no encoding (this
+    // harness, Node's own fetch, a tool) must keep getting plain bytes: an encoding
+    // nobody asked for is a broken body to them, not a saving.
+    // `door.scriptUrl` is this realm's proxied `app.js` (set by the page test); the routes
+    // beside it are reached the way the cookie tests reach `/private`.
+    const {gunzipSync}=require('node:zlib');
+    const {location}=await door.open();
+    const bigUrl=new URL(door.scriptUrl.replace(/\/app\.js$/,'/big.js'));
+    const big=await door.get(bigUrl,{referer:location,acceptEncoding:'gzip, deflate, br'});
+    assert.equal(big.status,200,'the route is served: '+big.status);
+    assert.equal(big.headers['content-encoding'],'gzip','a tab that speaks gzip gets it: '+big.headers['content-encoding']);
+    assert.equal(Number(big.headers['content-length']),big.bytes.length,'and the length says what is on the wire');
+    assert.match(String(big.headers.vary || ''),/accept-encoding/i,'and the negotiation is visible to any cache on the way');
+    const text=gunzipSync(big.bytes).toString('utf8');
+    assert.ok(text.includes('__vt$loc(location).href'),'gzip wraps the rewritten text, not the site\'s: '+text.slice(0,60));
+    assert.ok(text.length>5000,'and the body is the whole thing, not a frame of it');
+    const plain=await door.get(bigUrl,{referer:location});
+    assert.ok(!plain.headers['content-encoding'],'a tab that named no encoding gets plain bytes');
+    assert.ok(plain.text.includes('__vt$loc(location).href'),'plain, and still rewritten');
+    const small=await door.get(new URL(door.scriptUrl),{referer:location,acceptEncoding:'gzip'});
+    assert.ok(!small.headers['content-encoding'],'and a body under the threshold is not worth a frame');
+    assert.match(small.text,/import\("[^"]*chunk\.js"\)/,'still the rewritten import, byte for byte');
+  });
 });
 
 // The milestone's central claim, made where it can be true. In the process above the old engine
@@ -722,7 +756,8 @@ source.listen(0,'127.0.0.1',async()=>{
       'Sec-Fetch-Dest':'iframe','Sec-Fetch-Mode':'navigate','Sec-Fetch-Site':'same-site',
       Referer:referer,Cookie:'realm=mine',Accept:'text/html,application/xhtml+xml','User-Agent':'Mozilla/5.0 (boot)'}},
       res=>{const chunks=[];res.on('data',chunk=>chunks.push(chunk));
-        res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString('utf8')}));});
+        res.on('end',()=>{const bytes=Buffer.concat(chunks);
+        resolve({status:res.statusCode,headers:res.headers,bytes,text:bytes.toString('utf8')});});});
     request.on('error',reject);request.end();});
   const opened=registry.scope.run({authorization},()=>gateway.open('http://shop.example/',{tabId:'tab-1',epoch:1}));
   const entry=await get(opened.entry);

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_731 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_732 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -754,6 +754,7 @@ _731 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a blank frame stands in its parent's origin, so the parent's message seams go on it when the page first touches it](#browser-lite-a-blank-frame-stands-in-its-parents-origin-so-the-parents-message-seams-go-on-it-when-the-page-first-touches-it)
 - [Browser Lite: an optional-chain member read cannot be wrapped when the chain continues, because the next link would read the call result instead of the short circuit](#browser-lite-an-optional-chain-member-read-cannot-be-wrapped-when-the-chain-continues-because-the-next-link-would-read-the-call-result-instead-of-the-short-circuit)
 - [Browser Lite: a rewrite pass yields the event loop to the door's other traffic, because a bundle storm is a chain of synchronous CPU](#browser-lite-a-rewrite-pass-yields-the-event-loop-to-the-doors-other-traffic-because-a-bundle-storm-is-a-chain-of-synchronous-cpu)
+- [Browser Lite: a rewritten body goes back compressed to the tab that asked, because the door's last mile is the same uplink its small answers queue behind](#browser-lite-a-rewritten-body-goes-back-compressed-to-the-tab-that-asked-because-the-doors-last-mile-is-the-same-uplink-its-small-answers-queue-behind)
 
 <!-- END TOC -->
 
@@ -27801,3 +27802,36 @@ a follow-up, not this change's bet); a rewritten-script cache keyed by bytes (it
 on reload, not the first load, which is the complaint — and cache-key bugs around the URLs the
 rewrite embeds deserve their own change); and prioritizing API requests in a scheduler (a
 queue that guesses which requests matter is a workaround with a settings knob on it).
+
+## Browser Lite: a rewritten body goes back compressed to the tab that asked, because the door's last mile is the same uplink its small answers queue behind
+
+**Symptom.** With the event-loop seam shipped, ChatGPT on prod native still lost its send: the
+capture showed `conversation/init` answering 4.6 s after the tab asked — still past the app's
+5 s timeout — while its GETs stayed fast. The fixture door answered the same POST in 4 ms and a
+POST through a real realm page in 50 ms, so the door's logic was innocent again; the difference
+was what was on the wire beside it.
+
+**Cause.** The pipeline strips `content-encoding` from every body it rewrites (the bytes it
+hands back are re-encoded UTF-8), and the door answered with them as written — plain. ChatGPT's
+~30 startup bundles are ~4 MB gzipped at the origin and ~14 MB plain out of the door, and the
+tab reaches the door through the Cloudflare edge even when it sits on the same host, so all of
+it crossed the host's uplink twice. The 307-byte `init` response queued behind those bytes on
+that shared last mile — the same 4.6 s the storm had cost before the seam, paid on a different
+resource this time.
+
+**Fix.** `gateway.cjs` gzips a rewritten body before answering when it is ≥1 KB, carries no
+`content-encoding` of its own, and the tab's `Accept-Encoding` names gzip — setting
+`content-encoding` and a corrected `content-length`. The compression is gated on the tab's
+`Accept-Encoding` on purpose: Node's fetch sends none and decodes none, so the door's own
+harness (and any client that names no encoding) must keep getting plain bytes — unconditional
+compression broke nine tests that read a door response as Node fetch, which is exactly the
+correctness bug it would be in the wild. It sits at the gateway rather than the pipeline
+because the pipeline deliberately ends at UTF-8 bytes; what encoding crosses the last mile is
+the door's own answer, and the raw (unbuffered) path — a video's `206`, its `content-encoding`
+intact — converges there too.
+
+**Rejected.** Compressing unconditionally (a body the tab cannot decode is a broken site, and
+the nine failures were the harness honestly refusing it); brotli (gzip is in every browser's
+list, the last mile is the constraint rather than the ratio, and a slower compressor burns the
+door's CPU to save bytes nobody was waiting on); and letting a future rewrite cache "solve" it
+(the cache saves the parse CPU on reload; the first load still pays these bytes on the wire).

@@ -581,8 +581,13 @@ says which it is.
   page without the location cookie. And the door yields the event loop between rewrite passes
   (`native-serve.cjs`'s `turn()`): ChatGPT's thirty-bundle storm is a chain of synchronous CPU
   that starved the app's own `conversation/init` answer past its 5 s timeout — the composer
-  mounted, took the message, and never sent — so now a small answer waits at most one bundle,
-  while the full rewrite cache the engine being replaced leans on is still open work for this one.
+  mounted, took the message, and never sent — so now a small answer waits at most one bundle.
+  The storm's other half was bytes, not CPU: the door answers a rewritten body plain, and
+  ChatGPT's ~14 MB of decompressed bundles saturated the Cloudflare last mile even for a tab on
+  the same host, queueing the 307-byte `init` 4.6 s behind them — so the door now gzips a
+  rewritten body ≥1 KB back to a tab whose `Accept-Encoding` names gzip. What remains open: the
+  full rewrite cache the engine being replaced leans on, and the rewrite pool that would take
+  the parse CPU off the door's loop entirely.
   **Mapping an origin to its realm now does**:
   `nativeInject` is `[config, bundle]` — `/__vt/engine/config.js` first, because the installer
   reads `window.__vtClientConfig` while it installs — and `engine/client/realm-map.js` names a
