@@ -13,7 +13,12 @@ const SHARED={isRealm:false,protocol:'https:',domain:'proxy.example.com',port:44
   register:origin=>'https://'+new URL(origin).hostname+'.proxy.example.com'};
 const SITE='https://shop.example/a';
 const answer=(headers={},over={})=>({statusCode:200,headers,destination:SITE,...over});
-const AT={registry:REALM,parentOrigin:'https://ui.example.com',realmOrigin:'https://bl-shop.example'};
+// The two names one tab has: the site origin the door put in the `Origin` the site was given,
+// and the realm origin the tab actually wrote. `access-control-allow-origin` arrives in the
+// first and is checked by the browser against the second, so a fixture with only one of them
+// cannot tell a conversion from a coincidence.
+const AT={registry:REALM,parentOrigin:'https://ui.example.com',
+  reqOrigin:'https://shop.example',reqRealmOrigin:'https://bl-shop.example'};
 
 test('what travels upstream: the browser said it, so the site gets it',()=>{
   const sent=upstreamHeaders({headers:{
@@ -29,8 +34,27 @@ test('what travels upstream: the browser said it, so the site gets it',()=>{
     'hop-by-hop headers are this socket\'s business, not the site\'s (RFC 9110 §7.6.1)');
   assert.equal(sent.cookie,undefined,'a tab\'s Cookie names the realm path space, and no jar feeds this path yet');
   assert.equal(sent.host,undefined,'the upstream sets Host from the destination');
-  assert.equal(sent.origin,'https://bl-shop.example','the realm IS the origin the site should see');
-  assert.equal(sent.referer,'https://bl-shop.example/S/https://shop.example/','and so is the referer');
+  assert.equal(sent.origin,undefined,
+    'the tab wrote a realm origin, and a realm is Lite\'s own address space: the site is told the requester in its own currency, or nothing at all');
+  assert.equal(sent.referer,'https://bl-shop.example/S/https://shop.example/','the referer is a page address, so it travels as written');
+});
+
+test('the site is told who is asking, in the currency it wrote its allow-list in',()=>{
+  const wrote={origin:'https://bl-shop.example',referer:'https://bl-shop.example/S/https://shop.example/'};
+  const asked=(over={})=>upstreamHeaders({headers:{...wrote,...over.headers},destination:SITE,...over});
+  assert.equal(asked({reqOrigin:'https://shop.example'}).origin,'https://shop.example',
+    'the requester\'s site origin, which is what the old engine\'s forced `origin` transform sends');
+  assert.equal(asked({reqOrigin:'https://shop.example',navigation:{originTaint:'same-origin'}}).origin,'https://shop.example',
+    'a navigation that stayed on the site keeps its origin');
+  assert.equal(asked({reqOrigin:'https://shop.example',navigation:{originTaint:'cross-site'}}).origin,'null',
+    'one that crossed a site on the way here really has stopped being that origin (gateway.cjs: the same `null`)');
+  assert.equal(asked({reqOrigin:'https://other.example'}).origin,'https://other.example',
+    'and it is the *requester*, not the destination: a cross-origin fetch says who asked');
+  assert.equal(asked({reqOrigin:'null'}).origin,'null','a request the door cannot place is `null`, not a guess');
+  assert.equal(asked({reqOrigin:'https://shop.example',headers:{origin:undefined}}).origin,undefined,
+    'a same-origin GET wrote no Origin and the site is not told about one it never saw');
+  assert.equal(upstreamHeaders({headers:{},method:'POST',navigation:{},reqOrigin:'https://shop.example'}).origin,
+    'https://shop.example','a form submit gets one even though XHR-style callers write none');
 });
 
 test('the jar\'s cookie is the only one the site sees, when there is one',()=>{
@@ -104,12 +128,22 @@ test('the embed sandbox is enforced whether or not the site has a policy',()=>{
     'a worker\'s own policy is the whole answer, sandbox included or not (gateway.cjs: `ctx.req.vtWorkerCsp || …`)');
 });
 
-test('a CORS answer is only kept if it answers the request the door actually made',()=>{
-  const kept=value=>responseHeaders(answer({'access-control-allow-origin':value}),{...AT})['access-control-allow-origin'];
-  assert.equal(kept('*'),'*');
-  assert.equal(kept('https://bl-shop.example'),'https://bl-shop.example','the realm is what the site was told');
-  assert.equal(kept('https://shop.example'),undefined,
-    'the site answering for itself is a coincidence, and dropping it fails the fetch closed');
+test('a CORS answer is converted into the currency the browser checks it in',()=>{
+  // The fixture's `/cors-allow` and every hand-written allow-list: the site answers with the
+  // origin it was told, `https://shop.example`, and the tab — standing on
+  // `https://bl-shop.example` — would refuse that as an answer about somebody else. This is
+  // the old engine's transform (`gateway.cjs`: `value === ctx.dest.reqOrigin ?
+  // ctx.getProxyOrigin() : undefined`), stated with the two names spelled out.
+  const kept=(value,over={})=>responseHeaders(answer({'access-control-allow-origin':value}),{...AT,...over})['access-control-allow-origin'];
+  assert.equal(kept('*'),'*','`*` means anybody, in either currency');
+  assert.equal(kept('https://shop.example'),'https://bl-shop.example',
+    'a permission naming the requester in site currency becomes the realm the tab is on');
+  assert.equal(kept('https://bl-shop.example'),'https://bl-shop.example',
+    'and one that already names the tab is right the first time');
+  assert.equal(kept('https://elsewhere.example'),undefined,
+    'a permission for a third site is dropped: the browser then refuses a fetch the other engine refused too');
+  assert.equal(kept('https://shop.example',{reqRealmOrigin:null}),'https://shop.example',
+    'a tab that wrote no Origin is not doing a CORS check, so its header is left as the site said it');
   assert.equal(responseHeaders(answer({}),{...AT})['access-control-allow-origin'],undefined,'no header, no permission');
 });
 

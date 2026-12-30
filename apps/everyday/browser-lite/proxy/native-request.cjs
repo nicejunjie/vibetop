@@ -60,10 +60,27 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * The headers to send upstream: the browser's own, minus the hop-by-hop ones, plus what
  * the door decides.
  *
- * `Origin` and `Referer` travel **as written**. That is the decision worth stating: a
- * realm host is not a disguise to be undone before the site sees it, it is the origin the
- * site should see for this tab — one site, one realm — so rewriting them to the
- * destination's origin would make every same-site request look cross-site.
+ * `Origin` travels in the **site's** currency, `Referer` as written.
+ *
+ * `Referer` is the tab's own physical address, and a site reads it as a *page* location —
+ * which a proxy URL is, so it goes through untouched (the site can even read the destination
+ * out of it, which is what Lite's own `/__vt/…` routes do).
+ *
+ * `Origin` is different: a site reads it as "who is asking", and answers in the origins it
+ * wrote itself. The door already sends the site's own `Host`, so a header naming a `bl-…`
+ * realm host reads as a cross-site request from an origin that site has never heard of: a
+ * CSRF-style `Origin`-vs-`Host` comparison fails, and a CORS allow-list — written in real
+ * origins, not in Lite's host names — answers nothing at all. So the requester's **site**
+ * origin goes out, named by the door (`origin-policy.cjs`'s `requestOrigin`, the same reader
+ * the old engine's `dest.reqOrigin` uses), and the answer is converted back on the way past
+ * — see `responseHeaders`. That is what the engine being replaced does
+ * (`gateway.cjs`'s `installCors`: `forcedRequestTransforms.origin = ctx.dest.reqOrigin`,
+ * `'null'` for a tainted navigation), and the fixture asserts it at the site: a form submit
+ * arrives with `Origin: http://b.source-two.test`, not with a realm host.
+ *
+ * What is *not* rewritten is a request the tab gave no `Origin` for: an unpatched browser
+ * sends none with a same-origin `GET`, and inventing one would tell the site about a
+ * conversation the tab never had.
  *
  * `cookie` is the header the door's jar produced for the destination's address, and a tab's own
  * `Cookie` is deliberately never forwarded as written. The browser's cookie for a realm is not
@@ -76,17 +93,28 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * travels. Passing that answer in as an argument, rather than reading a jar here, is what keeps
  * this module a policy that holds no state between requests.
  */
-function upstreamHeaders({headers = {}, cookie = null, destination = ''} = {}) {
+function upstreamHeaders({headers = {}, cookie = null, destination = '', reqOrigin = null, navigation = null,
+  method = 'GET'} = {}) {
   const out = {};
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined || value === null) continue;
     const lower = name.toLowerCase();
     // `range` is left out of the copy rather than overwritten by it: the rule below can
     // decide the site should get *no* range, and a copy that had already written one would
-    // answer by adding a header instead of removing it.
-    if (HOP_BY_HOP.has(lower) || lower === 'cookie' || lower === 'host' || lower === 'range') continue;
+    // answer by adding a header instead of removing it. `origin` is left out for the same
+    // reason in reverse — the rule below always replaces it when it applies, and a copy that
+    // had written the realm's origin would leave the site answering a question nobody asked.
+    if (HOP_BY_HOP.has(lower) || lower === 'cookie' || lower === 'host' || lower === 'range' || lower === 'origin')
+      continue;
     out[lower] = value;
   }
+  // The requester's own origin, in the site's currency, whenever the tab said one (or is a
+  // navigation POST, which the old engine also gives an origin to). A tainted navigation —
+  // one that crossed a site on the way here — is `null`, because the tab really has stopped
+  // being that origin, and a site that checks would be right to refuse it.
+  if (reqOrigin && (header(headers, 'origin') || (navigation && method === 'POST')))
+    out.origin = navigation && navigation.originTaint && navigation.originTaint !== 'same-origin'
+      ? 'null' : reqOrigin;
   if (cookie) out.cookie = cookie;
   // A playlist asked for with a byte range is a playlist read as text, and Lite already
   // owns the rule for what the site should be sent (hls-patch.cjs, and the old engine's
@@ -160,9 +188,10 @@ function requestDescriptor(parsed = {}, {dest = ''} = {}) {
 /**
  * The headers to write to the tab, from what the site sent.
  *
- * `realmOrigin` is the origin the site was told this tab has — the realm's own address,
- * which is what an `Access-Control-Allow-Origin` will name if the site is answering the
- * request we actually made.
+ * `reqOrigin` is the requester's **site** origin — the name `upstreamHeaders` put in the
+ * `Origin` the site was given — and `reqRealmOrigin` the **realm** origin the tab actually
+ * wrote. Both are needed on the way back, because a permission is written in one and checked
+ * in the other; see the `access-control-allow-origin` rule below.
  *
  * `syncCookies` is the filtered mirror (`__Host-s|…` copies, `native-cookie.cjs`'s
  * `serverSyncCookies` through `realmSyncCookies`) the tab gets *instead of* the site's raw
@@ -170,8 +199,9 @@ function requestDescriptor(parsed = {}, {dest = ''} = {}) {
  * "nothing to send" must never fall back to the site's own lines, which the realm's document
  * could neither read nor delete.
  */
-function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [], realmOrigin = null,
-  role = 'auth', anonymous = false, document = false, workerCsp = null, syncCookies = null} = {}) {
+function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [], reqOrigin = null,
+  reqRealmOrigin = null, role = 'auth', anonymous = false, document = false, workerCsp = null,
+  syncCookies = null} = {}) {
   const out = {};
   for (const [name, value] of Object.entries(result.headers || {})) {
     const lower = String(name).toLowerCase();
@@ -183,14 +213,30 @@ function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [],
   // means no header, never the site's raw lines.
   if (syncCookies && syncCookies.length) out['set-cookie'] = syncCookies;
 
-  // gateway.cjs: `value === ctx.dest.reqOrigin ? ctx.getProxyOrigin() : undefined`. In
-  // realm mode both sides of that are the realm's origin, so the rule reads: keep `*`,
-  // keep a value that names this realm, drop anything else. Dropping is the safe
-  // direction — the browser then refuses a fetch the other engine would have refused too.
+  // The permission, converted into the currency the browser checks it in. The site was told
+  // the requester's *site* origin, so a site that allows this tab answers with that name —
+  // while the tab is standing on a *realm* origin, which is what its own CORS check compares
+  // against. The old engine's transform is exactly this conversion
+  // (`gateway.cjs`: `value === ctx.dest.reqOrigin ? ctx.getProxyOrigin() : undefined`, and in
+  // realm mode `getProxyOrigin()` is the requester's realm physical), so the rule reads here:
+  //
+  //   * `*` stays — it means anybody, in either currency;
+  //   * a value naming the requester's site origin becomes the realm origin the tab wrote,
+  //     which is the whole point of the conversion (this is the fixture's `/cors-allow`, and
+  //     every real site whose allow-list was written by hand);
+  //   * a value that already names the tab's realm origin stays: a site that echoes what it
+  //     was told, or one that has learned Lite's hosts, is right the first time;
+  //   * anything else names somebody else and is dropped, which is the safe direction — the
+  //     browser then refuses a fetch the other engine would have refused too.
+  //
+  // Where the tab wrote no `Origin` (a same-origin `GET` does not) there is nothing to convert
+  // *to*, and the browser is not checking anyway, so the site's own answer is left as sent
+  // rather than dropped: a page reading `response.headers` sees what the site said.
   if ('access-control-allow-origin' in out) {
     const value = out['access-control-allow-origin'];
-    const allowed = value === '*' || (realmOrigin !== null && value === realmOrigin);
-    if (!allowed) delete out['access-control-allow-origin'];
+    if (value === '*') { /* the tab is included, in either currency */ }
+    else if (reqOrigin && value === reqOrigin) { if (reqRealmOrigin) out['access-control-allow-origin'] = reqRealmOrigin; }
+    else if (!(reqRealmOrigin && value === reqRealmOrigin)) delete out['access-control-allow-origin'];
   }
 
   // Forced: set whether or not the site sent one. The realm's policy is what keeps a

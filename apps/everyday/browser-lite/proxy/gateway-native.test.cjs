@@ -48,6 +48,11 @@ const UPSTREAM={
   '/private':{status:200,headers:{'content-type':'text/html','set-cookie':'priv=1; Path=/private'},body:'<p>private</p>'},
   // Served from a second origin, so its realm is resource-only (no document reads it).
   '/p.gif':{status:200,headers:{'content-type':'image/gif','set-cookie':'hit=1; Path=/'},body:'GIF89a'},
+  // The same second origin, answering a page's `fetch` with whatever it was told is asking. The
+  // CORS test then reads the door's `Origin` rewrite at the *site*, which is the only place the
+  // site's own answer can be seen to be about the right tab.
+  '/cors-echo':{status:200,headers:{'content-type':'application/json'},body:'{"site":"beacon"}',
+    allow:headers=>headers.origin},
 };
 
 describe('a request the native engine answers',{timeout:25000},()=>{
@@ -66,7 +71,11 @@ describe('a request the native engine answers',{timeout:25000},()=>{
         const text=Buffer.concat(chunks).toString('utf8');
         seen.push({url:req.url,headers:req.headers,body:text});
         const body=typeof route.body==='function'?route.body(text):route.body;
-        res.writeHead(route.status,{...route.headers,'content-length':Buffer.byteLength(body)});
+        // A route may answer for itself which origin it allows, so a test can see what the door
+        // told the site rather than read the door's account of it.
+        const allow=typeof route.allow==='function'?route.allow(req.headers):route.allow;
+        res.writeHead(route.status,{...route.headers,...(allow?{'access-control-allow-origin':allow}:{}),
+          'content-length':Buffer.byteLength(body)});
         res.end(body);
       });
     });
@@ -88,16 +97,23 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // `worker:true` as `new Worker(…)` would, which is the only way to see the banner a
     // classic worker is served.
     door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,script=false,
-      worker=false,body=null,
+      worker=false,fetch=false,origin=null,body=null,
       contentType='application/x-www-form-urlencoded'}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
         headers:{...identityHeaders,Host:url.host,'X-VT-Browser-Role':'auth',Accept:'text/html,application/xhtml+xml',
           'User-Agent':'Mozilla/5.0 (test)',
+          // What the browser wrote, which for a cross-origin `fetch` is the *realm* the page is
+          // standing on — the door reads it to find out who is asking, and answers in it.
+          ...(origin?{Origin:origin}:{}),
+          'Sec-Fetch-Site':'same-site',
           ...(image?{'Sec-Fetch-Dest':'image','Sec-Fetch-Mode':'no-cors'}
             :script?{'Sec-Fetch-Dest':'script','Sec-Fetch-Mode':'no-cors'}
             :worker?{'Sec-Fetch-Dest':'worker','Sec-Fetch-Mode':'same-origin'}
+            // A page's `fetch` of a second origin: `empty`/`cors`/`cross-site` is what a browser
+            // writes, and the gate reads all three — a `navigate` ask for a resource-only realm
+            // is refused as a navigation, not admitted as a fetch.
+            :fetch?{'Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'cross-site'}
             :{'Sec-Fetch-Dest':'iframe','Sec-Fetch-Mode':'navigate'}),
-          'Sec-Fetch-Site':'same-site',
           // A body is announced the way a browser announces one. The door reads the bytes and
           // forwards this header rather than re-deriving it, so a wrong length here is a wrong
           // request upstream — which is exactly what the oversize test is about.
@@ -329,6 +345,27 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(refused.status,403,'the same destination on the wrong realm is a different claim: '+refused.status);
     assert.equal(seen.filter(entry=>entry.url==='/p.gif').length,before+1,
       'and it is refused before the dial, so a mistargeted ask costs the site nothing');
+  });
+
+  test('a cross-origin fetch is answered in the currency the tab is standing in',async()=>{
+    // The fixture's CORS step, in one request. A browser sitting on a realm writes that realm in
+    // `Origin`; the site is told the requester's *site* origin, because the `Host` it is handed is
+    // already the site's own and a `bl-…` there reads as a stranger writing its own name into an
+    // allow-list; and the permission coming back has to name the realm again, or the browser
+    // refuses a fetch the site just allowed. Measured 2026-12-30 without that last step: the tab
+    // fails with `Failed to fetch` over an answer that was meant to allow it.
+    const page=await door.open('/');
+    const realmOrigin='https://'+page.host;
+    const asked=registry.scope.run({authorization},()=>gateway.url('http://beacon.example/cors-echo',
+      {context:mainContext(SITE),resourceType:'a',credentials:1}));
+    assert.notEqual(new URL(asked).host,page.host,'the bytes live on another realm, so this is a real cross-origin ask');
+    const served=await door.get(new URL(asked),{referer:page.location,origin:realmOrigin,fetch:true});
+    assert.equal(served.status,200,served.status+' '+served.text.slice(0,80));
+    const atSite=seen.filter(entry=>entry.url==='/cors-echo').pop();
+    assert.equal(atSite.headers.origin,SITE,
+      'the site is told who asked, in its own currency, as the old engine\'s forced transform does: '+atSite.headers.origin);
+    assert.equal(served.headers['access-control-allow-origin'],realmOrigin,
+      'and the tab is handed a permission naming the address it is actually on: '+served.headers['access-control-allow-origin']);
   });
 
   test('the door hands a page the key to name a stranger\'s realm',async()=>{

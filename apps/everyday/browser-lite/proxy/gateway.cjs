@@ -562,6 +562,14 @@ class BrowserGateway {
     const jar = this.session.cookies;
     let jarHost = ''; try { jarHost = new URL(parsed.destUrl).hostname; } catch {}
     const cookie = this.nativeCookie(req,parsed.destUrl);
+    // Who is asking, in both currencies. The site gets the **site** origin (the same reader the
+    // old engine's `dest.reqOrigin` uses — a navigation transaction's own source origin when it
+    // has one, else the tab's `Origin`/`Referer` mapped back through the registry), because the
+    // `Host` it is being handed is already the site's own and a `bl-…` origin there reads as a
+    // stranger. The **realm** origin the tab actually wrote travels with it so the answer can be
+    // converted back (`native-request.cjs`'s `access-control-allow-origin` rule).
+    const reqOrigin = req.vtNavigation?.sourceOrigin || requestOrigin(req.headers,this.registry);
+    const reqRealmOrigin = req.headers.origin || null;
     const pipeline = this.nativeServe || (options => createNativeServe({
       engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
       inject:this.nativeInject,
@@ -569,7 +577,8 @@ class BrowserGateway {
     const result = await pipeline({
       url:parsed.destUrl,
       method:req.method,
-      headers:upstreamHeaders({headers:req.headers,cookie,destination:parsed.destUrl}),
+      headers:upstreamHeaders({headers:req.headers,cookie,destination:parsed.destUrl,
+        reqOrigin,navigation:req.vtNavigation||null,method:req.method}),
       ajax:descriptor.ajax,
       body,
       requested:descriptor.requested,
@@ -589,7 +598,8 @@ class BrowserGateway {
     syncCookies = realmSyncCookies(syncCookies,this.registry.isRealm?req.vtRealm:null,req.headers.cookie);
     const headers = responseHeaders(result,{
       registry:this.registry,parentOrigin:this.parentOrigin,trustedAncestors:this.trustedAncestors,
-      realmOrigin:physical,role:req.vtRole,anonymous:!!req.vtAnonymous,workerCsp:req.vtWorkerCsp||null,
+      reqOrigin,reqRealmOrigin,
+      role:req.vtRole,anonymous:!!req.vtAnonymous,workerCsp:req.vtWorkerCsp||null,
       syncCookies,
       // The old engine's rule, whose `ctx.isPage` is what this pipeline calls kind `page`.
       document:result.kind === 'page' || descriptor.iframe || descriptor.eventSource,

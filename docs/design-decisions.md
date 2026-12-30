@@ -697,7 +697,7 @@ _676 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a native door that booted without rammerhead still reached for it — on the second jar](#browser-lite-a-native-door-that-booted-without-rammerhead-still-reached-for-it-on-the-second-jar)
 - [Browser Lite: the client bundle had never run in a page, and the page had no codec](#browser-lite-the-client-bundle-had-never-run-in-a-page-and-the-page-had-no-codec)
 - [Browser Lite: a native WebSocket is dialled from a URL whose destination says `http`](#browser-lite-a-native-websocket-is-dialled-from-a-url-whose-destination-says-http)
-- [Browser Lite: a handshake's `Origin` is the site's own, and a request's is the realm's](#browser-lite-a-handshakes-origin-is-the-sites-own-and-a-requests-is-the-realms)
+- [Browser Lite: a site is told the requester's own origin, for a request and for a socket alike](#browser-lite-a-site-is-told-the-requesters-own-origin-for-a-request-and-for-a-socket-alike)
 - [Browser Lite: a page names a stranger's realm itself, and its config is a script a worker can run](#browser-lite-a-page-names-a-strangers-realm-itself-and-its-config-is-a-script-a-worker-can-run)
 
 <!-- END TOC -->
@@ -25614,7 +25614,7 @@ closed stays open until somebody ends it. Three dial tests therefore reported
 assertions, which reads as a broken test runner rather than as a socket nobody closed; the tests
 now capture the site's sockets and destroy them themselves before awaiting `close()`.
 
-## Browser Lite: a handshake's `Origin` is the site's own, and a request's is the realm's
+## Browser Lite: a site is told the requester's own origin, for a request and for a socket alike
 
 **Symptom.** None yet — this is a fork taken deliberately, and it looks like a bug to whoever
 reads the two files next to each other. `native-request.cjs` sends the **realm**'s origin for a
@@ -25637,11 +25637,32 @@ rather than a reading of the RFC. `referer` is dropped for the same family of re
 sends none with a handshake, and the tab's would be a proxy URL — a `bl-…` address with a session
 id in it that the site could only misread.
 
+**Amended the same week, by measurement.** The request path was then sending the *realm*'s origin,
+and three things turned out to be true of that. (1) The door already sends the site's own `Host`, so
+`Host: shop.example` beside `Origin: https://bl-u1000-…:18991` is a pair a same-origin check
+(`Origin`'s host against `Host`) calls cross-site — the CSRF-style check every form-handling site
+runs. (2) A CORS allow-list is a list of origins the site *wrote*, so a hand-written one answers
+nothing about a host Lite invented: the fixture's `/cors-allow` answers
+`http://a.source-one.test`, and a tab on a realm refuses that as being about somebody else. (3) The
+fixture — the referee this engine agreed to be measured by — asserts the site's view for a form
+submit (`Origin: http://b.source-two.test`) and for a handshake, and the realm answer failed the
+first as soon as the column got that far. So `native-request.cjs` now sends the requester's **site**
+origin, derived by the same reader the old engine's `dest.reqOrigin` uses
+(`origin-policy.cjs`'s `requestOrigin`, or the navigation transaction's own source origin), and the
+*answer* is converted instead of the question left alone: an `Access-Control-Allow-Origin` naming
+the requester's site origin is rewritten to the realm origin the tab wrote, which is exactly the old
+engine's `value === ctx.dest.reqOrigin ? ctx.getProxyOrigin() : undefined`. What the amendment did
+**not** change is the reasoning above — a handshake's `Origin` is an identity check and a request's
+is a CORS input; it changed which side of the conversation carries the realm's name. The realm is
+still what the tab *is*: it is in the address the tab is on, in the cookie space and in the cache
+key. It is simply no longer the site's business.
+
 **Rejected.** Sending the realm's origin for consistency with the request path (consistency with
-what the site *checks*, not with what the sibling module does); sending both (a site that compares
-`Origin` to `Host` would then fail on one of them, and a handshake has no room for a maybe); and
-rewriting the `Origin` back to the realm on the way out, which the old engine does not do and which
-would need the tab to know what it asked for.
+what the site *checks*, not with what the sibling module does — the amendment above took that
+consistency in the other direction); sending both (a site that compares `Origin` to `Host` would
+then fail on one of them, and a handshake has no room for a maybe); and rewriting the `Origin` back
+to the realm on the way out, which the old engine does not do and which would need the tab to know
+what it asked for.
 
 **Trap worth naming.** `Connection: keep-alive, Upgrade` is what a browser writes, and a dial that
 simply forwards the tab's headers can end up asserting nothing — measured, a `GET` with neither

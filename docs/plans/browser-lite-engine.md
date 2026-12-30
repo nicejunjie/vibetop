@@ -459,6 +459,20 @@ them a regression. One gap did narrow with the map but did not close: a worker w
 banner carries the bundle and no config — so the fixture's cross-origin `importScripts` is still the
 `Wrong realm host` 403, now from inside the worker rather than from the page.
 
+**The answer changed currency, and the column moved to the modules.** `native-request.cjs` now sends
+the requester's **site** origin upstream — the same reader the old engine's `dest.reqOrigin` uses —
+and converts the *answer* back: an `Access-Control-Allow-Origin` naming the requester's site origin
+is rewritten to the realm origin the tab wrote. Re-measured: `#cors` reads `c` and `#blocked` reads
+`blocked`, so the CORS pair passes. The column's next blocker is `#module`, and the log says why in
+Chromium's own words — `Mixed Content: … requested an insecure script
+'http://c.source-three.test/module.js'` — a bare site URL where a proxy URL belonged: the fixture's
+inline `<script type="module">` has a **static import specifier**, and static `import`/`export`
+specifiers are on the list `rewrite-js.cjs` names but does not reach. What is left between this
+column and a page running unaided is therefore **static module specifiers**, **`postMessage`
+origins** and the **`WebSocket` construction shim**, plus the worker gap above (a resource-only realm
+gets no context key, and a blob worker's banner no config) — none of them a regression, and none of
+them needing the two decisions this section just changed.
+
 ## What the native engine cannot do yet (the known-gaps list)
 
 Explicit, so that a failure is a gap and not a surprise. Each is pinned by a test that
