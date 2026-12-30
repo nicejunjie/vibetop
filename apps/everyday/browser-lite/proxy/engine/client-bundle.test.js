@@ -54,14 +54,16 @@ test('each file publishes the global the next one looks for', () => {
     ['vibetopUrlCodec', 'vibetopRealmHost', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie',
       'vibetopReferrer',
       'vibetopJsHelpers', 'vibetopRealmMap', 'vibetopHistory', 'vibetopWorker',
-      'vibetopSrcset', 'vibetopRewriteCss', 'vibetopRewriteHtml', 'vibetopHtmlSink', 'vibetopMessageShim',
-      'vibetopEngineApi', 'vibetopClient'],
+      'vibetopSrcset', 'vibetopRewriteCss', 'vibetopRewriteHtml', 'vibetopHtmlSink', 'vibetopCssSink',
+      'vibetopMessageShim', 'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
   // Four of these are not shims the installer patches over the window: `vibetopRealmHost` and
   // `vibetopRealmMap` are the digest and the address book built on it, read *optionally* by
   // `bootstrap.js` (a page with no config keeps its old single-host answer), and
-  // `vibetopSrcset`/`vibetopRewriteCss` are the scanner's own dependencies, which nothing but
-  // `vibetopRewriteHtml` looks at. They are in the list above because the order still binds —
+  // `vibetopSrcset` is the scanner's own dependency, which nothing but `vibetopRewriteHtml`
+  // looks at, and `vibetopRewriteCss` is looked at by two: the HTML pass for a `<style>` inside
+  // markup, and the CSS sink for a string the page hands the browser directly. They are in the
+  // list above because the order still binds —
   // the map is built from the host function and the scanner from its passes, so what they need
   // has to have arrived — and not because the installer requires them.
 
@@ -74,9 +76,9 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 11,
-    'realm, dom-urls, fetch-shim, cookie, the referrer, js-helpers, history, workers, the HTML pass, '
-      + 'the sink and the message shim: ' + JSON.stringify(needs));
+  assert.equal(needs.length, 13,
+    'realm, dom-urls, fetch-shim, cookie, the referrer, js-helpers, history, workers, the HTML and CSS '
+      + 'passes, the two sinks and the message shim: ' + JSON.stringify(needs));
   const installerIndex = CLIENT_BUNDLE.indexOf('bootstrap.js');
   needs.forEach(([namespace, factoryName]) => {
     const index = CLIENT_BUNDLE.findIndex(name => published.get(name) === namespace);
@@ -197,6 +199,32 @@ function asAPage({ href = proxied('https://site.example/a/b'), worker = false, c
     });
     sandbox.document = Object.create(Document.prototype);
     sandbox.document.nativeReferrer = referrer;
+    // The CSS surfaces (`css-sink.js`), in the shapes a browser has them: a constructor, a sheet,
+    // a declaration and a node. The worker-shaped window has none of them, which is a line in the
+    // report rather than a throw — the same answer a real worker gets.
+    sandbox.cssCalls = [];
+    sandbox.cssBox = {};
+    sandbox.FontFace = function FontFace(family, source) { this.family = family; this.source = source; };
+    const Sheet = function () {};
+    Sheet.prototype = {
+      insertRule(rule, index) { sandbox.cssCalls.push({ via: 'insertRule', rule, index }); return 0; },
+      replaceSync(text) { sandbox.cssCalls.push({ via: 'replaceSync', text }); },
+    };
+    sandbox.CSSStyleSheet = Sheet;
+    const Declaration = function () {};
+    Declaration.prototype = {
+      get background() { return sandbox.cssBox.background === undefined ? '' : sandbox.cssBox.background; },
+      set background(value) { sandbox.cssBox.background = String(value); },
+      getPropertyValue(name) { return sandbox.cssBox[name] === undefined ? '' : sandbox.cssBox[name]; },
+      setProperty(name, value) { sandbox.cssBox[name] = String(value); },
+    };
+    sandbox.CSSStyleDeclaration = Declaration;
+    const Node = function () {};
+    Node.prototype = {
+      get textContent() { return sandbox.cssBox.textContent === undefined ? '' : sandbox.cssBox.textContent; },
+      set textContent(value) { sandbox.cssBox.textContent = String(value); },
+    };
+    sandbox.Node = Node;
   }
   // One source, joined in bundle order — because that is what the gateway serves and
   // what the page runs. Running the files one at a time would let a top-level leak
@@ -326,6 +354,41 @@ test('markup the page assigns at runtime is rewritten by the door\'s own pass, i
     'https://cdn.example/a.png', 'the parser is handed a proxy URL: ' + page.attrs.innerHTML);
   assert.equal(host.innerHTML, '<p><img src="https://cdn.example/a.png"><a href="#x">x</a></p>',
     'and the page reads back the site\'s markup, not the realm\'s');
+});
+
+test('CSS the page hands the browser is rewritten by the door\'s own pass, in a page', () => {
+  // The same rule as the markup above, one format over: the door rewrote the sheets it fetched,
+  // and everything the page hands the CSS engine afterwards goes through the same scanner.
+  // Measured on Excalidraw before this existed: 230 `new FontFace` calls naming a font on the
+  // site's own CDN, none of them reaching the door, while the engine being replaced answered
+  // zero escapes on the same page.
+  const page = asAPage();
+  const bundle = page.__vtClient;
+  assert.ok(page.vibetopRewriteCss && typeof page.vibetopRewriteCss.rewriteCss === 'function',
+    'the door\'s CSS pass ships in the client bundle');
+  for (const name of ['FontFace', 'CSSStyleSheet.replaceSync', 'CSSStyleDeclaration.background',
+    'CSSStyleDeclaration.getPropertyValue', 'Node.textContent'])
+    assert.ok(bundle.installed.includes(name), name + ' should be installed: ' + JSON.stringify(bundle.installed));
+
+  const face = new page.FontFace('Excalifont', "url(/fonts/f.woff2) format('woff2')");
+  assert.equal(codec.parseProxyUrl(face.source.match(/url\(([^)]+)\)/)[1]).destUrl,
+    'https://site.example/fonts/f.woff2', 'a font the page builds is asked of the door: ' + face.source);
+  assert.match(face.source, /format\('woff2'\)/, 'and the descriptors around the URL are left as text');
+
+  const style = Object.create(page.CSSStyleDeclaration.prototype);
+  style.background = 'url(/x.png)';
+  assert.equal(codec.parseProxyUrl(page.cssBox.background.match(/url\(([^)]+)\)/)[1]).destUrl,
+    'https://site.example/x.png', 'a relative reference means this document\'s site, not its realm');
+  assert.equal(style.background, 'url(https://site.example/x.png)', 'and the page reads its own address back');
+
+  const sheet = Object.create(page.CSSStyleSheet.prototype);
+  sheet.replaceSync('.a{background:url(/y.png)}');
+  assert.match(page.cssCalls.pop().text, /^\.a\{background:url\(https:\/\/bl-u1000-3f/, 'a constructed sheet too');
+
+  const styleEl = Object.create(page.Node.prototype);
+  styleEl.tagName = 'STYLE';
+  styleEl.textContent = '.b{background:url(/z.png)}';
+  assert.match(page.cssBox.textContent, /url\(https:\/\/bl-u1000-3f/, 'and a <style> the page fills itself');
 });
 
 test('a router\'s pushState leaves the browser a reloadable proxy URL and the page the site address', () => {

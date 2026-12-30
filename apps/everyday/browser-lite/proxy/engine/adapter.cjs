@@ -142,7 +142,7 @@ function rewrite({kind, text, baseUrl, url, style}) {
 const CLIENT_BUNDLE = ['../url-codec.cjs', '../../realm-host.js', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
   'referrer-shim.js',
   'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js',
-  '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'message-shim.js',
+  '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'css-sink.js', 'message-shim.js',
   'engine-api.js', 'bootstrap.js'];
 
 /**

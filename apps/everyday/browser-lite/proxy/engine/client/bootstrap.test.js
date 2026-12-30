@@ -14,8 +14,10 @@ const { createJsHelpers } = require('./js-helpers.js');
 const { createHistoryShim } = require('./history-shim.js');
 const { createWorkerShim } = require('./worker-shim.js');
 const { createHtmlSink } = require('./html-sink.js');
+const { createCssSink } = require('./css-sink.js');
 const { createMessageShim } = require('./message-shim.js');
 const { rewriteHtml, encodeAttributeValue } = require('../rewrite-html.cjs');
+const { rewriteCss } = require('../rewrite-css.cjs');
 const { createClientBundle } = require('./bootstrap.js');
 
 // The whole client, in a window made of the pieces a page actually touches. This is the
@@ -63,6 +65,10 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     // document and a fragment the page assigns at runtime (`html-sink.js`).
     vibetopRewriteHtml: {rewriteHtml, encodeAttributeValue},
     vibetopHtmlSink: {createHtmlSink},
+    // …and the CSS one, over the strings the page hands the browser after the sheets were served
+    // (`css-sink.js`).
+    vibetopRewriteCss: {rewriteCss},
+    vibetopCssSink: {createCssSink},
     vibetopMessageShim: {createMessageShim},
     // The window's own history, and the listener registry a `popstate` arrives
     // through: what the history shim compares `this` against, and what it must not
@@ -103,6 +109,28 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     // `client-bundle.test.js`, where a parser runs.
     get innerHTML() { return attrs.innerHTML === undefined ? '' : attrs.innerHTML; },
     set innerHTML(value) { attrs.innerHTML = String(value); },
+  };
+  // The CSS surfaces, in the shapes a browser has them: a constructor, a sheet, a declaration and
+  // a node. A window without them is a worker, and the sink's answer to that is a line in the
+  // report; this window is the page, so what a test here can prove is the installer's wiring —
+  // the sink's own rules are `css-sink.test.js`.
+  globals.FontFace = function FakeFontFace(family, source) { this.family = family; this.source = source; };
+  globals.CSSStyleSheet = proto('CSSStyleSheet');
+  globals.CSSStyleSheet.prototype = {
+    insertRule(rule, index) { calls.push({ via: 'insertRule', rule, index }); return 0; },
+    replaceSync(text) { calls.push({ via: 'replaceSync', text }); },
+  };
+  globals.CSSStyleDeclaration = proto('CSSStyleDeclaration');
+  globals.CSSStyleDeclaration.prototype = {
+    get background() { return attrs.background === undefined ? '' : attrs.background; },
+    set background(value) { attrs.background = String(value); },
+    getPropertyValue(name) { return attrs[name] === undefined ? '' : attrs[name]; },
+    setProperty(name, value) { attrs[name] = String(value); },
+  };
+  globals.Node = proto('Node');
+  globals.Node.prototype = {
+    get textContent() { return attrs.textContent === undefined ? '' : attrs.textContent; },
+    set textContent(value) { attrs.textContent = String(value); },
   };
   globals.HTMLTrackElement = proto('HTMLTrackElement');     // declared, but with no prototype property
   globals.attrs = attrs;
@@ -152,6 +180,22 @@ test('a navigation is a proxy URL without the data type', () => {
   assert.equal(parsed.destUrl, 'https://site.example/next');
   assert.ok(!parsed.resourceType, 'a document is not an ajax request: ' + JSON.stringify(parsed.resourceType));
   assert.equal(parsed.windowId, '1~2~3', 'and it stays in the same tab');
+});
+
+test('CSS the page hands the browser after the sheets were served goes through the door', () => {
+  // The installer's wiring for `css-sink.js`: a font and a background the page builds for itself
+  // are asked of the door, and the page reads its own address back. Measured on Excalidraw before
+  // this existed: 230 `new FontFace` calls that never reached the door.
+  const page = installed();
+  assert.ok(page.installed.includes('FontFace'), 'the CSS sink is part of the install: ' + page.installed.join(', '));
+  const face = new page.globals.FontFace('Excalifont', 'url(/fonts/f.woff2)');
+  assert.equal((codec.parseProxyUrl(face.source.match(/url\(([^)]+)\)/)[1]) || {}).destUrl,
+    'https://site.example/fonts/f.woff2', face.source);
+  const style = Object.create(page.globals.CSSStyleDeclaration.prototype);
+  style.background = 'url(/x.png)';
+  assert.equal((codec.parseProxyUrl(page.globals.attrs.background.match(/url\(([^)]+)\)/)[1]) || {}).destUrl,
+    'https://site.example/x.png', page.globals.attrs.background);
+  assert.equal(style.background, 'url(https://site.example/x.png)', 'and the read answers the site address');
 });
 
 test('the report says what was installed and what was not', () => {

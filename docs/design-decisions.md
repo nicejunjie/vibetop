@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_695 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_696 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -718,6 +718,7 @@ _695 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [`document.referrer` is a proxy address to the browser and a page to the page](#documentreferrer-is-a-proxy-address-to-the-browser-and-a-page-to-the-page)
 - [A module worker gets the page's own runtime, as an `import`, because that is the only position that runs first](#a-module-worker-gets-the-pages-own-runtime-as-an-import-because-that-is-the-only-position-that-runs-first)
 - [A name the served bytes call has to exist in the frames the page makes for itself](#a-name-the-served-bytes-call-has-to-exist-in-the-frames-the-page-makes-for-itself)
+- [A CSS string the page hands the browser is a request waiting to escape](#a-css-string-the-page-hands-the-browser-is-a-request-waiting-to-escape)
 
 <!-- END TOC -->
 
@@ -26468,3 +26469,49 @@ own is a bigger promise than a ReferenceError asks for. A `MutationObserver` (as
 Adopting at `createElement` (no window yet, measured). And teaching the door to withhold its helpers from
 bodies fetched by `fetch()`: the door cannot know what the page will do with the text, and the engine
 being replaced rewrites exactly the same response — matching it is the point.
+
+## A CSS string the page hands the browser is a request waiting to escape
+
+(2026-12-30, native engine.)
+
+**Symptom.** Excalidraw fetched its fonts *around* the door on the native engine: 230 `new FontFace`
+calls per load, every one naming a font on the site's own CDN, and the test proxy answered the resulting
+requests 403 — on a real host they simply leave. The engine being replaced reported `escaped=0` on the
+same page, and one YouTube `i.ytimg.com` poster had walked out the same way.
+
+**Cause.** The door rewrites the stylesheets it fetches and `dom-urls.js` virtualises the URL an element
+is assigned one at a time, but a CSS *string* the page builds afterwards goes straight to the CSS engine,
+which fetches what it finds in it. Five doors, not one: `new FontFace(name, src)`,
+`insertRule`/`replace`/`replaceSync` on a constructed sheet, `el.style.background = …` (and `setProperty`
+and `cssText`), `el.setAttribute('style', …)`, and a `<style>` filled with `textContent`. Two failures
+live there. An absolute site URL is fetched directly, out of the door. A **relative** one is worse: it is
+fetched from the wrong address, because the browser resolves it against the document's URL, which is the
+realm's proxy address — so `url(/x.png)` becomes `https://bl-u1000-….vt-proxy…/x.png`, a path with no
+session in it and no proxy URL for the door to serve.
+
+**Fix.** `engine/client/css-sink.js`, the runtime half of the door's own CSS pass
+(`engine/rewrite-css.cjs`, already in the client bundle for a `<style>` inside markup), over the same
+builder `html-sink.js` gets — so a relative reference resolves against the document, a `#fragment` or a
+`data:` URL is left alone, and a value that is already ours is not wrapped again. Every surface above is
+patched and reported by name, `{css: true}` travels with each value (a URL in a style says nothing about
+what kind of resource it is, so it takes the document's type exactly as the same `url()` in a served
+sheet does), and the reads are translated back: `getPropertyValue`, the `cssText` and URL-property
+getters, and `getAttribute('style')` answer the site's address, because a write that rewrites leaves the
+CSSOM holding a realm URL and a page that reads its own value back must not meet Lite's host in it. Two
+guards keep it off the hot paths — a scan needs `url(`/`@import` to be worth running, and a *read* needs
+`://`, since a proxy URL always carries a scheme.
+
+**Measured.** Before, on the native engine: 230 `FontFace` sources in site currency, the font requests
+403 from the test proxy, and `escaped` non-zero on Excalidraw and YouTube. After: the same 230 calls,
+every source a proxy URL, no direct font request at all, and the same probe's remaining escapes are the
+sentry and `csp.withgoogle.com` beacons (task #37, a different sink). The rest of the probe table is
+unchanged, which is the point of a sink that rewrites nothing when there is no URL to find.
+
+**Rejected.** Doing it at the door: the string never crosses the network, so there is no response to
+rewrite. A `MutationObserver` for the `<style>` case: async, and the browser has fetched the sheet's URLs
+before the callback runs. Restoring on *every* `getAttribute`: `getAttribute` answers a page's own `data-*`
+values too, and a broad restore would answer them in a currency the page never wrote them in — only
+`style` is translated. A `<base>` pointing at the site: it would fix the relative half of the problem and
+nothing else (an absolute CDN URL still escapes), and it changes what every URL the door left alone
+resolves against. And rewriting `el.style` properties was measured as unused by all three gate sites —
+kept anyway, because the failure is a silently missing image and the engine being replaced covers it.

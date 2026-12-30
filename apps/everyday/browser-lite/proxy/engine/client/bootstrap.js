@@ -76,9 +76,10 @@
       ['vibetopFetchShim', 'createFetchShim'], ['vibetopCookie', 'createCookieShim'],
       ['vibetopJsHelpers', 'createJsHelpers'], ['vibetopHistory', 'createHistoryShim'],
       ['vibetopWorker', 'createWorkerShim'],
-      // Not a shim with a `create`, but the same kind of dependency: the door's HTML scanner,
-      // which the sink below runs over the markup a page assigns at runtime.
+      // Not a shim with a `create`, but the same kind of dependency: the door's scanners, which
+      // the two sinks below run over the markup and the CSS a page hands the browser at runtime.
       ['vibetopRewriteHtml', 'rewriteHtml'], ['vibetopHtmlSink', 'createHtmlSink'],
+      ['vibetopRewriteCss', 'rewriteCss'], ['vibetopCssSink', 'createCssSink'],
       ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
@@ -91,9 +92,11 @@
     const createHistoryShim = globals.vibetopHistory.createHistoryShim;
     const createWorkerShim = globals.vibetopWorker.createWorkerShim;
     const createHtmlSink = globals.vibetopHtmlSink.createHtmlSink;
+    const createCssSink = globals.vibetopCssSink.createCssSink;
     const createMessageShim = globals.vibetopMessageShim.createMessageShim;
     const createReferrerShim = globals.vibetopReferrer.createReferrerShim;
     const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
+    const rewriteCss = globals.vibetopRewriteCss.rewriteCss;
 
     // A blob worker's own `location` is the blob URL, which the codec cannot read back,
     // so the banner `worker-shim.js` puts in front of its source names the document
@@ -229,6 +232,20 @@
       url: (value, where) => domUrls.attributeFor(value, where), parse: codec.parseProxyUrl,
     });
 
+    // CSS the page hands the browser *after* the door served the stylesheets
+    // (`new FontFace(name, src)`, `sheet.replaceSync(css)`, `el.style.background = …`, a
+    // `<style>` filled with `textContent`). It gets the HTML sink's attribute builder for the
+    // same reasons — a relative `url(/x.png)` has to resolve against this document and not
+    // against the realm's address, and a value that is already ours stays as it is, which is
+    // what makes reading a computed value back and writing it again wrap nothing twice — and
+    // `{css: true}` travels with every value because a URL in a style says nothing about what
+    // kind of resource it is (`adapter.cjs`'s `typeFor`), so it takes the document's own type
+    // exactly as the same `url()` in a served sheet does.
+    const cssSink = createCssSink({
+      globals, rewriteCss, url: (value, where) => domUrls.attributeFor(value, where),
+      parse: codec.parseProxyUrl,
+    });
+
     // Both ends of `postMessage` (`engine/client/message-shim.js`). It is constructed with the
     // window alone and asked for nothing else, because the conversions belong to the bridge —
     // which realm, which relationship — and the bridge is spliced *after* this bundle. So the
@@ -246,6 +263,7 @@
     const hist = historyShim.patch(globals);
     const workers = workerShim.patch(globals);
     const markup = htmlSink.patch(globals);
+    const styles = cssSink.patch(globals);
     const messages = messageShim.patch(globals);
     const refs = referrer ? referrer.patch(globals) : {patched: [], skipped: ['document.referrer']};
 
@@ -273,7 +291,7 @@
     });
 
     const report = {
-      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink, messageShim, referrer,
+      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink, cssSink, messageShim, referrer,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
       // it did but no config reached this document — either way every stranger's URL is being
@@ -283,9 +301,9 @@
       destination: parsed.destUrl,
       session, window,
       installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched,
-        workers.patched, markup.patched, messages.patched, refs.patched),
+        workers.patched, markup.patched, styles.patched, messages.patched, refs.patched),
       skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
-        workers.skipped, markup.skipped, messages.skipped, refs.skipped),
+        workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped),
     };
 
     // The engine has started, which on the path this replaces is the moment that engine's
