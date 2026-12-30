@@ -61,11 +61,53 @@ test('a string "location" and a key location: are neither reads', () => {
 });
 
 test('member access is not a bare read', () => {
-  assert.equal(run('a.location; a?.location; a["location"]; a.top;'), 'a.location; a?.location; a["location"]; a.top;');
-  assert.equal(run('window.location.href;'), 'window.location.href;',
-    'the realm shim answers the property at runtime; this pass leaves it written');
+  assert.equal(run('a.top; a?.top; a["top"];'), 'a.top; a?.top; a["top"];',
+    'a property name is not a read of the name — that is what this test is about, and `.location` is the exception with its own rule below');
   assert.equal(run('obj[location];'), 'obj[__vt$loc(location)];',
     'computed, the property really is a read of the name');
+});
+
+test('a .location read is virtualised under whatever name the window has', () => {
+  // A `Location`'s attributes are own, non-configurable accessors, so there is no accessor to
+  // patch and no shim can intercept the read — the read itself has to be edited. And it has to be
+  // edited whatever the receiver is called, because minification renames the window like anything
+  // else: GitHub's router is TanStack's, and TanStack builds the initial location from
+  // `${v.location.pathname}${v.location.search}${v.location.hash}`. With the rule restricted to
+  // `window.location`, GitHub matched 1 route where plain WebKit matches 4 and hydrated nothing.
+  assert.equal(run('window.location.href;'), '__vt$loc(window.location).href;');
+  assert.equal(run('var {pathname, search, hash} = v.location;'),
+    'var {pathname, search, hash} = __vt$loc(v.location);', 'the aliased window is the case that matters');
+  assert.equal(run('self.location.reload();'), '__vt$loc(self.location).reload();');
+  assert.equal(run('var o = globalThis.location.origin;'), 'var o = __vt$loc(globalThis.location).origin;');
+  assert.equal(run('document.location.href;'), '__vt$loc(document.location).href;',
+    '`document.location` is the same object, and just as unforgeable');
+  assert.equal(run('window?.location.hash;'), '__vt$loc(window?.location).hash;');
+  assert.equal(run('frame.location.href; a.location;'), '__vt$loc(frame.location).href; __vt$loc(a.location);',
+    'any receiver — the helper tests the value, so an object that is not this window passes straight through');
+  // Assigning to the location navigates, and a call is not a left-hand side: the edit has to say
+  // `.href` here for the same reason the bare-name rule does. But only where a location write
+  // *means* a navigation.
+  assert.equal(run('window.location = "/next";'), '__vt$loc(window.location).href = "/next";');
+  assert.equal(run('window.location ||= "/next";'), '__vt$loc(window.location).href ||= "/next";');
+  assert.equal(run('window.location.href = "/next";'), '__vt$loc(window.location).href = "/next";',
+    'a member of the location, not the location itself, is the target');
+  assert.equal(run('state.location = next;'), 'state.location = next;',
+    'on the page\'s own object this replaces a property, and `.href` would mean something else');
+  assert.equal(run('top.location = "/x";'), '__vt$top(top).location = "/x";',
+    'another frame\'s location belongs to that frame\'s realm, which this page cannot answer');
+  assert.equal(run('top.location.href;'), '__vt$loc(__vt$top(top).location).href;',
+    'the two rules nest rather than fight, and the helper still answers by identity');
+  assert.equal(run('a.window.location = "/x";'), 'a.window.location = "/x";',
+    'a qualified `window` is not the global one');
+  assert.equal(run('window["location"].href;'), 'window["location"].href;',
+    'computed, the property name is a string the browser looks up at run time');
+  assert.equal(run('typeof window.location; delete window.location; window.location++;'),
+    'typeof window.location; delete window.location; window.location++;',
+    'property questions and a nonsense increment, neither a read of the address');
+  const once = run('if (window.location.host) window.location = go();');
+  assert.equal(run(once), once, 'the double-pass guard covers the member as it covers the name');
+  const acorn = require('./vendor/acorn.js');
+  assert.doesNotThrow(() => acorn.parse(once, {ecmaVersion: 'latest'}), once);
 });
 
 test('bindings are not reads, and a shadowed read still passes its value', () => {
@@ -239,6 +281,7 @@ test('the new-syntax tax is paid as a miss, not a break', () => {
 
 const CORPUS = [
   'var here = location; location = "/next";',
+  'window.location.href = "/x"; window.location = go(); if (self.location) document.location.reload();',
   'for (o = window; o !== top; o = o.parent) a.push(o);',
   'var re = /=location/; var r = a / location / 2;',
   'const location = {href: "x"}; function f(loc) { return loc.location; }',
@@ -267,7 +310,7 @@ test('a script keeps everything that is not on the list, byte for byte', () => {
     'if (a) for (const x of [location]) console.log(x, a?.location);',
   ].join('\n');
   const out = run(source);
-  assert.equal(out.replace(/__vt\$(?:loc|top|parent)\((location|top|parent)\)/g, '$1'), source,
+  assert.equal(out.replace(/__vt\$(?:loc|top|parent)\(((?:[A-Za-z_$]+\?\.)?(?:location|top|parent))\)/g, '$1'), source,
     'the edits only ever inserted around a name; the rest is the author\'s bytes');
 });
 

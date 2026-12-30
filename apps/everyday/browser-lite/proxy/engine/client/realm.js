@@ -37,6 +37,10 @@
   // The surface a `location` object has, so a test can assert the realm answers all
   // of it rather than the handful that was convenient to write.
   const LOCATION_PROPERTIES=['href','origin','protocol','host','hostname','port','pathname','search','hash'];
+  // The methods, listed apart because they are the other half of what a page does with a
+  // `location`: read an address, then navigate. Both halves have to be answered by the same
+  // object, which is what makes `window.location` a problem at all (`rewrite-js.cjs`).
+  const LOCATION_METHODS=['assign','replace','reload'];
 
   function createRealm({physical=null,destination,proxy=null,navigate=null}={}) {
     if(typeof destination!=='string'||!destination)throw new Error('a realm needs the destination URL it stands for');
@@ -72,6 +76,25 @@
     // A `location` is a string as far as a page is concerned: `'' + location`,
     // `String(location)` and `location + ''` all have to be the site's address.
     Object.defineProperty(location,'toString',{enumerable:false,configurable:true,value:()=>state.href});
+
+    // A navigation, which is why it asks the navigator rather than `move`: a reload of a page
+    // whose address has a fragment is still a navigation, where `move` would call it a
+    // same-document change.
+    function reload(){
+      if(!go)throw new Error('the realm has no navigator to reload '+state.href);
+      go(proxied(state.href),{destination:state.href,sameDocument:false,reload:true});
+    }
+
+    // The three methods a `Location` has that are not address parts. They exist because of
+    // `window.location`: that property is unforgeable, so the only way a page can be handed the
+    // realm's address there is for the server to edit the read (`rewrite-js.cjs`), and an object
+    // that answers `href` but not `assign` would break the page that only wanted to navigate.
+    // `assign` and `replace` are the realm's own address change, keeping the browser's
+    // distinction between them; `reload` refuses rather than silently doing nothing, because a
+    // realm with no navigator cannot navigate.
+    location.assign=value=>{assign(value);};
+    location.replace=value=>{assign(value,{replace:true});};
+    location.reload=()=>reload();
 
     // One address change, decided in the site's terms first.
     //
@@ -110,12 +133,7 @@
       resolve,
       assign:value=>assign(value),
       replace:value=>assign(value,{replace:true}),
-      reload(){
-        if(!go)throw new Error('the realm has no navigator to reload '+state.href);
-        // Deliberately not `move`: a reload of a page whose address has a fragment is
-        // still a navigation, where `move` would call it a same-document change.
-        go(proxied(state.href),{destination:state.href,sameDocument:false,reload:true});
-      },
+      reload,
       // A same-document address change, applied without leaving the document. This is
       // the half `history.pushState` needs; recording it in the tab's history is the
       // half that belongs to the bridge, and is not written yet.
@@ -141,5 +159,5 @@
     };
   }
 
-  return {createRealm,LOCATION_PROPERTIES};
+  return {createRealm,LOCATION_PROPERTIES,LOCATION_METHODS};
 });

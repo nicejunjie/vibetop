@@ -759,6 +759,12 @@ says which it is.
   | github — hydrated button, blob navigation, Back | PASS | PASS |
   | codemirror — edit in the sandbox frame | FAIL | FAIL |
 
+  **Both engines were re-measured on these three sites later the same day**, and two of these six
+  cells no longer hold: hammerhead passes codemirror today (the paragraph below still describes why
+  it used not to), and native does **not** pass github — the "PASS" there is the row that the
+  harness's dropped `VT_BROWSER_ENGINE` had already flattered once. The re-measured table, with
+  what changed, is the one after the sweep table below.
+
   The third column is the interesting one: the two engines fail with the *same* page
   errors, so this is not a native-engine gap. `https://codemirror.net/try/` keeps its
   editor in a `sandbox="allow-scripts"` iframe (an opaque origin, no `allow-same-origin`)
@@ -834,6 +840,27 @@ says which it is.
   undeclared global as `undefined` — so on that row *we* are the faithful one. And w3s-tryit,
   which used to disagree by accident, now agrees by being better: 0 errors against the old
   engine's 2.
+- **The named-interaction gate, re-measured a third time the same day**, after `window.location`
+  was virtualised — GitHub's router reads the browser's address through an *aliased* window, and
+  the page it produced was empty with no error anywhere. See *"A `Location` you cannot patch: the
+  read is edited, under whatever name the window has"*. One harness boot per engine, fresh profile
+  each, webkit, same host, no Google:
+
+  | site (`check-public.py`) | hammerhead | native, before | native, after |
+  |---|---|---|---|
+  | wikipedia — search, article, portrait image | PASS | PASS | PASS (twice running) |
+  | github — hydrated button, blob navigation, Back | PASS | FAIL — the button never hydrated | FAIL, **one stage later**: the root hydrates (2337 keyed elements, the same number plain WebKit and hammerhead report) and the click navigates, but `#address` still holds the previous URL |
+  | codemirror — edit in the sandbox frame | PASS | FAIL | FAIL, unchanged |
+
+  What that table is worth is the *middle* column moving, not the verdict changing: the github
+  failure is now a different piece of code (the toolbar not following `pushState`) than the one it
+  failed behind, which is only visible because the check goes on asking after the click. Two
+  honest caveats. The wikipedia row is the first case in this plan where **the site decides whether
+  the check runs** — a third run failed on two escaped requests, the Fundraising banner's
+  `upload.wikimedia.org` image and its `beacon/impression`, and that banner is served on a sample,
+  so a wikipedia PASS is a statement about the sample as much as about the engine. And codemirror
+  is unchanged on native while hammerhead passes it, which makes the sandboxed-frame row a native
+  gap now rather than the shared Lite bug the paragraph above describes.
 - A checked-in **known-gaps list** for the native engine — explicit, not silently
   failing — and deleting hammerhead requires every isolation assertion to pass on
   the native engine first.

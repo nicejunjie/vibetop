@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createRealm, LOCATION_PROPERTIES } = require('./realm.js');
+const { createRealm, LOCATION_PROPERTIES, LOCATION_METHODS } = require('./realm.js');
 
 const PHYSICAL = 'https://bl-u1000-0123456789abcdef0123456789abcdef.vt-proxy.example.com/sess1*tab2/https://site.example/a/b?x=1';
 const DESTINATION = 'https://site.example/a/b?x=1#frag';
@@ -103,6 +103,29 @@ test('a reload is a navigation even when the address has a fragment', () => {
   assert.equal(sent.length, 1, 'move() would have called this a same-document change, which is why reload is not move');
   assert.equal(sent[0].info.reload, true);
   assert.equal(sent[0].url, proxy(DESTINATION));
+});
+
+test('the location itself can navigate, because a page holds a location and not a realm', () => {
+  // `window.location` cannot be replaced, so the only way a page reaches this object through that
+  // property is for the server to edit the read (`rewrite-js.cjs`) — and an object that answered
+  // `href` while throwing at `assign` would hand the page an address it could read and not act on.
+  const { realm: instance, sent, location } = realm();
+  for (const name of LOCATION_METHODS) assert.equal(typeof location[name], 'function', 'a location has a ' + name);
+  location.assign('/next');
+  assert.equal(location.pathname, '/next');
+  assert.equal(sent[0].url, proxy('https://site.example/next'),
+    'assign is the realm\'s own address change, so it leaves through the same door as a link click');
+  assert.equal(sent[0].info.replace, undefined);
+  location.replace('https://site.example/replaced?y=2');
+  assert.equal(location.search, '?y=2');
+  assert.equal(location.hash, '', 'a whole new address replaces the fragment rather than keeping it');
+  assert.equal(sent[1].info.replace, true, 'and the browser\'s distinction between the two survives');
+  location.reload();
+  assert.equal(sent[2].info.reload, true);
+  assert.equal(sent[2].url, proxy('https://site.example/replaced?y=2'));
+  assert.equal(instance.destination, location.href, 'the realm and the location it handed out are one address');
+  const { location: stranded } = realm({ navigate: null });
+  assert.throws(() => stranded.reload(), /no navigator/, 'a realm that cannot navigate says so rather than doing nothing');
 });
 
 test('a same-document address change can be applied without leaving the document', () => {

@@ -32,6 +32,8 @@
 // THE NAMED LIST, AND WHAT EACH SITE BECOMES
 //
 //   location       → __vt$loc(location)     assignment: __vt$loc(location).href = …
+//   v.location     → __vt$loc(v.location)   any receiver for a read; the `.href` form for a write
+//                                            on `window`/`self`/`globalThis`/`document` only
 //   top / parent   → __vt$top(top) / __vt$parent(parent)
 //   import(expr)   → import("<resolved>") for a literal specifier, else
 //                    import(__vt$moduleUrl(expr, "<baseUrl>"))
@@ -43,7 +45,11 @@
 // `location` is on the list because the native accessor leaks the realm host:
 // a SPA router that reads `bl-u1000-…` out of `location.hostname` writes it
 // into links and next-turn URLs, and the site then redirects to an address
-// that does not exist. `top` and `parent` are here because a bare read of
+// that does not exist. It is on the list in *both* forms — the bare name and a `.location` read —
+// because only the first is a runtime question: the property and its attributes are unforgeable,
+// so the read itself has to be edited, under whatever name the page's window happens to have
+// (the member case below carries the measurement that made it worth a rule).
+// `top` and `parent` are here because a bare read of
 // them reaches past the realm into Lite's own UI frame — the LiveIntent loop
 // `for (o = window; o !== top; o = o.parent)` compared a native `top` with an
 // instrumented `parent`, never matched, and grew an array until the tab ran
@@ -87,8 +93,11 @@
 //
 // WHAT IS DELIBERATELY NOT HERE
 //
-// Member access (`window.location`, `a.top`) — the realm shim answers those
-// properties at runtime. **Bare** module specifiers (`import {x} from 'chalk'`) —
+// Member access, except a `.location` read: `a.top`, `a.parent`, `a.href` — the realm shim answers
+// those properties at runtime. A `.location` read of something that is not this window is wrapped
+// as well and handed straight back by the helper, which is cheaper than proving which names are
+// the window. **Bare**
+// module specifiers (`import {x} from 'chalk'`) —
 // an import map is the browser's to apply, and rewriting the name would take that
 // decision away; `module-specifier.cjs`, which the old engine's module patches run,
 // is what says keep bare names bare. (Absolute and relative specifiers *are* on the
@@ -124,6 +133,16 @@ const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$moduleUrl', '__
 // `Object.prototype.hasOwnProperty.call(NAMES, …)`); `constructor` and `__proto__` are the next
 // names in line for the same accident.
 const NAMES = {location: '__vt$loc', top: '__vt$top', parent: '__vt$parent'};
+
+// The receivers a `location` *write* is a navigation on: the three spellings of the global object,
+// and `document`, whose `location` is defined to be the same object. Reads do not need this list —
+// the helper decides those by identity, which is what lets an aliased window be rewritten at all
+// (see the member rule) — but a write does, because the `.href` form is a claim about meaning:
+// `window.location = '/x'` navigates, while `state.location = next` replaces a property, and
+// rewriting the second into `__vt$loc(state.location).href = next` would quietly mean something
+// else. `top.location = url` is deliberately not here: another frame's location belongs to that
+// frame's realm, which this page's realm cannot answer.
+const LOCATION_WRITE_RECEIVERS = new Set(['window', 'self', 'globalThis', 'document']);
 
 const FUNCTION_TYPES = /^(?:Function|Class)(?:Declaration|Expression)$/;
 
@@ -216,6 +235,48 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
       return {start: node.start, end: node.end, text: helper + '(' + node.name + ').href'};
     }
     return {start: node.start, end: node.end, text: helper + '(' + node.name + ')'};
+  }
+
+  // `window.location`, which is the same leak through a door the runtime cannot lock. A bare
+  // `location` is a *binding*, so an edit can wrap the name and the helper sees whatever the name
+  // holds; `location` on the window is a property the browser refuses to make anything else. Not
+  // just the property — its *attributes* too: they are own, non-configurable accessors on the
+  // `Location` instance, and `Location.prototype` has nothing on it (measured in WebKit:
+  // `Object.defineProperty(window.location,'pathname',…)` throws "Attempting to change the getter
+  // of an unconfigurable property", and defining `pathname` on the prototype changes nothing). So
+  // there is no accessor to patch and no shim can intercept the read: the read itself has to be
+  // edited. `__vt$loc(window.location).pathname`, and `.href = …` when the member is the target,
+  // which is what keeps the result a valid left-hand side (`window.location = '…'` navigates).
+  //
+  // The read rule takes **any** receiver, and that is the whole point of it. A page reaches its
+  // own window through whatever name minification left it with, and a textual engine cannot know
+  // that `v` is the window — but it does not have to: the helper answers by identity, so
+  // `__vt$loc(v.location)` returns the realm's location when `v` is a window of any name and hands
+  // back the value untouched when it is not (`state.location`, a stored `URL`, an iframe's own
+  // location, all pass straight through). Guessing the receiver would have needed scope analysis;
+  // testing the value needed the helper we already had.
+  //
+  // This is the gap that cost GitHub its page. Its router is TanStack's, and TanStack builds the
+  // initial location from `${v.location.pathname}${v.location.search}${v.location.hash}` — an
+  // aliased window, so `window.location` alone would not have caught it: the router matched 1 route
+  // where plain WebKit matches 4 and hydrated nothing (557 keyed elements against 2337, frozen over
+  // 80 s, no error anywhere; measured 2026-12-30). The engine this replaces does not have the
+  // problem, for the reason its page is a Proxy: `location` on a sandbox window is an ordinary
+  // property there, and any name for the window is the same sandbox.
+  if (node.type === 'MemberExpression' && !node.computed && node.property
+    && node.property.name === 'location' && node.object) {
+    // `typeof`/`delete` ask about the property rather than read the address — `delete
+    // window.location` is a page testing whether the location can go away, and wrapping it would
+    // answer "yes" on a browser that says no — and `window.location++` is nobody's navigation.
+    if (parent && ((parent.type === 'UnaryExpression' && /^(?:typeof|delete)$/.test(parent.operator))
+      || parent.type === 'UpdateExpression')) return null;
+    if (isHelperArgument(node, parent)) return null;   // `__vt$loc(window.location)`, one pass ago
+    if (parent && (parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression')
+      && parent.left === node) {
+      if (!(node.object.type === 'Identifier' && LOCATION_WRITE_RECEIVERS.has(node.object.name))) return null;
+      return {start: node.start, end: node.end, prefix: '__vt$loc(', suffix: ').href'};
+    }
+    return {start: node.start, end: node.end, prefix: '__vt$loc(', suffix: ')'};
   }
 
   // `import.meta.url` is the module's own address, and the page must read the
@@ -336,4 +397,4 @@ function rewriteJs(source, {sourceType = 'script', baseUrl = null, resolve = nul
   return applyEdits(source, collect(ast, source, {baseUrl, resolve}));
 }
 
-module.exports = {rewriteJs, JS_HELPERS};
+module.exports = {rewriteJs, JS_HELPERS, LOCATION_WRITE_RECEIVERS};

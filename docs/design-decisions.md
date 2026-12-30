@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_686 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_687 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -709,6 +709,7 @@ _686 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A name the rewrite table inherits is not a name in the table](#a-name-the-rewrite-table-inherits-is-not-a-name-in-the-table)
 - [A script that declares no charset is UTF-8; only markup defaults to ISO-8859-1](#a-script-that-declares-no-charset-is-utf-8-only-markup-defaults-to-iso-8859-1)
 - [A page may hand our own proxy URL back, and it is not another origin](#a-page-may-hand-our-own-proxy-url-back-and-it-is-not-another-origin)
+- [A `Location` you cannot patch: the read is edited, under whatever name the window has](#a-location-you-cannot-patch-the-read-is-edited-under-whatever-name-the-window-has)
 
 <!-- END TOC -->
 
@@ -26069,3 +26070,52 @@ identifier and a runtime realm for everything else); letting *any* URL through a
 `realm.record` sort it out (that silently moves the realm where a browser throws, and the shim's own
 header names a router that re-pushes forever as the failure mode); and refusing it with a nicer
 message, which leaves GitHub's router broken on every navigation.
+
+## A `Location` you cannot patch: the read is edited, under whatever name the window has
+
+**Symptom.** GitHub on the native engine rendered an *empty* page with nothing to go on: no page
+error, no failed request, no pending module. The React root mounted, and 557 elements in the whole
+document had a fiber — against 2337 in plain WebKit and in hammerhead — a number that did not move
+across 80 seconds of sampling. The router reported `matches: 1` where plain WebKit reports 4.
+
+**Cause.** `window.location` answers the browser's address, which is our proxy URL, and GitHub's
+router builds its initial URL from that: one route matched, so the root rendered almost nothing and
+hydration had nothing to hydrate. The first fix — wrap the textual `window.location` — was not
+enough, and the measurement that showed it was the interesting one: with that rule in, the realm
+address inside the page was correct (`__vt$loc(window.location).pathname` → `/nodejs/node`) and the
+router *still* held the proxy path. Grepping the fetched chunks said why: GitHub's router is
+TanStack's, and TanStack builds the location from
+``${v.location.pathname}${v.location.search}${v.location.hash}`` — `v` being the window under
+whatever name minification left it with. A textual engine cannot know that `v` is the window, and
+there is no runtime surface to fix it from either: a `Location`'s attributes are *own,
+non-configurable* accessors on the instance and `Location.prototype` carries nothing, so
+`Object.defineProperty(window.location, 'pathname', …)` throws ("Attempting to change the getter of
+an unconfigurable property") and defining it on the prototype changes nothing. Measured in WebKit.
+
+**Fix.** The member rule takes **any** receiver, because the helper answers by identity rather than
+by name: `__vt$loc(v.location)` returns the realm's location when `v` is a window and hands back
+the value untouched when it is not — `state.location`, a stored `URL`, another frame's location all
+pass straight through, unchanged and unharmed. Guessing the receiver would have needed scope
+analysis; testing the value needed only the helper that the bare-name rule already had. Writes are
+the exception and keep a name list (`window`, `self`, `globalThis`, `document`), because the `.href`
+form is a claim about *meaning*: `window.location = '/x'` navigates, `state.location = next`
+replaces a property, and rewriting the second would quietly do the first. The realm's `location`
+gained `assign`/`replace`/`reload` in the same commit — a wrapped location that answers `href` and
+throws at `assign` is an address a page can read and not act on. Measured: GitHub's keyed elements
+557 → 2337, identical to plain WebKit and hammerhead, and the file-list button arrives with its
+React props.
+
+**Rejected.** Patching `Location.prototype` (measured above — nothing there to patch, which is what
+`[Unforgeable]` on the *attributes* means, not just on `Window.location`); restricting the rule to
+`window|self|globalThis|document`, which is what shipped for one commit while GitHub stayed empty;
+hammerhead's answer, a sandbox `Proxy` where `location` is an ordinary property and every name for
+the window is the same sandbox — correct, and the ~590 KB payload this engine exists to delete; and
+a path-preserving realm URL, so that the native `pathname` *is* the site's, deferred because our
+token lives in the path and moving it rewrites the wire format the harness, the probes and the
+bridge all share.
+
+**Trap worth naming.** The instrument lied before the engine did. Watching `history.replaceState`
+by assigning a wrapper onto the `history` *instance* shadowed the shim's own prototype patch, so
+every call fell through to the native method and threw a `SecurityError` that looked exactly like
+the bug under test — a `PASS`/`FAIL` that changes what it measures. Patch such a hook on the
+prototype, or read the realm's address instead of the browser's.
