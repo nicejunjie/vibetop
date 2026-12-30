@@ -68,6 +68,47 @@ function fakeWindow() {
   Object.setPrototypeOf(globals.Window.prototype, globals.EventTarget.prototype);
   globals.window = Object.create(globals.Window.prototype);
   globals.other = Object.create(globals.EventTarget.prototype);
+  // The windows a page reaches through. A test places one by setting the backing slot
+  // (`window.__parent = someWindow`); browsers keep these as accessor pairs, which is the
+  // shape the stand-in seam looks for.
+  for (const [name, slot] of [['parent', '__parent'], ['top', '__top'], ['opener', '__opener']])
+    Object.defineProperty(globals.Window.prototype, name, {
+      configurable: true, enumerable: true,
+      get() { return this[slot] || null; },
+    });
+  return globals;
+}
+
+/**
+ * The WebKit shape: `postMessage` and `onmessage` live on the window object itself. That is
+ * also where the cross-origin trampoline bypasses them — see the shim's "THE WAY OUT ON
+ * WEBKIT" — so it is the fixture the stand-in tests start from.
+ *
+ * The hand-out accessors move too, as measured on a real WebKit realm (2026-12-30):
+ * `parent`/`opener` are own `[Replaceable]` accessors — configurable **with a setter** — and
+ * `top` is an own accessor that is not configurable at all. A fixture with getter-only
+ * prototype accessors for these hid the bug where the stand-in seam refused any accessor
+ * that carried a setter, which is every `parent` on the engine the seam exists for.
+ */
+function webkitShape() {
+  const globals = fakeWindow();
+  for (const name of ['postMessage', 'onmessage']) {
+    const found = Object.getOwnPropertyDescriptor(globals.Window.prototype, name);
+    delete globals.Window.prototype[name];
+    Object.defineProperty(globals.window, name, Object.assign({ configurable: true }, found));
+  }
+  for (const [name, slot] of [['parent', '__parent'], ['opener', '__opener']])
+    Object.defineProperty(globals.window, name, {
+      configurable: true, enumerable: true,
+      get() { return this[slot] || null; },
+      // The `[Replaceable]` setter the spec gives these: the assignment replaces the whole
+      // accessor with a data property, which is what a patched getter must let still happen.
+      set(value) { Object.defineProperty(this, name, { configurable: true, enumerable: true, writable: true, value }); },
+    });
+  Object.defineProperty(globals.window, 'top', {
+    configurable: false, enumerable: true,
+    get() { return this.__top || null; },
+  });
   return globals;
 }
 
@@ -315,6 +356,106 @@ test('a browser that keeps these names on the window itself is patched too', () 
   assert.equal(window.onmessage, handler, 'and the page still reads back what it assigned');
   window.stored.call(window, { type: 'message', data: 'arrived' });
   assert.deepEqual(seen, ['arrived']);
+});
+
+test('on the own-property engine, another window is handed out as a translating stand-in', () => {
+  // Measured on WebKit in prod, 2026-12-30: from the Google launcher widget,
+  // `(''+parent.postMessage)` is a native trampoline while `(''+window.postMessage)` is the
+  // shim's — so the widget's `parent.postMessage(msg,'https://www.google.com')` reached the
+  // browser untranslated and was dropped, and the launcher never opened. The answer is the
+  // stand-in: the window this document is handed posts through the bridge.
+  const globals = webkitShape();
+  const parent = Object.create(globals.Window.prototype);
+  parent.siteName = 'the parent window';
+  globals.window.__parent = parent;
+  const sent = [];
+  globals.vibetopPostMessage = (target, args, targetOrigin) => {
+    sent.push({ target, count: args.length, origin: targetOrigin });
+    return 'by-hook';
+  };
+  const { window } = Object.assign({ window: globals.window }, createMessageShim({ globals }).patch(globals));
+  const stand = window.parent;
+  assert.notEqual(stand, parent, 'the page is handed the stand-in, not the raw window');
+  assert.equal(window.parent, stand, 'and the same one every time it asks (identity survives the round trip)');
+  assert.equal(stand.postMessage('open-the-panel', SITE), 'by-hook', 'posting to it goes through the bridge');
+  assert.equal(sent[0].target, parent, 'and the bridge is given the REAL window, not the stand-in');
+  assert.equal(sent[0].origin, SITE, 'with the origin the page wrote, before anyone converted it');
+  assert.equal(sent[0].count, 2);
+  assert.equal(globals.vibetopUnwrapWindow(stand), parent, 'the bridge can un-stand-in for its identity checks');
+  assert.equal(stand.siteName, 'the parent window', 'and everything else is the window it stands for');
+  assert.equal(window.top, null, 'a window that is not there is not stood in for');
+});
+
+test('a hand-out accessor that carries a setter still gets a stand-in, and keeps its setter', () => {
+  // The bug this fixture now catches: on real WebKit `parent` is a `[Replaceable]` accessor
+  // (configurable, with a setter), and the seam refused any accessor that had one — so it
+  // skipped `parent` on exactly the engine the stand-in exists for, the launcher's
+  // `parent.postMessage` stayed a raw trampoline, and the grid never opened.
+  const globals = webkitShape();
+  const parent = Object.create(globals.Window.prototype);
+  globals.window.__parent = parent;
+  globals.vibetopPostMessage = (target, args) => { globals.sentTo = target; return 'by-hook'; };
+  const { window } = Object.assign({ window: globals.window }, createMessageShim({ globals }).patch(globals));
+  const stand = window.parent;
+  assert.notEqual(stand, parent, 'a setter does not stop the stand-in');
+  assert.equal(stand.postMessage('open', SITE), 'by-hook', 'and it still translates');
+  assert.equal(globals.sentTo, parent, 'the bridge is handed the real window');
+  // The `[Replaceable]` setter must survive the patch: assigning wins, and the read stops
+  // standing in (the accessor is gone), exactly as an unpatched browser behaves.
+  const replacement = Object.create(globals.Window.prototype);
+  window.parent = replacement;
+  assert.equal(window.parent, replacement, 'the assignment replaced the accessor, stand-in and all');
+});
+
+test('a stand-in with no bridge yet still reaches the browser, as the patched property does', () => {
+  const globals = webkitShape();
+  const parent = Object.create(globals.Window.prototype);
+  // The shape WebKit hands a cross-origin caller: the window's own native `postMessage`,
+  // which in this fixture is the fake that records into `calls`.
+  Object.defineProperty(parent, 'postMessage',
+    Object.assign({ configurable: true }, Object.getOwnPropertyDescriptor(globals.window, 'postMessage')));
+  globals.window.__parent = parent;
+  const { window } = Object.assign({ window: globals.window }, createMessageShim({ globals }).patch(globals));
+  window.parent.postMessage('early', SITE);
+  assert.deepEqual(globals.calls.map(c => [c.via, c.target, c.targetOrigin]),
+    [['postMessage', parent, SITE]], 'one native send, to the real window');
+});
+
+test('a dispatched message answers with the stand-in, so the page\'s reply translates too', () => {
+  const globals = webkitShape();
+  const sender = Object.create(globals.Window.prototype);
+  globals.window.__parent = sender;
+  const { window } = Object.assign({ window: globals.window }, createMessageShim({ globals }).patch(globals));
+  let source = null;
+  window.addEventListener('message', event => { source = event.source; });
+  const event = { type: 'message', data: 'a-reply', source: sender };
+  window.registered.get('message').call(window, event);
+  assert.equal(source, window.parent, 'the listener saw the stand-in for the sender');
+  assert.equal(globals.vibetopUnwrapWindow(event.source), sender, 'and the real window is still one lookup away');
+});
+
+test('one event reaching a second listener keeps the same source stand-in, not a stand-in of one', () => {
+  // The launcher bug, made hermetic. A single `MessageEvent` is dispatched to every message
+  // listener; the seam-3 wrapper rewrites `event.source` to a stand-in on that shared event.
+  // The second listener's wrapper then wrapped the first's stand-in *again* — so a page that
+  // compares `event.source` to a window it holds (Google's launcher does exactly
+  // `event.source === iframe.contentWindow`) saw a stand-in-of-a-stand-in that matched nothing,
+  // dropped the widget's `_ready`, and showed its error panel. Both engines, because both hand
+  // `postMessage` as a window own property and so run the stand-ins.
+  const globals = webkitShape();
+  const sender = Object.create(globals.Window.prototype);
+  globals.window.__parent = sender;
+  const { window } = Object.assign({ window: globals.window }, createMessageShim({ globals }).patch(globals));
+  const seen = [];
+  window.addEventListener('message', event => { seen.push(event.source); });
+  const wrapper = window.registered.get('message');
+  const event = { type: 'message', data: 'a-reply', source: sender };
+  wrapper.call(window, event);   // the first listener's dispatch
+  wrapper.call(window, event);   // a second listener's dispatch, the SAME shared event
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0], seen[1], 'both listeners are handed the same source stand-in');
+  assert.equal(seen[1], window.parent, 'and it is the stand-in they would get for that window themselves');
+  assert.equal(globals.vibetopUnwrapWindow(seen[1]), sender, 'unwrapping the second one still yields the real sender');
 });
 
 test('a name something else has frozen is reported, not thrown at', () => {

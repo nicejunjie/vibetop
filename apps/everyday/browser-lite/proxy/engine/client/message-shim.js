@@ -47,15 +47,41 @@
   // own three listeners through the natives it captured, so they are never held: the
   // listener that prefetches a sender's origin must run before the listeners it prefetches for.
   //
+  // THE WAY OUT ON WEBKIT: STAND-INS
+  //
+  // Patching `postMessage` covers the calls made *on this window* — `postMessage(...)` and
+  // `window.postMessage(...)`. It does not cover `parent.postMessage(...)`: where Chromium's
+  // WindowProxy hands a cross-origin caller this window's patched property, WebKit synthesises
+  // a fresh native trampoline in the CALLER's realm (measured 2026-12-30: from a realm iframe,
+  // `(''+parent.postMessage)` is `function postMessage() {` while `(''+window.postMessage)` is
+  // the shim's), so the target's patch is never reached and the site origin the page passed
+  // meets the recipient's realm origin raw — the browser drops the message. That is what made
+  // Google's app launcher unreachable in Safari: the launcher widget and the toolbar bar post
+  // to each other with site origins, every post was dropped, and the bar's 8 s handshake timer
+  // opened the panel with "Can't seem to load the app launcher right now".
+  //
+  // A call WebKit will not let us patch at the destination we patch at the source: where this
+  // document is handed another window (`parent`, `top`, `opener`, `contentWindow`), it is handed
+  // a stand-in — a memoised `Proxy` that forwards everything to the real window except
+  // `postMessage`, which goes through the same bridge hook the patched property uses. Memoised
+  // per real window, so `window.parent === window.parent` and `event.source === parent` stay
+  // true. The stand-in exists only where the bypass exists — engines that keep `postMessage`
+  // as an own property of the window (WebKit); where it sits on `Window.prototype`
+  // (Chromium), the patched property is what a cross-origin caller gets and no stand-in is
+  // made. The bridge knows: it reads `vibetopUnwrapWindow` and compares against the real
+  // window wherever it identity-checks a sender.
+  //
+  // `event.source` on a DISPATCH to a page listener is the same stand-in, for the same reason:
+  // a page that answers a reply with `event.source.postMessage(...)` must not get the raw
+  // trampoline back. The bridge's own listeners register through the captured natives, so they
+  // keep seeing the real window, and its sender table stays keyed by real windows.
+  //
   // WHAT IS DELIBERATELY NOT HERE
   //
   // `MessagePort.postMessage` takes no targetOrigin, and a `MessageChannel` never crosses a
-  // realm, so ports need nothing. `event.source` stays the WindowProxy the browser handed
-  // over — the bridge compares it against `window.parent` and keeps a weak table of sender
-  // windows, and a translated stand-in would break both. And a `MessageEvent` the page
-  // constructs itself now answers through the same hook as a dispatched one: the lookup
-  // recognises a value that is not one of ours and returns it, so the answer is right and the
-  // cost is one cached request.
+  // realm, so ports need nothing. And a `MessageEvent` the page constructs itself now answers
+  // through the same hook as a dispatched one: the lookup recognises a value that is not one of
+  // ours and returns it, so the answer is right and the cost is one cached request.
 
   /**
    * `createMessageShim({globals})`
@@ -108,6 +134,15 @@
         const slot = wrappers.get(listener) || {};
         if (!slot[phase(capture)]) {
           slot[phase(capture)] = function (event) {
+            // The page's answer to a reply goes out through `event.source`, and on WebKit the
+            // raw window would hand it the bypassing trampoline — so a page listener is
+            // dispatched the stand-in. The bridge's own listeners never come through here.
+            if (standIns && event && event.source) {
+              try {
+                const source = standIn(event.source);
+                if (source !== event.source) Object.defineProperty(event, 'source', { value: source, configurable: true });
+              } catch { /* an event whose source will not take the stand-in keeps the real one */ }
+            }
             const gate = hook('vibetopMessageGate', globals);
             // True means held: the gate owns delivery now, and this dispatch is over.
             if (gate && gate(event, listener, sandbox)) return undefined;
@@ -155,6 +190,99 @@
         });
         patched.push('Window.postMessage');
       } else skipped.push('Window.postMessage');
+
+      // 1b. The stand-ins (see "THE WAY OUT ON WEBKIT" above). The bypass exists exactly where
+      // `postMessage` is an own property of the window object — the seam above found its owner
+      // there — so that is the gate; on a `Window.prototype` engine a cross-origin caller
+      // receives the patched property itself and wrapping the hand-out would only add risk.
+      const standIns = postHost === windowObject;
+      const issued = new WeakMap();   // real window -> the stand-in this document sees
+      const originals = new WeakMap(); // stand-in -> the real window (the bridge's unwrap)
+      const posters = new WeakMap();   // real window -> its translating postMessage
+      const bound = new WeakMap();     // real window -> prop -> the bound method a read returns
+      function unwrapWindow(w) { return originals.get(w) || w; }
+      function posterFor(real) {
+        let post = posters.get(real);
+        if (!post) {
+          post = function postMessage(message, targetOrigin, transfer) {
+            if (new.target) throw new TypeError('postMessage cannot be called as a constructor');
+            const translate = hook('vibetopPostMessage', globals);
+            if (translate && arguments.length > 0) return translate(real, arguments, targetOrigin);
+            // No bridge yet: the same fallback the patched property above makes, through the
+            // native this window answers with — on a cross-origin window that is WebKit's own
+            // trampoline, which is exactly what an unpatched page would have called.
+            const native = Reflect.get(real, 'postMessage');
+            return typeof native === 'function' ? Reflect.apply(native, real, arguments) : undefined;
+          };
+          posters.set(real, post);
+        }
+        return post;
+      }
+      function standIn(real) {
+        if (!standIns || real === null || typeof real !== 'object' || real === windowObject) return real;
+        // Idempotent: a value we already handed out as a stand-in stays itself. One `MessageEvent`
+        // is dispatched to every message listener, and the seam-3 wrapper rewrites `event.source`
+        // to a stand-in on the shared event — so the second listener's wrapper used to wrap the
+        // first's stand-in again, and a page that compares `event.source` to a window it holds
+        // (Google's launcher: `event.source === iframe.contentWindow`) saw a stand-in-of-a-stand-in
+        // that matched nothing, dropped the widget's `_ready`, and fell back to its error panel.
+        // Only ever reached for a stand-in, since a real window is never a key in `originals`.
+        if (originals.has(real)) return real;
+        const known = issued.get(real);
+        if (known) return known;
+        let methods = bound.get(real);
+        if (!methods) { methods = new Map(); bound.set(real, methods); }
+        const proxy = new Proxy(real, {
+          get(target, prop, receiver) {
+            if (prop === 'postMessage') return posterFor(target);
+            const value = Reflect.get(target, prop, target);
+            if (typeof value !== 'function') return value;
+            // A method read off the stand-in stays callable: bound to the window it came from,
+            // once per property, so `parent.addEventListener === parent.addEventListener`.
+            let fn = methods.get(prop);
+            if (!fn) { fn = value.bind(target); methods.set(prop, fn); }
+            return fn;
+          },
+          set(target, prop, value) { return Reflect.set(target, prop, value, target); },
+          has(target, prop) { return Reflect.has(target, prop); },
+          getPrototypeOf(target) { return Reflect.getPrototypeOf(target); },
+          setPrototypeOf(target, proto) { return Reflect.setPrototypeOf(target, proto); },
+          getOwnPropertyDescriptor(target, prop) { return Reflect.getOwnPropertyDescriptor(target, prop); },
+          defineProperty(target, prop, desc) { return Reflect.defineProperty(target, prop, desc); },
+          deleteProperty(target, prop) { return Reflect.deleteProperty(target, prop); },
+          ownKeys(target) { return Reflect.ownKeys(target); },
+          isExtensible(target) { return Reflect.isExtensible(target); },
+          preventExtensions(target) { return Reflect.preventExtensions(target); },
+        });
+        issued.set(real, proxy); originals.set(proxy, real);
+        return proxy;
+      }
+      // The bridge identity-checks senders against real windows; this is how it un-stands-in.
+      globals.vibetopUnwrapWindow = unwrapWindow;
+      // Where a browser keeps `parent`/`top`/`opener` is its own business, as with
+      // `postMessage`; the same owner walk finds them, and a frozen accessor is left alone.
+      // Only where the stand-ins exist at all: on a `Window.prototype` engine the hand-out is
+      // already the patched window, and wrapping it would add a layer for nothing.
+      if (standIns) for (const name of ['parent', 'top', 'opener']) {
+        const host = ownerOf(name);
+        const accessor = host && Object.getOwnPropertyDescriptor(host, name);
+        if (!accessor || typeof accessor.get !== 'function' || !accessor.configurable) {
+          skipped.push('Window.' + name); continue;
+        }
+        const read = accessor.get;
+        // Keep the accessor's own setter. On WebKit `parent`/`opener` are `[Replaceable]` — a
+        // real setter that overwrites the accessor with a data property on assignment — and
+        // measured there `parent` carries one (`{configurable:true, get:true, set:true}`). A
+        // getter-only patch would turn `window.parent = x` from a working assignment into a
+        // silent no-op (or a strict-mode throw) and, once replaced, the read must stop standing
+        // in — which the native setter gives us for free: it drops this accessor entirely.
+        Object.defineProperty(host, name, {
+          configurable: true, enumerable: accessor.enumerable,
+          get: function () { return standIn(read.call(this)); },
+          set: accessor.set,
+        });
+        patched.push('Window.' + name);
+      }
 
       // 2. The way in. One read, one translation: whatever asks `event.origin` — the page's
       // handler, a framework's origin check, a diagnostics panel — gets the sender's site
@@ -245,7 +373,9 @@
             const value = read.call(this);
             try { prepare(name === 'contentWindow' ? value : value && value.defaultView); }
             catch { /* a frame the browser will not let this document see posts as it always did */ }
-            return value;
+            // A frame's window is the other window this document posts to; on the stand-in
+            // engine it is handed out as one, so `f.contentWindow.postMessage` translates.
+            return name === 'contentWindow' ? standIn(value) : value;
           },
         });
         patched.push('HTMLIFrameElement.' + name);

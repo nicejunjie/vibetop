@@ -20,6 +20,9 @@
   // pinned against both engines by engine-seam.test.cjs.
   const engine = window.__vtEngine;
   const native = engine.nativeMethods;
+  // Where the shim hands a stand-in instead of a raw window (WebKit — see message-shim.js),
+  // every identity check below compares against the real window behind it.
+  const unwrapWindow = window.vibetopUnwrapWindow || (w => w);
   const origins = config.origins;
   const physicalOrigin = window.location.origin;
   const messageOrigins = new Map();
@@ -151,18 +154,28 @@
       transfer=options.transfer;
     } else if(targetOrigin===undefined)targetOrigin='*';
     let samePhysical=false;
+    // Resolved here rather than borrowed from the bridge's top: this function is sliced whole
+    // by `bridge-hooks.test.cjs` and evaluated with only the names that test passes.
+    const unwrap = window.vibetopUnwrapWindow || (w => w);
+    // The recipient is the real window, whatever it was handed as. On WebKit the shim hands a
+    // page a stand-in for another window, so `parent`/`event.source` reach here as that proxy;
+    // every check below (the `knownWindows`/`popups`/`isChild` identity lookups) and the native
+    // send at the end want the window itself, and `native.postMessage.call(standIn, …)` is a
+    // `Window` brand check WebKit refuses. A real window unwraps to itself, so this is a no-op
+    // everywhere the stand-in is not in play.
+    target=unwrap(target);
     try {
       const physical=target.location.origin;
       samePhysical=physical===physicalOrigin || (physical==='null' && target.location.href==='about:blank' && !!target.document);
     }catch{}
     const destination=resolveMessageTarget({expected:targetOrigin,documentOrigin:config.documentOrigin,physicalOrigin,samePhysical,
       known:()=>{const physical=knownWindows.get(target);return physical?{physical,original:window.vibetopMessageOrigin(physical)}:null;},
-      parent:()=>target===window.parent?config.messageParent:null,
+      parent:()=>{const p=window.parent;return target===p||target===unwrap(p)?config.messageParent:null;},
       child:config.realmMode && isChild(window,target)?origin=>messageTarget(origin,'child'):null,
       sibling:config.realmMode && config.messageParent && target!==window && isChild(window.parent,target)?origin=>messageTarget(origin,'sibling'):null,
       // A popup this document opened, or the window that opened it: a main
       // document of that origin (see start(): popups).
-      top:config.realmMode && (popups.has(target) || (target===window.opener && target!==window))?origin=>messageTarget(origin,'top'):null});
+      top:config.realmMode && (popups.has(target) || ((target===window.opener||target===unwrap(window.opener)) && target!==window))?origin=>messageTarget(origin,'top'):null});
     // Where the message is going, written into the message itself. On the old engine this always
     // lands on an envelope: it wraps every message in `{message, originUrl, targetUrl, type}`
     // before this runs, and its receiving half refuses a message whose `targetUrl` does not match,
@@ -437,7 +450,7 @@
   }
   function send(message) {
     if (config.nested) return;
-    native.postMessage.call(window.parent,
+    native.postMessage.call(unwrapWindow(window.parent),
       Object.assign({type:'vibetop-browser'},config.navigation,message), config.parentOrigin);
   }
   const installHistory=window.vibetopInstallHistory;
@@ -527,7 +540,7 @@
     // open tabs or move the page by itself, as in a browser.
     const ask=(kind,url)=>{
       for(let w=window;;){let up;try{up=w.parent;}catch{return;}if(!up||up===w)return;w=up;
-        try{native.postMessage.call(w,{type:'vibetop-frame-link',kind,url},'*');}catch{}
+        try{native.postMessage.call(unwrapWindow(w),{type:'vibetop-frame-link',kind,url},'*');}catch{}
         if(kind==='parent')return;}
     };
     native.addEventListener.call(window,'message',event=>{
@@ -606,7 +619,7 @@
         native.setAttribute.call(form,'target','_self');
       });
       native.addEventListener.call(window,'message',event=>{
-        if(event.source!==window.parent || native.messageEventOriginGetter.call(event)!==config.parentOrigin)return;
+        if(event.source!==unwrapWindow(window.parent) || native.messageEventOriginGetter.call(event)!==config.parentOrigin)return;
         const data=event.data;
         if(!data || data.type!=='vibetop-browser-control' || data.tabId!==config.navigation.tabId || data.epoch!==config.navigation.epoch)return;
         event.stopImmediatePropagation();

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_736 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_737 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -759,6 +759,7 @@ _736 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the site is told the requester's real relationship to it, because a realm tab always claims `cross-site` and Google's RPCs read that pair as a CSRF probe](#browser-lite-the-site-is-told-the-requesters-real-relationship-to-it-because-a-realm-tab-always-claims-cross-site-and-googles-rpcs-read-that-pair-as-a-csrf-probe)
 - [Browser Lite: the door answers CORS preflights itself, because a preflight arrives with the cookie jar closed and a 401 on it kills the POST behind it before that POST is sent](#browser-lite-the-door-answers-cors-preflights-itself-because-a-preflight-arrives-with-the-cookie-jar-closed-and-a-401-on-it-kills-the-post-behind-it-before-that-post-is-sent)
 - [Browser Lite: a cross-origin link carries the document's own tab, because the config's `self` can arrive with its tab trimmed away](#browser-lite-a-cross-origin-link-carries-the-documents-own-tab-because-the-configs-self-can-arrive-with-its-tab-trimmed-away)
+- [Browser Lite: a stand-in must be idempotent, because one `MessageEvent` is dispatched to every listener and the second listener re-wrapped the first's stand-in](#browser-lite-a-stand-in-must-be-idempotent-because-one-messageevent-is-dispatched-to-every-listener-and-the-second-listener-re-wrapped-the-firsts-stand-in)
 
 <!-- END TOC -->
 
@@ -27995,3 +27996,47 @@ stops one page navigating another user's tab — the deny is correct, the empty 
 and threading the windowId into the config request's query, which only moves the fragility to
 whatever referrer policy trims the config request and would not help an already-open tab holding
 an older bundle.
+
+## Browser Lite: a stand-in must be idempotent, because one `MessageEvent` is dispatched to every listener and the second listener re-wrapped the first's stand-in
+
+**Symptom.** The Google apps launcher (the grid behind the app-grid button) opened its panel and
+then fell back to `Can't seem to load the app launcher right now` — on **both** WebKit (the
+iPhone) and Chromium, so it was not the WebKit trampoline bypass that the stand-ins were built
+for. The widget iframe had loaded and rendered the whole app list into its own DOM, and its
+`_ready`/`restyle` postMessages reached the host realm's `window` (a native listener saw them),
+yet the launcher still errored.
+
+**Cause.** Three things stacked, and only the last was the real killer. (1) On WebKit a
+cross-origin `WindowProxy.postMessage` is a fresh native trampoline in the caller's realm, so a
+widget's `parent.postMessage(msg, siteOrigin)` bypassed the patch and was dropped on the origin
+mismatch — the reason the stand-ins exist. (2) WebKit hands `parent`/`opener` as own
+`[Replaceable]` accessors that carry a **setter**; the stand-in seam refused any accessor with a
+setter, so it silently skipped `parent` on exactly the engine it was meant for. (3) The killer,
+engine-independent: `message-shim.js` seam 3 rewrites `event.source` to a stand-in with
+`Object.defineProperty` on the **shared** `MessageEvent`, and one event is dispatched to *every*
+message listener. The first listener's wrapper rewrote `source` to the stand-in `P`; the second
+listener's wrapper then called `standIn(P)` — and because `P` was not a key in `issued`, it built
+a **stand-in of a stand-in** `P2`. A page that compares `event.source` to a window it holds —
+gbar's launcher gate is exactly `event.source === iframe.contentWindow` — saw `P2` where
+`contentWindow` handed it `P`, the check failed, and gbar dropped the widget's `_ready` and
+showed its error. Both engines run the stand-ins (both keep `postMessage` as a window own
+property), so both broke.
+
+**Fix.** `standIn` is idempotent: a value already in `originals` (a stand-in we issued) returns
+itself, so re-wrapping the shared event is a no-op and every listener sees the one `P` that
+matches `contentWindow`. Two smaller fixes make the stand-in work where it is needed: seam 1b now
+preserves the accessor's own setter (a `[Replaceable]` assignment must still overwrite the
+accessor and stop standing in), and the bridge unwraps its `target` up front so its identity
+lookups and native send get the real window even when handed a stand-in. `message-shim.test.js`
+pins all three — the idempotency test dispatches one event through the wrapper twice and asserts
+both listeners get the same source stand-in. Verified on live that the launcher grid opens on
+both engines (the panel sizes to the widget's `restyle` 570px and renders the app list).
+
+**Rejected.** Unwrapping `event.source` back to the raw window in the wrapper (a page's
+`event.source.postMessage(reply)` would then hit the WebKit trampoline again — the stand-in is
+the point); making the wrapper clone the event per listener (a page that stashes `event.source`
+or compares identity across listeners would see a different object each time, and cloning a
+`MessageEvent`'s accessors is a trap); teaching the launcher to compare unwrapped windows (it is
+Google's code, not ours to change — and the general rule is that a stand-in must be transparent);
+and skipping the stand-ins on Chromium since it "works without them" (Chromium keeps `postMessage`
+own-on-window too, so the stand-ins are active there and the idempotency is what saves it).
