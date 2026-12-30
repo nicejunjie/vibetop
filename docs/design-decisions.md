@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_644 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_645 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -667,6 +667,7 @@ _644 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native CSS pass is a scanner, because the old engine's regex cannot see a quoted URL with a space](#browser-lite-the-native-css-pass-is-a-scanner-because-the-old-engines-regex-cannot-see-a-quoted-url-with-a-space)
 - [Browser Lite: a parity test against the old engine measured it *unpatched*, because requiring `gateway.cjs` is what applies the patches](#browser-lite-a-parity-test-against-the-old-engine-measured-it-unpatched-because-requiring-gatewaycjs-is-what-applies-the-patches)
 - [Browser Lite: the native engine uses `TextDecoder` as its charset-label table, rather than shipping one](#browser-lite-the-native-engine-uses-textdecoder-as-its-charset-label-table-rather-than-shipping-one)
+- [Browser Lite: the native engine's way out is `proxy/native-upstream.cjs`, not a file in `engine/`](#browser-lite-the-native-engines-way-out-is-proxynative-upstreamcjs-not-a-file-in-engine)
 
 <!-- END TOC -->
 
@@ -24421,3 +24422,44 @@ label to `TextDecoder` at decode time without normalising first (a caller compar
 `UTF-8` to `utf-8` is wrong half the time); reproducing the old engine's rejection of
 a quoted parameter (parity for its own sake, on a case where the browser and the
 header grammar both agree it is a label).
+
+## Browser Lite: the native engine's way out is `proxy/native-upstream.cjs`, not a file in `engine/`
+
+**Symptom.** `proxy/engine/adapter.cjs` names four jobs for an engine, and the third —
+upstream I/O — belongs to the engine. So the natural home for the native `fetch` is
+`proxy/engine/`, and it does not fit: dialling the guarded egress means Lite's own
+tunnel pool (`proxy/tunnel-pool-patch.cjs`), which carries Chrome's cipher order and
+signature algorithms because origins answer Node's default ClientHello with 429
+(Yahoo Finance's data API), and `engine/independence.test.js` forbids a require that
+resolves through `node_modules` anywhere under `engine/`.
+
+**Cause.** The pool is not a library. It is a function Lite serialises into
+hammerhead's `destination-request/agent.js` at build time, which is why it takes
+`BROWSER_TLS` as an argument rather than closing over it and why it is written in
+`var`-style ES5. Its behaviour is also what a native engine has to match — at most 8
+keep-alive tunnels per host, after `claude.ai`'s ~160 module scripts became 160
+simultaneous connections that a CDN started resetting — so writing a second CONNECT
+client would duplicate the part that was learned on real sites. The second surprise
+is that the egress refuses a destination in two voices: over HTTPS it fails the
+`CONNECT` (`403` + `X-VT-Blocked`, or `X-VT-Failed` naming why the dial failed), over
+plain HTTP it *answers the request itself* with those headers, which is why
+`gateway.cjs` still wraps the old engine's `sendRequest` to give the plain-HTTP voice
+the error page the HTTPS one already got.
+
+**Fix.** `proxy/native-upstream.cjs`, gateway-side, handed to the adapter as its
+`fetch`. It calls `createTunnelPool(BROWSER_TLS)` for `https:` and one keep-alive
+`http.Agent` with the absolute URI in the path for `http:` — the old engine's wire,
+including the `Host` of the destination rather than the proxy's. A refusal is one
+named error whichever scheme a site is on, and the *wording* is part of the contract:
+`page-error.cjs` classifies from the message text, so an upstream idle timeout says
+`Upstream timeout: …` rather than a sentence it cannot match, which would blame DNS
+for a slow site. Redirects are answered, not followed, because the old engine rewrites
+`Location` and lets the browser navigate.
+
+**Rejected.** Putting it in `engine/` (the independence rule is what keeps the seam
+honest — an engine that can reach `node_modules` can reach hammerhead again); a
+third-party proxy agent such as `https-proxy-agent` (a dependency for a tunnel Lite
+already ships and has tuned); following redirects inside the engine (a page's
+`history` would then contain a destination its proxy URL never mentioned); leaving the
+plain-HTTP `403` as a response and patching it at the gateway as the deployed path
+does (the two voices are the bug, not a detail to preserve).

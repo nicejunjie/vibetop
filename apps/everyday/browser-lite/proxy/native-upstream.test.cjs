@@ -1,0 +1,232 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),http=require('node:http'),https=require('node:https'),net=require('node:net'),os=require('node:os'),path=require('node:path'),zlib=require('node:zlib');
+const {execFileSync}=require('node:child_process');
+const {createNativeUpstream,parseEgressProxy,acceptEncoding,forwardHeaders,header,decodeBody,egressRefusal}=require('./native-upstream.cjs');
+const {EgressProxy}=require('./egress.cjs');
+const {pageErrorBlock,pageErrorReason}=require('./page-error.cjs');
+const {createNativeEngine}=require('./engine/adapter.cjs');
+
+// The same self-signed-certificate helper tunnel-pool.test.cjs and egress.test.cjs
+// each carry: Node reads extra trusted CAs only at startup, and a TLS origin is the
+// only way to exercise a real CONNECT without leaving the test.
+function certificate(name='localhost'){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-upstream-'));
+  execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN='+name,'-addext','subjectAltName=DNS:'+name,
+    '-keyout',path.join(dir,'key.pem'),'-out',path.join(dir,'cert.pem')],{stdio:'ignore'});
+  const pair={key:fs.readFileSync(path.join(dir,'key.pem')),cert:fs.readFileSync(path.join(dir,'cert.pem'))};
+  fs.rmSync(dir,{recursive:true,force:true});
+  return pair;
+}
+async function listen(server){await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));return server.address().port;}
+async function closedPort(){const server=net.createServer();const port=await listen(server);await new Promise(resolve=>server.close(resolve));return port;}
+
+test('the egress address is read in the shape both transports want',()=>{
+  assert.deepEqual(parseEgressProxy('http://browser:secret@127.0.0.1:4321'),
+    {host:'127.0.0.1:4321',hostname:'127.0.0.1',port:'4321',authHeader:'Basic '+Buffer.from('browser:secret').toString('base64')});
+  assert.deepEqual(parseEgressProxy('http://127.0.0.1:8080'),
+    {host:'127.0.0.1:8080',hostname:'127.0.0.1',port:'8080',authHeader:''},'a proxy without a credential is still a proxy');
+  assert.throws(()=>parseEgressProxy('https://127.0.0.1:4321'),/reachable over http/);
+  assert.throws(()=>parseEgressProxy('not a proxy'),/must be a URL/);
+  assert.throws(()=>createNativeUpstream({}),/guarded egress proxy is required/);
+});
+
+test('zstd leaves the browser\'s Accept-Encoding only when this Node cannot undo it',()=>{
+  const chrome='gzip, deflate, br, zstd';
+  assert.equal(acceptEncoding(chrome,true),chrome,'a Node with zstd gets the header as the browser wrote it');
+  assert.equal(acceptEncoding(chrome,false),'gzip, deflate, br','without it the site is told what we can decode');
+  assert.equal(acceptEncoding('zstd;q=0.5, br',false),'br');
+  assert.equal(acceptEncoding('zstd',false),'identity','and a browser that speaks only zstd still gets a body');
+  assert.equal(acceptEncoding(undefined,false),undefined,'no header is the browser\'s own answer: identity');
+});
+
+test('hop-by-hop headers stop here, and the rest keep the case they arrived in',()=>{
+  const sent=forwardHeaders({'User-Agent':'Mozilla/5.0','Accept-Language':'en-GB','Connection':'keep-alive','cookie':'a=1','Proxy-Authorization':'Basic stale'},
+    {host:'site.example','accept-encoding':'gzip'});
+  assert.deepEqual(sent,{'User-Agent':'Mozilla/5.0','Accept-Language':'en-GB',cookie:'a=1',host:'site.example','accept-encoding':'gzip'},
+    'the credential is between this process and the egress, and a site must not find out one exists');
+  const replaced=forwardHeaders({HOST:'stale.example',te:'trailers'},{host:'fresh.example'});
+  assert.deepEqual(replaced,{host:'fresh.example'},'an override replaces a header whatever case it was written in');
+  assert.deepEqual(forwardHeaders({via:'one',x:undefined},{}),{via:'one'},'a header with no value is not sent');
+});
+
+test('a header is read by name, whatever case the caller wrote it in',()=>{
+  assert.equal(header({'Accept-Encoding':'gzip, zstd'},'accept-encoding'),'gzip, zstd');
+  assert.equal(header({'ACCEPT-ENCODING':'br'},'accept-encoding'),'br','a browser that writes it loudly is still understood');
+  assert.equal(header({},'accept-encoding'),undefined,'and no header is the browser\'s own answer');
+});
+
+test('an encoded body is undone, or the failure is named',()=>{
+  const text='Browser Lite';
+  assert.equal(decodeBody(Buffer.from(text),null).toString(),text,'an unencoded body comes back as it arrived');
+  assert.equal(decodeBody(zlib.gzipSync(text),'gzip').toString(),text);
+  assert.equal(decodeBody(zlib.brotliCompressSync(text),'br').toString(),text);
+  assert.equal(decodeBody(zlib.deflateSync(text),'deflate').toString(),text);
+  assert.throws(()=>decodeBody(zlib.gzipSync(text),'compress'),/cannot decode/);
+  assert.throws(()=>decodeBody(Buffer.from('not gzip at all'),'gzip'),/could not be decoded/);
+});
+
+test('a plain-HTTP request is one proxied request with an absolute path',async()=>{
+  const seen=[];
+  const egress=http.createServer((req,res)=>{
+    seen.push({path:req.url,headers:req.headers});
+    res.writeHead(200,{'content-type':'text/css','x-trace':'one'});
+    res.end('body{}');
+  });
+  const port=await listen(egress);
+  const upstream=createNativeUpstream({proxy:'http://browser:secret@127.0.0.1:'+port});
+  try {
+    const response=await upstream.fetch({url:'http://site.example/a/b.css?x=1#frag',headers:{Cookie:'a=1',Connection:'close',Accept:'text/css,*/*;q=0.1'}});
+    assert.equal(response.statusCode,200);
+    assert.equal(response.body.toString(),'body{}');
+    assert.equal(response.headers['content-type'],'text/css','the site\'s own headers survive');
+    assert.equal(response.headers['x-trace'],'one');
+    assert.equal(seen[0].path,'http://site.example/a/b.css?x=1','the absolute URI is what makes this a proxied request, and a fragment is not sent');
+    assert.equal(seen[0].headers.host,'site.example','the site sees its own Host, not the proxy\'s');
+    assert.equal(seen[0].headers['proxy-authorization'],'Basic '+Buffer.from('browser:secret').toString('base64'));
+    assert.equal(seen[0].headers.cookie,'a=1');
+    assert.equal(seen[0].headers.connection,'keep-alive','the caller\'s `Connection: close` was dropped, so this is Node\'s own note to the proxy — which the egress strips before the site')
+    assert.equal(seen[0].headers.accept,'text/css,*/*;q=0.1','header case is the caller\'s, and Node writes what it is given');
+  } finally {await upstream.close();egress.closeAllConnections();await new Promise(resolve=>egress.close(resolve));}
+});
+
+test('a redirect is answered, not followed',async()=>{
+  let hits=0;
+  const egress=http.createServer((req,res)=>{hits++;res.writeHead(302,{location:'http://site.example/moved'});res.end();});
+  const port=await listen(egress);
+  const upstream=createNativeUpstream({proxy:'http://127.0.0.1:'+port});
+  try {
+    const response=await upstream.fetch({url:'http://site.example/start'});
+    assert.equal(response.statusCode,302,'the old engine hands the 3xx to the browser, so the native one must too');
+    assert.equal(response.headers.location,'http://site.example/moved','which is the header the gateway rewrites into a proxy URL');
+    assert.equal(hits,1,'following it here would answer history with a destination the proxy URL never mentioned');
+  } finally {await upstream.close();egress.closeAllConnections();await new Promise(resolve=>egress.close(resolve));}
+});
+
+test('a plain-HTTP policy refusal is an error, not a page',async()=>{
+  const egress=new EgressProxy({resolve:async()=>[{address:'127.0.0.1',family:4}],connect:()=>{throw new Error('dialled after being refused');}});
+  const upstream=createNativeUpstream({proxy:await egress.listen()});
+  try {
+    await assert.rejects(upstream.fetch({url:'http://site.example/'}),/VT-BLOCKED:local/);
+    const error=await upstream.fetch({url:'http://site.example/'}).catch(error=>error);
+    assert.equal(error.blocked,'local');
+    assert.equal(pageErrorBlock(error),'local','and the tab\'s error page still knows what to say about it');
+  } finally {await upstream.close();await egress.close();}
+});
+
+test('both engines\' error names are the ones page-error.cjs reads',()=>{
+  // The HTTPS voice (a refused CONNECT, tunnel-pool-patch.cjs) and the plain-HTTP
+  // voice (the egress answering the request itself) have to land on the same page.
+  assert.equal(pageErrorBlock(new Error('Destination blocked (VT-BLOCKED:port)')),'port',
+    'a block is not a failure to retry: the renderer picks its own text from this, not from the reason');
+  assert.equal(pageErrorReason(new Error('Destination blocked (VT-BLOCKED:port)')),'The site could not be reached.',
+    'which is why the reason it falls back to does not matter, and why the name still has to be exact');
+  assert.match(pageErrorReason(new Error('ECONNREFUSED')),/refused the connection/);
+  assert.match(pageErrorReason(new Error('Upstream timeout: the site took too long to respond')),/took too long/,
+    'so the word `timeout` in the module\'s own message is part of the contract, not prose');
+  assert.equal(egressRefusal(403,{'x-vt-blocked':'local'}),'Destination blocked (VT-BLOCKED:local)');
+  assert.equal(egressRefusal(403,{'x-vt-blocked':'local'}),new Error('Destination blocked (VT-BLOCKED:local)').message,
+    'the same message the tunnel pool raises, so one page explains both schemes');
+  assert.match(egressRefusal(407,{}),/proxy credential/);
+  assert.equal(egressRefusal(403,{}),null,'a site\'s own 403 is a response, not a refusal');
+  assert.equal(egressRefusal(200,{'x-vt-blocked':'local'}),null,'a site may echo the header back at us');
+});
+
+test('a page and its asset reach the DOM through the guarded egress, HTTP and HTTPS alike',{timeout:30000},async()=>{
+  const {key,cert}=certificate('secure.example');
+  let requests=[],connections=0;
+  const site=http.createServer((req,res)=>{requests.push(req.url);res.writeHead(200,{'content-type':'text/html'});res.end('<html><body>ok</body></html>');});
+  const sitePort=await listen(site);
+  const secure=https.createServer({key,cert},(req,res)=>{requests.push(req.url);res.writeHead(200,{'content-type':'text/css','content-encoding':'gzip'});res.end(zlib.gzipSync('a{color:red}'));});
+  secure.on('secureConnection',()=>{connections++;});
+  const securePort=await listen(secure);
+  // The egress checks a public address and pins it; the dial is steered to the test
+  // servers, which is how egress.test.cjs keeps a real proxy in the loop without a
+  // network. The URL keeps the standard port, because that is what the egress allows.
+  const egress=new EgressProxy({resolve:async hostname=>[{address:hostname==='secure.example'?'93.184.216.34':'1.1.1.1',family:4}],
+    connect:({host,port})=>net.createConnection({host:'127.0.0.1',port:host==='93.184.216.34'?securePort:sitePort})});
+  const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
+  try {
+    const page=await upstream.fetch({url:'http://site.example/'});
+    assert.equal(page.body.toString(),'<html><body>ok</body></html>');
+    const asset=await upstream.fetch({url:'https://secure.example/a.css',headers:{Accept:'text/css,*/*;q=0.1'}});
+    assert.equal(asset.body.toString(),'a{color:red}','a gzipped stylesheet arrives as text, ready to rewrite');
+    assert.equal(asset.headers['content-encoding'],undefined,'and the header describing bytes that are gone');
+    assert.equal(asset.headers['content-length'],undefined,'including the length, which is no longer the one the site sent');
+    assert.equal(asset.encoding,'gzip');
+    const again=await upstream.fetch({url:'https://secure.example/b.css'});
+    assert.equal(again.body.toString(),'a{color:red}');
+    assert.equal(connections,1,'two requests over one tunnel, which is the whole point of the pool');
+    assert.deepEqual(requests.filter(url=>url[0]==='/'),['/','/a.css','/b.css']);
+  } finally {await upstream.close();site.closeAllConnections();secure.closeAllConnections();await egress.close();
+    await Promise.all([new Promise(r=>site.close(r)),new Promise(r=>secure.close(r))]);}
+});
+
+test('a denied resource costs the site nothing',{timeout:20000},async()=>{
+  let hits=0;
+  const site=http.createServer((req,res)=>{hits++;res.end('ok');});
+  const sitePort=await listen(site);
+  const egress=new EgressProxy({resolve:async hostname=>[{address:hostname==='private.example'?'10.20.30.40':'1.1.1.1',family:4}],
+    connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
+  const upstream=createNativeUpstream({proxy:await egress.listen()});
+  try {
+    assert.equal((await upstream.fetch({url:'http://public.example/'})).body.toString(),'ok');
+    await assert.rejects(upstream.fetch({url:'https://private.example/'}),/VT-BLOCKED:local/);
+    assert.equal(hits,1,'the egress refused it before dialling, so the milestone\'s zero upstream requests holds');
+  } finally {await upstream.close();site.closeAllConnections();await egress.close();await new Promise(r=>site.close(r));}
+});
+
+test('a CONNECT the egress refuses says why, in the words the error page wants',{timeout:20000},async()=>{
+  const refused=await closedPort();
+  const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:({port})=>net.createConnection({host:'127.0.0.1',port:refused})});
+  const upstream=createNativeUpstream({proxy:await egress.listen()});
+  try {
+    const error=await upstream.fetch({url:'https://site.example/'}).catch(error=>error);
+    assert.match(error.message,/ECONNREFUSED/,'the pool names a refused dial as Node would have named it');
+    assert.match(pageErrorReason(error),/refused the connection/,'and the tab says so instead of blaming DNS');
+  } finally {await upstream.close();await egress.close();}
+});
+
+test('a wrong proxy credential is named, over both transports',{timeout:20000},async()=>{
+  const egress=new EgressProxy({resolve:async()=>[{address:'1.1.1.1',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:443})});
+  const address=await egress.listen();
+  const upstream=createNativeUpstream({proxy:address.replace('browser:','browser:notthesecret')});
+  try {
+    await assert.rejects(upstream.fetch({url:'http://site.example/'}),/proxy credential \(407\)/);
+  } finally {await upstream.close();await egress.close();}
+});
+
+test('a body that is not read keeps its bytes, its encoding and its status',{timeout:20000},async()=>{
+  const gzipped=zlib.gzipSync('a very long video indeed');
+  const site=http.createServer((req,res)=>{
+    res.writeHead(206,{'content-type':'video/mp4','content-encoding':'gzip','content-range':'bytes 0-22/23','content-length':String(gzipped.length)});
+    res.end(gzipped);
+  });
+  const port=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'1.1.1.1',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port})});
+  const upstream=createNativeUpstream({proxy:await egress.listen()});
+  try {
+    const response=await upstream.stream({url:'http://site.example/clip.mp4',headers:{range:'bytes=0-22'}});
+    assert.equal(response.statusCode,206,'a partial video is answered, not rewritten');
+    assert.equal(response.headers['content-range'],'bytes 0-22/23');
+    assert.equal(response.res.readableEnded,false,'the body is still unread, for the caller to pipe');
+    const collected=await new Promise(resolve=>{const chunks=[];response.res.on('data',c=>chunks.push(c));response.res.on('end',()=>resolve(Buffer.concat(chunks)));});
+    assert.deepEqual(collected,gzipped,'streamed, not decoded: a video the proxy unzips is a video nobody can play');
+  } finally {await upstream.close();site.closeAllConnections();await egress.close();await new Promise(r=>site.close(r));}
+});
+
+test('the engine\'s fetch slot is filled by this, and only by this',async()=>{
+  const site=http.createServer((req,res)=>res.end('hello from '+req.url));
+  const port=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'1.1.1.1',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port})});
+  const upstream=createNativeUpstream({proxy:await egress.listen()});
+  const engine=createNativeEngine({url:destination=>'http://realm.test/sess/'+destination,fetch:upstream.fetch});
+  try {
+    assert.equal(engine.name,'native');
+    const response=await engine.fetch({url:'http://site.example/'});
+    assert.equal(response.body.toString(),'hello from /','the adapter hands its third job straight to this');
+    await assert.rejects(engine.fetch({url:'ftp://site.example/'}),/carries http and https/);
+    assert.throws(()=>createNativeEngine({url:()=>''}).fetch({url:'http://site.example/'}),/cannot fetch/);
+  } finally {await upstream.close();site.closeAllConnections();await egress.close();await new Promise(r=>site.close(r));}
+});

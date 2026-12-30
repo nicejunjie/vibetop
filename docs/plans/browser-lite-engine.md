@@ -4,8 +4,10 @@ Status: **approved and in progress** (started 2026-12-29). Milestone 0 has lande
 and shipped; five engine modules are in — `url-codec.cjs`, pinned to the old
 engine's wire format, plus `rewrite-css.cjs`, `rewrite-html.cjs` and
 `request-path.cjs`, each pinned to the old engine's *answers* by a differential
-test, and `adapter.cjs` holding them behind the four-part interface — and Lite's own
-routes are answered at the gateway's door.
+test, and `adapter.cjs` holding them behind the four-part interface — Lite's own
+routes are answered at the gateway's door, and the adapter's third job has a real
+`fetch` through the guarded egress (`proxy/native-upstream.cjs`). Of the four jobs,
+only the client bundle still throws by name.
 Nothing user-visible changes until the native engine can serve a page, so
 `VERSION`/`sw.js` stay untouched until then.
 
@@ -95,6 +97,30 @@ status. What still needs the engine is the *require* of it: eight engine modules
 are loaded in `gateway.cjs` at module scope — before any request exists, so a
 native-only host cannot start without the old engine installed — with five more
 loaded lazily inside methods.
+
+**Landed since (`proxy/native-upstream.cjs`).** Part 3's `fetch`, which is what
+`engine/adapter.cjs` had been throwing by name for. It sits in `proxy/` rather than
+`engine/` on purpose: dialling the guarded egress means Lite's own tunnel pool —
+Chrome's ClientHello, at most 8 keep-alive tunnels per host, the named errors for a
+refused `CONNECT` — and `engine/independence.test.js` is what stops the engine reaching
+`node_modules` for it. So the gateway builds the way out and hands it in, and the
+native engine keeps the deciding half of part 3 that is already in
+`engine/request-path.cjs`. Three things it settles, each pinned by
+`proxy/native-upstream.test.cjs` against a real `EgressProxy` and a real TLS origin:
+
+- **One name for both voices of a refusal.** The egress fails an HTTPS `CONNECT` and
+  answers a plain-HTTP request itself, both with `X-VT-Blocked`/`X-VT-Failed`; here
+  they arrive as the same error, whose wording is a contract because
+  `page-error.cjs` classifies from the message text.
+- **Redirects are answered, not followed** — the old engine rewrites `Location` and
+  lets the browser navigate, so following them in the engine would answer `history`
+  with a destination the proxy URL never mentioned.
+- **A denied resource costs the site nothing**: the egress refuses before dialling,
+  which is the milestone's zero-upstream-requests assertion, tested rather than hoped.
+
+`stream()` exists for a body the proxy must not read (a video's `206` and
+`Content-Range` intact, still `Content-Encoding` as the site sent it); buffering and
+decoding gzip/deflate/br/zstd is `fetch()`'s.
 
 Two external reviews (`agy`, `codex`) rejected the first draft's two
 load-bearing ideas, and both corrections are adopted:
@@ -187,8 +213,7 @@ No build step.
 - `request-path.cjs` — what a response *is*: `resourceKind` (page / css / script /
   hls / manifest / text / raw) and `charsetOf` (BOM > `Content-Type` > the
   destination's `?charset=` > `<meta>` > HTTP's ISO-8859-1). **In** for the
-  classification half; the fetch half lands with the adapter, where it can be tested
-  against the real egress. Two things it does differently, both pinned in
+  classification half. Two things it does differently, both pinned in
   `proxy/request-path-parity.test.cjs`: it answers **once** (the old engine keeps
   independent booleans, so a `text/css` body requested by a `<script>` tag is two
   truths and the answer depends on which processor asks first), and it uses
@@ -206,8 +231,11 @@ No build step.
   sites, dynamic `import(expr)` and `import.meta.url` (Vite and webpack chunk
   loaders, WASM workers), and `eval`/`Function` sinks. Everything else is left as
   written and handled at runtime.
-- `request-path.cjs` — upstream fetch, kind/charset decision, header rewrite,
-  redirect replay.
+- `native-upstream.cjs` (in `proxy/`, not here) — the fetch half of part 3: the
+  absolute-URI request or the CONNECT tunnel, and the body undecoded or undone.
+  Header rewrite and the response's own policy stay at the gateway's door
+  (`server-headers.cjs`, Milestone 0); redirect *replay* is not needed at all, because
+  a redirect is answered rather than followed.
 - `client/` — the realm shim replacing `hammerhead.js` + `rammerhead.js`: DOM URL
   properties, `location`, `fetch`/`XMLHttpRequest`, `history`/`pushState`,
   `document.cookie` (the jar is server-side; keep synchronous `document.cookie`
@@ -224,8 +252,10 @@ directory and runs them again inside the bundle.
 - `adapter.cjs` — the four jobs behind one object, so the gateway can hold either
   engine without knowing which: `codec`/`url` (part 1), `rewrite` (part 2, dispatching
   on the kind `request-path.cjs` decided), `kind`/`charsetOf`/`decode` (part 3's
-  classification — its `fetch` throws by name until it owns a connection), and
-  `injectables` (part 4, throwing until `engine/client/` exists). **In** as a shape.
+  classification, plus a `fetch` the gateway supplies from
+  `proxy/native-upstream.cjs`), and `injectables` (part 4, the one job still throwing
+  until `engine/client/` exists). **In** as a shape, and three of its four jobs as
+  behaviour.
   It also owns the one policy every pass would otherwise decide for itself: what is
   not a request. An empty value, a bare `#fragment` and any scheme that is not
   http(s) or `about:` stay as written — which is where the native engine differs from
