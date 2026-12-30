@@ -285,6 +285,36 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'the jar was fed even though the mirror was not sent: '+upstream.headers.cookie);
   });
 
+  test('a cross-origin ask is answered by the destination\'s realm, and the page\'s own host is not',async()=>{
+    // The measured first blocker of the fixture's CORS step: a page on one origin fetching a
+    // second gets `403 Browser request unavailable`, because the client built the proxy URL on
+    // *its own* realm host and `registry.recover()` reads a realm host as a claim about which
+    // origin's bytes these are (digest of the context key and the destination's origin —
+    // `realm-policy.cjs`'s "Wrong realm host").
+    //
+    // The refusal is the thing being pinned, not the 403: the tempting fix for a red fixture is
+    // to let the door serve a foreign destination from the page's realm, and that would undo the
+    // fence — one origin, one realm host, so cookies, storage and a site's own view of `Origin`
+    // all have somewhere to live. The client has to name the destination's realm (the old engine
+    // does it in the page, from `resourceKey` and `realm-host.js`); this says the door will not
+    // paper over it. Both halves are asserted so the pair cannot be satisfied by a destination
+    // that was never reachable from here at all.
+    const page=await door.open('/');
+    const beacon=registry.scope.run({authorization},()=>gateway.url('http://beacon.example/p.gif',{context:mainContext(SITE)}));
+    const asked={image:true,referer:page.location};
+    const before=seen.filter(entry=>entry.url==='/p.gif').length;
+    const served=await door.get(new URL(beacon),asked);
+    assert.equal(served.status,200,'the destination\'s realm answers for it: '+served.status+' '+served.text.slice(0,80));
+    assert.equal(seen.filter(entry=>entry.url==='/p.gif').length,before+1,'and the site was dialled for it');
+    const misaddressed=new URL(beacon);
+    misaddressed.host=page.host;
+    assert.notEqual(misaddressed.host,new URL(beacon).host,'the page is on its own realm, so this really is a different host');
+    const refused=await door.get(misaddressed,asked);
+    assert.equal(refused.status,403,'the same destination on the wrong realm is a different claim: '+refused.status);
+    assert.equal(seen.filter(entry=>entry.url==='/p.gif').length,before+1,
+      'and it is refused before the dial, so a mistargeted ask costs the site nothing');
+  });
+
   test('a resource another context owns is refused, and the site is never dialled for it',async()=>{
     // The milestone's own words: a denied resource produces **zero upstream requests**. A second
     // document, on a realm of its own under a different top site, asks for the shop's script — so

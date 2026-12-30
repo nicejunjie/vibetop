@@ -424,10 +424,25 @@ and no `referer`, a real key verified in the browser, a cookie set by a handshak
 next socket, three refusals that cost the site nothing, and `revoke-lease` closing a live socket.
 What the column still stops at is the *page's* half: a **`WebSocket` construction shim** turning
 `new WebSocket('ws://site/socket')` into a proxy URL whose destination slot says `http://…`, because
-the wire format has no slot for a socket scheme (`docs/design-decisions.md`). What is left between
-this column and a page running unaided is therefore **workers**, **`postMessage` origins** and that
-shim — all three named, none a regression, and the log's only remaining 403s are the worker requests
-themselves.
+the wire format has no slot for a socket scheme (`docs/design-decisions.md`).
+
+**Asked last, the socket stopped hiding the rest.** That step used to sit before the images, CORS,
+modules and workers, so the one thing a native page cannot construct was the only thing the column
+ever reached. Run with it last, the column's next blocker is **CORS**: a page on `a.source-one.test`
+fetching `http://c.source-three.test/cors-allow` receives `403 Browser request unavailable`, and the
+page then fails to parse that sentence as JSON. The cause is measured rather than guessed — the
+door's own diagnostic names the throw as `recover()`'s `Wrong realm host`. The native client builds
+every proxy URL on the *page's* realm host (`bootstrap.js` passes `proxyHostname: proxy.hostname`,
+the host it read out of `location.href`), while a realm host is a claim about *whose* bytes are
+wanted. The old engine answers that in the page — `client-bridge.js`'s `mapOrigin` computes
+`realm-host.js`'s HMAC over the destination's origin from `config.resourceKey`, falling back to a
+synchronous `/__vt/map` — and the native page has neither that map nor the config to build it from,
+because `nativeInject` carries the bundle and not `/__vt/client.js`. `gateway-native.test.cjs` pins
+the door's side of it: the destination's realm answers a cross-origin ask and the page's own realm is
+refused *before the dial*, so the fix is known to belong to the client and cannot be bought by
+loosening `recover()`. What is left between this column and a page running unaided is therefore
+**workers**, **`postMessage` origins**, the **`WebSocket` construction shim**, and a **cross-origin
+realm map in the page** — four named gaps, none a regression.
 
 ## What the native engine cannot do yet (the known-gaps list)
 
@@ -460,8 +475,13 @@ says which it is.
   `history-shim.js` calls the native `pushState`/`replaceState` with the **proxy** URL of the
   destination, then records the realm, so the address bar reloads through the same door and
   `location.href` reads the site address afterwards. Worker construction, `postMessage` origins
-  and constructing a `WebSocket` still do not — and the bundle now installs itself, which was the
-  thing that made all of the above theoretical in a browser (see the milestone note above). `engine/client/cookie.js` is the cookie shim: a
+  and constructing a `WebSocket` still do not, and neither does **mapping an origin to its realm**:
+  `bootstrap.js` addresses every request it builds at the page's own realm host, so a cross-origin
+  `fetch` is refused by `recover()` rather than served (the milestone note above has the
+  measurement) — the page needs `realm-host.js` and the `resourceKey`/`realmHost` config the bridge
+  gets from `/__vt/client.js`, which the native inject does not carry. And the bundle now installs
+  itself, which was the thing that made all of the above theoretical in a browser (see the
+  milestone note above). `engine/client/cookie.js` is the cookie shim: a
   realm page's `document.cookie` is decoded out of the sync-cookie mirror rather than read
   off the browser's jar, and it keeps the page-visible jar **in memory** because the
   physical one truncates, evicts and refuses values — see
