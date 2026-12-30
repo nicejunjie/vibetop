@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_664 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_667 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -687,6 +687,9 @@ _664 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a realm page's `document.cookie` is decoded out of a mirror, and the mirror's name is the contract](#browser-lite-a-realm-pages-documentcookie-is-decoded-out-of-a-mirror-and-the-mirrors-name-is-the-contract)
 - [Browser Lite: the native JS rewrite vendors its parser, and edits spans rather than reprinting an AST](#browser-lite-the-native-js-rewrite-vendors-its-parser-and-edits-spans-rather-than-reprinting-an-ast)
 - [Browser Lite: the realm's `top` is found by counting realm ancestors, and degrades to the native frame where Chrome's list is absent](#browser-lite-the-realms-top-is-found-by-counting-realm-ancestors-and-degrades-to-the-native-frame-where-chromes-list-is-absent)
+- [Browser Lite: the engine seam `__vtEngine` is an alias on the hammerhead path, because the live product may not blink](#browser-lite-the-engine-seam-vtengine-is-an-alias-on-the-hammerhead-path-because-the-live-product-may-not-blink)
+- [Browser Lite: the door's own client bundle sits on the static list, because it holds no document's cookies](#browser-lite-the-doors-own-client-bundle-sits-on-the-static-list-because-it-holds-no-documents-cookies)
+- [Browser Lite: the native cookie mirror escapes `%` and `;`, where the old engine mirrors jar values raw](#browser-lite-the-native-cookie-mirror-escapes-and-where-the-old-engine-mirrors-jar-values-raw)
 
 <!-- END TOC -->
 
@@ -25239,3 +25242,105 @@ always (correct for a top-level realm page, and a lie for a site that frames its
 what breaks frame lookups); and treating a missing `ancestorOrigins` as zero ancestors, which
 would silently make every Safari and Firefox tab its own root and turn the frame-detection loop
 into a different bug on a different browser than the one it was fixed on.
+
+## Browser Lite: the engine seam `__vtEngine` is an alias on the hammerhead path, because the live product may not blink
+
+**Symptom.** Lite's own page code — `client-bridge.js` and the shims beside it — could not
+run on the second (native) engine: the bridge opened with
+`const engine = window['%hammerhead%']`, a global only the old engine's client defines. A
+native page had its realm shim and no bridge.
+
+**Cause.** The coupling was not one line but a contract, and the native client bundle
+defines none of those names: the bridge reads `nativeMethods` (the un-patched originals —
+fifteen names, from `xhrOpen` to `messageEventOriginGetter`), `utils.url` (five reads),
+`processors.domProcessor` (guarded), and writes `vtChildFrame`, which the blank-frame
+patch reads back through `%hammerhead%`. And the old engine's path is the live product,
+where a user-visible change needs a release bump — one this effort is avoiding — so the
+seam had to arrive without changing anything observable on that side.
+
+**Fix.** `window.__vtEngine`, with a surface that is not invented: it is the bridge's own
+reads, extracted from its source by regex and pinned against the lists the seam itself
+exports (`engine/client/engine-api.js` names them; `engine-seam.test.cjs` proves the two
+ends agree). On the hammerhead path the seam is an *alias* —
+`window.__vtEngine = window['%hammerhead%']` — the same object rather than a copy, so a
+`vtChildFrame` written through the seam is still read through `%hammerhead%`, and the only
+new thing a page can observe is the new name. The alias rides at the foot of
+`extra-url-attrs.js`, the last shim before the bridge in the bundle the gateway already
+serves, because `gateway.cjs`'s `bridgeSource` list belongs to another change and the seam
+must exist with *today's* gateway. On the native path `engine/client/engine-api.js`
+installs the seam when the bundle loads, captures the originals at load — the one moment
+before its own shims patch the window — and answers a URL read with a named error until
+the installer binds the codec.
+
+**Rejected.** A new shim file for the alias (it enters the bundle only when `gateway.cjs`
+lists it, and between landing and that line the live bridge would read `undefined`); an
+adapter object on the hammerhead path (a second object to keep in step, and
+`blank-frame.cjs` — inlined into the engine's own build, so out of reach from here — reads
+`vtChildFrame` through `%hammerhead%`); keeping a fallback read
+(`window.__vtEngine || window['%hammerhead%']` — the read this task exists to remove, kept
+alive); and binding the native seam eagerly (the page's URL codec does not exist at bundle
+load, and a silent `undefined` answer would look like a working page that rewrites
+nothing).
+
+## Browser Lite: the door's own client bundle sits on the static list, because it holds no document's cookies
+
+**Symptom.** With `VT_BROWSER_ENGINE=native`, a realm page got its rewritten HTML — and the
+`<script src="/__vt/engine/client.js?v=…">` the door had just injected came back
+`403 Browser request unavailable`. The page therefore ran no shim at all, which showed up
+downstream as a `location` that named the realm host rather than the site, and as a rewritten
+script body whose `__vt$loc(…)` call was a `ReferenceError`.
+
+**Cause.** `gate()` admits Lite's own scripts in two different ways and the difference is a
+security decision, not tidiness. A short list of *static* engine scripts is served before any
+document proof; a second list (`/task.js`, `/iframe-task.js`, `/__vt/client.js`) must carry a
+`?document=` the registry can verify, because a task script embeds *this document's* non-HttpOnly
+cookies and so another physical origin must not be able to read it. The native bundle was in
+neither list, so it fell through to the last line of `gate()` — refuse rather than use
+Hammerhead's arbitrary-path Referer fallback — and the refusal looked like a policy about the
+page when it was a policy about a path nobody had added.
+
+**Fix.** `clientBundlePath` joins the static list. The claim it has to earn is "no per-document
+bytes", and it does: the body is the same concatenation for every tab, cache-busted by the hash
+of its own bytes, and the realm host in front of it was already verified before the path was
+read. The `?document=` route would have asked the page to prove which document it belongs to and
+the door would have learned nothing it had not derived itself.
+
+**Rejected.** Putting it on the `?document=` list (the injection would have to write a parameter
+whose only answer is "the document making this request", and a resource-only realm would then
+need a document it does not have); and softening the fall-through into a Referer fallback, which
+is exactly what that line refuses to do — a copied proxy URL is not proof of who asked.
+
+**Trap worth naming.** The 403 said *Browser request unavailable*, the same body the door gives a
+cross-origin page that is not allowed in. Nothing in it distinguishes "you are not admitted" from
+"this path is nobody's", so the diagnosis came from reading `gate()`'s admission lists rather
+than from the response.
+
+## Browser Lite: the native cookie mirror escapes `%` and `;`, where the old engine mirrors jar values raw
+
+**Symptom.** Writing the door's half of the sync-cookie mirror (`proxy/native-cookie.cjs`)
+surfaced a disagreement about what a mirror *value* means: the page-side shim
+(`engine/client/cookie.js`) escapes `%`→`%25` and `;`→`%3B` when it writes a copy and unescapes on
+the way back, while the old engine's transform puts the jar's value on the wire untouched. A
+cookie whose value holds a literal `%XX` therefore reads back differently on the two engines.
+
+**Cause.** The old engine mirrors a jar value into the value position of a cookie pair, which a
+browser's parser terminates at the first `;` — safe only because jar values almost never hold
+one — and it never re-decodes, so `50%25off` survives by never being looked at. The shim cannot
+afford that: a page's own `document.cookie` write may contain a `;`, and the mirror name is where
+the cookie's real domain, path and expiry travel, so the value has to be bounded without
+truncating it.
+
+**Fix.** Keep the divergence and pin it, rather than bend either side: the native pair — door and
+shim — is self-consistent, and `native-cookie.test.cjs` asserts the two ends against each other
+(the door's key is *equal* to the shim's own `keyFor` output for the same cookie, and the two
+value codecs agree on a list of awkward inputs) instead of against a description of each other. A
+page on the native path reads exactly what the jar holds, byte for byte.
+
+**Rejected.** Making the shim pass values raw to match hammerhead (a `;` in a site's value would
+silently end the pair, and escaping `%` first is what lets a site's own `%3B` survive a round
+trip as `%3B`); making the door pass values raw to match hammerhead (the shim is already tested
+and already in the bundle, and its escaping is the half with nowhere to put a `;`); and
+normalising the wire so both engines could share one realm's copies — the engine is a *process*
+choice, so no two engines ever share a jar, and the only crossing is an engine switch on a
+deploy, where existing copies are re-read under the new escaping and are ten-minute-bounded
+anyway.

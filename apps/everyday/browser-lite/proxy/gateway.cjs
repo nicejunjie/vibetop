@@ -90,6 +90,10 @@ const {createNativeEngine, clientBundle} = require('./engine/adapter.cjs');
 const {createNativeServe} = require('./native-serve.cjs');
 const {createNativeUpstream} = require('./native-upstream.cjs');
 const {upstreamHeaders, responseHeaders, requestDescriptor} = require('./native-request.cjs');
+// Both directions of the cookie mirror for the native path: the `__Host-s|…` copies the jar's
+// new cookies become on their way to the tab, and the `__Host-c|`/`__Host-cw|` copies the page
+// wrote become a fold on their way to the jar (`native-cookie.cjs`).
+const {serverSyncCookies, clientSyncCopies} = require('./native-cookie.cjs');
 // Which physical host a destination is served from — the door's own policy, and the reason
 // `realm-origins.cjs` and `realm-policy.cjs` exist. It used to live inside a monkeypatch of
 // the old engine's URL builder; see the header of `realm-url.cjs` for why that changed.
@@ -441,16 +445,29 @@ class BrowserGateway {
     // already-proxied URL included. A URL a body carries says its own type and inherits
     // nothing; only a redirect does, and that is `descriptor.redirectContext`.
     const url = (destination,options = {}) => this.url(destination,{windowId,...options});
-    // The jar is the door's, and on this path it is fed here. What travels upstream is what
-    // the jar holds for the *site's* address — never the tab's own `Cookie`, whose names are
-    // Lite's sync-cookie keys rather than the site's (`sync-cookie-policy.cjs`, and
-    // `native-request.cjs` says why that matters). What the site answers with goes back into the
-    // jar rather than to the tab: a `Domain=.example.com` cookie would be refused against a
-    // `bl-…` realm host anyway, and the sync-cookie mirror above is a hammerhead transform this
-    // path does not run yet, so a native tab has no `document.cookie` to be wrong about.
+    // The jar is the door's, and on this path it is fed and read here. What travels upstream
+    // is what the jar holds for the *site's* address — never the tab's own `Cookie` as written,
+    // whose names are Lite's sync-cookie keys rather than the site's (`sync-cookie-policy.cjs`,
+    // and `native-request.cjs` says why that matters): the page-set copies are folded into the
+    // jar first, so a cookie the page wrote travels under the site's own name, and a tombstone
+    // removes one. The refusals below are the old engine's `_applyClientSyncCookie` checks —
+    // this session's copies only, Secure needs https, SameSite=None needs Secure, and a tainted
+    // (cross-site) context sends only SameSite=None.
     // The store saves the jar itself: `CookieStore.get` wraps `_set` to do that on a change.
     const jar = this.session.cookies;
     let jarHost = ''; try { jarHost = new URL(parsed.destUrl).hostname; } catch {}
+    if (jar && jarHost && req.vtRole === 'auth') {
+      const Cookie = toughCookieFor(this.engine).Cookie;
+      const thirdParty = req.vtRealm && cookieContext(req.vtRealm) === 'none';
+      for (const copy of clientSyncCopies(req.headers.cookie,{sid:this.session.id})) {
+        if (copy.secure && !parsed.destUrl.startsWith('https:')) continue;
+        if (copy.sameSite === 'none' && !copy.secure) continue;
+        if (thirdParty && copy.sameSite !== 'none') continue;
+        jar._set(parsed.destUrl,new Cookie({key:copy.name,value:copy.value,path:copy.path,
+          domain:copy.hostOnly?undefined:copy.domain,
+          expires:copy.expires===null?'Infinity':new Date(copy.expires),secure:copy.secure}),true);
+      }
+    }
     const cookie = jar && jarHost ? jar.getHeader({url:parsed.destUrl,hostname:jarHost}) : null;
     const pipeline = this.nativeServe || (options => createNativeServe({
       engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
@@ -464,14 +481,22 @@ class BrowserGateway {
       requested:descriptor.requested,
       redirectContext:descriptor.redirectContext,
     });
-    // Into the jar, and out of the tab's headers: `responseHeaders` drops `set-cookie` because
-    // the realm's cookie space is not the site's, which is only honest while something keeps
-    // the value — that something is this line.
+    // Into the jar, and out of the tab's headers as its mirror: `responseHeaders` drops the
+    // site's raw `set-cookie` because the realm's cookie space is not the site's, and what the
+    // tab gets instead is one `__Host-s|…` copy per cookie the jar stored (HttpOnly ones
+    // excluded, `native-cookie.cjs`) — the format `engine/client/cookie.js` consumes. A realm
+    // no document can read gets none of them, and its unreadable leftovers are expired on the
+    // way past: the pile-up guard of `sync-cookie-policy.cjs`, the same one the old engine's
+    // transform runs (`installCors`).
+    let syncCookies = [];
     if (jar && jarHost && result.headers && result.headers['set-cookie'])
-      jar._set(parsed.destUrl,[].concat(result.headers['set-cookie']),false);
+      syncCookies = serverSyncCookies(jar._set(parsed.destUrl,[].concat(result.headers['set-cookie']),false),
+        {sid:this.session.id});
+    syncCookies = realmSyncCookies(syncCookies,this.registry.isRealm?req.vtRealm:null,req.headers.cookie);
     const headers = responseHeaders(result,{
       registry:this.registry,parentOrigin:this.parentOrigin,trustedAncestors:this.trustedAncestors,
       realmOrigin:physical,role:req.vtRole,anonymous:!!req.vtAnonymous,workerCsp:req.vtWorkerCsp||null,
+      syncCookies,
       // The old engine's rule, whose `ctx.isPage` is what this pipeline calls kind `page`.
       document:result.kind === 'page' || descriptor.iframe || descriptor.eventSource,
     });
@@ -1044,7 +1069,11 @@ class BrowserGateway {
       return deny(res);
     }
     if (upgrade || req.method !== 'GET') return deny(res);
-    const staticPaths = [workerModule().runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js'];
+    // Our client bundle joins the static engine scripts rather than the `?document=` list
+    // below: it is the same bytes for every tab (cache-busted by content hash) and carries no
+    // per-document state, so — like `/__vt/bridge.js` — it needs no document proof to be read.
+    // The realm host in front of it was already verified above; the path is the only new fact.
+    const staticPaths = [workerModule().runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js',clientBundlePath];
     if (staticPaths.includes(location.pathname)) return false;
     if (!auth) return deny(res);
     if(this.registry.isRealm && req.vtRealm.resourceOnly)return deny(res);

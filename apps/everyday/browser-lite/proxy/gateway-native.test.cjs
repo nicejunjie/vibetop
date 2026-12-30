@@ -10,6 +10,7 @@ const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os
 const {BrowserGateway}=require('./gateway.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
 const {EgressProxy}=require('./egress.cjs');
+const {mainContext}=require('./realm-policy.cjs');
 const codec=require('./engine/url-codec.cjs');
 const {codec:seamCodec}=require('./engine-choice.cjs');
 
@@ -39,10 +40,12 @@ const UPSTREAM={
   // A cookie scoped to a path no other request is on, so that "the jar was fed" cannot be
   // proved by a cookie that would have travelled anyway.
   '/private':{status:200,headers:{'content-type':'text/html','set-cookie':'priv=1; Path=/private'},body:'<p>private</p>'},
+  // Served from a second origin, so its realm is resource-only (no document reads it).
+  '/p.gif':{status:200,headers:{'content-type':'image/gif','set-cookie':'hit=1; Path=/'},body:'GIF89a'},
 };
 
 describe('a request the native engine answers',{timeout:25000},()=>{
-  let source,egress,registry,gateway,door,seen,epoch=0;
+  let source,egress,registry,gateway,door,seen,authorization,epoch=0;
   before(async()=>{
     door={};seen=[];
     source=http.createServer((req,res)=>{
@@ -61,13 +64,18 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     gateway=new BrowserGateway({registry,ingressIdentity:identity,engineSessionId:'stableTestEngine',
       externalProxy:await egress.listen(),parentOrigin,cookieFile:path.join(directory,'cookies.json'),engine:'native'});
     await gateway.listen(socketPath);
-    const authorization={...identity,lease:'b'.repeat(32),relay:'test.relay',expires:Math.floor(Date.now()/1000)+120};
+    authorization={...identity,lease:'b'.repeat(32),relay:'test.relay',expires:Math.floor(Date.now()/1000)+120};
     const identityHeaders=Object.fromEntries(Object.entries(authorization).map(([k,v])=>['X-VT-Browser-'+k,String(v)]));
-    door.get=(url,{referer=parentOrigin+'/',method='GET',range=null}={})=>new Promise((resolve,reject)=>{
+    // `cookie` replaces the tab's whole `Cookie` header (a test asking the door to read a
+    // mirror copy out of it sends the realm's own session cookie beside that copy);
+    // `image:true` asks as an image would, which is how a resource-only realm is reached.
+    door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
         headers:{...identityHeaders,Host:url.host,'X-VT-Browser-Role':'auth',Accept:'text/html,application/xhtml+xml',
-          'User-Agent':'Mozilla/5.0 (test)','Sec-Fetch-Dest':'iframe','Sec-Fetch-Mode':'navigate','Sec-Fetch-Site':'same-site',
-          Referer:referer,Cookie:'realm=mine',...(range?{Range:range}:{})}},res=>{
+          'User-Agent':'Mozilla/5.0 (test)',
+          ...(image?{'Sec-Fetch-Dest':'image','Sec-Fetch-Mode':'no-cors'}:{'Sec-Fetch-Dest':'iframe','Sec-Fetch-Mode':'navigate'}),
+          'Sec-Fetch-Site':'same-site',
+          Referer:referer,Cookie:cookie,...(range?{Range:range}:{})}},res=>{
             const chunks=[];res.on('data',chunk=>chunks.push(chunk));
             res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,text:Buffer.concat(chunks).toString('utf8')}));});
       request.on('error',reject);request.end();});
@@ -128,7 +136,14 @@ describe('a request the native engine answers',{timeout:25000},()=>{
   test('the header policy is the door\'s, whichever engine answered',()=>{
     const headers=door.opened.page.headers;
     assert.equal(headers['x-frame-options'],undefined,'a realm tab is framed by Lite, not by the site');
-    assert.equal(headers['set-cookie'],undefined,'the jar is not fed from this path yet — a named gap');
+    // `/` set `sid=1; Path=/`. The tab does not see that raw line — it sees the mirror copy
+    // `engine/client/cookie.js` reads: the site's name, domain and path inside a `__Host-s|…`
+    // key carrying this session's id, bounded to ten minutes of transport.
+    const mirrors=headers['set-cookie'];
+    assert.ok(Array.isArray(mirrors)&&mirrors.length===1,'one mirror copy for the cookie the site set: '+JSON.stringify(mirrors));
+    assert.match(mirrors[0],/^__Host-s\|stableTestEngine\|sid\|shop\.example\|%2F\|\|/,'the shim\'s own key format, not the site\'s name: '+mirrors[0]);
+    assert.ok(mirrors[0].endsWith(';path=/;Secure;max-age=600'),'a live server copy is ten-minute transport: '+mirrors[0]);
+    assert.ok(!mirrors.some(line=>line.startsWith('sid=')),'and never the site\'s raw line: '+JSON.stringify(mirrors));
     assert.match(headers['content-security-policy'],/frame-ancestors/,'the embed policy is the door\'s');
     assert.match(headers['content-security-policy'],/sandbox allow-scripts/,'and the sandbox rides on it');
     assert.equal(headers['cache-control'],'no-store','a rewritten document is never stale');
@@ -179,8 +194,9 @@ describe('a request the native engine answers',{timeout:25000},()=>{
 
   test('the jar is fed from this path: what a site set comes back, and only where it belongs',async()=>{
     const {location}=door.opened;
-    // `/` set `sid=1; Path=/` on the way in and the tab never saw it (the realm's cookie space
-    // is not the site's), so the only way it can reach the site again is through the door's jar.
+    // `/` set `sid=1; Path=/` on the way in; the tab saw a mirror copy of it but never the
+    // raw line (the realm's cookie space is not the site's), so the only way it can reach the
+    // site again is through the door's jar.
     await door.get(new URL(door.scriptUrl),{referer:location});
     const upstream=seen.filter(entry=>entry.url==='/app.js').pop();
     assert.equal(upstream.headers.cookie,'sid=1','the site gets its own cookie back: '+upstream.headers.cookie);
@@ -193,7 +209,61 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(again.headers.cookie,'sid=1',
       'and a cookie scoped to Path=/private is not sent for /app.js — the jar is doing the matching, not the door: '+again.headers.cookie);
     const tab=await door.get(new URL(door.scriptUrl),{referer:location});
-    assert.equal(tab.headers['set-cookie'],undefined,'the tab still sees no cookie of the site\'s: '+JSON.stringify(tab.headers['set-cookie']));
+    assert.equal(tab.headers['set-cookie'],undefined,
+      'a response that set no cookie sends no header at all — nothing to mirror never falls back to the site\'s raw lines: '+JSON.stringify(tab.headers['set-cookie']));
+  });
+
+  test('a cookie the page wrote reaches the site, and a tombstone removes one from the jar',async()=>{
+    const {location}=door.opened;
+    // Mirror copies exactly as `engine/client/cookie.js` writes them: the site's name, domain
+    // and path URI-encoded inside the key, this session's id, the times base-36, the flags
+    // JSON, and the value encoded for `%` and `;`. The door must read them back in the site's
+    // own terms — and a copy whose key says it is already expired must not travel at all.
+    const stamp=Date.now(),b36=n=>n.toString(36);
+    const flags=encodeURIComponent(JSON.stringify({secure:false,sameSite:'',hostOnly:true}));
+    const copy=(name,value,{expires=''}={})=>
+      `__Host-cw|stableTestEngine|${name}|shop.example|%2F|${expires}|${b36(stamp)}||${flags}=${value}`;
+    await door.get(new URL(door.scriptUrl),{referer:location,
+      cookie:'realm=mine; '+copy('theme','dark')+'; '+copy('pair','a%3Bb%25c')+'; '+copy('stale','x',{expires:b36(stamp-60000)})});
+    const upstream=seen.filter(entry=>entry.url==='/app.js').pop();
+    assert.match(upstream.headers.cookie||'',/(?:^|; )theme=dark(?:;|$)/,
+      'the page\'s copy reached the site under the site\'s own name: '+upstream.headers.cookie);
+    assert.match(upstream.headers.cookie||'',/(?:^|; )pair=a;b%c(?:;|$)/,
+      'the value came back decoded — `%3B` was a `;` and `%25` a `%`: '+upstream.headers.cookie);
+    assert.ok(!/(^|; )stale=/.test(upstream.headers.cookie||''),
+      'a copy whose key\'s expiry has passed is not sent: '+upstream.headers.cookie);
+    // The shim's spelling of a delete: the key with a past `expires` and an empty value.
+    await door.get(new URL(door.scriptUrl),{referer:location,
+      cookie:'realm=mine; '+copy('sid','',{expires:b36(Date.now())})});
+    const tombstone=seen.filter(entry=>entry.url==='/app.js').pop();
+    assert.ok(!/(^|; )sid=1/.test(tombstone.headers.cookie||''),
+      'the tombstone removed the jar\'s copy before the site was asked: '+tombstone.headers.cookie);
+    assert.match(tombstone.headers.cookie||'',/(?:^|; )theme=dark(?:;|$)/,'and removed only that one: '+tombstone.headers.cookie);
+    await door.get(new URL(door.scriptUrl),{referer:location});
+    const after=seen.filter(entry=>entry.url==='/app.js').pop();
+    assert.ok(!/(^|; )sid=/.test(after.headers.cookie||''),
+      'the removal outlives the tombstone — it left the jar, not just that request: '+after.headers.cookie);
+  });
+
+  test('a resource-only realm gets no mirror copies: the pile-up guard, natively',async()=>{
+    // A tracking-pixel realm — a second origin under the page's context, so no document on it
+    // can read a sync cookie. Without `sync-cookie-policy.cjs` here, every beacon's cookies
+    // would pile onto the realm host until the browser's per-site cap evicted Lite's session
+    // (weather.com left ~80); remove the filter and this test fails on the first assertion.
+    const pixel=registry.scope.run({authorization},()=>gateway.url('http://pixel.example/p.gif',{context:mainContext(SITE)}));
+    // Asked for *by the shop page*, so the tab sends that page's address as its Referer: a
+    // resource-only realm has no document of its own, and `realm-gate.cjs`'s `sourceRecord`
+    // reads the referer to decide which context asked. Without it the ask is anonymous, which
+    // is a real answer the door gives — just not the one that carries SameSite cookies.
+    const asked={image:true,referer:door.opened.location};
+    const first=await door.get(new URL(pixel),asked);
+    assert.equal(first.status,200,first.text);
+    assert.equal(first.headers['set-cookie'],undefined,
+      'the site set `hit=1` and this realm sees no copy of it: '+JSON.stringify(first.headers['set-cookie']));
+    await door.get(new URL(pixel),asked);
+    const upstream=seen.filter(entry=>entry.url==='/p.gif').pop();
+    assert.equal(upstream.headers.cookie,'hit=1',
+      'the jar was fed even though the mirror was not sent: '+upstream.headers.cookie);
   });
 
   test('a redirect becomes a proxy URL the tab can follow, and lands on the site',async()=>{

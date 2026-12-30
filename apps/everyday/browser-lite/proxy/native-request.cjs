@@ -18,9 +18,11 @@
 // `server-headers.cjs` (referrer-policy, permissions-policy, the reporting headers) is
 // applied by the gateway to every answer it gives, engine included, so it is not repeated
 // here. And the cookie *jar* is not here either: the door hands `upstreamHeaders` the header
-// the jar produced for the site's address, and puts the response's `Set-Cookie` back into that
-// jar itself — a jar is state, and this module is a policy: it decides what a request and a
-// response look like and holds nothing between the two.
+// the jar produced for the site's address (after folding the tab's page-set mirror copies in,
+// `native-cookie.cjs`), hands `responseHeaders` the filtered mirror to send in place of the
+// site's raw `Set-Cookie` lines, and puts those lines back into that jar itself — a jar is
+// state, and this module is a policy: it decides what a request and a response look like and
+// holds nothing between the two.
 //
 // ONE DECISION THAT IS NOT ABOUT HEADERS
 //
@@ -38,15 +40,16 @@ const {parseResourceType} = require('./engine/url-codec.cjs');
 // A response header the door decides for itself, whatever the site sent.
 //   x-frame-options — a realm tab is framed by Lite, not by the site, and the old
 //     engine drops it for the same reason (gateway.cjs's `installCors`).
-//   set-cookie — the realm's jar owns cookies, and `gateway.serveNative` feeds that jar from
-//     this path, which is what makes dropping it honest rather than lossy: the value is kept,
-//     just not where the site expects. A `Domain=.example.com` cookie would be refused against
-//     a `bl-…` realm host anyway. What the native path does not yet send instead is the
-//     *mirror*: on the old engine a realm page's `document.cookie` is hammerhead's own cookie
-//     sandbox reading the `__Host-s|…` copies its pipeline generates (Lite's `client-bridge.js`
-//     only layers the async `cookieStore` API over whatever `document.cookie` the engine left),
-//     so until this path generates those copies a native page reads only what it set itself —
-//     which `engine/client/cookie.js` makes work, and which `sync-cookie-policy.cjs` filters.
+//   set-cookie — the realm's cookie space is not the site's, and a `Domain=.example.com`
+//     line would be refused against a `bl-…` realm host anyway. Dropping the site's raw
+//     lines is honest because the value is kept (the jar is fed from this path) and is said
+//     again in a form the realm can carry: `gateway.serveNative` hands `responseHeaders` the
+//     *mirror* — the `__Host-s|…` copies `native-cookie.cjs` formats from what the jar stored
+//     and `sync-cookie-policy.cjs` filters — and it travels as `set-cookie` in its place.
+//     This module formats no copy itself; it stays a policy handed values, with no jar in
+//     sight. On the old engine the same job is hammerhead's cookie sandbox reading the
+//     `__Host-s|…` copies its pipeline generates, and `engine/client/cookie.js` is the
+//     native page's reader of them.
 const DROPPED = new Set(['x-frame-options', 'set-cookie']);
 
 // The sandbox the embed policy is enforced with, even when a site finds a URL the
@@ -63,13 +66,15 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * destination's origin would make every same-site request look cross-site.
  *
  * `cookie` is the header the door's jar produced for the destination's address, and a tab's own
- * `Cookie` is deliberately never used. The browser's cookie for a realm is not the site's: raw
- * `Set-Cookie` lines never reach the tab, which instead holds the *sync* cookies
+ * `Cookie` is deliberately never forwarded as written. The browser's cookie for a realm is not
+ * the site's: raw `Set-Cookie` lines never reach the tab, which instead holds the *sync* cookies
  * (`__Host-s|<session>|<name>|<site>|…`, `sync-cookie-policy.cjs`) that let a first-party page
- * read `document.cookie` synchronously. Forwarding the tab's header would therefore introduce
- * the site to a list of names Lite invented and hide the cookies it actually set. Passing the
- * jar's answer in as an argument, rather than reading a jar here, is what keeps this module a
- * policy that holds no state between requests.
+ * read `document.cookie` synchronously. Forwarding the tab's header as-is would therefore
+ * introduce the site to a list of names Lite invented and hide the cookies it actually set — so
+ * the page-set copies are folded into the jar first (`native-cookie.cjs`'s `clientSyncCopies`,
+ * applied by `gateway.serveNative`), and the jar's answer, in the site's own names, is what
+ * travels. Passing that answer in as an argument, rather than reading a jar here, is what keeps
+ * this module a policy that holds no state between requests.
  */
 function upstreamHeaders({headers = {}, cookie = null, destination = ''} = {}) {
   const out = {};
@@ -158,9 +163,15 @@ function requestDescriptor(parsed = {}, {dest = ''} = {}) {
  * `realmOrigin` is the origin the site was told this tab has — the realm's own address,
  * which is what an `Access-Control-Allow-Origin` will name if the site is answering the
  * request we actually made.
+ *
+ * `syncCookies` is the filtered mirror (`__Host-s|…` copies, `native-cookie.cjs`'s
+ * `serverSyncCookies` through `realmSyncCookies`) the tab gets *instead of* the site's raw
+ * `Set-Cookie` lines: an array, and an empty one says the header does not travel at all —
+ * "nothing to send" must never fall back to the site's own lines, which the realm's document
+ * could neither read nor delete.
  */
 function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [], realmOrigin = null,
-  role = 'auth', anonymous = false, document = false, workerCsp = null} = {}) {
+  role = 'auth', anonymous = false, document = false, workerCsp = null, syncCookies = null} = {}) {
   const out = {};
   for (const [name, value] of Object.entries(result.headers || {})) {
     const lower = String(name).toLowerCase();
@@ -168,6 +179,9 @@ function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [],
     if (HOP_BY_HOP.has(lower) || DROPPED.has(lower)) continue;
     out[lower] = value;
   }
+  // The mirror stands in for the dropped `set-cookie` (`DROPPED` above). Nothing to mirror
+  // means no header, never the site's raw lines.
+  if (syncCookies && syncCookies.length) out['set-cookie'] = syncCookies;
 
   // gateway.cjs: `value === ctx.dest.reqOrigin ? ctx.getProxyOrigin() : undefined`. In
   // realm mode both sides of that are the realm's origin, so the rule reads: keep `*`,

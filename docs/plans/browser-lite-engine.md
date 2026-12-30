@@ -424,8 +424,8 @@ says which it is.
   is still missing is everything the *bridge* does today: Lite's own page shims
   (`client-bridge.js` and the eight beside it) are not injected on the native path, because
   they read `window['%hammerhead%']`, so a native page has its realm shim and nothing else.
-- **A native page's cookies go one way, and there is no POST.** Three pieces, landed in two
-  of them. **(1) The jar is fed:** `gateway.serveNative()` asks it for the site's own address
+- **A native page's cookies go both ways, and there is still no POST.** Three pieces, all three
+  landed. **(1) The jar is fed:** `gateway.serveNative()` asks it for the site's own address
   and sends that upstream, and puts the response's `Set-Cookie` into it instead of dropping it,
   while the tab still receives none (`gateway-native.test.cjs`: a `sid` comes back on a later
   same-origin request, a `Path=/private` cookie is not sent for `/app.js`, and the tab sees no
@@ -435,15 +435,24 @@ says which it is.
   page sees `sid=abc123` and never a `__Host-…` name, and that a window with no `document`
   reports the skip rather than throwing). What the old engine used to provide here was its own
   cookie sandbox inside `hammerhead.js` — not `client-bridge.js`, which only layers the *async*
-  `cookieStore` API over whatever the engine left in place. **(3) What is still missing is the
-  mirror itself:** the native path drops `set-cookie` and generates no `__Host-s|…` copies, so
-  a page cannot see the cookies the *server* set, and the door ignores the tab's `Cookie`
-  header, so the `__Host-cw|…` copies a page writes never reach the site either. Both ends of
-  that are one unit — generate the mirror on the native path (filtered by
-  `sync-cookie-policy.cjs`, formatted the way the client shim already reads it) and fold the
-  tab's copies back into the jar. A form POST is still answered 501 rather than forwarded with
-  a body nobody read; a WebSocket upgrade is still answered by the old engine, harmlessly,
-  because it carries no body to rewrite.
+  `cookieStore` API over whatever the engine left in place. **(3) The mirror runs on this path
+  now:** `proxy/native-cookie.cjs` turns the cookies `jar._set` just stored into `__Host-s|…`
+  copies (HttpOnly excluded, ten minutes of transport, filtered by `sync-cookie-policy.cjs` so a
+  resource-only realm gets none) and sends them as `set-cookie` in place of the site's raw lines,
+  and reads the tab's `__Host-c|`/`__Host-cw|` copies back into the jar before the request, with
+  the old engine's `_applyClientSyncCookie` refusals kept beside the jar call they guard (this
+  session's copies only, Secure needs https, SameSite=None needs Secure, a tainted context sends
+  only None). `gateway-native.test.cjs` proves both directions — a page-written `theme=dark`
+  reaches the site under the site's own name, `a%3Bb%25c` arrives as `a;b%c`, a tombstone removes
+  `sid` from the jar and the removal outlives the request that carried it — and
+  `native-cookie.test.cjs` pins the format against the *shim* rather than against a description of
+  it, including the door's key being equal to the shim's own `keyFor` output. What is left: a form
+  POST is still answered 501, so a page-set cookie cannot ride a submit yet; a stale `cw` copy can
+  outrank a server re-set until the page next touches `document.cookie` (the old engine deleted
+  stale copies at response time, the shim dedupes at read time); and this path shares one jar
+  across realms where the old engine used a per-context one, so tough-cookie's domain matching is
+  the only fence. A WebSocket upgrade is still answered by the old engine, harmlessly, because it
+  carries no body to rewrite.
 - **The switch is read, and the gateway forks on it.** `proxy/engine-choice.cjs` is where
   `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by name, and a
   gateway constructor that refuses one too), and it answers the door's codec names from
