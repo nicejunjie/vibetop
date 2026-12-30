@@ -82,6 +82,10 @@ const {realmCacheControl} = require('./cache-policy.cjs');
 const {renderPageError} = require('./page-error.cjs');
 const {clientBundleSource, clientBundlePath} = require('./native-client.cjs');
 const nativeClientSource = clientBundleSource();
+// The realm-derived config a native page reads before its bundle installs: the door's answer
+// to "which host do *this* origin's bytes live on", as a key and a pair of affixes rather than
+// as a table, so a page can name a host it has never seen.
+const clientConfigPath = '/__vt/engine/config.js';
 // The second engine, and the door's half of what it needs (`VT_BROWSER_ENGINE`,
 // engine-choice.cjs). Requiring these at boot is not the same as asking for them: the
 // native path is only walked when the choice says so, and the old engine is still loaded
@@ -336,6 +340,32 @@ class BrowserGateway {
     // is served whether or not this process chose that engine: four files, no behaviour,
     // and a route the door answers before an engine is asked either way.
     this.routes.GET(clientBundlePath,{content:Buffer.from(nativeClientSource),contentType:'application/javascript; charset=utf-8'});
+    // What a native page needs in order to name a *third party's* realm host without asking:
+    // the context key and the host affixes, which is what `realm-host.js` digests. The bridge
+    // gets the same facts from `/__vt/client.js?document=…`; this route does not take a
+    // `document` because in realm mode it would be redundant — the realm host the request
+    // arrived on already says which origin this document is, and reading it from the realm is
+    // the truth rather than a parameter the caller could get wrong.
+    //
+    // A resource-only realm (a pixel's, a beacon's) has no document to be the origin *of*, so
+    // it gets the mode and the session and nothing else — the same guard
+    // `/__vt/client.js` applies, and the reason `engine/client/realm-map.js` treats a missing
+    // key as "ask the door, or stand where you are" rather than as a digest of nothing.
+    this.routes.GET(clientConfigPath,(req,res) => {
+      const realm = req.vtRealm;
+      const config = {realmMode:!!registry.isRealm, sessionId:this.session.id};
+      if(registry.isRealm && realm && !realm.resourceOnly) {
+        config.documentOrigin = realm.origin;
+        config.self = registry.map(realm.origin);
+        config.realmHost = registry.realms.hostAffixes();
+        config.resourceKey = registry.realms.resourceKey(realm.context).toString('base64url');
+      }
+      res.setHeader('Content-Type','application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control','no-store');
+      // The same `<` escape `/__vt/client.js` uses: this is a script the page executes, and a
+      // value containing `</script>` must not be able to end it.
+      res.end('window.__vtClientConfig='+JSON.stringify(config).replace(/</g,'\\u003c')+';\n');
+    });
     this.routes.GET('/__vt/client.js',(req,res) => {
       res.setHeader('Content-Type','application/javascript'); res.setHeader('Cache-Control','no-store');
       const params = new URL(req.url,'http://internal').searchParams;
@@ -1177,7 +1207,10 @@ class BrowserGateway {
     // resolves the engine: on the native path that bundle has no route to match it (see the
     // constructor), and a native-only host must be able to read its own client bundle without
     // ever naming the engine's.
-    const staticPaths = [nativeDoor?null:workerModule().runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js',clientBundlePath];
+    const staticPaths = [nativeDoor?null:workerModule().runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js',
+      // The client bundle and its config travel together: neither is per-document state the
+      // caller has to prove, both are read from the realm the request arrived on.
+      clientBundlePath,clientConfigPath];
     if (staticPaths.includes(location.pathname)) return false;
     if (!auth) return deny(res);
     if(this.registry.isRealm && req.vtRealm.resourceOnly)return deny(res);

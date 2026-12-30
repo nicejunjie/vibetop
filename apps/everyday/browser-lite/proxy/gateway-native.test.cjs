@@ -11,6 +11,7 @@ const {BrowserGateway}=require('./gateway.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
 const {EgressProxy}=require('./egress.cjs');
 const {mainContext}=require('./realm-policy.cjs');
+const realmHost=require('./realm-host.js');
 const codec=require('./engine/url-codec.cjs');
 const {codec:seamCodec}=require('./engine-choice.cjs');
 
@@ -82,13 +83,16 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     const identityHeaders=Object.fromEntries(Object.entries(authorization).map(([k,v])=>['X-VT-Browser-'+k,String(v)]));
     // `cookie` replaces the tab's whole `Cookie` header (a test asking the door to read a
     // mirror copy out of it sends the realm's own session cookie beside that copy);
-    // `image:true` asks as an image would, which is how a resource-only realm is reached.
-    door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,body=null,
+    // `image:true` asks as an image would, which is how a resource-only realm is reached, and
+    // `script:true` as a `<script>` would, which is how a page reads Lite's own files.
+    door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,script=false,body=null,
       contentType='application/x-www-form-urlencoded'}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
         headers:{...identityHeaders,Host:url.host,'X-VT-Browser-Role':'auth',Accept:'text/html,application/xhtml+xml',
           'User-Agent':'Mozilla/5.0 (test)',
-          ...(image?{'Sec-Fetch-Dest':'image','Sec-Fetch-Mode':'no-cors'}:{'Sec-Fetch-Dest':'iframe','Sec-Fetch-Mode':'navigate'}),
+          ...(image?{'Sec-Fetch-Dest':'image','Sec-Fetch-Mode':'no-cors'}
+            :script?{'Sec-Fetch-Dest':'script','Sec-Fetch-Mode':'no-cors'}
+            :{'Sec-Fetch-Dest':'iframe','Sec-Fetch-Mode':'navigate'}),
           'Sec-Fetch-Site':'same-site',
           // A body is announced the way a browser announces one. The door reads the bytes and
           // forwards this header rather than re-deriving it, so a wrong length here is a wrong
@@ -313,6 +317,39 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(refused.status,403,'the same destination on the wrong realm is a different claim: '+refused.status);
     assert.equal(seen.filter(entry=>entry.url==='/p.gif').length,before+1,
       'and it is refused before the dial, so a mistargeted ask costs the site nothing');
+  });
+
+  test('the door hands a page the key to name a stranger\'s realm',async()=>{
+    // The other half of the assertion above. A page cannot ask the door which host a
+    // third party's bytes live on — rewriting is synchronous, and a round trip per origin is
+    // what used to block weather.com — so the door gives it the *digest ingredients* once, and
+    // `engine/client/realm-map.js` names hosts locally from then on. What makes that safe
+    // rather than hopeful is that the two compute the same thing: the config's key and affixes
+    // fed to `realm-host.js` must equal what the registry registers, which is asserted here
+    // rather than assumed from the bridge, where the same pair is already pinned.
+    const page=await door.open('/');
+    const asked=await door.get(new URL('http://'+page.host+'/__vt/engine/config.js'),{referer:page.location,script:true});
+    assert.equal(asked.status,200,'a page reads its own config without document proof: '+asked.status+' '+asked.text.slice(0,80));
+    assert.match(asked.text,/^window\.__vtClientConfig=\{/, 'a script the page executes: '+asked.text.slice(0,60));
+    const config=JSON.parse(asked.text.slice('window.__vtClientConfig='.length).replace(/;\s*$/,''));
+    assert.equal(config.realmMode,true);
+    assert.equal(config.documentOrigin,SITE,'the realm the request arrived on is the document\'s origin: '+config.documentOrigin);
+    assert.equal(config.self.physical,registry.realms.describe(SITE+'/',mainContext(SITE)).physical,
+      'the page is told the host the door already serves it from: '+config.self.physical);
+    assert.ok(config.resourceKey && config.realmHost && config.realmHost.prefix,'a document realm gets its context key');
+    const cdn=realmHost(config.resourceKey,'http://cdn.example',config.realmHost);
+    assert.equal(cdn,registry.realms.describe('http://cdn.example/app.js',mainContext(SITE)).physical,
+      'a host the page names is a host the door reads back: '+cdn);
+    // A pixel's realm has no document to be the origin *of*, so it gets no key: guessing a
+    // digest from nothing would name a host the door then refuse.
+    const pixel=registry.scope.run({authorization},()=>gateway.url('http://beacon2.example/p.gif',{context:mainContext(SITE)}));
+    const pixelHost=new URL(pixel).host;
+    const resourceConfig=await door.get(new URL('http://'+pixelHost+'/__vt/engine/config.js'),{referer:page.location,script:true,image:true});
+    assert.equal(resourceConfig.status,200,resourceConfig.text.slice(0,80));
+    const parsed=JSON.parse(resourceConfig.text.slice('window.__vtClientConfig='.length).replace(/;\s*$/,''));
+    assert.equal(parsed.documentOrigin,undefined,'a resource-only realm has no document origin to report');
+    assert.equal(parsed.resourceKey,undefined,'and no key, so the page asks rather than guesses');
+    assert.equal(parsed.sessionId,gateway.session.id,'the session still travels, because it is not per-document');
   });
 
   test('a resource another context owns is refused, and the site is never dialled for it',async()=>{
