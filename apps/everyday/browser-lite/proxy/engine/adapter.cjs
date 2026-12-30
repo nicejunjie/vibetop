@@ -11,10 +11,10 @@
 // All four have a real answer now: `gateway.cjs`'s `serveNative()` binds the URL builder,
 // hands the engine `native-upstream.cjs` for `fetch`, and takes `clientBundle()` as the
 // script to splice into a document. What is thin rather than missing is the *content* of
-// two of them: `rewrite` leaves a script body alone until `rewrite-js.cjs` lands, and the
-// bundle virtualises `location`, the DOM URL properties and `fetch`, not cookies, history or
-// workers. A caller that supplies no `fetch` still gets a failure by name rather than a
-// silent empty body.
+// two of them: `rewrite` reaches a named list of JavaScript constructs rather than the whole
+// grammar (see `rewrite-js.cjs`), and the bundle virtualises `location`, the DOM URL
+// properties, `fetch` and `document.cookie`, not `history` or workers. A caller that supplies
+// no `fetch` still gets a failure by name rather than a silent empty body.
 //
 // WHAT THIS FILE OWNS
 //
@@ -41,6 +41,7 @@ const codec = require('./url-codec.cjs');
 const {rewriteHtml} = require('./rewrite-html.cjs');
 const {resourceTypeFor} = require('./resource-type.cjs');
 const {rewriteCss} = require('./rewrite-css.cjs');
+const {rewriteJs} = require('./rewrite-js.cjs');
 const {resourceKind, charsetOf, decoderFor, isTextual} = require('./request-path.cjs');
 
 const ABSOLUTE = /^[a-z][a-z0-9+.-]*:/i;
@@ -69,6 +70,13 @@ function typeFor(where) {
   return resourceType ? {resourceType} : {};
 }
 
+// True when a value is already one of this proxy's own URLs, so a pass can leave it alone
+// rather than wrap a realm inside a realm. The codec is the only thing that knows the shape.
+function alreadyProxied(value) {
+  if (typeof value !== 'string' || !value) return false;
+  try { return !!(codec.parseProxyUrl(value) || {}).destUrl; } catch { return false; }
+}
+
 // `url` is a bound codec.proxyUrl: the gateway's session, realm and window are
 // already in it, because a rewriting pass has no business deriving them.
 function createResolver({baseUrl, url}) {
@@ -93,9 +101,13 @@ function rewrite({kind, text, baseUrl, url, style}) {
   const resolve = createResolver({baseUrl, url});
   if (kind === 'page') return rewriteHtml(text, {url: resolve, style});
   if (kind === 'css') return rewriteCss(text, resolve);
-  // script: rewrite-js's, and until that exists a script must travel untouched —
-  // half a JavaScript rewrite is worse than none, because it can break a page in a
-  // way a missing icon cannot. text and manifest are not URL-bearing formats.
+  if (kind === 'script')
+    // A specifier is a URL like any other, with one extra rule: a script body can name a
+    // proxy URL it read back at runtime, and wrapping that again would build a realm inside
+    // a realm. `rewrite-js.cjs` documents "the resolver declines its own output" as the
+    // contract, and this is where it is honoured.
+    return rewriteJs(text, {baseUrl, resolve: value => alreadyProxied(value) ? value : resolve(value)});
+  // text and manifest are not URL-bearing formats.
   return text;
 }
 

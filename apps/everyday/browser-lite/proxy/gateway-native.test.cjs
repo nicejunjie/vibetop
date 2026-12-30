@@ -153,7 +153,13 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(asset.headers['content-type'],'application/javascript; charset=utf-8',
       'still a script — and the charset the tab is told is the one the bytes now are, because a body this path reads leaves as UTF-8');
     assert.equal(asset.headers['cache-control'],'private, max-age=600','an asset keeps the site\'s freshness, keyed to one user');
-    assert.ok(!asset.text.includes('shop.example'),'a script body travels untouched until rewrite-js lands: '+asset.text);
+    // The rewrite is on, so this body is no longer the site's bytes: a literal dynamic import
+    // is resolved to a proxy URL, which carries the site's address inside it. The count is the
+    // point — a second copy would mean the resolver wrapped a realm inside a realm.
+    assert.match(asset.text,/^import\("https:\/\//,'a literal dynamic import became a proxy URL: '+asset.text);
+    assert.ok(asset.text.includes(host),'and it names the realm the page is on: '+asset.text);
+    assert.equal(asset.text.split('http://shop.example/chunk.js').length-1,1,
+      'the chunk appears once, as the destination inside one proxy URL: '+asset.text);
     assert.ok(host,'the realm host the page is on: '+host);
   });
 

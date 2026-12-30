@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createNativeEngine, createResolver, rewrite, isNonRequest } = require('./adapter.cjs');
+const codec = require('./url-codec.cjs');
 
 // A stand-in for the gateway's bound proxy-URL builder: the adapter must not care
 // what the format is, only when to call it and with what destination.
@@ -52,13 +53,37 @@ test('a page is rewritten with the resolver, and its inline CSS follows it', () 
     + '<div style="background:url(\'P/https://site.test/dir/bg%201.png\')">');
 });
 
-test('a stylesheet is rewritten, and everything else travels untouched', () => {
+test('a stylesheet is rewritten, a script only where the list reaches, and the rest untouched', () => {
   assert.equal(engine.rewrite({kind: 'css', text: 'a{background:url(i.png)}', baseUrl: 'https://site.test/dir/p.css'}),
     'a{background:url(P/https://site.test/dir/i.png)}');
-  for (const kind of ['script', 'text', 'manifest', 'raw']) {
-    const body = kind === 'script' ? 'const a = "</a>";' : 'nothing to rewrite: url(x.png)';
+  for (const kind of ['text', 'manifest', 'raw']) {
+    const body = 'nothing to rewrite: url(x.png)';
     assert.equal(engine.rewrite({kind, text: body, baseUrl: PAGE}), body, kind);
   }
+  // A script is rewritten, but only where the named list reaches, and the cheap test for
+  // those words runs before the parse: a body that mentions none of them comes back as the
+  // same bytes, which is why an unrelated script costs nothing.
+  assert.equal(engine.rewrite({kind: 'script', text: 'const a = "</a>";', baseUrl: PAGE}), 'const a = "</a>";',
+    'a script with nothing on the list is not reparsed into something else');
+  assert.equal(engine.rewrite({kind: 'script', text: 'var u = location.href; import("./chunk.js");',
+    baseUrl: 'https://site.test/dir/p.js'}),
+    'var u = __vt$loc(location).href; import("P/https://site.test/dir/chunk.js");',
+    'a bare `location` becomes the helper call, and a literal import is resolved like any other URL');
+  assert.equal(engine.rewrite({kind: 'script',
+    text: 'import("P/https://site.test/dir/chunk.js");', baseUrl: 'https://site.test/dir/p.js'}),
+    'import("P/https://site.test/dir/P/https://site.test/dir/chunk.js");',
+    'the guard asks the codec, and this stand-in\'s answer is a prefix rather than a proxy URL');
+  // The same body against the real codec: a script that names a proxy URL it read back at
+  // runtime must not have it wrapped again, which would be a realm inside a realm.
+  const real = createNativeEngine({url: destination => codec.proxyUrl(destination, {
+    sessionId: 'sess1', proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.test', proxyPort: 443 })});
+  const proxied = codec.proxyUrl('https://site.test/dir/chunk.js', {
+    sessionId: 'sess1', proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.test', proxyPort: 443 });
+  assert.equal(real.rewrite({kind: 'script', text: 'import(' + JSON.stringify(proxied) + ');',
+    baseUrl: 'https://site.test/dir/p.js'}), 'import(' + JSON.stringify(proxied) + ');',
+    'a proxy URL already in a body is left alone: ' + proxied);
+  assert.ok(real.rewrite({kind: 'script', text: 'var t = top;', baseUrl: 'https://site.test/dir/p.js'})
+    .includes('__vt$top(top)'), 'and the real engine rewrites the list too');
   assert.equal(engine.rewrite({kind: 'raw', text: null, baseUrl: PAGE}), null, 'bytes are the caller\'s business');
 });
 

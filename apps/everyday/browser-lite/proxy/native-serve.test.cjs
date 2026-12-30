@@ -115,15 +115,21 @@ test('an XHR that answers HTML is data, not a document',async()=>{
   } finally {await site.close();}
 });
 
-test('a script travels untouched, which is the gap the plan names',async()=>{
+test('a script is rewritten only where the named list reaches, and costs nothing when it does not',async()=>{
   const site=await up((req,res)=>{res.writeHead(200,{'content-type':'text/javascript'});res.end('const u="/api/x"; fetch(u);');});
   try {
     const script=await site.serve({url:'http://site.example/app.js'});
     assert.equal(script.kind,'script');
     assert.equal(script.body.toString(),'const u="/api/x"; fetch(u);',
-      'rewrite-js.cjs is not written, and half a JavaScript rewrite is worse than none');
+      'no `location`, `top`, `parent`, `eval`, `Function` or `import` in it, so it is the bytes the site sent');
     assert.equal(script.headers['content-type'],'text/javascript; charset=utf-8');
   } finally {await site.close();}
+  const named=await up((req,res)=>{res.writeHead(200,{'content-type':'text/javascript'});res.end('var here=location.href;');});
+  try {
+    const rewritten=await named.serve({url:'http://site.example/app.js'});
+    assert.equal(rewritten.body.toString(),'var here=__vt$loc(location).href;',
+      'and when the list does reach, the helper call is what the page gets — which is why the bundle installs the helpers first');
+  } finally {await named.close();}
 });
 
 test('a playlist has its segments proxied',async()=>{
