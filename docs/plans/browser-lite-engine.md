@@ -614,6 +614,20 @@ says which it is.
 - Cheap counters rather than a measurement project: in-page bundle bytes and
   per-script rewrite time, reported through the existing
   `VT_BROWSER_DIAGNOSTICS=1` stage timing.
+  **The bytes counter, measured 2026-12-30** (sum of the files as served, and gzip at level 9 —
+  the honest comparison, since Lite serves its own scripts uncompressed and the engine's are
+  minified by `build-engine.cjs`):
+
+  | what a document loads | raw | gzip |
+  |---|---|---|
+  | `hammerhead.min.js` + `rammerhead.min.js`, today | 589.7 KB | 167.5 KB |
+  | the same page's first worker (`worker-hammerhead.min.js`) | +66.0 KB | — |
+  | Lite's whole native client bundle, **9 files, one request, unminified with comments** | 97.5 KB | 30.5 KB |
+
+  Six times less to fetch and parse per document, before Lite's own page code is counted on
+  either side — and the native figure still carries every comment in the file, so the number is
+  a floor on the savings, not a claim about minification. The rewrite-time half of this bullet is
+  still unmeasured.
 
 ## Out of scope for this step
 
