@@ -48,9 +48,14 @@ test('each file publishes the global the next one looks for', () => {
     return [name, match[1]];
   }));
   assert.deepEqual([...published.values()],
-    ['vibetopUrlCodec', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopJsHelpers',
-      'vibetopHistory', 'vibetopWorker', 'vibetopEngineApi', 'vibetopClient'],
+    ['vibetopUrlCodec', 'vibetopRealmHost', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie',
+      'vibetopJsHelpers', 'vibetopRealmMap', 'vibetopHistory', 'vibetopWorker', 'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
+  // Two of these are not shims the installer patches: `vibetopRealmHost` and `vibetopRealmMap`
+  // are the digest and the address book built on it, read *optionally* by `bootstrap.js`
+  // (a page with no config keeps its old single-host answer). They are in the list above
+  // because the order still binds — the map is built from the host function, so the host
+  // function has to have arrived — and not because the installer requires them.
 
   // The installer's own dependency list, read off its source: every global it looks for
   // must be published by an *earlier* entry, or the page throws on load. Expressed as
@@ -83,11 +88,16 @@ const proxied = destination => codec.proxyUrl(destination, PROXY);
 // The browser's branch of the UMD: no `module`, so each file assigns onto the global
 // object. Run in a fresh context, in order, with nothing from Node but the codec handed
 // in — which is exactly what the spliced `<script>` tags do.
-function asAPage({ href = proxied('https://site.example/a/b'), worker = false } = {}) {
+function asAPage({ href = proxied('https://site.example/a/b'), worker = false, config = null } = {}) {
   // A page's globals are not just the language: `URL` is a web API, and the shims parse
   // with it. The VM has the builtins and none of the web, so the ones the bundle needs
   // are handed in — which is also the honest statement of what the client depends on.
   const sandbox = { URL, location: { href } };
+  // The door's per-realm config, on the window *before* the bundle runs — the order
+  // `gateway.cjs`'s `nativeInject` implements (config first, then the bundle) because the
+  // installer reads it while it installs. A fixture that set it afterwards could only prove
+  // the no-config case, which is a separate page below.
+  if (config) sandbox.__vtClientConfig = config;
   // A page has a `window`, and the files that install themselves do so only when they
   // see one (`engine-api.js`, which is the seam Lite's own page code asks of an engine,
   // and `bootstrap.js`, the installer). Handing the sandbox its own `window` is what
@@ -290,6 +300,46 @@ test('a window with a document gets `document.cookie`, decoded out of the mirror
   assert.ok(!page.jar.has('sid') && !page.jar.has('theme'), 'a site name never reaches the physical jar bare');
   assert.ok(![...page.jar.keys()].some(name => name.startsWith('__Host-s|')),
     'the server copy was consumed: ' + [...page.jar.keys()].join(', '));
+});
+
+test('a page handed its realm config asks a stranger for the stranger\'s bytes', () => {
+  // The address book, wired. `client/realm-map.test.js` proves the map answers and
+  // `realm-host.test.cjs` proves the digest agrees with the registry's; this proves the
+  // bundle *uses* them — that a cross-origin `fetch` from a configured page is addressed at
+  // the realm whose bytes it wants. That is the one thing the door refuses otherwise:
+  // `recover()`'s `Wrong realm host`, measured as the native column's CORS 403.
+  const realmHost = require('../realm-host.js');
+  const key = Buffer.from('a sixteen byte context key').toString('base64url');
+  const affixes = { prefix: 'https://bl-u1000-', suffix: '.vt-proxy.example:8080' };
+  const OWN_HOST = 'bl-u1000-3f.vt-proxy.example';
+  const config = {
+    realmMode: true, sessionId: 'sess1', documentOrigin: 'https://site.example',
+    self: { physical: 'https://' + OWN_HOST + ':443', windowId: '1~2~3' },
+    realmHost: affixes, resourceKey: key,
+  };
+  const page = asAPage({ config });
+  assert.equal(page.__vtClient.realmMap && page.__vtClient.realmMap.local(), true,
+    'a configured page can name a stranger without asking: ' + JSON.stringify(page.__vtClient.realmMap && page.__vtClient.realmMap.local()));
+  page.fetch('https://cdn.example/app.js');
+  const asked = codec.parseProxyUrl(page.calls[0]);
+  assert.equal(asked.destUrl, 'https://cdn.example/app.js', 'the destination is the stranger');
+  assert.equal(asked.proxy.hostname, new URL(realmHost(key, 'https://cdn.example', affixes)).hostname,
+    'and the host it was asked of is the stranger\'s own realm: ' + page.calls[0]);
+  assert.notEqual(asked.proxy.hostname, OWN_HOST, 'which is not the host the page is standing on');
+  assert.equal(asked.windowId, '1~2~3', 'the tab travels: the same window, whoever owns the bytes');
+  // The document's own origin is served by the host it is already on, so the URL class a page
+  // writes most stays exactly as it was — no second digest, and no `:443` nobody asked for.
+  page.fetch('/api/x');
+  assert.equal(codec.parseProxyUrl(page.calls[1]).proxy.hostname, OWN_HOST,
+    'a same-origin URL keeps the page\'s own host: ' + page.calls[1]);
+  // And without a config the page keeps the answer it had before the map existed — its own
+  // host for everything, which the door refuses for a stranger (the known 403) rather than
+  // inventing a digest of nothing.
+  const bare = asAPage();
+  assert.equal(bare.__vtClient.realmMap.local(), false, 'a page with no config cannot answer locally');
+  bare.fetch('https://cdn.example/app.js');
+  assert.equal(codec.parseProxyUrl(bare.calls[0]).proxy.hostname, OWN_HOST,
+    'and still stands where it is: ' + bare.calls[0]);
 });
 
 test('the bundle is spliced as one script, not as a module graph', () => {

@@ -13,12 +13,15 @@ const {clientBundleSource,clientBundlePath,CLIENT_BUNDLE,UMD}=require('./native-
 test('the bundle is the files the engine names, joined in that order',()=>{
   // The namespaces, in the order the installer needs them. Their names are pinned in
   // `engine/client-bundle.test.js`; what matters here is that the *served bytes* are in
-  // that order, because a page runs one script and cannot reorder it. The codec leads:
-  // it is the one entry spelled outside `engine/client/` (`../url-codec.cjs`), shared
-  // with the door so the page and the gateway hold one wire format, and the installer
-  // takes it off the window rather than being handed it.
-  const NAMESPACES=['vibetopUrlCodec','vibetopRealm','vibetopDomUrls','vibetopFetchShim','vibetopCookie',
-    'vibetopJsHelpers','vibetopHistory','vibetopWorker','vibetopEngineApi','vibetopClient'];
+  // that order, because a page runs one script and cannot reorder it. Two entries are spelled
+  // outside `engine/client/` because the door and the page share them: `../url-codec.cjs` is
+  // one wire format for two runtimes, and `../../realm-host.js` is one realm digest — the
+  // registry's `recover()` and a page's address book must not be able to disagree about which
+  // host claims an origin. Both are near the front for that reason: everything after them is
+  // built on the answer they give.
+  const NAMESPACES=['vibetopUrlCodec','vibetopRealmHost','vibetopRealm','vibetopDomUrls','vibetopFetchShim',
+    'vibetopCookie','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker','vibetopEngineApi',
+    'vibetopClient'];
   const source=clientBundleSource();
   assert.equal(CLIENT_BUNDLE.length,NAMESPACES.length,'a new shim needs a namespace here too');
   let at=-1;
@@ -27,17 +30,20 @@ test('the bundle is the files the engine names, joined in that order',()=>{
     assert.ok(found>at,`${name} should publish ${NAMESPACES[index]}, after the file before it (at ${at}, found ${found})`);
     at=found;
   });
-  assert.ok(source.length>4000,'nine files is not a stub: '+source.length+' bytes');
+  assert.ok(source.length>4000,'twelve files is not a stub: '+source.length+' bytes');
 });
 
-// The temp fixture mirrors the real layout, not just `engine/client/`: the bundle
-// names `../url-codec.cjs`, so the `client` directory needs a parent for it to sit
-// in — a fixture rooted at the temp dir itself would write the codec into the
-// system temp directory and clean up without it.
+// The temp fixture mirrors the real layout, not just `engine/client/`: the bundle names two
+// entries that live outside it (`../url-codec.cjs`, which sits in `engine/`, and
+// `../../realm-host.js`, which sits in `proxy/`), so `client` needs two parents for them to
+// sit in — a fixture rooted at the temp dir itself would write the realm digest into the
+// system temp directory, clean up without it, and then read whatever
+// `$TMPDIR/realm-host.js` a previous run happened to leave there.
 function tempClientDir(){
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'vt-client-'));
-  const dir=path.join(root,'client');
-  fs.mkdirSync(dir);
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'vt-client-'));
+  const root=path.join(temp,'proxy');
+  const dir=path.join(root,'engine','client');
+  fs.mkdirSync(dir,{recursive:true});
   return {root,dir};
 }
 
@@ -55,11 +61,14 @@ test('a client file that is not a UMD factory is refused by name',()=>{
 test('a bundle with a file missing says so at boot, naming the file',()=>{
   const {root,dir}=tempClientDir();
   try {
-    // The codec is written because it is the bundle's first entry — reading it from
-    // the parent directory here also proves the `../` spelling resolves in a deploy.
+    // The two entries outside `engine/client/` are written because they are the bundle's first
+    // two — reading them from their parent directories here also proves the `../` and `../../`
+    // spellings resolve in a deploy, where the checkout has that shape.
     fs.writeFileSync(path.join(dir,'../url-codec.cjs'),UMD+'return{};})()\n');
+    fs.writeFileSync(path.join(dir,'../../realm-host.js'),UMD+'return{};})()\n');
     fs.writeFileSync(path.join(dir,'realm.js'),UMD+'return{};})()\n');
-    assert.throws(()=>clientBundleSource({dir}),/cannot read dom-urls\.js/);
+    assert.throws(()=>clientBundleSource({dir}),/cannot read dom-urls\.js/,
+      'the walk stops at the first entry a deploy is missing, and names it');
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
 

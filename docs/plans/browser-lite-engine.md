@@ -428,21 +428,36 @@ the wire format has no slot for a socket scheme (`docs/design-decisions.md`).
 
 **Asked last, the socket stopped hiding the rest.** That step used to sit before the images, CORS,
 modules and workers, so the one thing a native page cannot construct was the only thing the column
-ever reached. Run with it last, the column's next blocker is **CORS**: a page on `a.source-one.test`
-fetching `http://c.source-three.test/cors-allow` receives `403 Browser request unavailable`, and the
-page then fails to parse that sentence as JSON. The cause is measured rather than guessed — the
-door's own diagnostic names the throw as `recover()`'s `Wrong realm host`. The native client builds
-every proxy URL on the *page's* realm host (`bootstrap.js` passes `proxyHostname: proxy.hostname`,
+ever reached. Run with it last, the column's next blocker was **CORS**: a page on `a.source-one.test`
+fetching `http://c.source-three.test/cors-allow` received `403 Browser request unavailable`, and the
+page then failed to parse that sentence as JSON. The cause was measured rather than guessed — the
+door's own diagnostic names the throw as `recover()`'s `Wrong realm host`. The native client built
+every proxy URL on the *page's* realm host (`bootstrap.js` passed `proxyHostname: proxy.hostname`,
 the host it read out of `location.href`), while a realm host is a claim about *whose* bytes are
 wanted. The old engine answers that in the page — `client-bridge.js`'s `mapOrigin` computes
 `realm-host.js`'s HMAC over the destination's origin from `config.resourceKey`, falling back to a
-synchronous `/__vt/map` — and the native page has neither that map nor the config to build it from,
-because `nativeInject` carries the bundle and not `/__vt/client.js`. `gateway-native.test.cjs` pins
+synchronous `/__vt/map` — and the native page had neither that map nor the config to build it from,
+because `nativeInject` carried the bundle and not `/__vt/client.js`. `gateway-native.test.cjs` pins
 the door's side of it: the destination's realm answers a cross-origin ask and the page's own realm is
-refused *before the dial*, so the fix is known to belong to the client and cannot be bought by
-loosening `recover()`. What is left between this column and a page running unaided is therefore
-**workers**, **`postMessage` origins**, the **`WebSocket` construction shim**, and a **cross-origin
-realm map in the page** — four named gaps, none a regression.
+refused *before the dial*, so the fix was known to belong to the client and could not be bought by
+loosening `recover()`.
+
+**The page can name a stranger now; the site's answer is still in the wrong currency.** With the
+map wired (`/__vt/engine/config.js` injected before the bundle, `engine/client/realm-map.js`
+digesting from it), the fixture's CORS fetch was re-measured and the refusal is gone: the request
+goes to `bl-u1000-d2ba55cc…` — `c.source-three.test`'s realm, not the page's `bl-u1000-3a012abe…` —
+and the door **dials** it. The browser then refuses the answer, because `native-request.cjs`'s
+`access-control-allow-origin` rule keeps `*` or a value naming *the realm the request arrived on*,
+while the fixture's site answers `http://a.source-one.test`: the site's name for the tab. The tab is
+not on that address, so a value that is true in site currency is false in the browser's, and the
+old engine's transform (`gateway.cjs`'s `installCors`) exists precisely to convert — compare against
+the requester's *site* origin, answer with the proxy origin the tab is on. So the next unit is the
+door's CORS translation, not the map: **`Access-Control-Allow-Origin` in the realm's currency**, then
+**`postMessage` origins**, the **`WebSocket` construction shim** and the **module worker**, none of
+them a regression. One gap did narrow with the map but did not close: a worker whose script is
+*another* origin's is served on a resource-only realm, which gets no context key, and a blob worker's
+banner carries the bundle and no config — so the fixture's cross-origin `importScripts` is still the
+`Wrong realm host` 403, now from inside the worker rather than from the page.
 
 ## What the native engine cannot do yet (the known-gaps list)
 
@@ -482,15 +497,17 @@ says which it is.
   banner from the door in front of the bytes it is served (`native-serve.cjs`), and
   `importScripts` inside a worker translates like `fetch`; the bundle self-installs in a
   worker too, since a dedicated worker has no `window` to gate on. `postMessage` origins
-  and constructing a `WebSocket` still do not, and neither does **mapping an origin to its
-  realm**: `bootstrap.js` addresses every request it builds at the page's own realm host,
-  so a cross-origin `fetch` — and, now that workers ask the door correctly, the fixture's
-  cross-origin `importScripts` too — is refused by `recover()` rather than served (the
-  milestone note above has the measurement; measured 2026-12-30: the worker 403 became a
-  named realm-host refusal, so the worker verdict stays red until the realm map lands, and
-  nobody should read the landed construction shim as workers being green) — the page needs
-  `realm-host.js` and the `resourceKey`/`realmHost` config the bridge
-  gets from `/__vt/client.js`, which the native inject does not carry. And the bundle now installs
+  and constructing a `WebSocket` still do not. **Mapping an origin to its realm now does**:
+  `nativeInject` is `[config, bundle]` — `/__vt/engine/config.js` first, because the installer
+  reads `window.__vtClientConfig` while it installs — and `engine/client/realm-map.js` names a
+  stranger's host locally from the `resourceKey` and `realmHost` affixes that config carries, so a
+  cross-origin `fetch` is addressed at the realm whose bytes it wants and the door dials it instead
+  of refusing it (`engine/client-bundle.test.js` asserts a configured page's cross-origin `fetch`
+  lands on the digest `realm-host.js` agrees with, and that an unconfigured page keeps its own
+  host). Two worker cases are still refused rather than served, both for the same reason — no key
+  in reach: a worker whose script is another origin's is served on a **resource-only** realm, which
+  the config route gives no key to, and a **blob** worker's banner carries the bundle and no config.
+  And the bundle now installs
   itself, which was the thing that made all of the above theoretical in a browser (see the
   milestone note above). `engine/client/cookie.js` is the cookie shim: a
   realm page's `document.cookie` is decoded out of the sync-cookie mirror rather than read
@@ -500,9 +517,11 @@ says which it is.
   exist, and the gateway serves it — `proxy/native-client.cjs` concatenates `CLIENT_BUNDLE`
   at boot and registers it at `/__vt/engine/client.js`, one script with an etag, the way
   `/__vt/bridge.js` is served. A native page now asks for it: `serveNative()` passes
-  `gateway.nativeInject` (that path, plus `?v=<etag>`, exactly as `resolveInjectableUrl`
-  versions the bridge) and `native-serve.cjs` splices it into every document of kind `page`
-  — `gateway-native.test.cjs` asserts it is there once and that `hammerhead.js` is not. What
+  `gateway.nativeInject` (the config path, then that path plus `?v=<etag>`, exactly as
+  `resolveInjectableUrl` versions the bridge) and `native-serve.cjs` splices it into every document
+  of kind `page` — `gateway-native.test.cjs` asserts both are there, in that order, once, and that
+  `hammerhead.js` is not; the same list is what a classic worker is bannered with, which is why the
+  config assigns to `self` and not to `window`. What
   is still missing is everything the *bridge* does today: Lite's own page shims
   (`client-bridge.js` and the eight beside it) are not injected on the native path, because
   they read `window['%hammerhead%']`, so a native page has its realm shim and nothing else.

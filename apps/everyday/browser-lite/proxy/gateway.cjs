@@ -351,6 +351,13 @@ class BrowserGateway {
     // it gets the mode and the session and nothing else — the same guard
     // `/__vt/client.js` applies, and the reason `engine/client/realm-map.js` treats a missing
     // key as "ask the door, or stand where you are" rather than as a digest of nothing.
+    //
+    // A classic worker reads this route too (it is in the banner list), and which answer it
+    // gets follows from the definition (`realm-policy.cjs`: resource-only means its origin is
+    // not its context's document origin). A worker whose script is same-origin as its document
+    // is not resource-only, so it gets the key and can name a stranger itself; a worker loaded
+    // from a CDN is, and its own cross-origin `importScripts` keeps the answer it has today —
+    // the realm it is standing on, which the door refuses. That is the known gap, not a new one.
     this.routes.GET(clientConfigPath,(req,res) => {
       const realm = req.vtRealm;
       const config = {realmMode:!!registry.isRealm, sessionId:this.session.id};
@@ -364,7 +371,13 @@ class BrowserGateway {
       res.setHeader('Cache-Control','no-store');
       // The same `<` escape `/__vt/client.js` uses: this is a script the page executes, and a
       // value containing `</script>` must not be able to end it.
-      res.end('window.__vtClientConfig='+JSON.stringify(config).replace(/</g,'\\u003c')+';\n');
+      //
+      // `self.`, not `window.`: the same list is what a *classic worker* is bannered with
+      // (`native-serve.cjs`), and a dedicated worker has no `window` — a `window.` here would
+      // throw on the worker's first statement, before its own code ran. `self` is the window on
+      // a page and the worker's global scope in a worker, which is the same root every file in
+      // the client bundle publishes its namespace on.
+      res.end('self.__vtClientConfig='+JSON.stringify(config).replace(/</g,'\\u003c')+';\n');
     });
     this.routes.GET('/__vt/client.js',(req,res) => {
       res.setHeader('Content-Type','application/javascript'); res.setHeader('Cache-Control','no-store');
@@ -458,7 +471,12 @@ class BrowserGateway {
     if (this.native) {
       this.nativeUpstream = nativeUpstream || createNativeUpstream({proxy: externalProxy});
       const bundleVersion = this.routes.etagFor(clientBundlePath);
-      this.nativeInject = clientBundle().map(source => bundleVersion ? source + '?v=' + bundleVersion : source);
+      // Config first, then the bundle: the installer reads `window.__vtClientConfig` while it
+      // installs, so a page that got the bundle without the config is a page that names every
+      // realm after its own host. The config is `no-store` (it is per-realm, and a realm's key
+      // is not something to cache across a context change) while the bundle is content-versioned.
+      this.nativeInject = [clientConfigPath].concat(
+        clientBundle().map(source => bundleVersion ? source + '?v=' + bundleVersion : source));
       // A test's own pipeline, for a fork test that means to watch the door rather than a
       // site. Production leaves it null and `serveNative` builds the real one per request,
       // because the engine it wraps is bound to the request's window.

@@ -6,7 +6,7 @@ const assert=require('node:assert/strict');
 // writes and reads its proxy URLs with `engine/url-codec.cjs` rather than with the parser it
 // is replacing, which is a different claim from "the body was rewritten natively".
 process.env.VT_BROWSER_ENGINE='native';
-const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
+const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process'),vm=require('node:vm');
 const {BrowserGateway}=require('./gateway.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
 const {EgressProxy}=require('./egress.cjs');
@@ -83,15 +83,19 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     const identityHeaders=Object.fromEntries(Object.entries(authorization).map(([k,v])=>['X-VT-Browser-'+k,String(v)]));
     // `cookie` replaces the tab's whole `Cookie` header (a test asking the door to read a
     // mirror copy out of it sends the realm's own session cookie beside that copy);
-    // `image:true` asks as an image would, which is how a resource-only realm is reached, and
-    // `script:true` as a `<script>` would, which is how a page reads Lite's own files.
-    door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,script=false,body=null,
+    // `image:true` asks as an image would, which is how a resource-only realm is reached,
+    // `script:true` as a `<script>` would, which is how a page reads Lite's own files, and
+    // `worker:true` as `new Worker(…)` would, which is the only way to see the banner a
+    // classic worker is served.
+    door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,script=false,
+      worker=false,body=null,
       contentType='application/x-www-form-urlencoded'}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
         headers:{...identityHeaders,Host:url.host,'X-VT-Browser-Role':'auth',Accept:'text/html,application/xhtml+xml',
           'User-Agent':'Mozilla/5.0 (test)',
           ...(image?{'Sec-Fetch-Dest':'image','Sec-Fetch-Mode':'no-cors'}
             :script?{'Sec-Fetch-Dest':'script','Sec-Fetch-Mode':'no-cors'}
+            :worker?{'Sec-Fetch-Dest':'worker','Sec-Fetch-Mode':'same-origin'}
             :{'Sec-Fetch-Dest':'iframe','Sec-Fetch-Mode':'navigate'}),
           'Sec-Fetch-Site':'same-site',
           // A body is announced the way a browser announces one. The door reads the bytes and
@@ -117,8 +121,10 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(gateway.engine,'native');
     assert.equal(gateway.native,true);
     assert.ok(gateway.nativeUpstream,'the native path has its own way out through the egress');
-    assert.deepEqual(gateway.nativeInject,['/__vt/engine/client.js?v='+gateway.routes.etagFor('/__vt/engine/client.js')],
-      'one script, addressed by the hash of its own bytes');
+    assert.deepEqual(gateway.nativeInject,
+      ['/__vt/engine/config.js','/__vt/engine/client.js?v='+gateway.routes.etagFor('/__vt/engine/client.js')],
+      'the realm config, then one runtime script addressed by the hash of its own bytes — in that '
+      + 'order, because the installer reads the config while it installs');
     // The claim this file exists for, stated directly: in this process the door's URL
     // vocabulary *is* Lite's codec. Every URL below is then written and read through it, so
     // the parity tests are not the only place `engine/url-codec.cjs` is load-bearing.
@@ -143,6 +149,12 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.match(page.text,/src="\/__vt\/engine\/client\.js\?v=[0-9a-f]{32}"/,'Lite\'s own bundle, cache-busted: '+page.text.slice(0,300));
     assert.ok(!page.text.includes('hammerhead.js'),'and not the old engine\'s 590 KB sandbox');
     assert.equal(page.text.split('/__vt/engine/client.js').length-1,1,'injected once, not per script tag');
+    // And before the bundle, in the document exactly as in the worker banner: the installer
+    // reads `__vtClientConfig` while it installs, so a page that got the runtime first is a
+    // page that names every stranger after its own realm — the 403 this whole unit is about.
+    assert.ok(page.text.includes('/__vt/engine/config.js')
+      && page.text.indexOf('/__vt/engine/config.js') < page.text.indexOf('/__vt/engine/client.js'),
+      'the realm config is spliced before the runtime: '+page.text.slice(0,300));
     // Every URL the page was handed is a proxy URL on this realm host, in the format the
     // toolbar, the cache and the door itself already read.
     const rewritten=[...page.text.matchAll(/(?:src|href)="(https:\/\/[^"]+)"/g)].map(match=>match[1]);
@@ -330,8 +342,8 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     const page=await door.open('/');
     const asked=await door.get(new URL('http://'+page.host+'/__vt/engine/config.js'),{referer:page.location,script:true});
     assert.equal(asked.status,200,'a page reads its own config without document proof: '+asked.status+' '+asked.text.slice(0,80));
-    assert.match(asked.text,/^window\.__vtClientConfig=\{/, 'a script the page executes: '+asked.text.slice(0,60));
-    const config=JSON.parse(asked.text.slice('window.__vtClientConfig='.length).replace(/;\s*$/,''));
+    assert.match(asked.text,/^self\.__vtClientConfig=\{/, 'a script the page executes: '+asked.text.slice(0,60));
+    const config=JSON.parse(asked.text.slice('self.__vtClientConfig='.length).replace(/;\s*$/,''));
     assert.equal(config.realmMode,true);
     assert.equal(config.documentOrigin,SITE,'the realm the request arrived on is the document\'s origin: '+config.documentOrigin);
     assert.equal(config.self.physical,registry.realms.describe(SITE+'/',mainContext(SITE)).physical,
@@ -346,10 +358,36 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     const pixelHost=new URL(pixel).host;
     const resourceConfig=await door.get(new URL('http://'+pixelHost+'/__vt/engine/config.js'),{referer:page.location,script:true,image:true});
     assert.equal(resourceConfig.status,200,resourceConfig.text.slice(0,80));
-    const parsed=JSON.parse(resourceConfig.text.slice('window.__vtClientConfig='.length).replace(/;\s*$/,''));
+    const parsed=JSON.parse(resourceConfig.text.slice('self.__vtClientConfig='.length).replace(/;\s*$/,''));
     assert.equal(parsed.documentOrigin,undefined,'a resource-only realm has no document origin to report');
     assert.equal(parsed.resourceKey,undefined,'and no key, so the page asks rather than guesses');
     assert.equal(parsed.sessionId,gateway.session.id,'the session still travels, because it is not per-document');
+    // The same bytes run in a context with no `window` at all. `nativeInject` is both the
+    // document's script list and the classic worker's banner (`native-serve.cjs`), so this
+    // route is a worker's first statement as much as a page's, and a `window.` there would
+    // throw before the worker's own code ran. Run rather than read: the claim is that the
+    // script executes there, not that it mentions `self`.
+    const scope={self:{}};
+    vm.runInNewContext(asked.text,scope,{filename:'config.js'});
+    assert.equal(scope.self.__vtClientConfig.documentOrigin,SITE,
+      'a worker with only `self` reads its own config: '+JSON.stringify(scope.self.__vtClientConfig));
+  });
+
+  test('a classic worker is bannered with its config before its runtime',async()=>{
+    // The order claim, in the second runtime. A worker's bytes are prefixed with one
+    // `importScripts` per injectable, so a bundle that arrived before the config would leave
+    // the installer building its realm map with no key — a worker that asks its own realm for
+    // every stranger, which is the answer that gets a 403.
+    const page=await door.open('/');
+    // Without the `!s` the rewritten `<script src>` carries: a classic worker's URL says no
+    // type, which is why the door reads `Sec-Fetch-Dest` for it
+    // (`native-request.cjs`'s `requestedKind`). Asking the script-typed URL as a worker would
+    // prove only that the type wins, which is a different test.
+    const served=await door.get(new URL(door.scriptUrl.replace('!s/','/')),{referer:page.location,worker:true});
+    assert.equal(served.status,200,'a worker script is served through the door: '+served.status+' '+served.text.slice(0,80));
+    assert.match(served.text,
+      /^importScripts\("\/__vt\/engine\/config\.js"\);importScripts\("\/__vt\/engine\/client\.js\?v=[0-9a-f]+"\);/,
+      'config first, then the content-versioned runtime, then the site\'s own code: '+served.text.slice(0,140));
   });
 
   test('a resource another context owns is refused, and the site is never dialled for it',async()=>{

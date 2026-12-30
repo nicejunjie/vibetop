@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_675 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_676 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -698,6 +698,7 @@ _675 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the client bundle had never run in a page, and the page had no codec](#browser-lite-the-client-bundle-had-never-run-in-a-page-and-the-page-had-no-codec)
 - [Browser Lite: a native WebSocket is dialled from a URL whose destination says `http`](#browser-lite-a-native-websocket-is-dialled-from-a-url-whose-destination-says-http)
 - [Browser Lite: a handshake's `Origin` is the site's own, and a request's is the realm's](#browser-lite-a-handshakes-origin-is-the-sites-own-and-a-requests-is-the-realms)
+- [Browser Lite: a page names a stranger's realm itself, and its config is a script a worker can run](#browser-lite-a-page-names-a-strangers-realm-itself-and-its-config-is-a-script-a-worker-can-run)
 
 <!-- END TOC -->
 
@@ -25647,3 +25648,50 @@ simply forwards the tab's headers can end up asserting nothing — measured, a `
 `connection` nor `upgrade` completes as an ordinary `200`, which relayed as a socket would look
 like a site that switched and then said nothing. The policy therefore *removes* the pair and the
 dial *asserts* it, so the one place that decides the transport is the one place that states it.
+
+## Browser Lite: a page names a stranger's realm itself, and its config is a script a worker can run
+
+**Symptom.** A native-engine page whose script `fetch`es a second origin got
+`403 Browser request unavailable` and then "Failed to execute 'json()'" on the sentence; the same
+URL, clicked as a link, worked. The door's own diagnostic (`VT_BROWSER_DIAGNOSTICS=1`) named the
+throw: `recover()`'s `Wrong realm host`. The same refusal appeared a second time from inside a
+worker, on a cross-origin `importScripts`.
+
+**Cause.** A realm host is a **claim, not a location**: `bl-u1000-<32hex>` is
+`hex(HMAC(contextKey, origin))[0:32]`, so the host answers "whose bytes does this request want".
+The native client had one host to write — the one it was standing on, read out of `location.href` —
+and wrote it into every URL it built, so `http://cdn.example/app.js` was asked of the *page's* realm
+as if it were a page resource. The door is right to refuse that before dialling (the alternative is
+a second origin's bytes served under a claim that says otherwise), and the old engine never hit it
+because its own bridge computes the digest in the page.
+
+**Fix.** The door hands a document realm the digest's ingredients once, at
+`/__vt/engine/config.js` — `documentOrigin`, `self`, the `realmHost` affixes and the context
+`resourceKey` — read **from the realm the request arrived on** rather than from a `?document=`
+argument, because in realm mode the host already says which origin this document is.
+`engine/client/realm-map.js` then answers every further origin locally, and `bootstrap.js` merges
+that answer into the one URL builder every shim shares (`proxyHostname`/`proxyPort`, plus the tab's
+`windowId`, which travels unchanged: the tab is the same tab whoever owns the bytes). The config is
+injected **before** the bundle, because the installer reads it while it installs. Both sides are
+pinned against each other: `realm-host.test.cjs` proves the page's HMAC equals the registry's digest,
+and `gateway-native.test.cjs` proves the door serves the destination's realm and refuses the page's
+own realm *without dialling*.
+
+**Rejected.** Asking the door per origin (`/__vt/map`, what the bridge falls back to): URL rewriting
+is synchronous — an attribute setter cannot await — and the synchronous XHR version of that blocked
+weather.com for ~14 s. A door-side rewrite of every URL a page writes, which would move the decision
+off the page but put it on the request path, where it costs a parse per URL and cannot see a URL a
+script hands to `fetch` as a string. And loosening `recover()` to accept any realm host, which buys
+the green check by deleting the fence: the 403 was the invariant working.
+
+**Trap worth naming.** `gateway.nativeInject` is *two* lists in one: the scripts spliced into a
+document **and** the `importScripts` banner a classic worker is served (`native-serve.cjs`). So the
+config script runs as a worker's first statement, where there is no `window` at all — a
+`window.__vtClientConfig=…` throws a `ReferenceError` there and takes the worker's own code down with
+it, in every classic worker on the native path, with nothing in the page's console to say so. It
+assigns to `self` (the window on a page, the global scope in a worker — the same root every file in
+the bundle publishes its namespace on), and `gateway-native.test.cjs` proves it by *running* the
+served bytes in a context that has `self` and no `window` rather than by reading for the name. The
+same sharing bit once more in the bundle list: `realm-host.js` lives in `proxy/`, beside the registry
+it must agree with, so its entry is `../../realm-host.js` from `engine/client/` — one `../` too few
+is a door that refuses to boot, since `native-client.cjs` reads the bundle at startup on purpose.

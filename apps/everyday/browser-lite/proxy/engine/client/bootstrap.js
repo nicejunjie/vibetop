@@ -12,9 +12,17 @@
   // wire format is: `https://<realm>:<port>/<session~tab~relay>[!type]…/<destination>`.
   // So the bundle does not need to be told where it is: it parses its own
   // `location.href`, and out come the document's destination, its session and its
-  // window. Everything else the shims need is built from those three. That is the
+  // window. Almost everything the shims need is built from those three, and that is the
   // difference from the engine being replaced, whose client asks the server for a
   // payload before it can answer a question about its own address.
+  //
+  // ONE FACT IS NOT IN THE ADDRESS: whose bytes a *second* origin's URL names. A realm
+  // host is a digest of the context and the origin, so the host the page is standing on
+  // answers "where am I" and not "where does the CDN live" — and the door refuses a URL
+  // that asks the second question of the first answer. So the door sends one small config
+  // (`/__vt/engine/config.js`, read as `window.__vtClientConfig`) and `realm-map.js` does
+  // the rest locally. A page with no config still works exactly as it did: every URL on
+  // its own realm, which is what a page wrote before any of this existed.
   //
   // WHEN IT RUNS, AND WHAT IT DOES NOT DO
   //
@@ -84,8 +92,47 @@
     const window = windowId || parsed.windowId;
     const proxy = parsed.proxy || {};
 
+    // Which realm host *another* origin's bytes live on. The address above is enough to know
+    // where this document is served; it says nothing about a second origin, and a realm host is
+    // a claim about whose bytes a request wants — so a cross-origin URL written on this page's
+    // own host is refused by the door before it dials (`recover()`'s `Wrong realm host`,
+    // measured as the fixture's CORS 403 and as a worker's cross-origin `importScripts`). The
+    // door hands a document realm the digest ingredients once, at `/__vt/engine/config.js`, and
+    // `realm-map.js` names hosts locally from then on: rewriting is synchronous, and asking per
+    // origin is what blocked weather.com for ~14 s on the engine being replaced.
+    //
+    // Absent config (a worker the door bannered but did not configure, a realm the door gave no
+    // key to, an already-open tab holding an older bundle) the map is not built and every URL
+    // keeps today's answer: the document's own host. That is the known 403, not a new one.
+    const config = globals.__vtClientConfig || null;
+    const realms = globals.vibetopRealmMap && typeof globals.vibetopRealmHost === 'function'
+      ? globals.vibetopRealmMap.createRealmMap({realmHost: globals.vibetopRealmHost,
+        key: config && config.resourceKey, affixes: config && config.realmHost,
+        documentOrigin: config && config.documentOrigin, self: config && config.self})
+      : null;
+
+    // The realm to address `destination` at, or null for "the one this page is standing on" —
+    // which includes this page's own origin, where the parsed address is already exact and
+    // re-writing it from the config could only add a `:443` nobody asked for.
+    function realmOf(destination) {
+      if (!realms || !config || !config.documentOrigin) return null;
+      let target = null;
+      try { target = new URL(destination); } catch { return null; }
+      if (target.origin === config.documentOrigin) return null;
+      const mapped = realms.forOrigin(target.origin);
+      if (!mapped || !mapped.physical) return null;
+      let host = null;
+      try { host = new URL(mapped.physical); } catch { return null; }
+      const addressed = {proxyHostname: host.hostname, proxyPort: host.port || (host.protocol === 'https:' ? '443' : '80')};
+      // The tab is the same tab whoever owns the bytes, so the window travels — but a map that
+      // has no document to belong to (no `self`) must not answer the door's window with `null`.
+      if (mapped.windowId) addressed.windowId = mapped.windowId;
+      return addressed;
+    }
+
     // The one place a destination becomes an address the browser can request. Every
-    // shim gets this, so every shim's URLs carry the same session and window.
+    // shim gets this, so every shim's URLs carry the same session and window — and a
+    // cross-origin one carries the realm it belongs to.
     function url(destination, options) {
       return codec.proxyUrl(destination, Object.assign({
         sessionId: session,
@@ -93,7 +140,7 @@
         proxyProtocol: physical.split(':')[0] + ':',
         proxyHostname: proxy.hostname,
         proxyPort: proxy.port,
-      }, options || {}));
+      }, realmOf(destination) || {}, options || {}));
     }
 
     const realm = createRealm({
@@ -145,6 +192,12 @@
 
     return {
       realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim,
+      // A page worth reading, in two different ways: `realmMap === null` means the bundle did
+      // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
+      // it did but no config reached this document — either way every stranger's URL is being
+      // asked of this realm, and the door will refuse it. A diagnostics question, not a
+      // failure to throw.
+      realmMap: realms,
       destination: parsed.destUrl,
       session, window,
       installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched, workers.patched),

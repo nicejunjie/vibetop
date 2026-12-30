@@ -117,16 +117,18 @@ function rewrite({kind, text, baseUrl, url, style}) {
 // the codec first, then the six shims, then `engine-api.js` — which installs
 // `window.__vtEngine` the moment it runs, so the seam exists before the installer and
 // the page's first script do — then `bootstrap.js`, which is the installer: it looks
-// for the six shims, takes the codec off the window, and installs itself. The codec is
-// the one entry that lives in `engine/` rather than `engine/client/` (`native-client.cjs`
-// reads every entry from `engine/client/`, hence the `../`), because the door and the
-// page share it — one implementation of the wire format, two runtimes, so a descriptor
-// change cannot reach one side and miss the other. `engine/client-bundle.test.js` pins
+// for the six shims, takes the codec off the window, and installs itself. Two entries live
+// outside `engine/client/` (`native-client.cjs` reads every entry from that directory, hence
+// the `../`), and both are there because the door and the page share them: the codec is one
+// implementation of the wire format for two runtimes, so a descriptor change cannot reach one
+// side and miss the other, and `realm-host.js` is one implementation of the realm digest —
+// the registry's `recover()` and a page's address book must disagree about nothing, which is
+// what the `Wrong realm host` refusal depends on. `engine/client-bundle.test.js` pins
 // this against the files themselves — including running them the way a browser does,
 // with no module system — because a renamed global breaks a page in a browser and no
 // Node test would notice.
-const CLIENT_BUNDLE = ['../url-codec.cjs', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
-  'js-helpers.js', 'history-shim.js', 'worker-shim.js', 'engine-api.js', 'bootstrap.js'];
+const CLIENT_BUNDLE = ['../url-codec.cjs', '../../realm-host.js', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
+  'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js', 'engine-api.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway
