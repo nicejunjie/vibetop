@@ -134,10 +134,25 @@
     // key to, an already-open tab holding an older bundle) the map is not built and every URL
     // keeps today's answer: the document's own host. That is the known 403, not a new one.
     const config = globals.__vtClientConfig || null;
+    // The door builds `config.self` from the config request's own window, and that request's
+    // `Referer` can reach the door trimmed to a bare origin — leaving the mapping's window with
+    // no tab token. The tab is the one part of a `windowId` that is the same for this document
+    // and every realm it names, and this document's own address always carries it, so fill it
+    // in here rather than trust the config to have kept it. Without it a cross-origin link
+    // built from `self` reaches the door with an empty tab, which the navigation gate reads as
+    // an unknown tab and refuses: measured 2026-12-30 as a Google search result (a `/url` bounce
+    // to another site) landing on `Browser request unavailable`, while the same site opened from
+    // the toolbar opened fine because the toolbar's own address carried the tab.
+    let self = config && config.self;
+    if (self && self.windowId && window) {
+      const own = String(window).split('~')[1];
+      const parts = String(self.windowId).split('~');
+      if (own && !parts[1]) self = {...self, windowId: [parts[0], own, ...parts.slice(2)].join('~')};
+    }
     const realms = globals.vibetopRealmMap && typeof globals.vibetopRealmHost === 'function'
       ? globals.vibetopRealmMap.createRealmMap({realmHost: globals.vibetopRealmHost,
         key: config && config.resourceKey, affixes: config && config.realmHost,
-        documentOrigin: config && config.documentOrigin, self: config && config.self})
+        documentOrigin: config && config.documentOrigin, self})
       : null;
 
     // The realm to address `destination` at, or null for "the one this page is standing on" —

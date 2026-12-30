@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_735 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_736 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -758,6 +758,7 @@ _735 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a POST gets its own HTTP/2 session, because one connection per host is what makes a bundle storm queue an API call behind it](#browser-lite-a-post-gets-its-own-http2-session-because-one-connection-per-host-is-what-makes-a-bundle-storm-queue-an-api-call-behind-it)
 - [Browser Lite: the site is told the requester's real relationship to it, because a realm tab always claims `cross-site` and Google's RPCs read that pair as a CSRF probe](#browser-lite-the-site-is-told-the-requesters-real-relationship-to-it-because-a-realm-tab-always-claims-cross-site-and-googles-rpcs-read-that-pair-as-a-csrf-probe)
 - [Browser Lite: the door answers CORS preflights itself, because a preflight arrives with the cookie jar closed and a 401 on it kills the POST behind it before that POST is sent](#browser-lite-the-door-answers-cors-preflights-itself-because-a-preflight-arrives-with-the-cookie-jar-closed-and-a-401-on-it-kills-the-post-behind-it-before-that-post-is-sent)
+- [Browser Lite: a cross-origin link carries the document's own tab, because the config's `self` can arrive with its tab trimmed away](#browser-lite-a-cross-origin-link-carries-the-documents-own-tab-because-the-configs-self-can-arrive-with-its-tab-trimmed-away)
 
 <!-- END TOC -->
 
@@ -27963,3 +27964,34 @@ origins the door then rewrites anyway); letting OPTIONS reach the door's full pi
 unauthenticated (the branch answers before anything a preflight has no business touching —
 entry tickets, the jar, the upstream); and returning to one proxy origin, which is the model the
 realms replaced.
+
+## Browser Lite: a cross-origin link carries the document's own tab, because the config's `self` can arrive with its tab trimmed away
+
+**Symptom.** On the native engine a Google search page loaded and rendered, but clicking an
+organic result — which Google routes through its own `/url?sa=t` bounce to the real site —
+replaced the content frame with the door's own `Browser request unavailable`. The same target
+site, typed into the toolbar, opened fine.
+
+**Cause.** The gate admits a content-initiated cross-origin navigation only when it can resolve
+the tab (`gateway.cjs`, the `sec-fetch-dest: iframe` block), and the tab lives in the windowId's
+middle segment (`contextToken~tab~relay`). The followed request reached the door with that
+segment **empty**, so `tab` was undefined and it fell to the deny. The empty tab was minted
+client-side: `bootstrap.js` builds every cross-origin URL from `config.self.windowId`, and the
+door builds `config.self` from the config request's own window (`registry.map(realm.origin)`),
+whose `Referer` the browser can send **trimmed to a bare origin** — so the map's windowId had no
+tab to hand down. The document's own address always carries the tab; the config's copy does not.
+
+**Fix.** The tab is the one part of a windowId that is identical for a document and every realm
+it names, and the document's own location is the authoritative source for it. So the bundle fills
+`config.self`'s tab from its own address before building the realm map. This is the correct
+separation, not a patch: the per-realm config answers the *context*, the per-document address
+answers the *tab*. `bootstrap.test.js` pins it (a `self` with `1~~3` and a document on `1~2~3`
+must produce a cross-origin URL on `1~2~3`); verified on live that the accuweather follow now
+carries a tab and the site loads.
+
+**Rejected.** Making the toolbar's `/url` click a same-origin navigation (it is Google's bounce,
+not ours to reshape); admitting an empty-tab navigation at the gate (the tab is the fence that
+stops one page navigating another user's tab — the deny is correct, the empty tab was the bug);
+and threading the windowId into the config request's query, which only moves the fragility to
+whatever referrer policy trims the config request and would not help an already-open tab holding
+an older bundle.

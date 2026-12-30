@@ -293,6 +293,30 @@ test('a frame the page names is handed to the door on this page\'s own realm', (
     'while an asset of another origin is digested as usual — the frame rule is the frame\'s: ' + asset.proxy.hostname);
 });
 
+test('a cross-origin link keeps the tab even when the config\'s self lost it', () => {
+  // The door builds `config.self` from the config request's own window, whose `Referer` can
+  // arrive trimmed to a bare origin — so `self.windowId` can come back with an empty tab token.
+  // The tab is the document's own identity, and the document's address always carries it, so the
+  // bundle fills it in from there. Without that, a link to another origin built from `self`
+  // reaches the door with an empty tab, which the navigation gate reads as an unknown tab and
+  // refuses: measured 2026-12-30 as a Google search result (a `/url` bounce) landing on
+  // `Browser request unavailable` while the same site opened from the toolbar opened fine.
+  const KEY = 'dGVzdA';
+  const AFFIXES = {prefix: 'https://bl-u1000-', suffix: '.vt-proxy.example'};
+  const globals = fakeWindow();
+  globals.__vtClientConfig = {
+    documentOrigin: 'https://site.example', resourceKey: KEY, realmHost: AFFIXES,
+    self: {physical: 'https://' + REALM_HOST, windowId: '1~~3'},   // the door's self, tab trimmed away
+  };
+  globals.vibetopRealmMap = {createRealmMap};
+  globals.vibetopRealmHost = realmHost;
+  createClientBundle({globals, codec});
+  globals.fetch('https://cdn.example/x.js');
+  const asset = codec.parseProxyUrl(globals.calls.find(entry => entry.via === 'fetch').input);
+  assert.equal(asset.windowId, '1~2~3',
+    'the cross-origin URL carries the tab the document itself is on, not the config\'s empty one: ' + asset.windowId);
+});
+
 test('the browser\'s own record of how the document arrived answers the site address', () => {
   // The wiring the shim's own file cannot make: it translates with the reader the installer
   // hands it, and the installer holds the only copy of what this document's address *means*.
