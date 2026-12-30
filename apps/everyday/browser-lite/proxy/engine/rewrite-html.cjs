@@ -284,6 +284,61 @@
     return found;
   }
 
+  // The first `<base href>` in a document, as written, or null. A browser resolves every
+  // relative reference in a page against the document's base URL, and the base is set by the
+  // first base element in tree order — so a pass that rewrites a page's URLs has to know the
+  // base *before* it rewrites, which is what this pre-scan is for. It walks the same scanner
+  // `rewriteHtml` walks (a comment is text, a doctype ends at `>`, a raw-text element runs to
+  // its close tag) because a `<base>` inside a comment, or inside a `<textarea>`, is not a
+  // base. The engine being replaced pre-scans the parsed tree for the same fact
+  // (`PageProcessor` takes the first base element's href as the page's baseUrl).
+  function firstBaseHref(html) {
+    if (!html || typeof html !== 'string') return null;
+    let i = 0;
+    while (i < html.length) {
+      const character = html[i];
+      if (character !== '<') { i++; continue; }
+      if (html.startsWith('<!--', i)) {
+        const stop = html.indexOf('-->', i + 4);
+        i = stop < 0 ? html.length : stop + 3; continue;
+      }
+      if (html[i + 1] === '!' || html[i + 1] === '?') {
+        i = html.indexOf('>', i) + 1 || html.length; continue;
+      }
+      const closing = html[i + 1] === '/';
+      const nameStart = closing ? i + 2 : i + 1;
+      const nameMatch = /^[a-z][\w:-]*/i.exec(html.slice(nameStart, nameStart + 100));
+      if (!nameMatch) { i++; continue; }
+      const tag = nameMatch[0].toLowerCase();
+      const j = nameStart + nameMatch[0].length;
+      if (closing) { i = html.indexOf('>', j) + 1 || html.length; continue; }
+      // The tag's own end has to be found by walking its attributes, because a `>` inside a
+      // quoted value does not end a tag — the same walk `rewriteHtml` does, for one name.
+      let href = null, scan = j, end = html.length;
+      while (scan < html.length) {
+        let k = scan;
+        while (k < html.length && isSpace(html[k])) k++;
+        if (k >= html.length) { scan = end = k; break; }
+        if (html[k] === '>') { end = k + 1; break; }
+        if (html[k] === '/' && html[k + 1] === '>') { end = k + 2; break; }
+        if (html[k] === '/') { scan = k + 1; continue; }
+        const attribute = readAttribute(html, k);
+        if (href === null && attribute.name && attribute.name.toLowerCase() === 'href' && attribute.value !== null)
+          href = attribute.value;
+        scan = Math.max(attribute.end, k + 1);
+      }
+      i = end;
+      if (tag === 'base') return href === null ? null : decodeEntities(href);
+      if (RAW_TEXT_ELEMENTS.has(tag)) {
+        const close = new RegExp(`</${tag}\\s*>`, 'i');
+        const rest = html.slice(i);
+        const found = close.exec(rest);
+        i = i + (found ? found.index : rest.length);
+      }
+    }
+    return null;
+  }
+
   function rewriteHtml(html, {url, baseUrl = null,
     style = (css, where) => rewriteCss(css, value => url(value, {...where, css: true})),
     // The page build has no JS pass (see the header), so the default leaves a script body as
@@ -382,5 +437,5 @@
     return out;
   }
 
-  return {rewriteHtml, splitCandidates, decodeEntities, encodeAttributeValue, URL_ATTRIBUTES};
+  return {rewriteHtml, firstBaseHref, splitCandidates, decodeEntities, encodeAttributeValue, URL_ATTRIBUTES};
 });

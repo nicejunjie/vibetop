@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_719 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_720 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -742,6 +742,7 @@ _719 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A feature WebKit lacks may still be answered, but it has to be answered in its own shape](#a-feature-webkit-lacks-may-still-be-answered-but-it-has-to-be-answered-in-its-own-shape)
 - [A candidate list is a URL attribute too, so the page that assigns one at runtime needs the door's splitter](#a-candidate-list-is-a-url-attribute-too-so-the-page-that-assigns-one-at-runtime-needs-the-doors-splitter)
 - [A stylesheet has more than one front door, and a text node is one of them](#a-stylesheet-has-more-than-one-front-door-and-a-text-node-is-one-of-them)
+- [Browser Lite: a `<base href>` moves where every relative lands, so every resolver has to answer it](#browser-lite-a-base-href-moves-where-every-relative-lands-so-every-resolver-has-to-answer-it)
 
 <!-- END TOC -->
 
@@ -27423,3 +27424,46 @@ pays a callback per mutation to catch a case that two tests answer at write time
 `document.head.appendChild(style)` instead (the style entering the document rather than its text entering
 the style), which misses the page that fills a stylesheet already in the document. And `replaceChild`,
 which is a third wrapper on that hot path for a shape no measured page uses.
+
+## Browser Lite: a `<base href>` moves where every relative lands, so every resolver has to answer it
+
+**Symptom.** On a page that ships `<base href="/">` — angular.dev, measured at `/guide/components` —
+every relative URL the realm page assigned after load asked the door for the *route's directory*:
+`img.src = 'probe.png'` fetched `/guide/probe.png` where the same page in a plain browser fetches
+`/probe.png`, and `document.baseURI` answered the document URL too, so a page composing endpoints out
+of it gained the directory as well. The engine being replaced answered the base on every one of those
+reads, identically to the plain browser.
+
+**Cause.** Three resolvers answered the document's own address, and a `<base href>` moves the answer
+for all three. Client-side, `realm.js`'s `resolve` — the one resolver every sink shares (dom-urls'
+`attributeFor`, fetch, XHR, sendBeacon, pushState, worker construction, the HTML and CSS sinks) —
+defaulted to the realm's destination, and `document-uri.js` answered `Node.baseURI` from the same
+destination. Server-side, the page pass in `adapter.cjs` resolved served relatives against the
+document too; the engine being replaced pre-scans the parsed tree and takes the first base element's
+href as the page's `baseUrl` (`PageProcessor`), so its served column honoured the base as well.
+
+**Fix.** The realm gains a base: `createRealm` takes a `base` getter (the module stays DOM-free),
+`resolve` defaults to `baseHref() || state.href`, and the bundle injects a getter over the browser's
+own `Node.baseURI` — captured before `document-uri` shadows that read, and translated, because a
+served `<base href>` reaches the browser already proxied. It answers *null* when the translated value
+is the loaded address — the browser's baseURI is the realm's physical URL when no `<base>` is in play,
+and that URL does not move on `pushState` while the realm's destination does, so reporting no base is
+what keeps `document.URL`, `baseURI` and every relative resolving following the pushed route.
+`document-uri.js` gets a `baseURI` answer of its own (`realm.baseHref() || realm.destination`), and the
+server pass pre-scans with `rewrite-html.cjs`'s `firstBaseHref` — the same scanner, so a `<base>` in a
+comment or in raw text is not a base — resolving the page's relatives against the base while the base
+tag's own href and inline scripts stay on the document. Measured afterwards on the same page through
+the same harness: `baseURI` answers `https://angular.dev/`, `img.currentSrc` is the door's address for
+`/probe.png`, and the anchor and stylesheet follow — column for column what the engine being replaced
+and the plain browser answer. Pinned in `realm.test.js`, `document-uri.test.js`, `rewrite-html.test.js`
+and `adapter.test.js`.
+
+**Rejected.** Resolving in realm currency the way the old engine's `urlResolver` does — relatives
+against the *proxied* base URL, which works because a proxy URL carries the site URL as a path prefix —
+because `resolve` answers site currency everywhere and a proxy-shaped answer would need a second
+unwrap at every caller. Answering `baseURI` as a plain translation of the browser's value always, which
+would strand it on the loaded address after `pushState` (the physical URL does not move). And a base
+cache invalidated by a `MutationObserver` over `<base>` mutations, which is the old engine's shape
+(`updateBase` on every insertion): reading the browser's live `baseURI` costs one native getter and is
+already correct when a page writes `base.href` at runtime, because `dom-urls.js` keeps that attribute
+translated.

@@ -52,9 +52,13 @@
   // `cookie.js`, `document.referrer` is `referrer-shim.js`, and `document.domain` is this module's too
   // (see the section below: it is the host the page believes it is on, which is the site's).
   //
-  // `<base href>` itself, which is a DOM URL property and already virtualised by `dom-urls.js`; what
-  // this module answers is the *computed* `baseURI` that a `<base>` produces, which is the browser's
-  // own resolution of a URL the door wrote.
+  // `<base href>` itself, which is a DOM URL property and already virtualised by `dom-urls.js`. What
+  // this module answers for the *computed* `baseURI` is the realm's `baseHref()` — the browser's own
+  // base, translated — rather than the document address, because a page with `<base href="/">` at a
+  // deep route composes its endpoints out of the base and not out of the route: measured on
+  // angular.dev 2026-12-30, answering the document there handed the page `/guide/…` for every
+  // relative it built, where the plain site and the engine being replaced both answer `/…`. With no
+  // `<base>` the realm reports no base and `baseURI` follows `pushState` as `URL` and `documentURI` do.
   //
   // WHY THE WINDOW'S OWN `origin` IS HERE TOO
   //
@@ -122,7 +126,7 @@
   // Each read answers from one of two places, and the pair says which: `ours` is whether the value
   // belongs to the realm this bundle stands for, and `value` is the answer when it does.
   const READS = [['Document', 'URL', 'document'], ['Document', 'documentURI', 'document'],
-    ['Node', 'baseURI', 'document'], ['Window', 'origin', 'origin'], ['Document', 'domain', 'domain']];
+    ['Node', 'baseURI', 'baseURI'], ['Window', 'origin', 'origin'], ['Document', 'domain', 'domain']];
 
   /**
    * `createDocumentUri({globals, realm, parse})`
@@ -243,6 +247,11 @@
 
     const ANSWERS = {
       document: {ours: isThisDocument, value: () => realm.destination},
+      // The base, not the document: a page with `<base href="/">` composes out of the base.
+      // `baseHref()` answers null when the document has no base, which is the signal to fall
+      // back to the document address — the one that moves with `pushState`.
+      baseURI: {ours: isThisDocument,
+        value: () => (typeof realm.baseHref === 'function' && realm.baseHref()) || realm.destination},
       origin: {ours: isThisWindow, value: realmOrigin},
       // `ours` takes the browser's raw answer as well as the owner, because for a host the second half of
       // the question is "is this document standing on this realm" — which a same-origin frame is.

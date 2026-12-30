@@ -22,6 +22,25 @@ function realm(options = {}) {
   return { realm: instance, sent, location: instance.location };
 }
 
+test('a document with a <base href> resolves its relatives against the base', () => {
+  // The angular.dev case, measured 2026-12-30: `<base href="/">` served at
+  // `/guide/components`, where a plain browser and the engine being replaced both land
+  // `probe.png` at the root and a document-only resolver built `/a/probe.png`.
+  const { realm: instance } = realm({base: () => 'https://site.example/'});
+  assert.equal(instance.baseHref(), 'https://site.example/');
+  assert.equal(instance.resolve('probe.png'), 'https://site.example/probe.png');
+  assert.equal(instance.resolve('https://cdn.example/x'), 'https://cdn.example/x', 'an absolute value ignores the base');
+  assert.equal(instance.resolve(''), 'https://site.example/', 'an empty value is the base, as the browser has it');
+  assert.equal(instance.resolve('x', 'https://other.example/d/'), 'https://other.example/d/x',
+    'an explicit base still outranks the document base');
+  instance.record('next');
+  assert.equal(instance.resolve('probe.png'), 'https://site.example/probe.png',
+    'and a pushed route does not outrank it either — `pushState` resolves against the base too');
+  const thrown = realm({base: () => { throw new Error('no document'); }}).realm;
+  assert.equal(thrown.baseHref(), null, 'a base getter that throws is a document with no base');
+  assert.equal(thrown.resolve('probe.png'), 'https://site.example/a/probe.png');
+});
+
 test('a URL written in realm currency is answered in the site\'s', () => {
   // The measured shape: `location.origin + '/youtubei/v1/att/log?prettyPrint=false'` from code the
   // rewrite never saw. `window.location` is unforgeable and WebKit's `Location` instance keeps its

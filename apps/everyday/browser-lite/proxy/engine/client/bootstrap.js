@@ -212,11 +212,35 @@
       return resolveUrlAsDest(value);
     }
 
+    // The document's base URL, which a `<base href>` moves. The capture is the browser's own
+    // `Node.baseURI` getter, taken here because `document-uri` shadows that read further down
+    // and the realm's resolver is built on the native one. A served `<base href>` reaches the
+    // browser already proxied (the HTML pass rewrites `base.href`), so the browser's answer is
+    // one of ours and translates to the site address the base stands for; a document with no
+    // base answers this document's own *loaded* address, which is reported as no base at all —
+    // `pushState` moves the site address and not the realm's physical one, and with no base in
+    // play it is the address `resolve` must keep following.
+    const nativeBaseURI = (() => {
+      const proto = globals.Node && globals.Node.prototype;
+      const found = proto && Object.getOwnPropertyDescriptor(proto, 'baseURI');
+      return found && typeof found.get === 'function' ? found.get : null;
+    })();
+    function documentBaseHref() {
+      if (!nativeBaseURI || !globals.document) return null;
+      let raw = null;
+      try { raw = nativeBaseURI.call(globals.document); } catch { return null; }
+      if (!raw) return null;
+      let site = String(raw);
+      try { const ours = codec.parseProxyUrl(site); if (ours && ours.destUrl) site = ours.destUrl; } catch { /* not one of ours */ }
+      return site === parsed.destUrl ? null : site;
+    }
+
     const realm = createRealm({
       physical,
       destination: parsed.destUrl,
       proxy: destination => url(destination, {resourceType: null}),
       navigate: address => { globals.location.href = address; },
+      base: documentBaseHref,
     });
 
     // The options are threaded rather than dropped because they carry a construct's type:

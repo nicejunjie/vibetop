@@ -42,7 +42,7 @@
   // object, which is what makes `window.location` a problem at all (`rewrite-js.cjs`).
   const LOCATION_METHODS=['assign','replace','reload'];
 
-  function createRealm({physical=null,destination,proxy=null,navigate=null}={}) {
+  function createRealm({physical=null,destination,proxy=null,navigate=null,base=null}={}) {
     if(typeof destination!=='string'||!destination)throw new Error('a realm needs the destination URL it stands for');
     let state;
     try{state=new URL(destination);}
@@ -118,14 +118,32 @@
       return{navigated:true,sameDocument:false,from:before.href,to:next.href,physical};
     }
 
+    // The document's base URL in site currency, when the page has one. A `<base href>` moves
+    // where every relative reference lands — measured on angular.dev (which ships
+    // `<base href="/">`) at `/guide/components`: a plain browser resolves `probe.png` to
+    // `/probe.png`, the engine being replaced resolves it the same way (its client keeps a
+    // `urlResolver` that tracks the base element), and a resolver answering the document
+    // alone built `/guide/probe.png`. `base` is a getter the bundle
+    // injects (it reads the live document, so a base written after load moves this with it),
+    // because this module stands DOM-free; without one, or with a document that has no base,
+    // the answer is null and the document's own address resolves as before.
+    function baseHref() {
+      if(typeof base!=='function')return null;
+      let value=null;
+      try{value=base();}
+      catch{return null;}
+      return value?String(value):null;
+    }
+
     // The one resolver the rest of the bundle will share: a URL as the page wrote it,
-    // answered against the document's *destination*. An empty value is the document
+    // answered against the document's *base* when it has one and its own destination
+    // otherwise. An empty value is the document
     // itself (`href=""`, `history.pushState(null,'')`), and a value a browser could
     // not place leaves the page where it is rather than throwing at the caller.
-    function resolve(value,base=state.href){
-      if(value===null||value===undefined||value==='')return base;
-      try{return new URL(String(value),base).href;}
-      catch{return base;}
+    function resolve(value,at=baseHref()||state.href){
+      if(value===null||value===undefined||value==='')return at;
+      try{return new URL(String(value),at).href;}
+      catch{return at;}
     }
 
     // The realm's own origin, for the one question `resolve` cannot answer: is this value written *in
@@ -161,6 +179,7 @@
       physical,
       location,
       resolve,
+      baseHref,
       siteAddress,
       assign:value=>assign(value),
       replace:value=>assign(value,{replace:true}),

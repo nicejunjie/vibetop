@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { rewriteHtml, splitCandidates, decodeEntities } = require('./rewrite-html.cjs');
+const { rewriteHtml, firstBaseHref, splitCandidates, decodeEntities } = require('./rewrite-html.cjs');
 
 // A resolver that shows what it was handed and which attribute it came from, so a
 // failure says both what was found and where.
@@ -209,4 +209,21 @@ test('a resolver may decline, and the value stays exactly as written', () => {
 test('decoding covers what appears in URLs', () => {
   assert.equal(decodeEntities('a&amp;b&lt;c&gt;d&quot;e&apos;f&#65;&#x42;&unknown;'), 'a&b<c>d"e\'fAB&unknown;');
   assert.equal(decodeEntities('no ampersands'), 'no ampersands');
+});
+
+test('firstBaseHref finds the document\'s base, and only a real one', () => {
+  assert.equal(firstBaseHref('<head><base href="/app/"><a href="x">'), '/app/');
+  assert.equal(firstBaseHref('<base href="/one/"><base href="/two/">'), '/one/', 'the first base wins, as the browser has it');
+  assert.equal(firstBaseHref('<base href=/app/>'), '/app/', 'an unquoted value runs to the `>`');
+  assert.equal(firstBaseHref('<base target="_top" href="/app/">'), '/app/', 'and the name can sit anywhere in the tag');
+  assert.equal(firstBaseHref('<a title="a>b"><base href="/app/">'), '/app/', 'a `>` inside a quoted value does not end the tag');
+  assert.equal(firstBaseHref('<!-- <base href="/nope/"> --><base href="/real/">'), '/real/',
+    'a base inside a comment is text, not a base');
+  assert.equal(firstBaseHref('<textarea><base href="/nope/"></textarea><base href="/real/">'), '/real/',
+    'nor is one inside raw text');
+  assert.equal(firstBaseHref('<textarea><base href="/nope/"></textarea>'), null, 'and a lone fake base leaves none');
+  assert.equal(firstBaseHref('<base href="a&amp;b">'), 'a&b', 'the value is decoded, as the browser reads it');
+  assert.equal(firstBaseHref('<base>'), null, 'a base with no href sets no base');
+  assert.equal(firstBaseHref('<p>5 < 6</p><img src="x.png">'), null, 'a stray `<` in text is text');
+  assert.equal(firstBaseHref(''), null);
 });

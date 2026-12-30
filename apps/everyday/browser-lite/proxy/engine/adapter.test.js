@@ -57,6 +57,25 @@ test('a page is rewritten with the resolver, and its inline CSS follows it', () 
     + '<div style="background:url(\'P/https://site.test/dir/bg%201.png\')">');
 });
 
+test('a page with <base href> resolves its relatives against the base, as the browser does', () => {
+  // Measured on angular.dev 2026-12-30 (`<base href="/">` served at `/guide/components`):
+  // a plain browser and the engine being replaced both land a relative at the root, where a
+  // document-based resolver asked the door for the route's directory instead.
+  const html = '<base href="/"><img src="x.png"><a href="next.html">n</a>';
+  const out = engine.rewrite({kind: 'page', text: html, baseUrl: 'https://site.test/dir/page.html'});
+  assert.ok(out.includes('P/https://site.test/x.png'), out);
+  assert.ok(out.includes('P/https://site.test/next.html'), out);
+  // The base tag's own href is the one value still resolved against the *document*: a relative
+  // base says where the base sits relative to the page, and resolving it against the base it
+  // produces would double it (`/dir/sub/sub/`).
+  const rel = engine.rewrite({kind: 'page', text: '<base href="sub/"><img src="x.png">', baseUrl: PAGE});
+  assert.ok(rel.includes('<base href="P/https://site.test/dir/sub/">'), rel);
+  assert.ok(rel.includes('P/https://site.test/dir/sub/x.png'), rel);
+  // A `<base>` the scanner must not believe: inside a comment, the page has no base at all.
+  const commented = engine.rewrite({kind: 'page', text: '<!-- <base href="/x/"> --><img src="x.png">', baseUrl: PAGE});
+  assert.ok(commented.includes('P/https://site.test/dir/x.png'), commented);
+});
+
 test('a stylesheet is rewritten, a script only where the list reaches, and the rest untouched', () => {
   assert.equal(engine.rewrite({kind: 'css', text: 'a{background:url(i.png)}', baseUrl: 'https://site.test/dir/p.css'}),
     'a{background:url(P/https://site.test/dir/i.png)}');

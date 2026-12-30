@@ -18,8 +18,8 @@ const url = (destination, options = {}) =>
   codec.proxyUrl(destination, Object.assign({ sessionId: 'sess1', windowId: '1~2~3',
     proxyProtocol: 'https:', proxyHostname: REALM_HOST, proxyPort: 443 }, options));
 
-function realm({ destination = 'https://site.example/docs/readme' } = {}) {
-  return createRealm({ physical: PHYSICAL, destination, proxy: d => url(d), navigate: () => {} });
+function realm({ destination = 'https://site.example/docs/readme', ...rest } = {}) {
+  return createRealm({ physical: PHYSICAL, destination, proxy: d => url(d), navigate: () => {}, ...rest });
 }
 
 /**
@@ -118,6 +118,20 @@ test('the address follows the realm, because a pushed entry is a new address', (
   live.assign('https://site.example/other');
   assert.equal(globals.document.URL, 'https://site.example/other', 'a navigation: ' + globals.document.URL);
   assert.equal(globals.node.baseURI, 'https://site.example/other', 'and the nodes with it');
+});
+
+test('a document with a <base href> answers baseURI with the base, not the route', () => {
+  // Measured on angular.dev 2026-12-30: `<base href="/">` at `/guide/components`, where a plain
+  // browser answers `https://angular.dev/` for `document.baseURI` and this sink answered the
+  // document — so every endpoint a page composed out of `baseURI` gained the route's directory.
+  const globals = documentWindow();
+  const live = realm({ base: () => 'https://site.example/' });
+  sink({ globals, realm: live }).patch();
+  assert.equal(globals.document.baseURI, 'https://site.example/',
+    'the base wins over the document, as it does in a browser');
+  live.assign('https://site.example/guide/other');
+  assert.equal(globals.document.URL, 'https://site.example/guide/other', 'URL still follows the document');
+  assert.equal(globals.document.baseURI, 'https://site.example/', 'and the base still outranks it');
 });
 
 test('the window\'s own origin is the realm\'s, in site currency', () => {

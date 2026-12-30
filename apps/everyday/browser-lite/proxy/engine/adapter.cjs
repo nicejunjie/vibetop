@@ -39,7 +39,7 @@
 // `PROXIED_SCHEME` below for what measuring it found.
 
 const codec = require('./url-codec.cjs');
-const {rewriteHtml} = require('./rewrite-html.cjs');
+const {rewriteHtml, firstBaseHref} = require('./rewrite-html.cjs');
 const {resourceTypeFor} = require('./resource-type.cjs');
 const {rewriteCss} = require('./rewrite-css.cjs');
 const {rewriteJs} = require('./rewrite-js.cjs');
@@ -93,8 +93,9 @@ function alreadyProxied(value) {
 
 // `url` is a bound codec.proxyUrl: the gateway's session, realm and window are
 // already in it, because a rewriting pass has no business deriving them.
-function createResolver({baseUrl, url}) {
+function createResolver({baseUrl, url, documentUrl = null}) {
   const base = baseUrl;
+  const doc = documentUrl || baseUrl;
   return function resolve(value, where = {}) {
     if (isNonRequest(value)) return value;
     // Resolved against the document's *own* destination — never against the proxy URL
@@ -102,8 +103,14 @@ function createResolver({baseUrl, url}) {
     // covers the three shapes: an absolute URL passes through, a protocol-relative
     // one takes the document's scheme, a relative one its directory. A value the URL
     // parser cannot place is left exactly as the author wrote it.
+    //
+    // `baseUrl` is the document's *base* when the page has one (`rewrite` below); the one
+    // value still resolved against the document is the base tag's own href, because
+    // `<base href="sub/">` says where the base sits relative to the page, not relative to
+    // itself — resolving it against the base would double it (`/guide/sub/sub/`).
+    const against = String((where && where.tag) || '').toLowerCase() === 'base' ? doc : base;
     let destination;
-    try { destination = new URL(value, base).href; } catch { return value; }
+    try { destination = new URL(value, against).href; } catch { return value; }
     return url(destination, {where, ...typeFor(where)});
   };
 }
@@ -119,12 +126,27 @@ function rewrite({kind, text, baseUrl, url, style}) {
   // honoured — as one function handed to both bodies, so an inline module and the same module
   // served as a file cannot disagree about it.
   const scriptResolve = value => alreadyProxied(value) ? value : resolve(value);
-  if (kind === 'page')
+  if (kind === 'page') {
+    // A `<base href>` moves where every relative in the document lands: a browser resolves them
+    // against the base URL, and the engine being replaced resolves a served page the same way
+    // (`PageProcessor` takes the first base element's href as the page's `baseUrl`). Measured on
+    // angular.dev — `<base href="/">` at `/guide/components` — a served relative rewritten
+    // against the document asked the door for `/guide/x.png` where the site means `/x.png`.
+    // Inline *scripts* stay on the document: an inline module's own address is the document's
+    // URL, base or not, which is what `baseUrl` has always meant here.
+    const baseHref = firstBaseHref(text);
+    let pageResolve = resolve;
+    if (baseHref) {
+      try {
+        pageResolve = createResolver({baseUrl: new URL(baseHref, baseUrl).href, documentUrl: baseUrl, url});
+      } catch { /* a base the URL parser cannot place leaves the document as the base */ }
+    }
     // The document's own inline scripts resolve against the *document*, which is what `baseUrl`
     // is here, and are told which grammar they are (`type="module"`) by `rewrite-html.cjs`, which
     // is the only thing that has read the tag.
-    return rewriteHtml(text, {url: resolve, style, baseUrl,
+    return rewriteHtml(text, {url: pageResolve, style, baseUrl,
       script: (js, where) => rewriteJs(js, {baseUrl, sourceType: where.sourceType, resolve: scriptResolve})});
+  }
   if (kind === 'css') return rewriteCss(text, resolve);
   if (kind === 'script') return rewriteJs(text, {baseUrl, resolve: scriptResolve});
   // text and manifest are not URL-bearing formats.
