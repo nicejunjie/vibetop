@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_682 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_683 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -705,6 +705,7 @@ _682 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A declaration in the engine's script header is a declaration of the page's script](#a-declaration-in-the-engines-script-header-is-a-declaration-of-the-pages-script)
 - [A destructuring target is not a read, renamed or not](#a-destructuring-target-is-not-a-read-renamed-or-not)
 - [An A/B harness has to report the engine it ran, not the one it asked for](#an-ab-harness-has-to-report-the-engine-it-ran-not-the-one-it-asked-for)
+- [An import map is data the browser fetches, so its values are URLs](#an-import-map-is-data-the-browser-fetches-so-its-values-are-urls)
 
 <!-- END TOC -->
 
@@ -25942,3 +25943,33 @@ process that died before it journalled anything.
 
 **Trap worth naming.** A parity claim is only as good as the independence of its two runs.
 When two columns agree *exactly*, suspect the harness before crediting the engine.
+
+## An import map is data the browser fetches, so its values are URLs
+
+**Symptom.** Under the native engine GitHub rendered — full DOM, nav, zero failed requests —
+and still asked the origin for seven modules directly: `wp-runtime`, `react`, `react-dom`,
+`react-dom/client`, `react-is`, `react/compiler-runtime`, `react/jsx-runtime`, all fetched from
+`githubassets.com` past the door. The old engine escaped none.
+
+**Cause.** Those addresses are not in `src` attributes. They are the **values** of GitHub's
+`<script type="importmap">`, and the HTML pass deliberately treats a non-JavaScript `<script>`
+body as data: rewriting it would parse JSON as JavaScript (where `{"imports": …}` is a block
+with a labeled statement, so nothing throws — a string just quietly changes). An import map was
+right to be on that list and wrong to stay on it: its keys are specifiers, which the map itself
+resolves, but its values are addresses the browser then requests, and an unrewritten address
+leaves the door.
+
+**Fix.** `rewriteImportMap` parses the body — `imports` and the inner maps of `scopes` — and
+rewrites a value only when it *is* an address (scheme, `/`, or `.`), leaving a bare value alone
+because `{"react": "preact/compat"}` is a remapping, not a location. Keys never move. A body
+that is not valid JSON comes back byte-identical: the page's own broken import map is the page's
+problem, and a rewriting pass that added a second failure would be harder to diagnose than the
+first. Values are handed to the URL builder typed as a module script, because that is what the
+browser is about to `import`. Measured: GitHub's escaped requests go 3 → 0.
+
+**Rejected.** Treating the body as JavaScript (it edits a string the page may read back, and
+`import` inside JSON is not grammar); rewriting keys as well (a key is a specifier the map
+matches against, and rewriting it stops the match); and parsing every data block on the theory
+that any JSON might hold a URL — `application/json` stays byte-for-byte, pinned by its own
+assertion, so the rule stays "import maps are special because the browser fetches them" rather
+than "the pass guesses at data".

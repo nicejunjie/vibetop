@@ -47,7 +47,8 @@
 //
 // Still deferred, and named so the next reader is not surprised: `srcdoc` (a nested document, so
 // a nested pass — unescape, rewrite against the parent's base, re-escape without
-// double-escaping), and an importmap's *values*, which are URLs but not JavaScript.
+// double-escaping). An importmap's values were on this list too; they are URLs the browser
+// fetches, so they now have a pass of their own (`rewriteImportMap`) rather than a gap.
 // `<template>` is *not* on that list,
 // which is the one place this design beats the one it replaces: parse5 keeps a template's
 // children in `content` rather than `childNodes`, so the old engine had to be patched to walk
@@ -166,13 +167,40 @@ function rewriteAttributeValue(value, where, url) {
   return url(decodeEntities(value), where);
 }
 
-// A `<script>` body is JavaScript only when the author says so, and the two ways of saying it are
-// a `type` and the absence of one. Everything else is a **data** block the page reads with
+// An import map is data the browser reads, but the data is addresses. Its keys are specifiers
+// and stay exactly as written; its values are URLs the browser then asks for, and left as the
+// site wrote them they walk straight past the door — measured as GitHub's seven React chunks
+// fetched from `githubassets.com` by a page whose every other request came through. A value
+// that is itself a bare specifier is a remapping rather than an address
+// (`{"react": "preact/compat"}`) and stays, and a body that is not valid JSON is handed back
+// untouched: the browser gets to fail on its own import map, the rewriting pass does not add a
+// second failure of its own.
+const isAddress = value => /^[a-z][a-z\d+\-.]*:/i.test(value) || value.startsWith('/') || value.startsWith('.');
+
+function rewriteImportMap(text, url, where) {
+  let map;
+  try { map = JSON.parse(text); } catch { return text; }
+  if (!map || typeof map !== 'object') return text;
+  const tables = [];
+  if (map.imports && typeof map.imports === 'object') tables.push(map.imports);
+  if (map.scopes && typeof map.scopes === 'object')
+    for (const scope of Object.values(map.scopes)) if (scope && typeof scope === 'object') tables.push(scope);
+  let rewritten = 0;
+  for (const table of tables)
+    for (const [specifier, target] of Object.entries(table)) {
+      if (typeof target !== 'string' || !isAddress(target)) continue;
+      table[specifier] = url(target, where); rewritten++;
+    }
+  return rewritten ? JSON.stringify(map) : text;
+}
+
+// A `<script>` body is JavaScript only when the author says so, and the two ways of saying it are// a `type` and the absence of one. Everything else is a **data** block the page reads with
 // `JSON.parse` or `textContent`: rewriting it would parse JSON as JavaScript — `{"imports": …}`
 // *does* parse, as a block with a labeled statement, which is how a silent wrong answer gets in —
-// and would edit strings the page later compares against. `importmap` is deliberately absent: its
-// values are URLs, but they are JSON URLs, and an import map is the browser's to apply (see the
-// header). Unknown types are data, because the browser that runs the page agrees.
+// and would edit strings the page later compares against. `importmap` is deliberately absent —
+// its values are URLs, but JSON ones, and they are rewritten by `rewriteImportMap`, which knows
+// a specifier from an address and leaves the keys alone. Unknown types are data, because the
+// browser that runs the page agrees.
 const JAVASCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript',
   'application/x-javascript', 'text/ecmascript', 'application/ecmascript', 'text/jscript', 'text/livescript']);
 
@@ -209,7 +237,10 @@ function rewriteHtml(html, {url, baseUrl = null,
   style = (css, where) => rewriteCss(css, value => url(value, {...where, css: true})),
   script = (js, where) => rewriteJs(js, {
     baseUrl, sourceType: where.sourceType, resolve: value => url(value, where),
-  })} = {}) {
+  }),
+  // An import map's values are module addresses, so they are typed as one: the door has to
+  // serve what the map names as the module the browser is about to `import`.
+  importMap = (text, where) => rewriteImportMap(text, value => url(value, where))} = {}) {
   if (!html || typeof html !== 'string') return html;
   let out = '';
   let i = 0;
@@ -284,6 +315,10 @@ function rewriteHtml(html, {url, baseUrl = null,
         // `type="module"` is the only way to know `import` is grammar here rather than a syntax
         // error, and the same `tag` is what makes a URL it writes carry the script's own type.
         out += script(content, {tag, attribute: null, sourceType: lower(context.type) === 'module' ? 'module' : 'script'});
+      else if (tag === 'script' && !('src' in context) && lower(context.type) === 'importmap')
+        // Typed as a module script rather than passed through as text: the map's values are the
+        // addresses of modules the browser will `import`, and the door must serve them as such.
+        out += importMap(content, {tag: 'script', attribute: 'src', sourceType: 'module'});
       else out += content;
       i = end;
     }

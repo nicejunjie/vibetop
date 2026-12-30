@@ -79,18 +79,19 @@ async def main():
                 # that carries the destination address is the one whose title the site set.
                 title = await page.title()
                 host = urlsplit(url).hostname or ''
-                for frame in page.frames:
-                    # Match on the destination's host, not on the shape of a proxy URL: the
-                    # old engine keeps an extra transport frame of its own whose address also
-                    # carries `https://`, and reading *its* title is how a run came back
-                    # reporting a site called `quFN_WzNzO4rJNiT_jd_NmWB`.
-                    if host not in frame.url:
-                        continue
+                # Which frame is "the site"? Matching on the bare host picks the shell too — it
+                # carries the destination percent-encoded, and dots survive percent-encoding —
+                # while matching only on `/https://` picks the old engine's transport frame,
+                # whose address also embeds an `https://` and whose title is a session id.
+                # Prefer the proxied form, fall back to the host, and never guess.
+                proxied = [f for f in page.frames if f'/https://{host}' in f.url]
+                for frame in (proxied or [f for f in page.frames if host in f.url]):
                     try:
                         title = await frame.title()
                     except Exception:
                         continue
-                    break
+                    if title:
+                        break
                 workers = len(page.workers)
                 if selector:
                     for frame in page.frames:

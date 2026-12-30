@@ -93,14 +93,11 @@ test('an inline <script> body goes to the JS pass, and only a body that is JavaS
     '<script>const m = await import("./dyn.js{script}");</script>',
     'top-level await parses: the pass asks for module grammar when the tag says module');
   // A body the browser does not run. Each of these is a *data* block the page reads back as text,
-  // and the one that would have bitten silently is the importmap: `{"imports": …}` parses as
+  // and the one that would have bitten silently is JSON: `{"imports": …}` parses as
   // JavaScript — a block with a labeled statement — so a wrong answer here is not a thrown error,
   // it is an edited string the page then compares against something else.
   assert.equal(page('<script type="application/json">{"imports": {"a": "./b.js"}}</script>'),
     '<script type="application/json">{"imports": {"a": "./b.js"}}</script>');
-  assert.equal(page('<script type="importmap">{"imports": {"a": "./b.js"}}</script>'),
-    '<script type="importmap">{"imports": {"a": "./b.js"}}</script>',
-    'an importmap\'s values are URLs, but JSON ones — a named gap, not a silent one');
   assert.equal(page('<script type="text/template"><a href="/x"></script>'),
     '<script type="text/template"><a href="/x"></script>',
     'markup in a template body is text here, wherever it would have been rewritten');
@@ -118,6 +115,32 @@ test('an inline <script> body goes to the JS pass, and only a body that is JavaS
   // written rather than as a broken page.
   assert.equal(page('<script><!-- var a = 1;</script>'), '<script><!-- var a = 1;</script>');
   assert.equal(page('<script type="module">function (</script>'), '<script type="module">function (</script>');
+});
+
+// An import map is the one data block whose contents the browser *fetches*. Left as the site
+// wrote it, every module the map names walks past the door: GitHub's page arrived complete, its
+// HTML rewritten, and then asked githubassets.com for seven React chunks directly.
+test('an import map\'s values are addresses, its keys are not', () => {
+  const DOC = 'https://site.example/app/index.html';
+  const page = html => rewriteHtml(html, {url: mark, baseUrl: DOC});
+  assert.equal(page('<script type="importmap">{"imports":{"react":"https://cdn.example/react.js"}}</script>'),
+    '<script type="importmap">{"imports":{"react":"https://cdn.example/react.js{src}"}}</script>',
+    'the value is what the browser will request, so the door has to be in it');
+  assert.equal(page('<script type="importmap">{"imports":{"./local.js":"./vendor/local.js"}}</script>'),
+    '<script type="importmap">{"imports":{"./local.js":"./vendor/local.js{src}"}}</script>',
+    'a relative value is an address too — the browser resolves it, against the document');
+  assert.equal(page('<script type="importmap">{"imports":{"react":"preact/compat"}}</script>'),
+    '<script type="importmap">{"imports":{"react":"preact/compat"}}</script>',
+    'a bare value is a remapping to another specifier, not an address; and the keys never move');
+  assert.equal(page('<script type="importmap">{"scopes":{"/admin/":{"react":"https://cdn.example/r.js"}}}</script>'),
+    '<script type="importmap">{"scopes":{"/admin/":{"react":"https://cdn.example/r.js{src}"}}}</script>',
+    'scopes hold the same shape one level deeper');
+  assert.equal(page('<script type="importmap">{"imports":{"a":"./a.js"}</script>'),
+    '<script type="importmap">{"imports":{"a":"./a.js"}</script>',
+    'a broken import map is the page\'s problem; the rewriting pass does not add a second failure');
+  assert.equal(page('<script type="importmap" src="map.json">{"imports":{"a":"./b.js"}}</script>'),
+    '<script type="importmap" src="map.json{src}">{"imports":{"a":"./b.js"}}</script>',
+    'a map with a src is fetched and its body ignored, as with any script');
 });
 
 test('a template is rewritten, which is the one thing a scanner gets for free that the parser had to be patched for', () => {
