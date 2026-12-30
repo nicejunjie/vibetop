@@ -1,6 +1,9 @@
 'use strict';
 const crypto = require('node:crypto');
-const {Credentials} = require('./engine.cjs').hammerhead('utils/url');
+// The credential modes are numbers on the wire, and both engines answer with the
+// same ones — which is why this comes from the seam rather than from the engine
+// being installed (`engine-choice.cjs`).
+const {Credentials} = require('./engine-choice.cjs').codec();
 
 function upstreamUrl(input) {
   const url = new URL(input);

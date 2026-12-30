@@ -35,7 +35,17 @@ const RESOURCE_FLAGS = [
 // What the browser said it was sending, in the numeric form the descriptor
 // carries for `fetch`/XHR (a request's credentialed-ness cannot be recovered
 // from the URL alone, and upstream CORS answers depend on it).
-const Credentials = Object.freeze({ include: 0, sameOrigin: 1, omit: 2, unknown: 3 });
+//
+// Both directions, because both are used: the descriptor writes the number, and
+// `origin-policy.cjs` and the old engine's own pipeline read a name back from it.
+// The numbers are therefore wire values shared with the engine being replaced —
+// `engine-choice.test.cjs` pins that the two engines agree on the whole table,
+// in both directions, rather than on the four names that happen to be convenient.
+const CREDENTIAL_MODES = ['include', 'sameOrigin', 'omit', 'unknown'];
+const Credentials = Object.freeze(Object.fromEntries([
+  ...CREDENTIAL_MODES.map((name, value) => [name, value]),
+  ...CREDENTIAL_MODES.map((name, value) => [String(value), name]),
+]));
 // The origin slot is shortened to keep URLs short: `https://` becomes `s*`,
 // `http://` disappears, and a null origin disappears entirely.
 const SHORT_ORIGIN_RE = /^http(s)?:\/\//;

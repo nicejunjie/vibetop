@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_648 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_649 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -671,6 +671,7 @@ _648 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a test in `engine/client/` ran in `./run-tests.sh` and silently did not run in the release build](#browser-lite-a-test-in-engineclient-ran-in-run-testssh-and-silently-did-not-run-in-the-release-build)
 - [Browser Lite: the native engine's client bundle is spliced before the page's first script, a position measured off the old engine](#browser-lite-the-native-engines-client-bundle-is-spliced-before-the-pages-first-script-a-position-measured-off-the-old-engine)
 - [Browser Lite: the native pipeline reads the headers before it reads the body, and decodes the charset twice](#browser-lite-the-native-pipeline-reads-the-headers-before-it-reads-the-body-and-decodes-the-charset-twice)
+- [Browser Lite: the engine switch lives at the door's codec, and the old engine's answer is its live module](#browser-lite-the-engine-switch-lives-at-the-doors-codec-and-the-old-engines-answer-is-its-live-module)
 
 <!-- END TOC -->
 
@@ -24567,3 +24568,44 @@ parse5 tree, so one re-decode is the cheaper equivalent); passing an unknown
 does for a caller that only forwards bytes (here it would mean rewriting compressed bytes as
 if they were text); decoding UTF-8 and hoping (a page that declares its encoding only in a
 `<meta>` is not rare, it is most of the web's older half).
+
+## Browser Lite: the engine switch lives at the door's codec, and the old engine's answer is its live module
+
+**Symptom.** `VT_BROWSER_ENGINE=native` should have been a one-line switch, but a process
+that set it still could not *start* without rammerhead installed — and the first version of
+the seam, which copied the engine's functions into a fresh object, quietly un-patched the
+gateway's `getProxyUrl` override.
+
+**Cause.** `engine.cjs` resolves `rammerhead/package.json` the moment it is required, and ten
+non-test modules require it, so the *door* was compiled against the old engine and not only
+the rewriting behind it. Two traps appeared while narrowing that: gateway.cjs replaces
+`urls.getProxyUrl` at run time (the already-proxied-URL patch), so a seam built by copying
+properties snapshots the unpatched function and every seam user keeps calling it; and
+hammerhead's `Credentials` is a two-way enum (`Credentials[2] === 'omit'`, as well as
+`Credentials.omit === 2`) while the native codec's was one-way, so the same number read back
+as a name on one side and as `undefined` on the other. The second was found by the seam's own
+test, not by the codec's tests, which never asked about the reverse direction.
+
+**Fix.** `proxy/engine-choice.cjs` reads the switch once — unset means `hammerhead`, an
+unknown value is refused by name rather than guessed — and answers the five names the door
+actually uses (`getProxyUrl`, `parseProxyUrl`, `parseResourceType`,
+`getResourceTypeString`, `Credentials`). For the old engine it hands back hammerhead's live
+`utils/url` **module object**, so a patch applied before the first request is visible through
+the seam; for the native engine, a normalised object over `engine/url-codec.cjs`, built once
+per process. `origin-policy.cjs` and `realm-origins.cjs` ask the seam instead of the engine.
+The native `Credentials` gained its reverse mapping, so the table is identical in both
+directions and the numbers stay wire values. The milestone's central claim is then tested in
+a child process with `Module._resolveFilename` patched to refuse `rammerhead` and
+`testcafe-hammerhead` in both spellings: with the switch set, the door's origin policy loads;
+with the switch unset the *same* guard must make it fail, or the test proves nothing.
+
+**Rejected.** Copying the five functions into a fresh object for both engines (it
+un-patches `getProxyUrl`). Building the codec lazily per call (callers hold on to it, and a
+per-request build would rebuild hammerhead's module table per request). Declaring
+`tough-cookie` as a Lite dependency here, which is the one thing still making the door load
+the old engine (`cookie-policy.cjs` asks it for nothing else, and `realm-origins.cjs`
+inherits it through `realm-policy.cjs`): it moves `pnpm-lock.yaml`, and every host installs
+with `--frozen-lockfile`, so it wants a release of its own — until then the blocker is pinned
+by a failing-by-design test rather than left as prose. Resolving tough-cookie through
+whichever engine happens to be installed (two copies of the library in one process, in a
+house where `login-import.cjs` puts a Cookie made by one into the other's jar).

@@ -12,6 +12,7 @@ two pieces: `engine/client/realm.js` (the virtual `location`) and `engine/inject
 invented). The three are composed by `proxy/native-serve.cjs`, the native request
 pipeline: headers first, then the bytes, rewritten and re-encoded as UTF-8. Of the four
 jobs, only the client bundle still throws by name — as a whole; it is no longer empty.
+`proxy/engine-choice.cjs` is the switch the plan asked for, read once at the door.
 Nothing user-visible changes until the native engine can serve a page, so
 `VERSION`/`sw.js` stay untouched until then.
 
@@ -320,6 +321,11 @@ config is read and threaded into the gateway constructor — the same shape as
 `VT_LITE_NO_CHROMETLS=1`, which exists precisely to A/B against the same site.
 One global value; both paths coexist and nothing is deleted in this step.
 
+Landed: the value is read in `proxy/engine-choice.cjs`, which answers the door's codec
+names from either engine. Threading it into the gateway constructor — so a request can be
+served by `native-serve.cjs` instead of `proxy._onRequest` — is the next step, and
+`engine-choice.test.cjs` records what still stands in the way.
+
 ## First milestone (deliberately tiny)
 
 Prove the seam before writing much code: one fixture page opened through the real
@@ -340,10 +346,20 @@ says which it is.
 - **`engine/client/`** — the realm's `location` exists; DOM URL properties
   (`a.href`, `img.src`, `getAttribute`), `fetch`/`XMLHttpRequest`, `history.pushState`,
   `document.cookie` and worker construction do not, so no page can run unaided yet.
-- **The gateway does not consult the switch** — `VT_BROWSER_ENGINE` is not read and
-  `gateway.cjs` still requires the old engine at module scope (eight modules before any
-  request exists), so a native-only host cannot start. That is the seam work, not the
-  engine's.
+- **The switch exists, and the gateway does not yet read it.** `proxy/engine-choice.cjs`
+  is where `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by
+  name) and it answers the door's five codec names from either engine — so
+  `origin-policy.cjs` and `realm-origins.cjs` already load in a process where
+  testcafe-hammerhead cannot be resolved. `gateway.cjs` itself still requires the old
+  engine at module scope (eight modules before any request exists) and still hands every
+  authorized request to `proxy._onRequest`, so a native-only host cannot start yet.
+- **The last thing the door needs the old engine for is `tough-cookie`** — a dependency,
+  not an engine: `cookie-policy.cjs` asks it for nothing else and `realm-origins.cjs`
+  inherits the question through `realm-policy.cjs`. Declaring it moves `pnpm-lock.yaml`,
+  and every host installs with `--frozen-lockfile`, so it wants a release of its own;
+  `engine-choice.test.cjs` pins the blocker and says to delete the test when it goes away.
+- **`viewer.cjs` and `worker-module-runtime.cjs`** still call the old engine's page and
+  script processors by name, which is job 2 rather than the door's problem.
 - **`srcdoc` and `<template>`** are deferred in `rewrite-html.cjs`, and a `<link>`
   stylesheet's `:hover` handling is still unmeasured.
 
