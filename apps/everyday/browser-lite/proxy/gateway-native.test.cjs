@@ -85,6 +85,10 @@ const UPSTREAM={
   // a page of that origin never would. Measured on the deployed door 2026-12-30: Google answers
   // the impossible pair with no CORS grant at all, and the launcher's widgets retry forever.
   '/rpc':{status:200,headers:{'content-type':'application/json'},body:'{"ok":1}',strict:true},
+  // The same strict endpoint on a path shaped like Google's gRPC-web RPCs: a `$` segment and
+  // dotted service names, which a door that over- or under-encodes the path on the way out
+  // would deliver as a 404 at the site.
+  '/$rpc/google.internal.waa.v1.Waa/Create':{status:200,headers:{'content-type':'application/json'},body:'{"ok":1}',strict:true},
 };
 
 describe('a request the native engine answers',{timeout:25000},()=>{
@@ -590,6 +594,14 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(atSite.headers['sec-fetch-site'],'same-site',
       'page and API share a site, and the site is told what a real browser at that page would have said: '+atSite.headers['sec-fetch-site']);
     assert.deepEqual(JSON.parse(atSite.body),{r:[]},'the body arrives as the page wrote it');
+    // And the path survives the round trip with its `$` and dots intact — Google's `$rpc`
+    // endpoints 404 a path that arrives encoded differently from what the page wrote.
+    const dollar=await door.get(new URL(registry.scope.run({authorization},()=>gateway.url(
+      'http://shop.example:443/$rpc/google.internal.waa.v1.Waa/Create',{context:mainContext(SITE),resourceType:'a',credentials:1}))),
+      {referer:page.location,origin:realmOrigin,fetch:true,method:'POST',body:'{"r":[1]}',contentType:'application/json'});
+    assert.equal(dollar.status,200,'a $-shaped RPC path is served, not 404d: '+dollar.status+' '+dollar.text.slice(0,60));
+    assert.equal(seen.filter(entry=>entry.url==='/rpc'||entry.url.includes('$rpc')).pop().url,'/$rpc/google.internal.waa.v1.Waa/Create',
+      'the site sees the path exactly as the page wrote it');
     // And the rewrite is a computation, not a blanket claim: a destination truly on another
     // site is still reported as one — so the strict site's refusal, and a real site's check,
     // stay reachable.
