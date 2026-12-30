@@ -1,9 +1,10 @@
 # Browser Lite: a self-developed rewrite engine
 
 Status: **approved and in progress** (started 2026-12-29). Milestone 0 has landed
-and shipped; two engine modules are in — `url-codec.cjs`, pinned to the old
-engine's wire format, and `rewrite-css.cjs`, pinned to the old engine's answers by
-a differential test — and Lite's own routes are answered at the gateway's door.
+and shipped; three engine modules are in — `url-codec.cjs`, pinned to the old
+engine's wire format, plus `rewrite-css.cjs` and `rewrite-html.cjs`, each pinned to
+the old engine's *answers* by a differential test — and Lite's own routes are
+answered at the gateway's door.
 Nothing user-visible changes until the native engine can serve a page, so
 `VERSION`/`sw.js` stay untouched until then.
 
@@ -155,9 +156,33 @@ No build step.
   `hammerhead.js` appears to set the attribute (it is defined in the attribute
   dictionary and otherwise only mentioned in two comments), so a rewritten rule may
   simply never match.
-- `rewrite-html.cjs` — escape-aware scanners with the traps
-  pinned by tests (raw-text elements, comments, unquoted attributes, `srcset`,
-  `srcdoc`).
+- `rewrite-html.cjs` — the URL attributes of a document, the CSS inside `style`
+  attributes and `<style>` bodies. **In.** A scanner over the author's bytes rather
+  than a parser: it does not re-serialise, so a page keeps its unquoted attributes,
+  its case and its whitespace. Three decisions it settles, each pinned by
+  `proxy/rewrite-html-parity.test.cjs`:
+  - **Nothing is added.** The old engine gives every proxied attribute a second
+    `*-hammerhead-stored-value` twin and injects its bootstrap nodes into the
+    document; this pass changes values and nothing else. The stored twin exists to
+    remember the author's value once the attribute holds a proxy URL — and a proxy
+    URL carries its own destination, so the client can decode it instead. What that
+    costs is `getAttribute('href')`, which will read back the destination rather
+    than the author's relative spelling until the client virtualises it.
+  - **`<img src>` goes on the wire.** The old engine proxies an image's `src` only
+    when the session has request-event listeners (TestCafe's mocking API; a browser
+    never uses it), so a served page keeps `src="p.png"` and the client rewrites it
+    after load. That works because a proxy URL is path-prefixed with its
+    destination's *directory*, so a relative URL resolves to a valid proxy URL on
+    its own — but an absolute-path `/x.png` does not, so the native engine will not
+    rely on it.
+  - **`srcset` is proxied candidate by candidate**, split the way a browser splits
+    it (a URL runs to whitespace; only a trailing comma or the comma after its
+    descriptors ends a candidate) — the rule Browser Lite's own `srcset-patch.cjs`
+    exists to impose, because a CDN URL with commas in its query is one image and
+    splitting on commas turns it into three broken ones.
+  Deferred, and named in the module: `<script>` bodies (rewrite-js), `srcdoc` (a
+  nested document needs a nested pass) and `<template>` contents (a scanner cannot
+  tell them from text without tracking insertion modes).
 - `rewrite-js.cjs` — a maintained, upgradable parser (`acorn` current, vendored
   here) with span edits only, for a deliberately short named list: `location`
   virtualisation (a non-configurable native accessor; a leaked `bl-*` host breaks

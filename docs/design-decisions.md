@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_642 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_643 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -665,6 +665,7 @@ _642 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: p5.js answered Run with "undefined is not a constructor" — every untyped Blob was stored as a script](#browser-lite-p5js-answered-run-with-undefined-is-not-a-constructor-every-untyped-blob-was-stored-as-a-script)
 - [Browser Lite: the WebKit realm fixture failed on an uncaught "Blocked a frame" thrown inside hammerhead](#browser-lite-the-webkit-realm-fixture-failed-on-an-uncaught-blocked-a-frame-thrown-inside-hammerhead)
 - [Browser Lite: the native CSS pass is a scanner, because the old engine's regex cannot see a quoted URL with a space](#browser-lite-the-native-css-pass-is-a-scanner-because-the-old-engines-regex-cannot-see-a-quoted-url-with-a-space)
+- [Browser Lite: a parity test against the old engine measured it *unpatched*, because requiring `gateway.cjs` is what applies the patches](#browser-lite-a-parity-test-against-the-old-engine-measured-it-unpatched-because-requiring-gatewaycjs-is-what-applies-the-patches)
 
 <!-- END TOC -->
 
@@ -24359,3 +24360,32 @@ today, given that nothing in `hammerhead.js` appears to set the attribute the
 rewrite points at). Also rejected: rewriting `sourceMappingURL` comments the way the
 old pass does — it deletes them, a proxy could rewrite them, and nobody is stepping
 through proxied CSS maps.
+
+## Browser Lite: a parity test against the old engine measured it *unpatched*, because requiring `gateway.cjs` is what applies the patches
+
+**Symptom.** `proxy/rewrite-html-parity.test.cjs` drives the same document through
+the old engine's page pass and through the native scanner. The reference answered
+that `<video poster>` is not a URL attribute at all, and that a `srcset` is one
+value — which contradicts `extra-url-attrs.test.cjs`, green in the same suite,
+asserting that posters, caption files and responsive preloads *are* proxied and
+that a srcset is split per candidate.
+
+**Cause.** Browser Lite does not fork the engine: its ~29 patches are applied to the
+engine's own files, **in place**, and in a checkout that happens as a side effect of
+requiring `gateway.cjs`. A test that requires only `./engine.cjs` (the module
+accessor) therefore reads a pristine `node_modules` and measures an engine no host
+runs — and because `require` caches, the answer depends on which test file in the
+process ran first. The two tests disagreed because one had required the gateway and
+the other had not; neither was wrong about what it was looking at.
+
+**Fix.** The parity test requires `./gateway.cjs` first, with a comment saying that
+is what applies the patches, and its corpus asserts the **patched** behaviour — the
+engine the product runs, and the one the native engine has to match. `srcset` per
+candidate and `poster`/`track src`/`imagesrcset` are agreement rows now, so a patch
+that stops being applied fails a test rather than quietly changing the reference.
+
+**Rejected.** Pointing the reference at the built release bundle (faithful, but a
+unit test would then need a build to run, and the release is a flat copy whose
+layout only the installer knows); asserting the unpatched answers and listing
+Browser Lite's patches somewhere else (the native engine would be pinned to an
+engine nobody runs, which is how a differential test stops being differential).
