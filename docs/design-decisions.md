@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_734 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_735 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -757,6 +757,7 @@ _734 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a rewritten body goes back compressed to the tab that asked, because the door's last mile is the same uplink its small answers queue behind](#browser-lite-a-rewritten-body-goes-back-compressed-to-the-tab-that-asked-because-the-doors-last-mile-is-the-same-uplink-its-small-answers-queue-behind)
 - [Browser Lite: a POST gets its own HTTP/2 session, because one connection per host is what makes a bundle storm queue an API call behind it](#browser-lite-a-post-gets-its-own-http2-session-because-one-connection-per-host-is-what-makes-a-bundle-storm-queue-an-api-call-behind-it)
 - [Browser Lite: the site is told the requester's real relationship to it, because a realm tab always claims `cross-site` and Google's RPCs read that pair as a CSRF probe](#browser-lite-the-site-is-told-the-requesters-real-relationship-to-it-because-a-realm-tab-always-claims-cross-site-and-googles-rpcs-read-that-pair-as-a-csrf-probe)
+- [Browser Lite: the door answers CORS preflights itself, because a preflight arrives with the cookie jar closed and a 401 on it kills the POST behind it before that POST is sent](#browser-lite-the-door-answers-cors-preflights-itself-because-a-preflight-arrives-with-the-cookie-jar-closed-and-a-401-on-it-kills-the-post-behind-it-before-that-post-is-sent)
 
 <!-- END TOC -->
 
@@ -27884,11 +27885,14 @@ correct in the fixture — so the generic CORS machinery was not the suspect.
 every cross-realm call — including a `www.google.com` page calling a google.com API. The door
 rewrites `Origin` and `Referer` into the site's currency before dialling, but forwarded
 `Sec-Fetch-*` as the tab wrote them. A request that names `Origin: https://www.google.com` while
-claiming `cross-site` against a google.com endpoint cannot exist at a real address, and Google's
-`clients6` endpoints enforce exactly that pair as a CSRF check: the impossible one is answered
-with no CORS headers at all, which the browser can only report as a refused fetch. The engine
-being replaced passed the check by accident: its tabs were same-origin with the proxy and its
-pipeline has no `sec-fetch` transform, so the site was told `same-origin`.
+claiming `cross-site` against a google.com endpoint cannot exist at a real address, and a site
+that reads the pair as a CSRF probe — as Google's endpoints are known to — would answer the
+impossible one with no CORS headers at all. (Measured later the same day, the widget refusal
+turned out to have a wall in front of this one: the preflight behind those POSTs never reached
+the door at all — see the next entry. This rewrite is still required after that fix, or the POST
+finally sent is the impossible pair the strict site refuses.) The engine being replaced never
+sent the pair: its tabs were same-origin with the proxy and its pipeline has no `sec-fetch`
+transform, so the site was told `same-origin`.
 
 **Fix.** `upstreamHeaders` (`native-request.cjs`) computes what a browser standing at the
 requester's real origin would have written — `same-origin`, `same-site` (the door's own `site()`,
@@ -27909,3 +27913,43 @@ claiming `same-site` always (a lie to real strangers, and it breaks the checks t
 protect them); and returning to the old engine's single-origin model, which is precisely what the
 realm design replaced — the per-realm origin is the isolation boundary, so the right move is to
 stop letting the realm's address speak for the page, one header at a time.
+
+## Browser Lite: the door answers CORS preflights itself, because a preflight arrives with the cookie jar closed and a 401 on it kills the POST behind it before that POST is sent
+
+**Symptom.** With the `Sec-Fetch-Site` currency fix deployed and the door re-pinned to it, the
+same live Google page still refused its `$rpc` calls: Playwright saw the POSTs leave (waa-pa,
+ogads-pa, retrying with backoff) and never saw an answer, while the door's journal stayed silent
+and simple cross-origin POSTs on the same page (`play.google.com/log`) worked. The working ones
+and the dying ones differed in exactly one property: the dying ones were not *simple requests* —
+a JSON/gRPC content-type forces the browser to preflight.
+
+**Cause.** The Fetch spec sends a CORS preflight with credentials mode `same-origin`, so across
+realm hosts it carries **no cookies** — and Lite's whole identity chain hangs on a cookie.
+nginx's realm location runs `auth_request /__browser_auth` on every request; the ingress finds no
+`__Secure-vt_browser_…` cookie and no relay token in a native URL's descriptor, raises, and
+answers 401 (measured: a cookieless OPTIONS to a live realm host gets 401, and the door's own
+identity gate would 401 it too). Chrome reads a refused preflight as "the server does not speak
+this method" and kills the real POST before it is ever sent — which is why the tab-side capture
+showed a POST with no answer and the door saw nothing at all. The old engine never had a
+preflight to fail: its tabs were same-origin with the proxy, so no cross-origin check ever ran.
+
+**Fix.** The door answers the preflight itself, and nginx lets exactly that shape through.
+`gateway.cjs`'s `gate()` recognises `OPTIONS` + `Origin` + `Access-Control-Request-Method`
+(`Access-Control-Request-Headers` is a forbidden header — no page script can write it, so the
+shape is reliably the browser's own, never a page's OPTIONS call) and replies 204 with the
+grants echoed in the tab's realm currency before the identity gate it cannot pass; the realm
+host itself is still verified as one of the door's first. nginx's realm location maps
+`$request_method` to `auth_request` (`OPTIONS off`) and pre-sets `$bl_socket` to the per-user
+ingress socket so the auth-skipped OPTIONS still reaches its own user's door. The answer decides
+nothing: the real request a moment later still carries full identity, passes the gate, and must
+bring the site's own `Access-Control-Allow-Origin` back before the page can read a byte.
+`gateway-native.test.cjs` pins the whole shape: a credentialless preflight gets 204 with the
+grants and never reaches the site; the POST that follows does, in the site's currency.
+
+**Rejected.** Authenticating the preflight (there is nothing to authenticate — the browser
+deliberately sends it anonymous, and minting claims per uid without a credential would invent a
+weaker cookie); forwarding it upstream (same 401, and the upstream's answer could only name
+origins the door then rewrites anyway); letting OPTIONS through nginx *unauthenticated to the
+door's full pipeline* (the branch answers before anything a preflight has no business touching —
+entry tickets, the jar, the upstream); and returning to one proxy origin, which is the model the
+realms replaced.

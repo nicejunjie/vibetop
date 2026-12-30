@@ -105,6 +105,23 @@ def test_realm_pages_ask_for_their_own_agent_cluster():
     assert "Origin-Agent-Cluster" not in ui
 
 
+def test_realm_preflights_skip_the_cookie_gate():
+    from browser_proxy_nginx import render
+    rendered = render("example.com", "https://lite.example.com", ["https://main.example.com"])
+    # A CORS preflight carries no credentials by spec, so it can never pass the auth
+    # subrequest — and a 401 on it kills the credentialed request behind it before that
+    # request is ever sent (Google's `$rpc` POSTs died at exactly this 401, 2026-12-30).
+    # The method goes to the door instead, which answers the preflight itself.
+    assert "map $request_method $vt_browser_preflight_auth {" in rendered
+    assert "OPTIONS off;" in rendered
+    realm = rendered.split(r"-[a-f0-9]{32}\.example\.com$", 1)[1]
+    location = realm.split("location / {", 1)[1]
+    assert "auth_request $vt_browser_preflight_auth;" in location
+    # And the socket the auth reply would have named has a default, so the OPTIONS that
+    # skips auth still reaches its own user's door.
+    assert "set $bl_socket /run/vibetop-browser-proxy/$bl_host_uid/ingress.sock;" in location
+
+
 def test_realm_server_accepts_large_cookie_headers():
     from browser_proxy_nginx import render
     rendered = render("example.com", "https://lite.example.com", ["https://main.example.com"])

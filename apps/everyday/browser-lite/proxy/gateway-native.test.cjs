@@ -147,10 +147,10 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // `worker:true` as `new Worker(…)` would, which is the only way to see the banner a
     // classic worker is served.
     door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,script=false,
-      worker=false,fetch=false,origin=null,body=null,acceptEncoding=null,preflight=false,
+      worker=false,fetch=false,origin=null,body=null,acceptEncoding=null,preflight=false,identity=true,
       contentType='application/x-www-form-urlencoded'}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
-        headers:{...identityHeaders,Host:url.host,'X-VT-Browser-Role':'auth',Accept:'text/html,application/xhtml+xml',
+        headers:{...(identity?identityHeaders:{}),Host:url.host,...(identity?{'X-VT-Browser-Role':'auth'}:{}),Accept:'text/html,application/xhtml+xml',
           'User-Agent':'Mozilla/5.0 (test)',
           ...(acceptEncoding?{'Accept-Encoding':acceptEncoding}:{}),
           // What the browser wrote, which for a cross-origin `fetch` is the *realm* the page is
@@ -549,43 +549,47 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'and the tab is handed a permission naming the address it is actually on: '+served.headers['access-control-allow-origin']);
   });
 
-  test('a credentialed cross-realm POST survives the preflight and the CSRF check it forces',async()=>{
-    // A page's `fetch` POST with a JSON body forces a preflight, and on Lite the tab stands on
-    // a realm host — so the browser writes `Sec-Fetch-Site: cross-site` even for a destination
-    // on the page's own *site*. Google's `clients6.google.com/$rpc` endpoints read that pair as
-    // a CSRF probe (an `Origin` they allow never claims cross-site against their own site) and
-    // answer with no CORS grant: on the deployed door the launcher's widgets retried a refused
-    // `$rpc` forever (2026-12-30). The engine being replaced never tripped it — its tabs were
-    // same-origin with the proxy. Two door duties follow: the site must be told the requester's
-    // real relationship to it (not the realm's), and the preflight must survive the round trip
-    // with every grant the tab needs, or the actual POST is never sent.
+  test('a credentialed cross-realm POST survives its credentialless preflight and the CSRF check at the site',async()=>{
+    // Two independent walls stood between a realm page and a credentialed cross-origin POST,
+    // and the deployed door showed both on 2026-12-30 (Google's `clients6` widgets retried
+    // forever). **(1) The preflight:** the Fetch spec sends it with credentials mode
+    // `same-origin`, so across realm hosts it carries no Lite identity — it can never pass the
+    // identity gate, and a refused preflight kills the POST before it is sent. The door now
+    // answers the shape itself (Origin + `Access-Control-Request-Headers`, a pair only the
+    // browser can write) with an empty 204 granting what was asked about, in the tab's realm
+    // currency — and the site never sees it. **(2) The POST itself:** the tab's browser writes
+    // `Sec-Fetch-Site: cross-site` for every cross-realm call, and a strict site reads Origin +
+    // that claim as a CSRF probe; the door reports the requester's real relationship instead.
     const page=await door.open('/');
     const realmOrigin='https://'+page.host;
     // Same host, explicit port 443 on an `http:` origin: cross-*origin* (so the browser really
     // does CORS and a preflight) but same-*site* (a site ignores ports) — the exact shape of
-    // www.google.com → clients6.google.com that Google's CSRF check reads. The fixture's
-    // `.example` hosts cannot express this pair another way: the door's `site()` falls back to
-    // whole-hostname sites below an unlisted TLD, and the egress dials only 80/443.
+    // www.google.com → clients6.google.com. The fixture's `.example` hosts cannot express this
+    // pair another way: the door's `site()` falls back to whole-hostname sites below an
+    // unlisted TLD, and the egress dials only 80/443.
     const rpc=registry.scope.run({authorization},()=>gateway.url('http://shop.example:443/rpc',
       {context:mainContext(SITE),resourceType:'a',credentials:1}));
     assert.notEqual(new URL(rpc).host,page.host,'the API is on its own realm, so the browser really does CORS here');
-    const pre=await door.get(new URL(rpc),{referer:null,origin:realmOrigin,fetch:true,method:'OPTIONS',preflight:true});
-    assert.equal(pre.status,204,'the preflight reaches the strict site and comes back: '+pre.status+' '+pre.text.slice(0,60));
+    // The production shape of a preflight: no Lite identity, no referer, no cookies.
+    const pre=await door.get(new URL(rpc),{referer:null,origin:realmOrigin,fetch:true,method:'OPTIONS',preflight:true,identity:false,cookie:''});
+    assert.equal(pre.status,204,'the door answers the credentialless preflight in place of the gate it cannot pass: '+pre.status+' '+pre.text.slice(0,60));
     assert.equal(pre.headers['access-control-allow-origin'],realmOrigin,'answered in the currency the tab stands in');
     assert.equal(pre.headers['access-control-allow-credentials'],'true','a credentialed POST needs the credential grant on the preflight too');
-    assert.match(String(pre.headers['access-control-allow-methods']||''),/POST/i,'the method the site allows, echoed back through the door');
-    assert.match(String(pre.headers['access-control-allow-headers']||''),/content-type/i,'and the headers');
-    const atSite=seen.filter(entry=>entry.url==='/rpc').pop();
-    assert.equal(atSite.method,'OPTIONS');
-    assert.equal(atSite.headers.origin,SITE,'the site is told who asked, in its own currency');
-    assert.equal(atSite.headers['sec-fetch-site'],'same-site',
-      'page and API share a site, and the site is told what a real browser at that page would have said: '+atSite.headers['sec-fetch-site']);
-    assert.equal(atSite.headers['access-control-request-method'],'POST','the method to allow travels to the site, not a door-invented one');
+    assert.match(String(pre.headers['access-control-allow-methods']||''),/POST/i,'the method the tab asked about, echoed');
+    assert.match(String(pre.headers['access-control-allow-headers']||''),/content-type/i,'and the headers it asked about');
+    assert.match(String(pre.headers.vary||''),/Origin/i,'a reply built from Origin says so');
+    assert.equal(seen.filter(entry=>entry.url==='/rpc'&&entry.method==='OPTIONS').length,0,
+      'the preflight never reaches the site: the door answered it, and the site sees only the request that carries identity');
     const post=await door.get(new URL(rpc),{referer:page.location,origin:realmOrigin,fetch:true,method:'POST',body:'{"r":[]}',contentType:'application/json'});
     assert.equal(post.status,200,'the POST the preflight unlocked is answered, not refused: '+post.status+' '+post.text.slice(0,60));
     assert.equal(post.headers['access-control-allow-origin'],realmOrigin);
     assert.equal(post.headers['access-control-allow-credentials'],'true');
-    assert.deepEqual(JSON.parse(seen.filter(entry=>entry.url==='/rpc').pop().body),{r:[]},'the body arrives as the page wrote it');
+    const atSite=seen.filter(entry=>entry.url==='/rpc').pop();
+    assert.equal(atSite.method,'POST');
+    assert.equal(atSite.headers.origin,SITE,'the site is told who asked, in its own currency');
+    assert.equal(atSite.headers['sec-fetch-site'],'same-site',
+      'page and API share a site, and the site is told what a real browser at that page would have said: '+atSite.headers['sec-fetch-site']);
+    assert.deepEqual(JSON.parse(atSite.body),{r:[]},'the body arrives as the page wrote it');
     // And the rewrite is a computation, not a blanket claim: a destination truly on another
     // site is still reported as one — so the strict site's refusal, and a real site's check,
     // stay reachable.

@@ -1141,8 +1141,22 @@ class BrowserGateway {
     };
   }
   gate(req,res,upgrade = false) {
+    // A CORS preflight is the one browser request that arrives with the cookie jar closed:
+    // the Fetch spec sends it with credentials mode `same-origin`, so across realm hosts it
+    // carries no Lite identity — and a refused preflight kills the credentialed request
+    // behind it before that request is ever sent (measured on the deployed door 2026-12-30:
+    // Google's `$rpc` POSTs, forced to preflight by their content-type, died at the ingress'
+    // 401 while their simple-request cousins on the same page worked). nginx lets exactly
+    // this shape through (`auth_request` off for OPTIONS) and the door answers it here,
+    // before the identity gate it cannot satisfy. `Access-Control-Request-Headers` is a
+    // forbidden header — no page script can write it — so Origin+method together is
+    // reliably the browser's own preflight and never a page's own OPTIONS call. The answer
+    // decides nothing: it names only what the tab asked about, in the realm currency the
+    // tab wrote; the actual request still has to carry full identity, pass the gate, and
+    // bring back the site's own CORS answer before the page can read a byte.
+    const preflight = req.method === 'OPTIONS' && req.headers.origin && req.headers['access-control-request-method'];
     let ingressRole;
-    if(this.ingressIdentity) {
+    if(this.ingressIdentity && !preflight) {
       const identity=Object.fromEntries(['uid','profile','epoch','lease','relay','expires'].map(key=>[key,req.headers['x-vt-browser-'+key]]));
       ingressRole=req.headers['x-vt-browser-role'];
       if(!this.validIngress(identity)||!['auth','relay','entry'].includes(ingressRole))return deny(res,401);
@@ -1170,6 +1184,17 @@ class BrowserGateway {
         if(candidate && this.registry.verify(req.headers.host,webUrl(candidate))) {this.registry.register(webUrl(candidate));break;}
       }
       if (!this.registry.original(physical)) return deny(res,421);
+    }
+    if (preflight) {
+      // The realm host has been read as one of this door's by now; that is all the identity
+      // an empty answer needs. `no-store` keeps a shared cache from holding the grant, and
+      // the `Vary` names the three headers this reply was built from.
+      res.writeHead(204, {'Cache-Control': 'no-store', 'Access-Control-Max-Age': '600',
+        'Access-Control-Allow-Origin': req.headers.origin, 'Access-Control-Allow-Credentials': 'true',
+        'Access-Control-Allow-Methods': req.headers['access-control-request-method'],
+        'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || '',
+        'Vary': 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers'});
+      res.end(); return true;
     }
     if (location.pathname === '/__vt/entry' && !upgrade && req.method === 'GET') {
       const ticket = location.searchParams.get('ticket');
