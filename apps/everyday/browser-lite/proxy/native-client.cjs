@@ -4,9 +4,11 @@
 //
 // WHY ONE FILE
 //
-// It is what Lite already does with `/__vt/bridge.js`, and for the same reasons: one
-// request instead of seven on a phone behind a tunnel, and one etag for the whole bundle
-// addressed by `?v=<etag>`. Concatenation also makes the order a *contract implemented*
+// It is what Lite already does with `/__vt/bridge.js`, and for the same reasons: one request
+// instead of one-per-file on a phone behind a tunnel (the count has been wrong three times
+// since this file existed, so it is stated as a rule rather than a number), and one etag for
+// the whole bundle addressed by `?v=<etag>`. Concatenation also makes the order a *contract
+// implemented*
 // rather than a list kept in step with it — each file publishes a namespace global and
 // `bootstrap.js` looks for the ones before it, so the join order is the load order.
 //

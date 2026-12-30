@@ -16,16 +16,27 @@ const CLIENT = path.join(__dirname, 'client');
 const read = name => fs.readFileSync(path.join(CLIENT, name), 'utf8');
 
 test('every file the bundle names is on disk', () => {
+  // Entries are spelled relative to `engine/client/`, and the codec is the one that
+  // names a directory (`../url-codec.cjs`, shared with the door — `adapter.cjs` says
+  // why), so this resolves rather than joining strings.
   for (const name of CLIENT_BUNDLE)
-    assert.ok(fs.existsSync(path.join(CLIENT, name)), name + ' is in the bundle but not in engine/client/');
+    assert.ok(fs.existsSync(path.join(CLIENT, name)), name + ' is in the bundle but not on disk');
 });
 
 test('every file in engine/client/ is named by the bundle', () => {
   // The other direction, and the one that bites: a new shim that nobody added to the
   // list is tested on every host and shipped to no page. There is no exception list here
-  // on purpose — a file may be excluded only by not being in `client/`.
+  // on purpose — a file may be excluded only by not being in `client/`. The comparison is
+  // against the entries that *resolve* inside `client/`, because the codec is in the
+  // bundle and lives one directory up: shared with the door, not a file the directory
+  // owes anyone.
   const onDisk = fs.readdirSync(CLIENT).filter(name => name.endsWith('.js') && !name.endsWith('.test.js')).sort();
-  assert.deepEqual(onDisk, [...CLIENT_BUNDLE].sort(),
+  const named = CLIENT_BUNDLE
+    .map(name => path.resolve(CLIENT, name))
+    .filter(where => path.dirname(where) === path.resolve(CLIENT))
+    .map(where => path.basename(where))
+    .sort();
+  assert.deepEqual(onDisk, named,
     'a file in `client/` that the bundle does not name is a shim no page ever loads');
 });
 
@@ -37,23 +48,28 @@ test('each file publishes the global the next one looks for', () => {
     return [name, match[1]];
   }));
   assert.deepEqual([...published.values()],
-    ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopJsHelpers',
+    ['vibetopUrlCodec', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopJsHelpers',
       'vibetopHistory', 'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
 
   // The installer's own dependency list, read off its source: every global it looks for
-  // must be published by an *earlier* entry, or the page throws on load.
+  // must be published by an *earlier* entry, or the page throws on load. Expressed as
+  // order, not position: the bundle leads with the codec, so a shim no longer sits at
+  // the index of the need that names it, and asserting positions would just pin the
+  // codec's slot rather than the contract.
   const bootstrap = read('bootstrap.js');
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
   assert.equal(needs.length, 6, 'realm, dom-urls, fetch-shim, cookie, js-helpers and history: ' + JSON.stringify(needs));
-  const earlier = CLIENT_BUNDLE.slice(0, CLIENT_BUNDLE.length - 1).map(name => published.get(name));
-  needs.forEach(([namespace, factoryName], index) => {
-    const name = CLIENT_BUNDLE[index];
-    assert.equal(published.get(name), namespace,
-      `bootstrap.js looks for ${namespace} at position ${index}, but ${name} publishes ${published.get(name)}`);
-    assert.ok(read(name).includes(factoryName), `${namespace} should publish ${factoryName}`);
+  const installerIndex = CLIENT_BUNDLE.indexOf('bootstrap.js');
+  needs.forEach(([namespace, factoryName]) => {
+    const index = CLIENT_BUNDLE.findIndex(name => published.get(name) === namespace);
+    assert.ok(index > -1 && index < installerIndex,
+      `bootstrap.js looks for ${namespace}, but ` +
+      (index < 0 ? 'no entry in the bundle publishes it'
+        : `${CLIENT_BUNDLE[index]} publishes it at ${index}, not before the installer`));
+    assert.ok(read(CLIENT_BUNDLE[index]).includes(factoryName), `${namespace} should publish ${factoryName}`);
   });
 });
 
@@ -66,15 +82,16 @@ const proxied = destination => codec.proxyUrl(destination, PROXY);
 // The browser's branch of the UMD: no `module`, so each file assigns onto the global
 // object. Run in a fresh context, in order, with nothing from Node but the codec handed
 // in — which is exactly what the spliced `<script>` tags do.
-function asAPage() {
+function asAPage({ href = proxied('https://site.example/a/b'), worker = false } = {}) {
   // A page's globals are not just the language: `URL` is a web API, and the shims parse
   // with it. The VM has the builtins and none of the web, so the ones the bundle needs
   // are handed in — which is also the honest statement of what the client depends on.
-  const sandbox = { URL, location: { href: proxied('https://site.example/a/b') } };
-  // A page has a `window`, and one file in the bundle installs itself only when it sees one
-  // (`engine-api.js`, which is the seam Lite's own page code asks of an engine). Handing the
-  // sandbox its own `window` is what lets this test prove that self-install rather than prove
-  // only that the file concatenates.
+  const sandbox = { URL, location: { href } };
+  // A page has a `window`, and the files that install themselves do so only when they
+  // see one (`engine-api.js`, which is the seam Lite's own page code asks of an engine,
+  // and `bootstrap.js`, the installer). Handing the sandbox its own `window` is what
+  // lets this test prove those self-installs rather than prove only that the files
+  // concatenate.
   sandbox.window = sandbox;
   // The web APIs the shims stand on, in the shapes the browser gives them: attributes as
   // a content map behind `Element.prototype` and one interface that reflects `href`, and
@@ -108,6 +125,47 @@ function asAPage() {
   sandbox.history = Object.create(History.prototype);
   sandbox.popstate = [];
   sandbox.addEventListener = (type, handler) => { if (type === 'popstate') sandbox.popstate.push(handler); };
+  // The APIs the installer patches, in the fixture *before* the bundle runs, because a
+  // page has them the moment it loads and the claim under test is that the bundle
+  // installs itself as it runs — a fixture that added `fetch` afterwards could only
+  // ever prove a manual install. `nativeFetch` is the original the patched one is
+  // compared against afterwards. A worker-shaped window has none of them: no
+  // `document`, no `fetch`, and the bundle's answer is to skip by name, not to throw.
+  if (!worker) {
+    sandbox.calls = [];
+    sandbox.fetch = (input, init) => { sandbox.calls.push(input); return Promise.resolve('answered'); };
+    sandbox.nativeFetch = sandbox.fetch;
+    sandbox.XMLHttpRequest = function () {};
+    sandbox.XMLHttpRequest.prototype = { withCredentials: false, open() {}, send() {} };
+    // A cookie jar that behaves like a browser's about one thing: a write whose
+    // attributes say "expired" is a *delete*, not a set. A jar that only ever sets
+    // would let a shim pass by never actually removing anything — which is exactly the
+    // mistake this fixture made first.
+    const jar = new Map();
+    const put = line => {
+      const [pair, ...attrs] = String(line).split(';');
+      const at = pair.indexOf('=');
+      const name = (at < 0 ? pair : pair.slice(0, at)).trim();
+      if (!name) return;
+      const expired = attrs.some(attr => {
+        const text = attr.trim().toLowerCase();
+        if (text.startsWith('max-age=')) { const n = Number(text.slice(8)); return Number.isFinite(n) && n <= 0; }
+        if (text.startsWith('expires=')) { const d = Date.parse(text.slice(8)); return !Number.isNaN(d) && d <= Date.now(); }
+        return false;
+      });
+      if (expired) jar.delete(name); else jar.set(name, at < 0 ? '' : pair.slice(at + 1));
+    };
+    sandbox.jar = jar;
+    // `cookie` on the *prototype*, as a browser has it: the shim reads the native pair
+    // off the chain before shadowing it, and refuses to invent an accessor over thin air.
+    const Document = function () {};
+    Object.defineProperty(Document.prototype, 'cookie', {
+      get() { return [...jar].map(([name, value]) => name + '=' + value).join('; '); },
+      set(line) { put(line); },
+      configurable: true, enumerable: true,
+    });
+    sandbox.document = Object.create(Document.prototype);
+  }
   // One source, joined in bundle order — because that is what the gateway serves and
   // what the page runs. Running the files one at a time would let a top-level leak
   // between them pass here and fail in a browser.
@@ -117,8 +175,8 @@ function asAPage() {
 
 test('the bundle loads in a page, and installs itself', () => {
   const page = asAPage();
-  for (const [namespace, factoryName] of [['vibetopRealm','createRealm'],['vibetopDomUrls','createDomUrls'],
-    ['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],
+  for (const [namespace, factoryName] of [['vibetopUrlCodec','proxyUrl'],['vibetopRealm','createRealm'],
+    ['vibetopDomUrls','createDomUrls'],['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],
     ['vibetopJsHelpers','createJsHelpers'],['vibetopHistory','createHistoryShim'],
     ['vibetopEngineApi','createEngineApi'],['vibetopClient','createClientBundle']])
     assert.equal(typeof (page[namespace] || {})[factoryName], 'function', namespace + '.' + factoryName + ' did not reach the global object');
@@ -128,29 +186,45 @@ test('the bundle loads in a page, and installs itself', () => {
   assert.ok(page.__vtEngine, 'the engine seam installed itself, unprompted, on a page');
   for (const part of ['nativeMethods', 'utils', 'processors'])
     assert.ok(page.__vtEngine[part], 'and carries the surface the bridge reads: no ' + part);
-  const calls = [];
-  page.fetch = (input, init) => { calls.push(input); return Promise.resolve('answered'); };
-  page.XMLHttpRequest = function () {};
-  page.XMLHttpRequest.prototype = { withCredentials: false, open() {}, send() {} };
-
-  const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
-  assert.equal(bundle.destination, 'https://site.example/a/b', 'the document read out of its own address');
+  // The installer is the same claim, and the one the real fixture page could not make:
+  // its bundle loaded, `__vtEngine` existed, and `fetch` was still `[native code]`,
+  // because nothing ever called `createClientBundle`. Nothing calls it here either.
+  const report = page.__vtClient;
+  assert.ok(report && !report.error, 'the installer ran on a page that never called it: ' + JSON.stringify(report && report.error));
+  assert.equal(report.destination, 'https://site.example/a/b', 'the document read out of its own address');
+  assert.notEqual(page.fetch, page.nativeFetch, 'window.fetch is no longer the native function');
+  for (const name of ['fetch', 'XMLHttpRequest.open', 'document.cookie', 'Element.setAttribute', 'History.pushState'])
+    assert.ok(report.installed.includes(name), name + ' should be installed: ' + JSON.stringify(report.installed));
   page.attrs.href = proxied('https://site.example/next');
   assert.equal(page.anchor.href, 'https://site.example/next', 'a rewritten link reads as the site\'s address, in a page');
   page.fetch('/api/x');
-  assert.equal(codec.parseProxyUrl(calls[0]).destUrl, 'https://site.example/api/x', 'and a fetch asks for the site, not the realm');
-  // This sandbox has no `document`, which is what a worker looks like: the cookie shim is
-  // skipped by name rather than the bundle throwing at a window that is simply not a page.
-  assert.equal(bundle.cookies, null, 'no document, no cookie shim');
-  assert.ok(bundle.skipped.includes('document.cookie'), 'and the report says so: ' + JSON.stringify(bundle.skipped));
+  assert.equal(codec.parseProxyUrl(page.calls[0]).destUrl, 'https://site.example/api/x', 'and a fetch asks for the site, not the realm');
+  // A worker-shaped window — no `document`, no `fetch` — is not a failure of the
+  // bundle: the same self-install runs there and reports what it skipped by name.
+  const worker = asAPage({ worker: true });
+  assert.equal(worker.__vtClient.cookies, null, 'no document, no cookie shim');
+  assert.ok(worker.__vtClient.skipped.includes('document.cookie'), 'and the report says so: ' + JSON.stringify(worker.__vtClient.skipped));
+});
+
+test('a window that is not on a proxy URL reports the refusal instead of losing its scripts', () => {
+  // The address is the whole decision (see `bootstrap.js`), and Lite's own shell loads
+  // scripts too — so a non-realm window must get a report, not an exception: a
+  // self-install that propagated its throw would take the rest of that page's scripts
+  // down with it, which is the opposite of what a shim is for.
+  const page = asAPage({ href: 'https://service.example/browser-lite.html' });
+  assert.ok(page.__vtClient.error, 'the installer refused: ' + JSON.stringify(page.__vtClient));
+  assert.match(page.__vtClient.error, /needs a proxied document address/);
+  assert.equal(page.fetch, page.nativeFetch, 'and nothing was patched over the page\'s own fetch');
 });
 
 test('a framework that writes the attribute gets the same answer as one that writes the property, in a page', () => {
   // The bundle-level claim, not the unit's: `setAttribute`/`getAttribute` arrive in a
   // page and install over `Element.prototype`, so the pair a framework uses agrees with
-  // the pair `dom-urls.js` already patched — in a page, not just in Node.
+  // the pair `dom-urls.js` already patched — in a page, not just in Node. And what this
+  // reads is the report the page itself got, because the bundle installed itself; a
+  // second manual install here would double-patch the pair and test the fixture.
   const page = asAPage();
-  const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
+  const bundle = page.__vtClient;
   assert.ok(bundle.installed.includes('Element.setAttribute') && bundle.installed.includes('Element.getAttribute'),
     'the bundle installs the attribute pair: ' + JSON.stringify(bundle.installed));
   page.anchor.setAttribute('href', '/next');
@@ -167,7 +241,7 @@ test('a framework that writes the attribute gets the same answer as one that wri
 
 test('a router\'s pushState leaves the browser a reloadable proxy URL and the page the site address', () => {
   const page = asAPage();
-  const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
+  const bundle = page.__vtClient;
   assert.ok(bundle.installed.includes('History.pushState'), 'the bundle installs it: ' + JSON.stringify(bundle.installed));
   assert.equal(bundle.installed.includes('popstate'), true, 'and listens for the browser moving on its own');
   const start = page.location.href;
@@ -188,40 +262,17 @@ test('a router\'s pushState leaves the browser a reloadable proxy URL and the pa
 
 test('a window with a document gets `document.cookie`, decoded out of the mirror', () => {
   // The wiring, not the shim: `cookie.test.js` proves the shim reads and writes the mirror,
-  // and this proves the bundle actually installs it and that a page therefore never sees a
-  // `__Host-…` name. The name below is the wire format the door already sends — nine
-  // `|`-fields after `__Host-`, the same shape `cookie-wire.test.cjs` pins for the old engine.
+  // and this proves the self-installing bundle actually installs it and that a page
+  // therefore never sees a `__Host-…` name. The name below is the wire format the door
+  // already sends — nine `|`-fields after `__Host-`, the same shape
+  // `cookie-wire.test.cjs` pins for the old engine.
   const page = asAPage();
-  const jar = new Map();
-  // A jar that behaves like a browser's about one thing: a write whose attributes say
-  // "expired" is a *delete*, not a set. A jar that only ever sets would let a shim pass by
-  // never actually removing anything — which is exactly the mistake this fixture made first.
-  const put = line => {
-    const [pair, ...attrs] = String(line).split(';');
-    const at = pair.indexOf('=');
-    const name = (at < 0 ? pair : pair.slice(0, at)).trim();
-    if (!name) return;
-    const expired = attrs.some(attr => {
-      const text = attr.trim().toLowerCase();
-      if (text.startsWith('max-age=')) { const n = Number(text.slice(8)); return Number.isFinite(n) && n <= 0; }
-      if (text.startsWith('expires=')) { const d = Date.parse(text.slice(8)); return !Number.isNaN(d) && d <= Date.now(); }
-      return false;
-    });
-    if (expired) jar.delete(name); else jar.set(name, at < 0 ? '' : pair.slice(at + 1));
-  };
-  const proto = {};
-  Object.defineProperty(proto, 'cookie', {
-    get() { return [...jar].map(([name, value]) => name + '=' + value).join('; '); },
-    set(line) { put(line); },
-    configurable: true, enumerable: true,
-  });
-  page.document = Object.create(proto);
-  const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
-  assert.ok(bundle.installed.includes('document.cookie'), 'the bundle installs it: ' + JSON.stringify(bundle.installed));
+  assert.ok(page.__vtClient.installed.includes('document.cookie'),
+    'the bundle installs it: ' + JSON.stringify(page.__vtClient.installed));
 
   const FLAGS = encodeURIComponent(JSON.stringify({ secure: false, sameSite: '', hostOnly: false }));
-  jar.set(['__Host-s', 'sess1', 'sid', 'site.example', '%2F', '', '1600000000', '', FLAGS].join('|'), 'abc123');
-  jar.set('vt-session-cookie', 'keepme');
+  page.jar.set(['__Host-s', 'sess1', 'sid', 'site.example', '%2F', '', '1600000000', '', FLAGS].join('|'), 'abc123');
+  page.jar.set('vt-session-cookie', 'keepme');
   assert.equal(page.document.cookie, 'sid=abc123',
     'a server copy reads as the site\'s own name, and Lite\'s own cookie stays invisible');
 
@@ -232,11 +283,11 @@ test('a window with a document gets `document.cookie`, decoded out of the mirror
   // but the *site's* names must never appear bare, or two sites sharing a realm host would
   // read each other's `sid`. The server copy is also gone, re-spelled as a window copy: an
   // unconsumed `s` copy is what resurrects a value the page has since overwritten.
-  const bare = [...jar.keys()].filter(name => !name.startsWith('__Host-'));
+  const bare = [...page.jar.keys()].filter(name => !name.startsWith('__Host-'));
   assert.deepEqual(bare, ['vt-session-cookie'], 'only Lite\'s own cookie is bare: ' + bare.join(', '));
-  assert.ok(!jar.has('sid') && !jar.has('theme'), 'a site name never reaches the physical jar bare');
-  assert.ok(![...jar.keys()].some(name => name.startsWith('__Host-s|')),
-    'the server copy was consumed: ' + [...jar.keys()].join(', '));
+  assert.ok(!page.jar.has('sid') && !page.jar.has('theme'), 'a site name never reaches the physical jar bare');
+  assert.ok(![...page.jar.keys()].some(name => name.startsWith('__Host-s|')),
+    'the server copy was consumed: ' + [...page.jar.keys()].join(', '));
 });
 
 test('the bundle is spliced as one script, not as a module graph', () => {

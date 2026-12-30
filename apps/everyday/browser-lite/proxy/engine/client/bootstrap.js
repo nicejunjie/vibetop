@@ -16,12 +16,21 @@
   // difference from the engine being replaced, whose client asks the server for a
   // payload before it can answer a question about its own address.
   //
-  // WHAT IT DOES NOT DO
+  // WHEN IT RUNS, AND WHAT IT DOES NOT DO
   //
-  // It does not decide *when* to run. The `<script>` tags that `engine/inject.cjs`
-  // splices before the page's own first script are what order this against the
-  // document; by the time this runs, `window` is real and the page has read nothing
-  // yet. It does not touch workers yet — that is the remaining piece of
+  // It decides *when* to run, by running: the foot of this file calls itself on the
+  // window that carries the codec. The measured failure this closes is a page where
+  // the bundle had loaded and `__vtEngine` existed while `fetch` was still
+  // `[native code]` — an installer that only exports itself installs nothing, and a
+  // page has no codec to call it with. The *where* is still decided for it: the
+  // `<script>` tags that `engine/inject.cjs` splices before the page's own first
+  // script are what order this against the document; by the time this runs, `window`
+  // is real and the page has read nothing yet. Whether *this* window is a realm
+  // document at all is the address read argued a few lines above — the same
+  // `location.href` answers "where am I" and "install here?" — and a window sitting
+  // on any other address (Lite's own shell) is reported, not thrown at.
+  //
+  // It does not touch workers yet — that is the remaining piece of
   // job 4, and it will be installed here rather than somewhere else, so that "what the
   // bundle does" has one answer. `history.pushState`/`replaceState` *are* installed
   // here (`engine/client/history-shim.js`), and so is the attribute pair
@@ -118,6 +127,26 @@
       installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched),
       skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped),
     };
+  }
+
+  // On a page, the installer runs the moment this file has run. Gated on the codec
+  // namespace, because only the bundle's first entry puts one on a window: in Node
+  // (the `module` branch above) and in a bare VM, nothing is defined.
+  // `createClientBundle` *throws* when the document's address is not a proxied one,
+  // and a page must never lose its scripts to a shim bug, so the throw is caught and
+  // the outcome published rather than propagated. The name is `__vtClient`:
+  // `__vt`-prefixed like `__vtEngine` because it is Lite's own global and must not
+  // collide with a page's, and deliberately not hung off `__vtEngine` because the
+  // two answer different questions — `__vtEngine` says the seam exists, `__vtClient`
+  // says what this bundle did to this document (`{installed, skipped}`, or `{error}`
+  // when the installer refused) — so a diagnostics panel and the e2e check read the
+  // second without re-deriving it from the first.
+  if (typeof window === 'object' && typeof window.vibetopUrlCodec === 'object') {
+    try {
+      window.__vtClient = createClientBundle({ globals: window, codec: window.vibetopUrlCodec });
+    } catch (error) {
+      window.__vtClient = { error: String((error && error.message) || error) };
+    }
   }
 
   return {createClientBundle};

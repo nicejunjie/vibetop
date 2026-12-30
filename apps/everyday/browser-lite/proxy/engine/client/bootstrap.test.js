@@ -1,6 +1,9 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const codec = require('../url-codec.cjs');
 const { createRealm } = require('./realm.js');
 const { createDomUrls } = require('./dom-urls.js');
@@ -244,4 +247,16 @@ test('the bundle says what it is missing', () => {
 test('a session given by the caller outranks the document\'s own', () => {
   const { session } = installed({ bundle: { sessionId: 'sess9' } });
   assert.equal(session, 'sess9', 'the gateway can hand the bundle the session it authorised, rather than trusting the address');
+});
+
+test('requiring it in Node defines no page installer, and a bare VM gets no more', () => {
+  // The self-install at the foot of `bootstrap.js` is gated on a `window` carrying the
+  // codec namespace — and this file is the proof that the gate matters: every test here
+  // calls `createClientBundle` directly (the unit seam stays), and a window with no
+  // codec, however page-like, must not have an installer run into it.
+  assert.equal(globalThis.__vtClient, undefined, 'Node (the `module` branch) defines no page global');
+  const bare = {};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, 'bootstrap.js'), 'utf8'), bare);
+  assert.equal(bare.__vtClient, undefined, 'a bare VM has no window, so nothing installs');
+  assert.equal(typeof bare.vibetopClient.createClientBundle, 'function', 'but the namespace still publishes');
 });

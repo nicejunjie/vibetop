@@ -13,9 +13,12 @@ const {clientBundleSource,clientBundlePath,CLIENT_BUNDLE,UMD}=require('./native-
 test('the bundle is the files the engine names, joined in that order',()=>{
   // The namespaces, in the order the installer needs them. Their names are pinned in
   // `engine/client-bundle.test.js`; what matters here is that the *served bytes* are in
-  // that order, because a page runs one script and cannot reorder it.
-  const NAMESPACES=['vibetopRealm','vibetopDomUrls','vibetopFetchShim','vibetopCookie','vibetopJsHelpers',
-    'vibetopHistory','vibetopEngineApi','vibetopClient'];
+  // that order, because a page runs one script and cannot reorder it. The codec leads:
+  // it is the one entry spelled outside `engine/client/` (`../url-codec.cjs`), shared
+  // with the door so the page and the gateway hold one wire format, and the installer
+  // takes it off the window rather than being handed it.
+  const NAMESPACES=['vibetopUrlCodec','vibetopRealm','vibetopDomUrls','vibetopFetchShim','vibetopCookie',
+    'vibetopJsHelpers','vibetopHistory','vibetopEngineApi','vibetopClient'];
   const source=clientBundleSource();
   assert.equal(CLIENT_BUNDLE.length,NAMESPACES.length,'a new shim needs a namespace here too');
   let at=-1;
@@ -24,26 +27,40 @@ test('the bundle is the files the engine names, joined in that order',()=>{
     assert.ok(found>at,`${name} should publish ${NAMESPACES[index]}, after the file before it (at ${at}, found ${found})`);
     at=found;
   });
-  assert.ok(source.length>4000,'eight files is not a stub: '+source.length+' bytes');
+  assert.ok(source.length>4000,'nine files is not a stub: '+source.length+' bytes');
 });
 
+// The temp fixture mirrors the real layout, not just `engine/client/`: the bundle
+// names `../url-codec.cjs`, so the `client` directory needs a parent for it to sit
+// in — a fixture rooted at the temp dir itself would write the codec into the
+// system temp directory and clean up without it.
+function tempClientDir(){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'vt-client-'));
+  const dir=path.join(root,'client');
+  fs.mkdirSync(dir);
+  return {root,dir};
+}
+
 test('a client file that is not a UMD factory is refused by name',()=>{
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-client-'));
+  const {root,dir}=tempClientDir();
   try {
     for(const name of CLIENT_BUNDLE) fs.writeFileSync(path.join(dir,name),UMD+'return{};})()\n');
     fs.writeFileSync(path.join(dir,'fetch-shim.js'),"'use strict';\nmodule.exports={};\n");
     assert.throws(()=>clientBundleSource({dir}),
       /concatenates UMD factories, and fetch-shim.js is not one/,
       'a plain CommonJS module would concatenate without complaint and then leak into the page');
-  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('a bundle with a file missing says so at boot, naming the file',()=>{
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-client-'));
+  const {root,dir}=tempClientDir();
   try {
+    // The codec is written because it is the bundle's first entry — reading it from
+    // the parent directory here also proves the `../` spelling resolves in a deploy.
+    fs.writeFileSync(path.join(dir,'../url-codec.cjs'),UMD+'return{};})()\n');
     fs.writeFileSync(path.join(dir,'realm.js'),UMD+'return{};})()\n');
     assert.throws(()=>clientBundleSource({dir}),/cannot read dom-urls\.js/);
-  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+  } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
 
 test('the route the gateway registers is the URL the engine lists',()=>{
@@ -74,7 +91,7 @@ test('the route answers with the bundle, as a request would find it',()=>{
 
 test('the bundle is read once, not per request',()=>{
   // `GatewayRoutes` hashes a static body into an etag at registration, so a per-request
-  // read would re-read four files on every navigation — and the source is built at
+  // read would re-read every file the bundle names on every navigation — and the source is built at
   // module scope in gateway.cjs, which is what makes it one read for the process.
   const gateway=fs.readFileSync('gateway.cjs','utf8');
   const line=gateway.split('\n').findIndex(l=>/const nativeClientSource = clientBundleSource\(\)/.test(l));

@@ -114,20 +114,24 @@ function rewrite({kind, text, baseUrl, url, style}) {
 
 // The client bundle, in the order a page needs it. Each file publishes a UMD global
 // and the next one looks for it, so the order is a contract rather than a preference:
-// the six shims, then `engine-api.js` — which installs `window.__vtEngine` the moment
-// it runs, so the seam exists before the installer and the page's first script do —
-// then `bootstrap.js`, which is the installer that looks for the
-// six. `engine/client-bundle.test.js` pins
+// the codec first, then the six shims, then `engine-api.js` — which installs
+// `window.__vtEngine` the moment it runs, so the seam exists before the installer and
+// the page's first script do — then `bootstrap.js`, which is the installer: it looks
+// for the six shims, takes the codec off the window, and installs itself. The codec is
+// the one entry that lives in `engine/` rather than `engine/client/` (`native-client.cjs`
+// reads every entry from `engine/client/`, hence the `../`), because the door and the
+// page share it — one implementation of the wire format, two runtimes, so a descriptor
+// change cannot reach one side and miss the other. `engine/client-bundle.test.js` pins
 // this against the files themselves — including running them the way a browser does,
 // with no module system — because a renamed global breaks a page in a browser and no
 // Node test would notice.
-const CLIENT_BUNDLE = ['realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js', 'js-helpers.js',
-  'history-shim.js', 'engine-api.js', 'bootstrap.js'];
+const CLIENT_BUNDLE = ['../url-codec.cjs', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
+  'js-helpers.js', 'history-shim.js', 'engine-api.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway
  * concatenates `CLIENT_BUNDLE` and serves it the way it already serves `/__vt/bridge.js`
- * — one request instead of four on a phone over a tunnel, and the concatenation order is
+ * — one request instead of one per file on a phone over a tunnel, and the concatenation order is
  * the contract above rather than a list to keep in step with it. `prefix` is where the
  * gateway answers it (Lite's own `/__vt/…` routes, at the door); the bundle's order is not
  * the gateway's to decide.

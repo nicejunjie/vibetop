@@ -401,6 +401,19 @@ test could see because every client test calls the installer itself. `check-gate
 prints which engine produced a verdict and dumps the page errors when a run fails, which is
 what turned "the `#data` element never filled in" into that sentence in one run.
 
+**Closed the same day, and the column moved one step.** The codec is now a UMD factory that leads
+`CLIENT_BUNDLE` (one wire format, two runtimes — `docs/design-decisions.md`), and
+`bootstrap.js` installs itself, publishing `window.__vtClient` as `{installed, skipped}` or
+`{error}`. Both cookie assertions (`private_a=secret_a`, `visible_a=value_a`) now pass natively:
+`fetch('/api')` leaves the page as a proxy URL. The column stops at the fixture's
+`new WebSocket('ws://a.source-one.test/socket')`, which reaches the native constructor as a bare
+`ws://` and is refused by the browser as insecure-from-HTTPS — the same gap family as workers, and
+one the door cannot fix alone: it answers an upgrade with a named 501 today, so a construction
+shim turns that `SecurityError` into a refusal the page can see rather than into a working socket.
+What is left between this column and a page running unaided is therefore **workers**,
+**`postMessage` origins**, and **a WebSocket answer that is not a 501** — all three named, none a
+regression, and the log's only remaining 403s are the worker requests themselves.
+
 ## What the native engine cannot do yet (the known-gaps list)
 
 Explicit, so that a failure is a gap and not a surprise. Each is pinned by a test that
@@ -431,9 +444,9 @@ says which it is.
   build a proxy URL for `javascript:void(0)` and `parseProxyUrl` cannot read one back; and
   `history-shim.js` calls the native `pushState`/`replaceState` with the **proxy** URL of the
   destination, then records the realm, so the address bar reloads through the same door and
-  `location.href` reads the site address afterwards. Worker construction and `postMessage`
-  origins still do not, so no page can run unaided yet — nor, until the bundle installs itself
-  in a page (the milestone note above), does anything else. `engine/client/cookie.js` is the cookie shim: a
+  `location.href` reads the site address afterwards. Worker construction, `postMessage` origins
+  and constructing a `WebSocket` still do not — and the bundle now installs itself, which was the
+  thing that made all of the above theoretical in a browser (see the milestone note above). `engine/client/cookie.js` is the cookie shim: a
   realm page's `document.cookie` is decoded out of the sync-cookie mirror rather than read
   off the browser's jar, and it keeps the page-visible jar **in memory** because the
   physical one truncates, evicts and refuses values — see

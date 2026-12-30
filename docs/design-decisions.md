@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_672 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_673 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -695,6 +695,7 @@ _672 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the attribute shim refuses what is not a request, because the codec will happily wrap `javascript:`](#browser-lite-the-attribute-shim-refuses-what-is-not-a-request-because-the-codec-will-happily-wrap-javascript)
 - [The fixture check's realm mode came from the shell, so a forgotten variable looked like a broken bridge](#the-fixture-checks-realm-mode-came-from-the-shell-so-a-forgotten-variable-looked-like-a-broken-bridge)
 - [Browser Lite: a native door that booted without rammerhead still reached for it — on the second jar](#browser-lite-a-native-door-that-booted-without-rammerhead-still-reached-for-it-on-the-second-jar)
+- [Browser Lite: the client bundle had never run in a page, and the page had no codec](#browser-lite-the-client-bundle-had-never-run-in-a-page-and-the-page-had-no-codec)
 
 <!-- END TOC -->
 
@@ -25510,3 +25511,41 @@ as "the door never asks for it", because a lazy `Jar || (Jar = …)` fallback fa
 request that takes a rarer branch than boot does. The assertion therefore lives in the guarded
 child process, on the branch itself — `partition NativeCookieJar "probe=1"` — and not in a unit
 test where the engine is installed and "nothing asked" is unfalsifiable.
+
+## Browser Lite: the client bundle had never run in a page, and the page had no codec
+
+**Symptom.** With `VT_BROWSER_ENGINE=native` in a real browser, the bundle is fetched — once per
+realm, addressed by `?v=<etag>` — `window.__vtEngine` exists, every namespace is defined, and
+yet `window.fetch` answers `function fetch() { [native code] }` and `location.href` answers the
+physical proxy URL. The page's `fetch('/api')` therefore reached the door as a bare path and was
+refused, which looked like a door bug and was not.
+
+**Cause.** Two things, one of them social. `engine/client/bootstrap.js` *exports*
+`createClientBundle({globals, codec, sessionId, windowId})`, and nothing in a page ever called
+it; its own header said "It does not decide *when* to run", which reads as a design decision and
+was in fact an unimplemented intention. The reason it had never been implemented is that the call
+needs a `codec`, and `engine/url-codec.cjs` was plain CommonJS required by twenty-one server
+files — a page had no `proxyUrl`/`parseProxyUrl`/`Credentials` to hand in. And every client test
+calls the installer itself, so 224 green tests could not see it.
+
+**Fix.** Ship the codec. `url-codec.cjs` is now a UMD factory in the shape the bundle's other
+files already use — `require` still gets `module.exports`, a page gets `window.vibetopUrlCodec` —
+and it leads `CLIENT_BUNDLE` as `../url-codec.cjs`, the one entry that lives outside
+`engine/client/` because the door and the page share it. `bootstrap.js` then installs itself at
+the foot of the file: gated on the codec namespace being present (so Node and a bare VM define
+nothing), inside a `try`, because a non-proxied address *throws* and a page must not lose its
+scripts to a shim bug, publishing the outcome as `window.__vtClient` — `{installed, skipped}`, or
+`{error}` when the installer refused.
+
+**Rejected.** A second client-side codec (two implementations of the wire format, which is the
+one thing `url-codec-parity.test.cjs` exists to prevent); moving the file into `engine/client/`
+(twenty-one requires, and the door owns the wire format more than the page does); and a
+server-built prelude handing the functions over, since functions do not survive JSON and a
+prelude is a second injected script — the payload this engine exists to remove.
+
+**Trap worth naming.** A test fixture that adds `fetch` and `XMLHttpRequest` to its fake window
+*after* running the bundle can only ever prove a manual install. The vm page has them *before*
+now, and asserts `fetch !== native` afterwards. Two of that file's own tests were doing the manual
+install themselves; once the self-install landed, the second install made `pushState` throw
+`SecurityError` on an already-proxied address — the double install was not harmless, which is the
+other reason the old tests never noticed the missing one.
