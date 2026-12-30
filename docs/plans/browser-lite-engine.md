@@ -564,8 +564,18 @@ says which it is.
   own `location` is a blob URL the codec cannot read back), a classic worker gets the same
   banner from the door in front of the bytes it is served (`native-serve.cjs`), and
   `importScripts` inside a worker translates like `fetch`; the bundle self-installs in a
-  worker too, since a dedicated worker has no `window` to gate on. `postMessage` origins
-  and constructing a `WebSocket` still do not. **Mapping an origin to its realm now does**:
+  worker too, since a dedicated worker has no `window` to gate on. `postMessage` origins have
+  since landed (`message-shim.js`, with the target-origin read pinned by `message-target.js`),
+  and so has constructing a `WebSocket` (`socket-shim.js` — web destination + `!w!` + realm
+  scheme out, socket currency back on `url`/`origin`; what drove it was functional, not
+  structural: ChatGPT's conduit socket died at the realm CSP and the app aborted its own SSE
+  fallback, while the load-only sweep row for that site was a spotless PASS). Two `postMessage`
+  gaps the first honestly-labelled native fixture column found have since closed too: the bridge
+  reads the options shape's origin and ports out of the dictionary now (they were read from the
+  legacy slots, so a transferred `MessageChannel` port arrived empty), and a blank frame the door
+  never served gets the parent's message seams when the page first touches it (it stands in the
+  parent's origin, and WebKit's per-window `postMessage` meant the parent's patch reached nobody
+  else's window). **Mapping an origin to its realm now does**:
   `nativeInject` is `[config, bundle]` — `/__vt/engine/config.js` first, because the installer
   reads `window.__vtClientConfig` while it installs — and `engine/client/realm-map.js` names a
   stranger's host locally from the `resourceKey` and `realmHost` affixes that config carries, so a

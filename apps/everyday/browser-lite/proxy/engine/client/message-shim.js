@@ -202,6 +202,55 @@
         patched.push('Window.message listeners');
       } else skipped.push('Window.message listeners');
 
+      // 4. The frame this document made that the door never served. An `about:blank` or
+      // `srcdoc` frame has no bundle of its own, and it stands in *this* document's origin —
+      // so a `postMessage` made on its own window carries the page's site origin into a
+      // browser that compares against the realm's (measured on the realm fixture 2026-12-30:
+      // WebKit refuses it as `Unable to post message to http://a.source-one.test. Recipient
+      // has origin https://bl-u1000-…`), and its listeners would read the realm host where
+      // the page expects the site. The engine being replaced sandboxes every window the page
+      // touches; this one patches where the page first touches the frame, because handing out
+      // the window is the last moment the parent still owns it — and a blank frame belongs to
+      // its parent's engine (`blank-frame.cjs` says as much for the engine being replaced).
+      // The seams read their hooks off the window they stand on, so the three bridge answers
+      // travel with the install, and the parent's bridge decides the frame's destinations.
+      const prepared = new WeakSet();
+      function prepare(frameWindow) {
+        if (!frameWindow || prepared.has(frameWindow)) return frameWindow;
+        prepared.add(frameWindow);   // every shape of frame is asked about once, per window
+        try {
+          // A served frame has the bridge (and its own bundle, installed at load); a frame
+          // navigated away has a fresh window the door bannered. Neither needs this. A
+          // cross-origin frame throws on the read, which is its own answer: nothing here can
+          // translate a window the browser will not let this document see.
+          if (/^about:(blank|srcdoc)$/.test(frameWindow.location.href) && !frameWindow.vibetopPostMessage) {
+            for (const name of ['vibetopPostMessage', 'vibetopMessageOrigin', 'vibetopMessageGate'])
+              if (typeof win[name] === 'function') { try { frameWindow[name] = win[name]; } catch { /* a frozen frame stays as it is */ } }
+            createMessageShim({ globals: frameWindow }).patch(frameWindow);
+          }
+        } catch { /* unreadable, or a frame that refuses the install: it posts as it always did */ }
+        return frameWindow;
+      }
+      const frameProto = globals.HTMLIFrameElement && globals.HTMLIFrameElement.prototype;
+      for (const name of ['contentWindow', 'contentDocument']) {
+        const accessor = frameProto && Object.getOwnPropertyDescriptor(frameProto, name);
+        if (!accessor || typeof accessor.get !== 'function' || !accessor.configurable) {
+          skipped.push('HTMLIFrameElement.' + name);
+          continue;
+        }
+        const read = accessor.get;
+        Object.defineProperty(frameProto, name, {
+          configurable: true, enumerable: accessor.enumerable,
+          get: function () {
+            const value = read.call(this);
+            try { prepare(name === 'contentWindow' ? value : value && value.defaultView); }
+            catch { /* a frame the browser will not let this document see posts as it always did */ }
+            return value;
+          },
+        });
+        patched.push('HTMLIFrameElement.' + name);
+      }
+
       // The other way a page registers the same thing. Gating it too is what keeps the first
       // message from a stranger off the page's thread — the reason `message-gate.js` exists.
       const messageHost = ownerOf('onmessage');

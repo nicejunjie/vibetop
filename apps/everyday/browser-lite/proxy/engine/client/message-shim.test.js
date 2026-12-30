@@ -21,6 +21,7 @@ function fakeWindow() {
     Window: function FakeWindow() {},
     MessageEvent: function FakeMessageEvent(origin) { this.originValue = origin; },
     EventTarget: function FakeEventTarget() {},
+    HTMLIFrameElement: function FakeIFrame() {},
   };
   Object.defineProperty(globals.Window.prototype, 'postMessage', {
     configurable: true, enumerable: true, writable: true,
@@ -50,6 +51,17 @@ function fakeWindow() {
         else this.registered.delete(key);
       },
     });
+  // A frame is a window someone put behind an accessor; `this.frame` is how a test places it.
+  // The accessor is where the shim meets a frame the door never served, so the fixture has the
+  // pair a browser has.
+  Object.defineProperty(globals.HTMLIFrameElement.prototype, 'contentWindow', {
+    configurable: true, enumerable: true,
+    get() { return this.frame || null; },
+  });
+  Object.defineProperty(globals.HTMLIFrameElement.prototype, 'contentDocument', {
+    configurable: true, enumerable: true,
+    get() { return this.frame ? { defaultView: this.frame } : null; },
+  });
   // A window really is both: `Window.prototype` inherits from `EventTarget.prototype`, so the
   // same object answers `postMessage` and `addEventListener` — and so a patch on either
   // prototype reaches the one object the page holds.
@@ -197,11 +209,84 @@ test('window.onmessage keeps the page\'s function and gates the dispatch', () =>
 
 test('an interface this browser does not have is reported rather than faked', () => {
   assert.deepEqual(installed().patched,
-    ['Window.postMessage', 'MessageEvent.origin', 'Window.message listeners', 'Window.onmessage']);
+    ['Window.postMessage', 'MessageEvent.origin', 'Window.message listeners',
+      'HTMLIFrameElement.contentWindow', 'HTMLIFrameElement.contentDocument', 'Window.onmessage']);
   const bare = createMessageShim({}).patch({});
   assert.deepEqual(bare.patched, []);
   assert.deepEqual(bare.skipped,
-    ['Window.postMessage', 'MessageEvent.origin', 'Window.message listeners', 'Window.onmessage']);
+    ['Window.postMessage', 'MessageEvent.origin', 'Window.message listeners',
+      'HTMLIFrameElement.contentWindow', 'HTMLIFrameElement.contentDocument', 'Window.onmessage']);
+});
+
+/**
+ * A frame's own realm: a window global that carries its own constructors, the shape a browser
+ * hands out for `about:blank` and `srcdoc` — no bundle of its own, standing in the parent's origin.
+ */
+function fakeFrameWindow(href) {
+  const frame = fakeWindow();
+  Object.assign(frame.window, {
+    MessageEvent: frame.MessageEvent, EventTarget: frame.EventTarget,
+    HTMLIFrameElement: frame.HTMLIFrameElement, location: { href },
+  });
+  return frame;
+}
+
+test('a blank frame the page made gets the parent\'s message seams when it is first touched', () => {
+  // Measured on WebKit in the realm fixture: `blank.contentWindow.postMessage('blank-test',
+  // location.origin)` — the frame has no bundle, its `postMessage` is the browser's own, and the
+  // blank frame stands in the realm's origin, so the site origin the page wrote was refused:
+  // `Unable to post message to http://a.source-one.test. Recipient has origin https://bl-u1000-…`
+  // — a console message no request log shows, and a sandbox frame that never hears its parent.
+  const { globals, window } = installed();
+  const sends = [];
+  globals.vibetopPostMessage = (target, args, targetOrigin) => {
+    sends.push({ target, message: args[0], targetOrigin });
+    return 'answered by the bridge';
+  };
+  globals.vibetopMessageOrigin = toSite;
+  const frame = fakeFrameWindow('about:blank');
+  const iframe = Object.create(globals.HTMLIFrameElement.prototype);
+  iframe.frame = frame.window;
+  assert.equal(iframe.contentWindow, frame.window, 'touching the frame is the moment');
+  const frameWindow = iframe.contentWindow;   // asked twice: the install is once per window
+  frameWindow.postMessage('program', SITE);
+  assert.equal(sends.length, 1, 'one send through the parent\'s bridge, not two wrapped ones');
+  assert.equal(sends[0].target, frame.window, 'and the bridge is asked about the frame, not the parent');
+  assert.equal(sends[0].targetOrigin, SITE, 'in the currency the page wrote it');
+  frameWindow.addEventListener('message', () => {});
+  assert.equal(typeof frame.calls.find(call => call.via === 'addEventListener').listener, 'function');
+  assert.notEqual(frame.window.registered.get('message'), undefined, 'its listeners are gated too');
+  assert.equal(new frame.MessageEvent(REALM).origin, SITE, 'and its events answer the sender\'s site origin');
+  assert.equal(window.postMessage('parent still works', SITE), 'answered by the bridge');
+});
+
+test('a frame the door served, a frame that moved away, and a stranger are left alone', () => {
+  const { globals } = installed();
+  const sends = [];
+  globals.vibetopPostMessage = () => { sends.push(1); return 'parent-answer'; };
+  // Served: the bridge on its own window says its realm has its own bundle. Installing over it
+  // would translate the same origin twice — the second pass reads the realm host as a stranger's.
+  // Served: the bridge on its own window says its realm has its own bundle — even a frame that
+  // still reads `about:blank` (a door-served document that has not committed yet). Installing
+  // over it would translate the same origin twice — the second pass reads the realm host as a
+  // stranger's and drops the message.
+  const served = fakeFrameWindow('about:blank');
+  served.window.vibetopPostMessage = () => 'its own bridge answers';
+  served.window.postMessage = () => 'its own bridge answers';   // what its own bundle made of it
+  const iframe = Object.create(globals.HTMLIFrameElement.prototype);
+  iframe.frame = served.window;
+  assert.equal(iframe.contentWindow.postMessage('m', SITE), 'its own bridge answers');
+  assert.deepEqual(sends, [], 'the parent was not asked, once');
+  // Moved away: a frame navigated to a real address has a window the door bannered.
+  const moved = fakeFrameWindow('https://bl-u1000-3f.vt-proxy.example/8cpv/https://other.example/');
+  iframe.frame = moved.window;
+  iframe.contentWindow.postMessage('m', SITE);
+  assert.deepEqual(sends, [], 'a served address is nobody else\'s to install');
+  // A stranger: the browser will not let this document read its location at all.
+  const stranger = { get location() { throw new Error('cross-origin'); }, postMessage() { return 'browser-answer'; } };
+  iframe.frame = stranger;
+  assert.equal(iframe.contentWindow, stranger, 'the window is still handed out');
+  assert.equal(stranger.postMessage('m', SITE), 'browser-answer', 'and posts reach the browser as written');
 });
 
 test('a browser that keeps these names on the window itself is patched too', () => {

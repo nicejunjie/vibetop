@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_726 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_729 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -749,6 +749,9 @@ _726 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a constructor reads its URL argument itself, so `new EventSource(url)` walked past every sink](#browser-lite-a-constructor-reads-its-url-argument-itself-so-new-eventsourceurl-walked-past-every-sink)
 - [Browser Lite: a wrap flush against `return` is one identifier, not two tokens](#browser-lite-a-wrap-flush-against-return-is-one-identifier-not-two-tokens)
 - [Browser Lite: `enumerateDevices` is gated by the permissions policy, not by the prompt](#browser-lite-enumeratedevices-is-gated-by-the-permissions-policy-not-by-the-prompt)
+- [Browser Lite: a realm page's raw `wss:` dies at the CSP wall, so the socket shim dials it through the door](#browser-lite-a-realm-pages-raw-wss-dies-at-the-csp-wall-so-the-socket-shim-dials-it-through-the-door)
+- [Browser Lite: the options shape of `postMessage` carries its origin and its ports in the dictionary, so the bridge reads them there](#browser-lite-the-options-shape-of-postmessage-carries-its-origin-and-its-ports-in-the-dictionary-so-the-bridge-reads-them-there)
+- [Browser Lite: a blank frame stands in its parent's origin, so the parent's message seams go on it when the page first touches it](#browser-lite-a-blank-frame-stands-in-its-parents-origin-so-the-parents-message-seams-go-on-it-when-the-page-first-touches-it)
 
 <!-- END TOC -->
 
@@ -27621,3 +27624,110 @@ list and keeps `clipboard-read`/`geolocation`/`display-capture` out.
 **Rejected.** Leaving it refused because a camera prompt inside a proxied tab is awkward — the
 measured cost was not an awkward prompt but a rejected promise on sites that never prompt at all;
 and a door-side UA/feature mask, which would lie about `navigator.mediaDevices` existing.
+
+## Browser Lite: a realm page's raw `wss:` dies at the CSP wall, so the socket shim dials it through the door
+
+**Symptom.** The operator could not chat in ChatGPT on the native engine while the page loaded
+cleanly — and the top-500 sweep's chatgpt row was a *spotless* PASS: zero page errors, zero failed
+requests, zero escapes (2026-12-30). The functional probe (`gpt.py`, a real message typed into a
+real chat on prod) showed why: the door delivered the conversation's `200 text/event-stream`, the
+page aborted its own read of it four seconds later, and within the second before that,
+`wss://ws.chatgpt.com/p3/ws/user/…` had been refused — by Lite's own realm CSP, whose `default-src`
+lets sockets through only to `wss://*.nicejunjie.com`. ChatGPT's answer stream rides that socket;
+without it the app kills its own SSE fallback. A load-only probe cannot see this class at all: a
+CSP refusal is a console message, not a failed request, so it moves neither the errors nor the
+`bad` ledger.
+
+**Cause.** The native client had no `WebSocket` wrapper (the known gap the plan names), so the
+constructor asked the browser directly — and the browser, honouring the wall that exists to stop
+*escapes*, refused. The engine being replaced overrides the same constructor and types the URL `w`,
+so its sockets carry through the door. The door's half was already built and tested
+(`serveNativeUpgrade`, `native-websocket.cjs`, `upgrade()`'s ws/wss mapping); only the page's half
+was missing.
+
+**Fix.** `engine/client/socket-shim.js`, installed by `bootstrap.js`: the constructor sends
+argument zero through the bundle's own builder — resolve against the document, then the browser's
+own post-resolution upgrade (`http:`→`ws:`, `https:`→`wss:`, which is what makes a *relative*
+`new WebSocket('/socket')` work natively and must work here too), then the wire format the
+measured hammerhead upgrade line shows: **web destination + `!w!` flag + `reqOrigin`**, addressed
+at the destination origin's realm like any cross-origin `fetch`, and connected over the **realm's**
+scheme (`wss:` from an https page whatever the destination's socket scheme is — mixed content is
+the browser's rule, plain-or-secure downstream is the door's). Reads come back in socket currency:
+the destination slot says `https:` because the codec cannot read a socket scheme, but every
+instance of this prototype is a socket, so `url` maps web→socket always, and `origin` answers
+through `url` because a bare origin string has nothing in it to read back. The refusals stay the
+browser's: `new.target` is checked first (`WebSocket` is `[NewObject]`, unlike the `EventSource`
+`dom-urls.js` rewraps and which the spec lets you call bare), a Symbol is refused explicitly because
+`String(sym)` deliberately does *not* throw where the spec's ToString does, and a non-socket or a
+fragmented URL reaches the native constructor unchanged so its SyntaxError is the spec's own.
+
+**Rejected.** Widening the realm CSP to let site sockets out raw — that is an escape with a
+handshake on it: the site sees the user's real address and the request dies on exactly the links
+Lite exists for; and resolving the stranger's realm asynchronously (a `/__vt/map` round trip) —
+the constructor has to connect synchronously, and `realm-map.js` already answers digests for
+exactly this reason.
+
+## Browser Lite: the options shape of `postMessage` carries its origin and its ports in the dictionary, so the bridge reads them there
+
+**Symptom.** The realm fixture's MessageChannel check — `window.postMessage('transfer-test',
+{targetOrigin:location.origin, transfer:[port]})` — never printed `transfer works` on the native
+engine: the message arrived, and `event.ports[0]` was undefined, so the page's own reply threw
+(`undefined is not an object`) inside its listener. Found only when the fixture column was run
+with `VT_BROWSER_ENGINE=native` in its own environment for the first time — the label in the
+verdict comes from that variable, and every earlier "native" run of this column had quietly been
+the hammerhead column with a stale name on it.
+
+**Cause.** `vibetopPostMessage` was written against the legacy shape only
+(`(message, origin, transfer)`): it read the transfer from `args[2]`, which the newer
+`(message, {targetOrigin, transfer})` shape never fills, and it passed the dictionary itself
+where an origin was expected — `new URL(options)` read `[object Object]` as a *relative path*,
+which happens to parse and yields the document's own origin, so the message routed as if the page
+had named itself and the port stayed behind. A third bug hid in the same three lines: a post with
+**no** origin argument — which the spec says means `*` — went through `new URL(undefined)` and
+read the string `"undefined"` as a path, i.e. the document's own origin, so a broadcast post to
+another frame was resolved to the wrong destination and dropped in transit.
+
+**Fix.** Normalize both shapes at the top of `vibetopPostMessage`: a second argument the DOMString
+overload will not take (`null` or an object) is the dictionary — origin from
+`options.targetOrigin` defaulting to `*`, transfer from `options.transfer`; a missing origin is
+`*`. `''+` converts the origin, not `String()`, because a Symbol must throw here as the browser's
+DOMString conversion throws and `String(symbol)` is the one conversion that does not.
+
+**Rejected.** Teaching each caller to send the legacy shape — the options shape is what pages
+write, and a proxy that silently drops a page's transferred port is worse than one that refuses
+the call; and resolving the dictionary inside `message-target.js` — the resolver's contract is a
+string in, a physical origin out, and the shape question belongs where the page's arguments
+arrive.
+
+## Browser Lite: a blank frame stands in its parent's origin, so the parent's message seams go on it when the page first touches it
+
+**Symptom.** The realm fixture's sandbox-frame check — create an `about:blank` iframe,
+`blank.contentWindow.postMessage('blank-test', location.origin)`, read `event.origin` in the
+frame's listener — died on native with a console message no request log shows: `Unable to post
+message to http://a.source-one.test. Recipient has origin https://bl-u1000-…`. The frame's
+`#blank-message` stayed empty: the sandbox pattern (a frame the page writes into and talks to)
+never hears its parent.
+
+**Cause.** A frame the door never served — `about:blank`, `srcdoc`, `document.write` — gets no
+bundle, and WebKit keeps `postMessage` as an **own property of each window**, so patching the
+parent's window patches nobody else's. And a blank frame inherits its creator's origin, which
+here is the realm's — so the site origin the page wrote (its own `location.origin`, rewritten)
+went into a browser comparing against the realm host. The engine being replaced does not have
+this hole: it sandboxes every window the page touches, and `blank-frame.cjs` hands a blank frame
+to the parent's engine on purpose ("the frame belongs to its parent's origin").
+
+**Fix.** `message-shim.js` wraps the `HTMLIFrameElement.contentWindow`/`contentDocument` getters,
+because handing out the window is the last moment the parent still owns it. If the window reads
+`about:blank`/`about:srcdoc` and carries no bridge of its own, the shim copies the three bridge
+hooks off the parent and runs its own `patch()` over the frame's window — the frame's posts are
+then translated by the parent's bridge, its listeners are gated, and its `event.origin` answers
+the sender's site origin, all in the frame's own realm objects (a frame realm has its own
+`MessageEvent.prototype`, which the parent's patch cannot reach). Once per window (`WeakSet`); a
+frame with a bridge of its own is left to it — installing over it would translate the same origin
+twice, and the second pass reads the realm host as a stranger's and drops the message.
+
+**Rejected.** Proxying `contentWindow` into a stand-in Window (the sandbox answer — this engine's
+whole stance is patching in place, and a stand-in breaks identity comparisons the page makes);
+and serving a blank frame a realm of its own (the adapter's `about:` decision — a wrapped blank
+frame is cross-origin from its creator, which is the SecurityError that kills the
+write-into-the-frame pattern this is for).

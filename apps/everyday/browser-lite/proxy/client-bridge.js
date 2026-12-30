@@ -132,6 +132,24 @@
     } catch {prefetchingTargets.delete(key);}
   }
   window.vibetopPostMessage=function(target,args,targetOrigin) {
+    // The browser takes "where" in two shapes: the legacy `(message, origin, transfer)` and the
+    // newer `(message, {targetOrigin, transfer})`. A second argument the DOMString overload will
+    // not take — `null` or an object — is the dictionary, and both shapes default the origin to
+    // `*`. Left as written, the options shape arrived as an object where an origin was expected:
+    // `new URL(options)` read `[object Object]` as a path, which happens to yield the document's
+    // own origin, and the transfer list was read from `args[2]`, which that shape never fills —
+    // a page transferring a `MessageChannel` port got its message back with `event.ports` empty
+    // (the realm fixture's MessageChannel check, 2026-12-30). A missing origin was worse than a
+    // wrong one: `new URL(undefined)` read the string `"undefined"` as a path, so a one-argument
+    // post — which means `*` — was routed to the document's own origin and dropped in transit.
+    let transfer=args[2];
+    if(targetOrigin===null||typeof targetOrigin==='object') {   // `typeof null` is 'object', and null is an empty dictionary
+      const options=targetOrigin||{};
+      // `''+` rather than `String()`: a Symbol must throw here as the browser's DOMString
+      // conversion throws, and `String(symbol)` is the one conversion that does not.
+      targetOrigin=options.targetOrigin===undefined?'*':''+options.targetOrigin;
+      transfer=options.transfer;
+    } else if(targetOrigin===undefined)targetOrigin='*';
     let samePhysical=false;
     try {
       const physical=target.location.origin;
@@ -160,7 +178,7 @@
     // browser; without it the hint line threw before the resolver below ever ran.
     const stamp=args[0],hint=targetOrigin==='*'?'*':new URL(targetOrigin==='/'?config.documentOrigin:targetOrigin,config.documentOrigin).origin;
     if(stamp===Object(stamp))try{stamp.targetUrl=hint;}catch{}   // a frozen message is the page's, not ours to rewrite
-    return native.postMessage.call(target,stamp,destination,args[2]);
+    return native.postMessage.call(target,stamp,destination,transfer);
   };
   window.vibetopNativeOriginStorage = true;
   window.rammerheadDisableLocalStorageImplementation = true;
