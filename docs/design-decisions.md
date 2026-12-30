@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_640 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_641 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -663,6 +663,7 @@ _640 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: every site that registers a service worker shows one 403 and one uncaught TypeError](#browser-lite-every-site-that-registers-a-service-worker-shows-one-403-and-one-uncaught-typeerror)
 - [Browser Lite: a Cloudflare challenge that never clears — Lite, or the host's IP?](#browser-lite-a-cloudflare-challenge-that-never-clears-lite-or-the-hosts-ip)
 - [Browser Lite: p5.js answered Run with "undefined is not a constructor" — every untyped Blob was stored as a script](#browser-lite-p5js-answered-run-with-undefined-is-not-a-constructor-every-untyped-blob-was-stored-as-a-script)
+- [Browser Lite: the WebKit realm fixture failed on an uncaught "Blocked a frame" thrown inside hammerhead](#browser-lite-the-webkit-realm-fixture-failed-on-an-uncaught-blocked-a-frame-thrown-inside-hammerhead)
 
 <!-- END TOC -->
 
@@ -24271,3 +24272,46 @@ in the bridge before upload (saves only the worker path, downloads stay
 corrupted); deferring the rewrite to `new Worker()` time (pages read the blob
 synchronously and revoke it right away, which is why the upload design reads
 it eagerly).
+
+## Browser Lite: the WebKit realm fixture failed on an uncaught "Blocked a frame" thrown inside hammerhead
+
+**Symptom.** `tests/e2e/browser-proxy/check-gateway.py webkit` failed its final
+page-error assertion with one entry: `Blocked a frame with origin
+"https://bl-u1000-<a>.realms…" from accessing a frame with origin
+"https://bl-u1000-<b>.realms…". Protocols, domains, and ports must match.`, and a
+four-frame stack in which **every** frame is `hammerhead.js`. It was not a
+regression from the change under test: on `main` it threw in seven of nine clean
+runs. And it was never a functional failure — the same run had already asserted
+the child-first message, the sibling message, the `event.source` reply, the
+DataCloneError set, the `MessageChannel` port transfer and all three isolation
+reads before the assertion at the end turned the run red.
+
+**Cause.** When a message arrives from another realm, hammerhead resolves the
+receiving window's *same-domain top* (`getTopSameDomainWindow`) and walks
+`currentWindow.parent` **unguarded** — unlike its immediate neighbours
+`isCrossDomainWindows` and `getFrameElement`, which both `try/catch` exactly this
+cross-origin read. WebKit denies that read across realms (Chromium does not), so
+hammerhead's own listener throws and the throw escapes as a page error. It is
+the engine's bookkeeping aborting, not a message the site lost: delivery runs
+through a separate listener, which is why every message assertion passed. The
+lane stayed unnoticed because nothing runs this fixture automatically — the
+pre-commit hook runs the hermetic tiers only.
+
+**Fix.** `check-gateway.py` tolerates the two WebKit page errors that belong to
+the engine, and only while every JavaScript frame of the throw is inside
+`hammerhead.js`. That condition is the load-bearing part: the moment page code
+appears on the stack, a genuinely lost message presents exactly the same way, so
+it fails. This is a tolerance, not a repair — the repair would be a 30th
+anchored patch against `getTopSameDomainWindow`, on the engine
+`docs/plans/browser-lite-engine.md` intends to delete. The native engine must not
+produce this error, and the frames condition is what keeps that honest.
+
+**Rejected.** Dropping the assertion (it catches real regressions — it is how the
+`/cors-deny` and bridge work is pinned); allowlisting on the message substring
+alone (a page-code throw with WebKit's wording would slip through silently);
+treating it as a regression of the server-ownership inversion — the bisect says
+otherwise, and worth recording because the investigation cost more than the
+finding: with the gate moved to the gateway's door it threw 4/4, and with HEAD's
+gate left inside the engine's pipeline 5/5, so the inversion neither caused nor
+fixed it. Response headers, response ordering and the per-request microtask were
+each measured and each ruled out separately.

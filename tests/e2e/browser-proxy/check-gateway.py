@@ -251,9 +251,23 @@ async def main():
                 assert [r['origin'] for r in chain[:2]]==['http://a.source-one.test','null'],chain
                 assert 'private_a=secret_a' in chain[-1]['cookie'],chain
                 assert 'strict_a=' not in chain[-1]['cookie'],chain
-            # WebKit emits the deliberately denied CORS request as a page error,
-            # even though the fixture catches its rejection. Everything else fails.
-            unexpected = [error for error in errors if not ('/cors-deny' in error and 'access control checks' in error)]
+            # Two page errors are the engine's, not the page's, and every message
+            # assertion above still passed for both:
+            #  - WebKit emits the deliberately denied CORS request as a page error
+            #    even though the fixture catches its rejection;
+            #  - WebKit denies a cross-realm frame read, and hammerhead walks
+            #    `window.parent` unguarded (getTopSameDomainWindow) when a message
+            #    arrives from another realm, so its own listener throws.
+            # Both are tolerated only while every JavaScript frame of the throw is
+            # inside hammerhead.js: the moment page code is on the stack, a lost
+            # message would look exactly like this, so it fails. (design-decisions)
+            def engine_only(error):
+                frames=[part.split(' (')[-1].rstrip(')') for part in error.split('    at ')[1:]]
+                return bool(frames) and all('hammerhead.js' in frame for frame in frames)
+            def tolerated(error):
+                if '/cors-deny' in error and 'access control checks' in error: return True
+                return 'Blocked a frame with origin' in error and engine_only(error)
+            unexpected = [error for error in errors if not tolerated(error)]
             assert not unexpected, unexpected
             escaped = [url for url in outbound if urlsplit(url).scheme in ('http','https','ws','wss')
                        and not urlsplit(url).hostname.endswith('.vt-proxy.example.com')]
