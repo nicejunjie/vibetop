@@ -30,9 +30,12 @@
   // `location.href` answers "where am I" and "install here?" — and a window sitting
   // on any other address (Lite's own shell) is reported, not thrown at.
   //
-  // It does not touch workers yet — that is the remaining piece of
-  // job 4, and it will be installed here rather than somewhere else, so that "what the
-  // bundle does" has one answer. `history.pushState`/`replaceState` *are* installed
+  // Workers *are* installed here (`engine/client/worker-shim.js`): the construction half
+  // wherever `Worker` exists, the `importScripts` half wherever a classic worker runs —
+  // which includes this bundle itself, since the door puts it in front of a classic
+  // worker's bytes and a blob worker imports it before its own code. It is installed
+  // here rather than somewhere else so that "what the bundle does" has one answer.
+  // `history.pushState`/`replaceState` *are* installed
   // here (`engine/client/history-shim.js`), and so is the attribute pair
   // (`Element.prototype.setAttribute`/`getAttribute` from `dom-urls.js`), because a
   // framework that writes `setAttribute('href', …)` or routes with `pushState` is not
@@ -56,7 +59,8 @@
     // `<script>` and the message should say which one.
     const SHIMS = [['vibetopRealm', 'createRealm'], ['vibetopDomUrls', 'createDomUrls'],
       ['vibetopFetchShim', 'createFetchShim'], ['vibetopCookie', 'createCookieShim'],
-      ['vibetopJsHelpers', 'createJsHelpers'], ['vibetopHistory', 'createHistoryShim']];
+      ['vibetopJsHelpers', 'createJsHelpers'], ['vibetopHistory', 'createHistoryShim'],
+      ['vibetopWorker', 'createWorkerShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -66,8 +70,13 @@
     const createCookieShim = globals.vibetopCookie.createCookieShim;
     const createJsHelpers = globals.vibetopJsHelpers.createJsHelpers;
     const createHistoryShim = globals.vibetopHistory.createHistoryShim;
+    const createWorkerShim = globals.vibetopWorker.createWorkerShim;
 
-    const physical = String(globals.location.href);
+    // A blob worker's own `location` is the blob URL, which the codec cannot read back,
+    // so the banner `worker-shim.js` puts in front of its source names the document
+    // instead — that address wins over `location`, and everything else (a page, a
+    // classic worker the door served at a proxy URL) still reads its own address.
+    const physical = String((globals.__vtWorker && globals.__vtWorker.physical) || globals.location.href);
     const parsed = codec.parseProxyUrl(physical);
     if (!parsed || !parsed.destUrl)
       throw new Error('the client bundle needs a proxied document address, not ' + physical);
@@ -113,25 +122,43 @@
     // codec's reader, so a browser-side traverse can be read back into the realm.
     const historyShim = createHistoryShim({realm, url, parse: codec.parseProxyUrl, globals});
 
+    // Worker construction and `importScripts`. The bundle's own address goes in for the
+    // blob banner: while this file runs, `document.currentScript` is the bundle's single
+    // `<script src>`, and its `src` is already absolute — the one place the absolute URL
+    // of the runtime is knowable without another route or another request. A context
+    // without it (a worker, a bare VM) constructs blob workers unpatched rather than
+    // guessing an origin.
+    const workerShim = createWorkerShim({
+      realm, url, parse: codec.parseProxyUrl, isProxiable: domUrls.isProxiable,
+      moduleType: codec.resourceTypeString({isScript: true, isWorkerModule: true}),
+      scriptType: codec.resourceTypeString({isScript: true}),
+      bundleUrl: (globals.document && globals.document.currentScript && globals.document.currentScript.src) || null,
+    });
+
     const dom = domUrls.patchAll(globals);
     const attrs = domUrls.patchAttributes(globals);
     const net = fetchShim.patch(globals);
     const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
     const names = jsHelpers.patch(globals);
     const hist = historyShim.patch(globals);
+    const workers = workerShim.patch(globals);
 
     return {
-      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim,
+      realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim,
       destination: parsed.destUrl,
       session, window,
-      installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched),
-      skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped),
+      installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched, workers.patched),
+      skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped, workers.skipped),
     };
   }
 
-  // On a page, the installer runs the moment this file has run. Gated on the codec
-  // namespace, because only the bundle's first entry puts one on a window: in Node
-  // (the `module` branch above) and in a bare VM, nothing is defined.
+  // On a page — and now in a classic worker too, whose bundle the door prepends — the
+  // installer runs the moment this file has run. Gated on the codec namespace, because
+  // only the bundle's first entry puts one on the global: in Node (the `module` branch
+  // above) and in a bare VM, nothing is defined. The global is `window` where there is
+  // one and `self` where there is not, which is the same root every file in this bundle
+  // publishes its namespace on — a dedicated worker has no `window`, and its realm is
+  // exactly as real as a page's.
   // `createClientBundle` *throws* when the document's address is not a proxied one,
   // and a page must never lose its scripts to a shim bug, so the throw is caught and
   // the outcome published rather than propagated. The name is `__vtClient`:
@@ -141,11 +168,12 @@
   // says what this bundle did to this document (`{installed, skipped}`, or `{error}`
   // when the installer refused) — so a diagnostics panel and the e2e check read the
   // second without re-deriving it from the first.
-  if (typeof window === 'object' && typeof window.vibetopUrlCodec === 'object') {
+  const host = typeof window === 'object' ? window : (typeof globalThis === 'object' ? globalThis : null);
+  if (host && typeof host.vibetopUrlCodec === 'object') {
     try {
-      window.__vtClient = createClientBundle({ globals: window, codec: window.vibetopUrlCodec });
+      host.__vtClient = createClientBundle({ globals: host, codec: host.vibetopUrlCodec });
     } catch (error) {
-      window.__vtClient = { error: String((error && error.message) || error) };
+      host.__vtClient = { error: String((error && error.message) || error) };
     }
   }
 

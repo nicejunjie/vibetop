@@ -49,7 +49,7 @@ test('each file publishes the global the next one looks for', () => {
   }));
   assert.deepEqual([...published.values()],
     ['vibetopUrlCodec', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopJsHelpers',
-      'vibetopHistory', 'vibetopEngineApi', 'vibetopClient'],
+      'vibetopHistory', 'vibetopWorker', 'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
 
   // The installer's own dependency list, read off its source: every global it looks for
@@ -61,7 +61,8 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 6, 'realm, dom-urls, fetch-shim, cookie, js-helpers and history: ' + JSON.stringify(needs));
+  assert.equal(needs.length, 7,
+    'realm, dom-urls, fetch-shim, cookie, js-helpers, history and workers: ' + JSON.stringify(needs));
   const installerIndex = CLIENT_BUNDLE.indexOf('bootstrap.js');
   needs.forEach(([namespace, factoryName]) => {
     const index = CLIENT_BUNDLE.findIndex(name => published.get(name) === namespace);
@@ -178,6 +179,7 @@ test('the bundle loads in a page, and installs itself', () => {
   for (const [namespace, factoryName] of [['vibetopUrlCodec','proxyUrl'],['vibetopRealm','createRealm'],
     ['vibetopDomUrls','createDomUrls'],['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],
     ['vibetopJsHelpers','createJsHelpers'],['vibetopHistory','createHistoryShim'],
+    ['vibetopWorker','createWorkerShim'],
     ['vibetopEngineApi','createEngineApi'],['vibetopClient','createClientBundle']])
     assert.equal(typeof (page[namespace] || {})[factoryName], 'function', namespace + '.' + factoryName + ' did not reach the global object');
   // The seam is not a namespace a caller has to ask: a page that loads the bundle has

@@ -11,6 +11,7 @@ const { createFetchShim } = require('./fetch-shim.js');
 const { createCookieShim } = require('./cookie.js');
 const { createJsHelpers } = require('./js-helpers.js');
 const { createHistoryShim } = require('./history-shim.js');
+const { createWorkerShim } = require('./worker-shim.js');
 const { createClientBundle } = require('./bootstrap.js');
 
 // The whole client, in a window made of the pieces a page actually touches. This is the
@@ -52,6 +53,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopCookie: {createCookieShim},
     vibetopJsHelpers: {createJsHelpers},
     vibetopHistory: {createHistoryShim},
+    vibetopWorker: {createWorkerShim},
     // The window's own history, and the listener registry a `popstate` arrives
     // through: what the history shim compares `this` against, and what it must not
     // throw at when a context has neither.

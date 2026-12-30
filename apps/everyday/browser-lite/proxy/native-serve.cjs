@@ -48,6 +48,14 @@ function collect(response) {
 
 const REDIRECT = /^3(0[12378])$/;
 
+// The runtime line a classic worker runs before its own code: one `importScripts` per
+// bundle source, spelled as a relative URL on purpose — the worker's base URL is its
+// proxy URL, so a relative reference resolves onto the realm host and reaches the
+// door's static bundle route, whatever host and port that realm happens to be on.
+function workerBanner(bundle) {
+  return bundle.map(source => 'importScripts(' + JSON.stringify(source) + ');').join('');
+}
+
 // `content-type` after a rewrite: the body is UTF-8 now, whatever it was, and saying so
 // is what lets a tab ignore whatever the document's own `<meta>` survived.
 function asUtf8(contentType) {
@@ -152,6 +160,17 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
     if (kind === 'page' && bundle.length) {
       result.body = Buffer.from(injectScripts(result.body.toString('utf8'), bundle), 'utf8');
       result.headers['content-length'] = String(result.body.length);
+    } else if (requested === 'worker' && bundle.length) {
+      // A classic worker gets the runtime the only way a script body can: a relative
+      // `importScripts` of the bundle, which the worker resolves against its own proxy
+      // URL and lands on the door's static bundle route. A *module* worker must not get
+      // it — `importScripts` is a ReferenceError in a module — and those stay the door's
+      // old per-request coupling (`worker-module-runtime.cjs`, the plan's named gap).
+      // A blob worker never reaches this pipeline at all (the browser reads the blob
+      // from the page's memory), so its banner is the construction shim's job
+      // (`engine/client/worker-shim.js`).
+      result.body = Buffer.from(workerBanner(bundle) + rewritten, 'utf8');
+      result.headers['content-length'] = String(result.body.length);
     }
     return result;
   }
@@ -159,4 +178,4 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
   return {serve, bundle};
 }
 
-module.exports = {createNativeServe, asUtf8, REDIRECT};
+module.exports = {createNativeServe, asUtf8, REDIRECT, workerBanner};

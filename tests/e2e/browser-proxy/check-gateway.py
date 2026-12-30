@@ -65,23 +65,6 @@ async def main():
                 print('CONTEXT COOKIES', await context.cookies(), flush=True)
                 print('NATIVE PROBE', await frame.locator('body').evaluate('''()=>{const n=window.__vtEngine.nativeMethods; n.documentCookieSetter.call(document,'vt_probe=one;Path=/;SameSite=None;Secure');return n.documentCookieGetter.call(document);}'''), flush=True)
             await expect(frame.locator('#data')).to_contain_text('visible_a=value_a')
-            # Exercise browser API → origin rewrite → actual upstream upgrade,
-            # including binary frames. An nginx-only echo cannot cover this.
-            socket_result = await frame.locator('body').evaluate('''()=>new Promise((resolve,reject)=>{
-                const socket=new WebSocket('ws://a.source-one.test/socket');socket.binaryType='arraybuffer';
-                const timer=setTimeout(()=>{socket.close();reject(new Error('WebSocket timed out'));},10000);
-                socket.onerror=()=>{clearTimeout(timer);reject(new Error('WebSocket failed'));};
-                socket.onopen=()=>socket.send('中文 live update');
-                const result=[];
-                socket.onmessage=event=>{
-                    if(typeof event.data==='string'){result.push(event.data);socket.send(new Uint8Array([0,127,128,255]));}
-                    else {result.push(Array.from(new Uint8Array(event.data)));clearTimeout(timer);socket.close();resolve(result);}
-                };
-            })''')
-            assert socket_result == ['中文 live update', [0,127,128,255]], socket_result
-            socket_requests = await page.evaluate('async()=> (await(await fetch("/seen")).json()).filter(r=>r.path==="/socket")')
-            assert socket_requests and socket_requests[-1]['origin'] == 'http://a.source-one.test', socket_requests
-            assert 'private_a=secret_a' in socket_requests[-1]['cookie'], socket_requests
             # The engine's own client script: content-versioned so an already-open tab picks up a
             # new one, and admitted by the door without document proof. One assertion covers both
             # engines on purpose — the old one serves hammerhead.js/rammerhead.js, ours serves its
@@ -238,6 +221,29 @@ async def main():
                 } return result;
             }''')
             assert isolation == ['SecurityError'] * 3, isolation
+            # Exercise browser API → origin rewrite → actual upstream upgrade,
+            # including binary frames. An nginx-only echo cannot cover this.
+            # Asked last on purpose: it is the one capability the native page cannot yet
+            # construct — a bare `ws://` reaches the native `WebSocket` unwritten and the
+            # browser refuses it as insecure-from-HTTPS, the same gap family as workers —
+            # and a refusal must not hide the twelve verdicts behind it. (The door itself
+            # answers an upgrade since 9fcd812; what is missing is the construction shim.)
+            # A working socket is still the claim — a refusal stays a refusal, untolerated.
+            socket_result = await frame.locator('body').evaluate('''()=>new Promise((resolve,reject)=>{
+                const socket=new WebSocket('ws://a.source-one.test/socket');socket.binaryType='arraybuffer';
+                const timer=setTimeout(()=>{socket.close();reject(new Error('WebSocket timed out'));},10000);
+                socket.onerror=()=>{clearTimeout(timer);reject(new Error('WebSocket failed'));};
+                socket.onopen=()=>socket.send('中文 live update');
+                const result=[];
+                socket.onmessage=event=>{
+                    if(typeof event.data==='string'){result.push(event.data);socket.send(new Uint8Array([0,127,128,255]));}
+                    else {result.push(Array.from(new Uint8Array(event.data)));clearTimeout(timer);socket.close();resolve(result);}
+                };
+            })''')
+            assert socket_result == ['中文 live update', [0,127,128,255]], socket_result
+            socket_requests = await page.evaluate('async()=> (await(await fetch("/seen")).json()).filter(r=>r.path==="/socket")')
+            assert socket_requests and socket_requests[-1]['origin'] == 'http://a.source-one.test', socket_requests
+            assert 'private_a=secret_a' in socket_requests[-1]['cookie'], socket_requests
             await frame.locator('#file').set_input_files({'name':'hello.txt','mimeType':'text/plain','buffer':b'upload payload'})
             await frame.locator('#upload').click()
             await expect(frame.locator('#uploaded')).to_contain_text('upload payload')

@@ -2,7 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const http=require('node:http'),net=require('node:net');
-const {createNativeServe,asUtf8}=require('./native-serve.cjs');
+const {createNativeServe,asUtf8,workerBanner}=require('./native-serve.cjs');
 const {createNativeUpstream}=require('./native-upstream.cjs');
 const {createNativeEngine}=require('./engine/adapter.cjs');
 const {EgressProxy}=require('./egress.cjs');
@@ -38,6 +38,29 @@ test('a page comes back rewritten, with its bundle ahead of its own script',asyn
     assert.equal(page.destination,'http://site.example/a/b');
     assert.equal(page.rewritten,true);
   } finally {await site.close();}
+});
+
+test('a classic worker gets the runtime as an importScripts line, and a plain script does not',async()=>{
+  const SCRIPT='importScripts("http://c.site/dep.js");postMessage(1);';
+  const site=await up((req,res)=>{res.writeHead(200,{'content-type':'application/javascript'});res.end(SCRIPT);});
+  try {
+    const worker=await site.serve({url:'http://site.example/worker.js',requested:'worker'});
+    assert.equal(worker.kind,'script');
+    const body=worker.body.toString();
+    assert.ok(body.startsWith('importScripts("/__vt/realm.js");'),
+      'the banner is a script statement, relative so it resolves off the worker\'s own proxy URL: '+body);
+    assert.ok(body.endsWith(SCRIPT),'and the site source follows it untouched');
+    assert.equal(Number(worker.headers['content-length']),worker.body.length,'the length says what is served');
+    const plain=await site.serve({url:'http://site.example/app.js',requested:'script'});
+    assert.equal(plain.body.toString(),SCRIPT,'a page script already has the bundle in its document');
+    const module=await site.serve({url:'http://site.example/m.js',requested:'worker-module'});
+    assert.equal(module.body.toString(),SCRIPT,'importScripts is a ReferenceError in a module: no banner there either');
+  } finally {await site.close();}
+});
+
+test('the worker banner is one import per bundle source, quoted',()=>{
+  assert.equal(workerBanner(['/__vt/engine/client.js?v=a b']),'importScripts("/__vt/engine/client.js?v=a b");');
+  assert.equal(workerBanner([]),'','no bundle, no banner');
 });
 
 test('a stylesheet has its url() proxied',async()=>{

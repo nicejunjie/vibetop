@@ -126,7 +126,7 @@ function rewrite({kind, text, baseUrl, url, style}) {
 // with no module system — because a renamed global breaks a page in a browser and no
 // Node test would notice.
 const CLIENT_BUNDLE = ['../url-codec.cjs', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
-  'js-helpers.js', 'history-shim.js', 'engine-api.js', 'bootstrap.js'];
+  'js-helpers.js', 'history-shim.js', 'worker-shim.js', 'engine-api.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway
@@ -156,9 +156,11 @@ function createNativeEngine({url, injectables, fetch} = {}) {
     rewrite: options => rewrite({...options, url}),
     // The client bundle that has to exist before a page can run: the realm shim that
     // virtualises `location`, the URL properties and their attribute pair,
-    // `fetch`/`XMLHttpRequest`, `document.cookie` and `pushState`/`replaceState` in
-    // place of the old engine's in-page sandbox. Workers are still to come, and will
-    // be installed by `bootstrap.js` when they land.
+    // `fetch`/`XMLHttpRequest`, `document.cookie`, `pushState`/`replaceState` and worker
+    // construction in place of the old engine's in-page sandbox. A classic worker gets
+    // the bundle by a banner the door puts in front of its bytes (`native-serve.cjs`), a
+    // blob worker by one the construction shim puts in front of its source; the module
+    // worker's runtime is still the door's old coupling.
     injectables: injectables ?? (() => clientBundle()),
     // Upstream I/O through Lite's own guarded egress, which is the other half of
     // request-path.cjs and lands with the adapter that owns a connection.

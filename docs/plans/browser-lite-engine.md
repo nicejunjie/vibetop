@@ -474,11 +474,22 @@ says which it is.
   build a proxy URL for `javascript:void(0)` and `parseProxyUrl` cannot read one back; and
   `history-shim.js` calls the native `pushState`/`replaceState` with the **proxy** URL of the
   destination, then records the realm, so the address bar reloads through the same door and
-  `location.href` reads the site address afterwards. Worker construction, `postMessage` origins
-  and constructing a `WebSocket` still do not, and neither does **mapping an origin to its realm**:
-  `bootstrap.js` addresses every request it builds at the page's own realm host, so a cross-origin
-  `fetch` is refused by `recover()` rather than served (the milestone note above has the
-  measurement) — the page needs `realm-host.js` and the `resourceKey`/`realmHost` config the bridge
+  `location.href` reads the site address afterwards. Worker construction has since landed
+  (`worker-shim.js`): `new Worker(url)` leaves the page as a proxy URL (a module worker's
+  says `sm`, a classic worker's says nothing — the door reads it from `Sec-Fetch-Dest`), a
+  blob worker gets the bundle in front of its source by a banner naming the document (its
+  own `location` is a blob URL the codec cannot read back), a classic worker gets the same
+  banner from the door in front of the bytes it is served (`native-serve.cjs`), and
+  `importScripts` inside a worker translates like `fetch`; the bundle self-installs in a
+  worker too, since a dedicated worker has no `window` to gate on. `postMessage` origins
+  and constructing a `WebSocket` still do not, and neither does **mapping an origin to its
+  realm**: `bootstrap.js` addresses every request it builds at the page's own realm host,
+  so a cross-origin `fetch` — and, now that workers ask the door correctly, the fixture's
+  cross-origin `importScripts` too — is refused by `recover()` rather than served (the
+  milestone note above has the measurement; measured 2026-12-30: the worker 403 became a
+  named realm-host refusal, so the worker verdict stays red until the realm map lands, and
+  nobody should read the landed construction shim as workers being green) — the page needs
+  `realm-host.js` and the `resourceKey`/`realmHost` config the bridge
   gets from `/__vt/client.js`, which the native inject does not carry. And the bundle now installs
   itself, which was the thing that made all of the above theoretical in a browser (see the
   milestone note above). `engine/client/cookie.js` is the cookie shim: a

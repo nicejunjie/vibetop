@@ -18,7 +18,7 @@ test('the bundle is the files the engine names, joined in that order',()=>{
   // with the door so the page and the gateway hold one wire format, and the installer
   // takes it off the window rather than being handed it.
   const NAMESPACES=['vibetopUrlCodec','vibetopRealm','vibetopDomUrls','vibetopFetchShim','vibetopCookie',
-    'vibetopJsHelpers','vibetopHistory','vibetopEngineApi','vibetopClient'];
+    'vibetopJsHelpers','vibetopHistory','vibetopWorker','vibetopEngineApi','vibetopClient'];
   const source=clientBundleSource();
   assert.equal(CLIENT_BUNDLE.length,NAMESPACES.length,'a new shim needs a namespace here too');
   let at=-1;
