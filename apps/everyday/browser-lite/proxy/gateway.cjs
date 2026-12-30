@@ -639,15 +639,31 @@ class BrowserGateway {
     });
     // Into the jar, and out of the tab's headers as its mirror: `responseHeaders` drops the
     // site's raw `set-cookie` because the realm's cookie space is not the site's, and what the
-    // tab gets instead is one `__Host-s|…` copy per cookie the jar stored (HttpOnly ones
+    // tab gets instead is one `__Host-s|…` copy per cookie this response put in the jar — for a
+    // document, per cookie the jar *holds*, which is what the block below is about (HttpOnly ones
     // excluded, `native-cookie.cjs`) — the format `engine/client/cookie.js` consumes. A realm
     // no document can read gets none of them, and its unreadable leftovers are expired on the
     // way past: the pile-up guard of `sync-cookie-policy.cjs`, the same one the old engine's
     // transform runs (`installCors`).
     let syncCookies = [];
-    if (jar && jarHost && result.headers && result.headers['set-cookie'])
-      syncCookies = serverSyncCookies(jar._set(parsed.destUrl,[].concat(result.headers['set-cookie']),false),
+    if (jar && jarHost) {
+      const stored = result.headers && result.headers['set-cookie']
+        ? jar._set(parsed.destUrl,[].concat(result.headers['set-cookie']),false) : [];
+      // A **document** gets the jar's whole answer rather than this response's lines, because the
+      // tab's copy of a cookie is a cache of this store and this response is the one moment the
+      // door can refill it. A site sends `Set-Cookie` for what it wants *changed*, not for what the
+      // page still needs: measured on en.wikipedia.org (2026-12-30), the document response sets
+      // `GeoIP` and `NetworkProbeLimit` on a session's first load and never again — echo those two
+      // back with `curl` and the only `Set-Cookie` that comes back is `WMF-Uniq` — while the mirror
+      // copies travel for ten minutes (`max-age=600`) and are deleted when the shim consumes them.
+      // So every later load, and every fresh tab on a session that already has the cookies, mirrored
+      // nothing: the page saw one cookie (the one its own script wrote) where the same page in a
+      // plain browser sees three, and where the engine being replaced sees three. A subresource keeps
+      // the narrow answer — it is the same document asking again, and a page's hundred images are
+      // not each owed a copy of the jar.
+      syncCookies = serverSyncCookies(result.kind === 'page' ? jar.getCookiesSync(parsed.destUrl) : stored,
         {sid:this.session.id});
+    }
     syncCookies = realmSyncCookies(syncCookies,this.registry.isRealm?req.vtRealm:null,req.headers.cookie);
     const headers = responseHeaders(result,{
       registry:this.registry,parentOrigin:this.parentOrigin,trustedAncestors:this.trustedAncestors,

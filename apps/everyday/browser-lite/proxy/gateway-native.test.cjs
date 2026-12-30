@@ -45,6 +45,10 @@ const UPSTREAM={
   // Not text, and not the whole file: what a media request must come back as.
   '/clip.mp4':{status:206,headers:{'content-type':'video/mp4','content-range':'bytes 0-3/8','content-encoding':'gzip','cache-control':'public, max-age=86400'},body:'abcd'},
   '/arrived':{status:200,headers:{'content-type':'text/html'},body:'<p>here</p>'},
+  // A second page on the same origin, answering the way a site answers a *second* visit: no
+  // `Set-Cookie` of its own, because its lines were spent on the first load. What this page is
+  // owed is what the jar holds, not what this response set — the mirror test below is about that.
+  '/again':{status:200,headers:{'content-type':'text/html'},body:'<p>again</p>'},
   // What a form submit answers: the page below, so a POST's reply is proven *rewritten* and
   // not merely delivered — a pipeline that special-cased a body-carrying request into a
   // pass-through would pass a status-only assertion.
@@ -317,6 +321,23 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     const tab=await door.get(new URL(door.scriptUrl),{referer:location});
     assert.equal(tab.headers['set-cookie'],undefined,
       'a response that set no cookie sends no header at all — nothing to mirror never falls back to the site\'s raw lines: '+JSON.stringify(tab.headers['set-cookie']));
+  });
+
+  test('a document is answered with what the jar holds, not with what this response set',async()=>{
+    // `/again` sets no cookie, which is exactly how a site answers the second load of a page it has
+    // already cookie-dropped: `Set-Cookie` says what the site wants *changed*, and the tab's mirror
+    // copy is ten-minute transport that a fresh tab never had. Wikipedia is the measured case —
+    // `GeoIP` is set once per session, so every later load mirrored nothing and the page read one
+    // cookie where the same page in a plain browser reads three. The document must be refilled from
+    // the store; the `/app.js` assertion above is the other half, that a subresource is not.
+    const second=await door.open('/again');
+    const mirrors=second.page.headers['set-cookie'];
+    assert.ok(Array.isArray(mirrors)&&mirrors.length===1,
+      'the cookie the jar holds travels to a document that set none: '+JSON.stringify(mirrors));
+    assert.match(mirrors[0],/^__Host-s\|stableTestEngine\|sid\|shop\.example\|%2F\|/,
+      'in the shim\'s own key, so the page reads it as its own: '+mirrors[0]);
+    const upstream=seen.filter(entry=>entry.url==='/again').pop();
+    assert.equal(upstream.headers.cookie,'sid=1','and the site was asked with it, in its own terms: '+upstream.headers.cookie);
   });
 
   test('a cookie the page wrote reaches the site, and a tombstone removes one from the jar',async()=>{

@@ -15,10 +15,13 @@
 // itself is what makes decoding unambiguous. `native-cookie.test.cjs` asserts these functions
 // agree with the shim's own exports, so the two halves cannot drift apart silently.
 //
-// OUT (site → page): `serverSyncCookies()` turns the cookies `jar._set` just stored into
-// `__Host-s|…` copies — the jar's answer, not a re-parse of the site's line, so a cookie the
-// jar refused (a public-suffix violation, an unparseable date) is mirrored with the domain,
-// path and expiry the jar actually kept, or not at all. HttpOnly cookies are filtered here:
+// OUT (site → page): `serverSyncCookies()` turns cookies the jar holds into `__Host-s|…` copies —
+// the jar's answer, not a re-parse of the site's line, so a cookie the jar refused (a
+// public-suffix violation, an unparseable date) is mirrored with the domain, path and expiry the
+// jar actually kept, or not at all. Which cookies it is handed is the door's decision, and there
+// are two answers: a subresource gets the lines `jar._set` just stored, a document gets the jar's
+// whole answer for its address (`gateway.cjs`'s mirror, and `native-session.cjs`'s `getCookiesSync`
+// for why the page and the site are asked of the same jar). HttpOnly cookies are filtered here:
 // the page cannot read them, and the old engine's transform filtered them at the same point
 // (`generateSyncCookie`). A live server copy lives ten minutes on the realm
 // (`max-age=600`, `boundSyncCookieLifetime`) — transport, not truth.
@@ -105,9 +108,9 @@ function expiryOf(entry) {
 }
 
 /**
- * The mirror copies for the cookies the jar just stored: what `jar._set(destUrl, lines,
- * false)` returned, in the browser's terms. HttpOnly cookies get no copy — a page that
- * cannot read one must not be told it exists.
+ * The mirror copies for cookies the jar holds, in the browser's terms: what `jar._set(destUrl,
+ * lines, false)` returned for a subresource, or what `jar.getCookiesSync(destUrl)` answers for a
+ * document. HttpOnly cookies get no copy — a page that cannot read one must not be told it exists.
  */
 function serverSyncCookies(stored, { sid = '', now = Date.now } = {}) {
   const stamp = typeof now === 'function' ? now() : now;

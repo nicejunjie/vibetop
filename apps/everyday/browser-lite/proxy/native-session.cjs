@@ -104,6 +104,16 @@ class NativeCookieJar {
     }
     return stored;
   }
+  // What the jar holds for an address, as cookies rather than as a header line: the same set the
+  // site would be sent (domain, path and expiry matched by tough-cookie itself, HttpOnly included
+  // because the *site* reads those — `native-cookie.cjs` filters them out for the page). The page's
+  // view and the site's header are asked of the same jar, which is the point: a document's own
+  // browser-side copy is a cache of this store, and a document response is the one moment the door
+  // can refill it (`gateway.cjs`'s mirror, where this is called).
+  //
+  // Answering marks the cookies accessed, and this is not the call `cookie-store.cjs` saves on (it wraps
+  // `_set`), so a persisted jar can lag on *access times* — never on a value, which only `_set` changes.
+  getCookiesSync(url) { return this._cookieJar.getCookiesSync(url); }
   // The site's own `Cookie` line for a destination, or null when the jar holds nothing — the
   // difference `native-request.cjs` turns into "send no header at all". The localhost note is
   // hammerhead's (its issues/2715): the jar lets a `Secure` cookie travel to localhost over
