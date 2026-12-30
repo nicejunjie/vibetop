@@ -158,11 +158,15 @@
   // copied rather than required, because a client file cannot `require` and the two
   // tables drifting is how a page ends up with a link the server left alone and the
   // client wrapped anyway; `dom-urls.test.js` pins the copies against each other over
-  // a corpus. An empty value, a bare `#fragment` and any scheme that is not http(s)
-  // or `about:` is not something the door can serve, and wrapping one is worse than
-  // leaving it: the codec builds a realm URL whose destination it cannot read back.
+  // a corpus. An empty value, a bare `#fragment` and any scheme that is not http(s) is
+  // not something the door can serve, and wrapping one is worse than leaving it: the
+  // codec builds a realm URL whose destination it cannot read back. `about:` is the
+  // case that was wrapped until it was measured — the door refuses the request, and the
+  // frame the page made for itself lands on a realm host of its own instead of staying
+  // same-origin with the document that made it (`engine/adapter.cjs`'s `PROXIED_SCHEME`
+  // carries the numbers).
   const ABSOLUTE_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
-  const PROXIED_SCHEME = /^(https?:|about:)/i;
+  const PROXIED_SCHEME = /^https?:/i;
   function isProxiable(value) {
     if (!value || value[0] === '#') return false;
     return !ABSOLUTE_SCHEME.test(value) || PROXIED_SCHEME.test(value);

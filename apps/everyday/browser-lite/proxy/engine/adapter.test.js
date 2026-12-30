@@ -36,14 +36,18 @@ test('a URL is resolved against the document, not against the realm it is served
 
 test('what needs no proxy is left exactly as written', () => {
   for (const value of ['', '#frag', '#', 'data:image/png;base64,AA', 'mailto:a@b.test', 'javascript:void(0)',
-    'tel:12345', 'blob:https://site.test/uuid', 'filesystem:https://site.test/temporary/x'])
+    'tel:12345', 'blob:https://site.test/uuid', 'filesystem:https://site.test/temporary/x', 'about:blank'])
     assert.equal(isNonRequest(value), true, value);
-  for (const value of ['a.png', '/a.png', 'https://site.test/a', 'http://site.test/a', '//cdn.test/a', 'about:blank'])
+  for (const value of ['a.png', '/a.png', 'https://site.test/a', 'http://site.test/a', '//cdn.test/a'])
     assert.equal(isNonRequest(value), false, value);
   const resolve = createResolver({baseUrl: PAGE, url});
   assert.equal(resolve('#frag'), '#frag');
   assert.equal(resolve('data:image/png;base64,AA'), 'data:image/png;base64,AA');
-  assert.equal(resolve('about:blank'), 'P/about:blank', 'a frame is proxied, as the engine being replaced does');
+  // A frame's `about:blank` is the browser's own document, not a request. It used to be proxied,
+  // which gave the frame a realm URL the door answers with `Browser request unavailable` (403 on
+  // both engines, measured 2026-12-30) and put the frame on a host of its own, so reading its
+  // `contentWindow` from the document that made it was a SecurityError.
+  assert.equal(resolve('about:blank'), 'about:blank', 'a blank frame is not a request');
 });
 
 test('a page is rewritten with the resolver, and its inline CSS follows it', () => {

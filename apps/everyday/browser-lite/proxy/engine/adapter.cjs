@@ -35,8 +35,8 @@
 // and the difference is in CSS: the old pass proxies `url(data:…)` and `url(#blur)`,
 // so an inline icon becomes a request and an SVG filter becomes a cross-document URL
 // that silently stops applying. Both are left alone here. For HTML attributes the
-// answer matches the old engine, including the part that is surprising — it proxies
-// `about:blank`, so a frame gets a realm instead of a bare `about:`.
+// answer matches the old engine except for `about:`, which is no longer proxied — see
+// `PROXIED_SCHEME` below for what measuring it found.
 
 const codec = require('./url-codec.cjs');
 const {rewriteHtml} = require('./rewrite-html.cjs');
@@ -46,11 +46,24 @@ const {rewriteJs} = require('./rewrite-js.cjs');
 const {resourceKind, charsetOf, decoderFor, isTextual} = require('./request-path.cjs');
 
 const ABSOLUTE = /^[a-z][a-z0-9+.-]*:/i;
-// The schemes this proxy will take a body for. `about:` is on the list because the
-// engine being replaced proxies `about:blank` so that a frame gets a realm rather
-// than a bare `about:`, and that area of Lite has had enough care spent on it
-// (srcdoc-patch.cjs) to be worth matching until the fixture says otherwise.
-const PROXIED_SCHEME = /^(https?:|about:)/i;
+// The schemes this proxy will take a body for. `about:` is not one of them, though this
+// table used to carry it in order to match the engine being replaced, and the fixture
+// that was waiting for has arrived:
+//
+//   * the door cannot *serve* one in realm mode. `realm-url.cjs` already declines to map
+//     an `about:` destination (it hands it to the codec on the caller's own host), and
+//     the gate then asks the realm registry to recover an origin out of the URL — which
+//     `about:` has none of — so the frame's document comes back as the 27-byte
+//     `Browser request unavailable`. Measured 2026-12-30 on the same request,
+//     `<realm>/…/about:blank`: 403 on both engines, so proxying it bought a page of
+//     refusal text rather than a blank frame;
+//   * the engine being replaced does not *ask* for one at runtime. A page that writes
+//     `iframe.src = 'about:blank'` to have a frame to write into was measured on the
+//     same site: no request at all, `contentWindow.location.href === 'about:blank'`,
+//     same-origin with its creator. Wrapping it put the frame on a realm host of its
+//     own, and a cross-origin `contentWindow` is a SecurityError for exactly the
+//     read-the-native-`fetch`-off-a-blank-frame pattern this client exists to support.
+const PROXIED_SCHEME = /^https?:/i;
 
 // True when a URL as written needs no proxy: the document itself, a place in it, or
 // a scheme that is somebody else's to serve.

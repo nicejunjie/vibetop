@@ -609,6 +609,12 @@ test('a page handed its realm config asks a stranger for the stranger\'s bytes',
   page.fetch('/api/x');
   assert.equal(codec.parseProxyUrl(page.calls[1]).proxy.hostname, OWN_HOST,
     'a same-origin URL keeps the page\'s own host: ' + page.calls[1]);
+  // A destination with no origin has no realm of its own either. `about:blank`'s `origin` is the
+  // string `'null'`, and digesting *that* as if it named a site invented a host the registry had
+  // never heard of — measured 2026-12-30 as a blank frame refused with 27 bytes of text.
+  page.fetch('about:blank');
+  assert.equal(codec.parseProxyUrl(page.calls[2]).proxy.hostname, OWN_HOST,
+    'an opaque origin is addressed where the page is standing: ' + page.calls[2]);
   // And without a config the page keeps the answer it had before the map existed — its own
   // host for everything, which the door refuses for a stranger (the known 403) rather than
   // inventing a digest of nothing.

@@ -273,6 +273,18 @@ test('the not-a-request policy is the server pass\'s policy, copied honestly', (
       JSON.stringify(value) + ': client ' + shim.isProxiable(value) + ' vs server ' + !isNonRequest(value));
 });
 
+test('a frame the page made for itself keeps the browser\'s own blank document', () => {
+  // The measured case: a library appends `<iframe src="about:blank">` and reaches into its
+  // `contentWindow` — for a native `fetch` (Sentry's transport) or somewhere to put a script
+  // (GeoGebra's). Wrapping the address gave the frame a realm host of its own, which made that
+  // read a SecurityError and made the door answer the frame with `Browser request unavailable`.
+  const { shim, proto, attrs, element } = harness();
+  shim.patch(proto, 'src');
+  element.src = 'about:blank';
+  assert.equal(attrs.src, 'about:blank', 'nothing to request, so nothing to address: ' + attrs.src);
+  assert.equal(element.src, 'about:blank', 'and the page reads back the address it wrote');
+});
+
 test('patchAttributes reports the skip when the window has no Element', () => {
   const { shim } = harness();
   const report = shim.patchAttributes({});

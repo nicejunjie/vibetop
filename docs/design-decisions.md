@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_705 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_706 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -728,6 +728,7 @@ _705 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A body the browser cannot put on the wire is read on this side of it](#a-body-the-browser-cannot-put-on-the-wire-is-read-on-this-side-of-it)
 - [A style property the browser resolves dynamically has no descriptor to stand in front of](#a-style-property-the-browser-resolves-dynamically-has-no-descriptor-to-stand-in-front-of)
 - [Two workers on the engine's side of the seam are not two workers on the site's side](#two-workers-on-the-engines-side-of-the-seam-are-not-two-workers-on-the-sites-side)
+- [A destination with no origin has no realm of its own](#a-destination-with-no-origin-has-no-realm-of-its-own)
 
 <!-- END TOC -->
 
@@ -26867,3 +26868,44 @@ worker to start — the fetch shim and the door do that work — so it reports n
 *engine's* architecture as much as the page's, and the two engines are not comparable in it. Verified by
 naming them (`page.on('worker')` → two `transport-worker.js` URLs, zero worker-script requests of the site's
 own) rather than by assuming it.
+
+## A destination with no origin has no realm of its own
+
+(2026-12-30, native engine.)
+
+**Symptom.** The w3schools try-it page carried two `SyntaxError: JSON Parse error: Unexpected EOF` on the
+native engine and none on the engine being replaced: an ad stack parsing something 27 bytes long. Those
+bytes were `Browser request unavailable`, the door's refusal — and they had arrived as the **document of an
+iframe**: `GET https://bl-u1000-08d9a13a…/<session>*<context>!i/about:blank`, `sec-fetch-dest: iframe`,
+`sec-fetch-mode: navigate`. That host appeared nowhere in the door's own state file (`realms.jsonl`), so
+`registry.recover()` threw `Wrong realm host` and the gate denied the navigation.
+
+**Cause.** `engine/client/bootstrap.js`'s `realmOf()` asks the realm map for the destination's *origin*, and
+`new URL('about:blank').origin` is the string `'null'` — a URL with an opaque origin has no origin to name.
+Digesting that string under the document's context key is what produced the host, computed here against the
+running harness's own secret and matching digit for digit (`realmHost(resourceKey, 'null')`). So the frame
+was addressed at a realm host standing for no site, which the registry cannot recover; and, worse for the
+pages that use this pattern, it landed on a host *different from its creator's*, so reading
+`frame.contentWindow` was a `SecurityError` — the very read Sentry's transport and GeoGebra's script loader
+depend on.
+
+**Fix.** `about:` left the not-a-request table in both of its copies (`engine/adapter.cjs`'s
+`PROXIED_SCHEME` and `client/dom-urls.js`, held against each other by `dom-urls.test.js`), and `realmOf()`
+now maps only the schemes the registry can speak about (`https?:`/`wss?:` — the same list as
+`realm-url.cjs`'s `WEB_SCHEME`), so a destination with an opaque origin is addressed where the page is
+standing instead of on an invented realm. Measured after: the try-it page's refusal count is 0 (was 1); a
+frame the page makes for itself answers `contentWindow.location.href === 'about:blank'` with an empty body
+and **no request at all**, the same reading the engine being replaced gives on the same page; and on YouTube
+the refused embedded frame is gone — the frame list holds two `about:blank` frames and the embedded
+`accounts.google.com` frame answers a real upstream 401, which is what the other engine gets. The try-it
+page's two `JSON Parse error: Unexpected EOF` did *not* go with it: the next sweep put them in both columns,
+so that one is the ad stack's own, and it is recorded here so the next reader does not chase it again.
+
+**Rejected.** Teaching the door to *serve* an `about:blank` document, by synthesising a blank page on the
+realm the request arrived on. The gap is real and shared: `GET <realm>/…/about:blank` answers the 27-byte
+refusal on **both** engines, because `realm-url.cjs` already declines to map an `about:` destination (it
+hands it to the codec on the caller's own host) while the gate then asks the registry for an origin that
+does not exist. But a blank frame does not want a served page — the browser makes no request for one and the
+old engine's client makes none either — so serving it would trade the browser's own blank document, and its
+same-origin-ness, for a round trip. Left alone, the hole is unreachable from a document: only a
+hand-written URL walks into it.

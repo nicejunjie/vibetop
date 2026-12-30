@@ -141,6 +141,14 @@
       if (!realms || !config || !config.documentOrigin) return null;
       let target = null;
       try { target = new URL(destination); } catch { return null; }
+      // A destination the registry cannot speak about has no realm of its own, which is the
+      // door's rule too (`realm-url.cjs` hands an `about:` destination to the codec unmapped,
+      // and `WEB_SCHEME` there is the same list). It matters because `origin` answers the
+      // *string* `'null'` for a URL with an opaque origin — `about:blank` above all — and
+      // digesting that string as if it named a site invented a realm host the door had never
+      // heard of: measured 2026-12-30 as a blank frame refused with 27 bytes of text, on a
+      // host absent from the registry's own state file.
+      if (!/^https?:$|^wss?:$/.test(target.protocol)) return null;
       if (target.origin === config.documentOrigin) return null;
       const mapped = realms.forOrigin(target.origin);
       if (!mapped || !mapped.physical) return null;
