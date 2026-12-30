@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_703 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_704 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -726,6 +726,7 @@ _703 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A URL written on the realm's own host is a page composing out of the one address Lite cannot virtualise](#a-url-written-on-the-realms-own-host-is-a-page-composing-out-of-the-one-address-lite-cannot-virtualise)
 - [An error the site wrote for itself is not Lite's to swallow](#an-error-the-site-wrote-for-itself-is-not-lites-to-swallow)
 - [A body the browser cannot put on the wire is read on this side of it](#a-body-the-browser-cannot-put-on-the-wire-is-read-on-this-side-of-it)
+- [A style property the browser resolves dynamically has no descriptor to stand in front of](#a-style-property-the-browser-resolves-dynamically-has-no-descriptor-to-stand-in-front-of)
 
 <!-- END TOC -->
 
@@ -26811,3 +26812,39 @@ or `FormData` stays by reference and the call stays synchronous, which a test no
 because "only the player streams" — any page that streams an upload hits the same wall, and the door buffers
 the body on the far side anyway (`BodyBudget.read` concatenates it), so eagerness costs nothing that was kept
 before. Where a browser *can* stream, the read is semantically the same request, one microtask earlier.
+
+## A style property the browser resolves dynamically has no descriptor to stand in front of
+
+(2026-12-30, native engine.)
+
+**Symptom.** One request escaped the YouTube page on the native engine, `https://i.ytimg.com/vi/…/
+maxresdefault.jpg`, and the door answered it 403 — so the player's thumbnail background was missing, while
+the engine being replaced escaped nothing on the same page.
+
+**Cause.** The URL arrives through `element.style.backgroundImage = url("…")`. Measured in the page: the
+name is on **neither** `CSSStyleDeclaration.prototype` **nor** the declaration object (whose own descriptors
+hold only `cssText` and the two methods) — the browser resolves the name *dynamically*. An accessor defined
+on the prototype is installed and **never called**, because for a `[LegacyOverrideBuiltIns]` interface the
+dynamic name outranks the prototype; so the CSS sink's `pair()` had no descriptor to wrap and reported the
+property as skipped. Every other way a page writes an inline style was already covered — `setProperty`,
+`cssText`, `setAttribute('style', …)`, `innerHTML` — measured 6 proxied, 1 raw, and the raw one was exactly
+the named property.
+
+**Fix.** Install **own** accessors on the declaration object (measured: those do win), from the `style`
+getter of `HTMLElement.prototype` and `SVGElement.prototype`, once per object behind a `WeakSet` — the
+getter answers the same object every time, so the page's own `el.style === el.style` is untouched. Each
+accessor delegates to the two methods the sink already patches above it, so a named write gets the same
+rewrite and a named read the same restore: one rule, reached from either spelling. Both spellings get one,
+because `style['background-image'] = …` is the same dynamic name with the dashes left in. They are
+non-enumerable, because the browser's own dynamic name is not enumerable either.
+
+**Measured.** All seven inline-style write paths answer proxied, and the read still answers the site address.
+On the real page the `<div>`'s stored `style` attribute holds a realm URL and the thumbnail request goes
+through the door, as it does under the engine being replaced; the six-site table reads **0 escaped** on all
+six sites.
+
+**Rejected.** Wrapping `el.style` in a `Proxy` (identity is observable, and the object would have to be
+cached per element anyway). Teaching the door to serve an escaped foreign-host request — it would make this
+image load and leave the escape count where it is, and the count is the instrument that finds the next hole.
+Subclassing `CSSStyleDeclaration` (the browser hands out its own instances). And patching the prototype with
+a `with`-style sandbox like the engine being replaced, which is the 590 KB answer to a 13-name table.

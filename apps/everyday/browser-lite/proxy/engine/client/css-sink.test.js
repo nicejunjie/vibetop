@@ -283,3 +283,110 @@ test('patching twice still answers once', () => {
   style.background = 'url(/x.png)';
   assert.equal(style.background, 'url(https://site.example/x.png)');
 });
+
+/**
+ * The same surfaces in the shape WebKit has them (measured 2026-12-30): the named URL properties are
+ * on neither `CSSStyleDeclaration.prototype` nor the declaration, and `style` is an accessor on each
+ * element prototype that hands out one declaration object per element.
+ */
+function webkitStyleWindow() {
+  const seen = [];
+  const globals = { seen, declarations: [] };
+  function CSSStyleDeclaration() { this.box = {}; globals.declarations.push(this); }
+  CSSStyleDeclaration.prototype = {
+    getPropertyValue(name) { return this.box[name] === undefined ? '' : this.box[name]; },
+    setProperty(name, value) { this.box[name] = String(value); seen.push(['setProperty', name, String(value)]); },
+    get cssText() { return this.box.cssText || ''; },
+    set cssText(value) { this.box.cssText = String(value); },
+  };
+  globals.CSSStyleDeclaration = CSSStyleDeclaration;
+  globals.Element = function Element() { this.attributes = {}; };
+  globals.Element.prototype = {
+    setAttribute(name, value) { this.attributes[name] = String(value); },
+    setAttributeNS(ns, name, value) { this.attributes[name] = String(value); },
+    getAttribute(name) { return this.attributes[name] === undefined ? null : this.attributes[name]; },
+  };
+  const styleOn = (constructor) => {
+    constructor.prototype = Object.create(globals.Element.prototype);
+    Object.defineProperty(constructor.prototype, 'style', {
+      configurable: true, enumerable: true,
+      get() { return this.declaration || (this.declaration = new CSSStyleDeclaration()); },
+    });
+    globals[constructor.name] = constructor;
+  };
+  styleOn(function HTMLElement() { globals.Element.call(this); });
+  styleOn(function SVGElement() { globals.Element.call(this); });
+  return globals;
+}
+
+test('a named style property the browser resolves dynamically still reaches the door', () => {
+  // The measured YouTube case: the player sets the thumbnail background with
+  // `element.style.backgroundImage = url("https://i.ytimg.com/…")`. Nothing in the prototype chain
+  // holds that name, so a prototype patch is installed and never called — and the browser dialled the
+  // site's own host, which the door answered 403.
+  const globals = webkitStyleWindow();
+  const report = sink({ globals }).patch();
+  const element = new globals.HTMLElement();
+  element.style.backgroundImage = 'url(https://cdn.example/tile.png)';
+  const written = last(globals, 'setProperty');
+  assert.equal(written[1], 'background-image', 'the named write arrives as the property it names');
+  assert.equal(destinationOf(written[2].match(/url\(([^)]+)\)/)[1]), 'https://cdn.example/tile.png', written[2]);
+  assert.ok(report.patched.includes('HTMLElement.style (named URL properties)'), report.patched.join(', '));
+});
+
+test('and the named read answers the site, not the door', () => {
+  const globals = webkitStyleWindow();
+  sink({ globals }).patch();
+  const element = new globals.HTMLElement();
+  element.style.backgroundImage = 'url(https://cdn.example/tile.png)';
+  assert.equal(element.style.backgroundImage.replace(/"/g, ''), 'url(https://cdn.example/tile.png)',
+    'a page that reads back what it wrote sees its own address: ' + element.style.backgroundImage);
+});
+
+test('the dashed spelling of the same property is installed too', () => {
+  const globals = webkitStyleWindow();
+  sink({ globals }).patch();
+  const element = new globals.HTMLElement();
+  element.style['background-image'] = 'url(/tile.png)';
+  const written = last(globals, 'setProperty');
+  assert.equal(destinationOf(written[2].match(/url\(([^)]+)\)/)[1]), 'https://site.example/tile.png',
+    'a relative url() in a named write is resolved against the document: ' + written[2]);
+});
+
+test('the declaration the page holds is the one that was prepared, and only once', () => {
+  const globals = webkitStyleWindow();
+  sink({ globals }).patch();
+  const element = new globals.HTMLElement();
+  const style = element.style;
+  assert.equal(element.style, style, 'identity survives the wrap');
+  assert.equal(Object.keys(style).includes('backgroundImage'), false,
+    'the installed name is not enumerable, because the browser’s dynamic one is not either');
+  assert.equal(globals.declarations.length, 1, 'reading `style` twice does not build a second declaration');
+});
+
+test('an SVG element writes the same way', () => {
+  const globals = webkitStyleWindow();
+  const report = sink({ globals }).patch();
+  const svg = new globals.SVGElement();
+  svg.style.maskImage = 'url(https://cdn.example/mask.png)';
+  assert.equal(last(globals, 'setProperty')[1], 'mask-image');
+  assert.ok(report.patched.includes('SVGElement.style (named URL properties)'));
+});
+
+test('an engine that keeps the properties as pairs needs neither wrapper', () => {
+  const globals = cssWindow();
+  const report = sink({ globals }).patch();
+  assert.equal(report.patched.filter(line => /named URL properties/.test(line)).length, 0,
+    'no `style` getter is touched when the prototype already answered: ' + report.patched.join(', '));
+  assert.equal(report.skipped.filter(line => /CSSStyleDeclaration\./.test(line)).length, 0,
+    'and every property is patched where it lives');
+});
+
+test('a context with the properties missing and no element prototypes says so', () => {
+  const globals = webkitStyleWindow();
+  delete globals.HTMLElement;
+  delete globals.SVGElement;
+  const report = sink({ globals }).patch();
+  for (const label of ['HTMLElement.style (named URL properties)', 'SVGElement.style (named URL properties)'])
+    assert.ok(report.skipped.includes(label), report.skipped.join(', '));
+});

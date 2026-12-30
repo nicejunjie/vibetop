@@ -13,7 +13,8 @@
   // in five ways it cannot avoid: `new FontFace(name, src)`; `insertRule` / `replace` /
   // `replaceSync` on a constructed stylesheet; `el.style.background = 'url(/x.png)'` (and the
   // same through `setProperty` or `cssText`); `el.setAttribute('style', …)`; and a `<style>`
-  // element filled with `textContent` before it is inserted.
+  // element filled with `textContent` before it is inserted. (The third of those is a property
+  // the browser may not have as a property at all, which is what `namedOnto` below is for.)
   //
   // Two failures, not one. An absolute site URL in such a string is fetched *directly* — out
   // of the door, so on a real host it leaves for the open internet and on the test proxy it
@@ -72,6 +73,18 @@
     // The capitalised pair exists in the same prototypes as the lower-case one (a WebKit/Blink
     // legacy alias), and a page that writes it writes it in minified code today.
     'WebkitMask', 'WebkitMaskImage'];
+
+  // The same properties in the spelling `setProperty` and `getPropertyValue` take. Spelled out rather
+  // derived from the camel-case name, because the vendor prefixes do not convert by rule: `WebkitMaskImage`
+  // is `-webkit-mask-image`, and so — in some engines — is the lower-case `webkitMaskImage`.
+  const NAMED_URL_PROPERTIES = {
+    background: 'background', backgroundImage: 'background-image',
+    borderImage: 'border-image', borderImageSource: 'border-image-source',
+    listStyle: 'list-style', listStyleImage: 'list-style-image',
+    cursor: 'cursor', mask: 'mask', maskImage: 'mask-image',
+    webkitMask: '-webkit-mask', webkitMaskImage: '-webkit-mask-image',
+    WebkitMask: '-webkit-mask', WebkitMaskImage: '-webkit-mask-image',
+  };
 
   /**
    * `createCssSink({globals, rewriteCss, url, parse})`
@@ -163,6 +176,71 @@
         } catch { skipped.push(label); }
       };
 
+      // The named URL properties, for the engine that keeps none of them as a descriptor.
+      //
+      // Measured on WebKit (2026-12-30): `style.backgroundImage` reads and writes, yet the name is on
+      // neither `CSSStyleDeclaration.prototype` nor the declaration itself — the object resolves it
+      // *dynamically*, and that resolution outranks the prototype (`[LegacyOverrideBuiltIns]`), so an
+      // accessor defined on the prototype is installed, never called, and the page's write reaches the
+      // browser with the site's own URL in it. Measured consequence: YouTube sets the player's thumbnail
+      // background that way, the browser dialled `i.ytimg.com` itself, and the door — which has no session
+      // to find in a request for a foreign host — answered 403. An **own** accessor on the declaration
+      // does win (measured), so that is where they go.
+      //
+      // The `style` getter is the only place a declaration can be met before the page writes to it, and it
+      // answers the same object every time (measured), so the accessors are installed once per object and
+      // the identity a page may already be holding is untouched.
+      //
+      // Each accessor delegates to the two methods patched above: a named write gets the rewrite
+      // `setProperty` gives and a named read the restore `getPropertyValue` gives. One rule, either
+      // spelling — and both spellings get one, because `style['background-image'] = …` is the same dynamic
+      // name with the dashes left in.
+      const declarations = new WeakSet();
+      const namedOnto = (win, names) => {
+        if (!names.length) return;
+        const pairs = [];
+        const installed = new Set();
+        for (const name of names) {
+          const dashed = NAMED_URL_PROPERTIES[name];
+          if (!dashed) continue;
+          for (const jsName of dashed === name ? [name] : [name, dashed]) {
+            if (installed.has(jsName)) continue;
+            installed.add(jsName);
+            pairs.push([jsName, dashed]);
+          }
+        }
+        const on = (proto, label) => {
+          const found = proto && Object.getOwnPropertyDescriptor(proto, 'style');
+          if (!found || typeof found.get !== 'function') return skipped.push(label);
+          const native = found.get;
+          try {
+            Object.defineProperty(proto, 'style', {
+              configurable: true, enumerable: found.enumerable, set: found.set,
+              get() {
+                const declaration = native.call(this);
+                if (!declaration || declarations.has(declaration)) return declaration;
+                for (const [jsName, dashed] of pairs) {
+                  try {
+                    Object.defineProperty(declaration, jsName, {
+                      configurable: true, enumerable: false,
+                      get() { return this.getPropertyValue(dashed); },
+                      // An empty write removes the property in the browser, and `setProperty('')` is how
+                      // the CSSOM says to remove it — so the delegation needs no special case.
+                      set(value) { this.setProperty(dashed, value === undefined ? '' : String(value)); },
+                    });
+                  } catch { /* a declaration that will not take it keeps the browser's own behaviour */ }
+                }
+                declarations.add(declaration);
+                return declaration;
+              },
+            });
+            patched.push(label);
+          } catch { skipped.push(label); }
+        };
+        on(win.HTMLElement && win.HTMLElement.prototype, 'HTMLElement.style (named URL properties)');
+        on(win.SVGElement && win.SVGElement.prototype, 'SVGElement.style (named URL properties)');
+      };
+
       // `new FontFace(family, source, descriptors)` — where `source` is a CSS `src` value *or*
       // the bytes of the font, and a byte array is the reason the argument is tested rather
       // than scanned. A constructor that returns an object answers `new` with that object, so
@@ -211,7 +289,16 @@
       reader(style, 'getPropertyValue', 'CSSStyleDeclaration.getPropertyValue');
       method(style, 'setProperty', 'CSSStyleDeclaration.setProperty',
         args => [args[0], rewrite(args[1]), args[2]]);
-      for (const name of URL_PROPS) pair(style, name, 'CSSStyleDeclaration.' + name);
+      // Where the engine keeps a named property as a pair, patch it where it lives; where it does not,
+      // the same property is installed per declaration object — see `namedOnto`.
+      const named = [];
+      for (const name of URL_PROPS) {
+        const found = style && Object.getOwnPropertyDescriptor(style, name);
+        if (found && typeof found.get === 'function' && typeof found.set === 'function')
+          pair(style, name, 'CSSStyleDeclaration.' + name);
+        else named.push(name);
+      }
+      namedOnto(win, named);
 
       // The `style` *attribute*, for the page that builds its DOM without a parser. A relative
       // `url()` in it is resolved against the document whichever way it arrives, so the
@@ -291,5 +378,5 @@
     return {rewrite, restore, toSiteAddress, patch, URL_PROPS};
   }
 
-  return {createCssSink, URL_PROPS};
+  return {createCssSink, URL_PROPS, NAMED_URL_PROPERTIES};
 });
