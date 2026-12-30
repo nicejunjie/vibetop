@@ -36,6 +36,7 @@
 
 const codec = require('./url-codec.cjs');
 const {rewriteHtml} = require('./rewrite-html.cjs');
+const {resourceTypeFor} = require('./resource-type.cjs');
 const {rewriteCss} = require('./rewrite-css.cjs');
 const {resourceKind, charsetOf, decoderFor, isTextual} = require('./request-path.cjs');
 
@@ -54,6 +55,17 @@ function isNonRequest(value) {
   return ABSOLUTE.test(value) && !PROXIED_SCHEME.test(value);
 }
 
+// A URL found in an HTML attribute says what it is (`<iframe src>` is a frame, `<script
+// src>` is a script) and the proxy URL has to carry that; a URL found in a style, an HLS
+// playlist or a `Location` header does not, and takes the document's own type. That is
+// what the old engine's style and playlist passes do too, and `resource-type.cjs` is the
+// measured table behind it.
+function typeFor(where) {
+  if (!where || where.css || !where.tag) return {};
+  const resourceType = resourceTypeFor(where);
+  return resourceType ? {resourceType} : {};
+}
+
 // `url` is a bound codec.proxyUrl: the gateway's session, realm and window are
 // already in it, because a rewriting pass has no business deriving them.
 function createResolver({baseUrl, url}) {
@@ -67,7 +79,7 @@ function createResolver({baseUrl, url}) {
     // parser cannot place is left exactly as the author wrote it.
     let destination;
     try { destination = new URL(value, base).href; } catch { return value; }
-    return url(destination, {where});
+    return url(destination, {where, ...typeFor(where)});
   };
 }
 
@@ -84,7 +96,6 @@ function rewrite({kind, text, baseUrl, url, style}) {
   return text;
 }
 
-// `url` is required: the gateway owns the session, the realm host and the window, so
 // The client bundle, in the order a page needs it. Each file publishes a UMD global
 // and the next one looks for it, so the order is a contract rather than a preference:
 // the three shims first, then `bootstrap.js`, which is the installer that looks for
@@ -105,7 +116,8 @@ function clientBundle({prefix = '/__vt/engine'} = {}) {
   return [prefix + '/client.js'];
 }
 
-// it binds its own proxy-URL builder rather than having this one guess.
+// `url` is required: the gateway owns the session, the realm host and the window, so it
+// binds its own proxy-URL builder rather than having this one guess.
 function createNativeEngine({url, injectables, fetch} = {}) {
   if (typeof url !== 'function') throw new Error('the native engine needs a proxy-URL builder');
   return {

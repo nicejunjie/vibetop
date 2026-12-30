@@ -169,6 +169,26 @@ function rewriteAttributeValue(value, where, url) {
   return url(decodeEntities(value), where);
 }
 
+// The attributes a rewrite has to know but that may sit *after* the one being rewritten:
+// `<link href="/a" rel="import">` names an import whichever order the author wrote the two
+// in. Only `link` needs them today, so only `link` pays for walking the tag twice.
+function contextAttributes(html, from, tag) {
+  if (tag !== 'link') return {};
+  const found = {};
+  let scan = from;
+  while (scan < html.length) {
+    let k = scan;
+    while (k < html.length && isSpace(html[k])) k++;
+    if (k >= html.length || html[k] === '>' || (html[k] === '/' && html[k + 1] === '>')) break;
+    if (html[k] === '/') { scan = k + 1; continue; }                     // a stray slash
+    const attribute = readAttribute(html, k);
+    const name = attribute.name && attribute.name.toLowerCase();
+    if ((name === 'rel' || name === 'as') && attribute.value !== null) found[name] = attribute.value;
+    scan = Math.max(attribute.end, k + 1);
+  }
+  return found;
+}
+
 function rewriteHtml(html, {url, style = (css, where) => rewriteCss(css, value => url(value, {...where, css: true}))}) {
   if (!html || typeof html !== 'string') return html;
   let out = '';
@@ -204,6 +224,7 @@ function rewriteHtml(html, {url, style = (css, where) => rewriteCss(css, value =
     // is "copied into body up to here", so the whitespace and quotes between and
     // around attributes reach the output as written and only a value ever changes.
     let body = html.slice(i, j), cursor = j, scan = j, end = html.length;
+    const context = contextAttributes(html, j, tag);
     while (scan < html.length) {
       let k = scan;
       while (k < html.length && isSpace(html[k])) k++;
@@ -220,7 +241,7 @@ function rewriteHtml(html, {url, style = (css, where) => rewriteCss(css, value =
       if (attribute.value === null || (!isStyle && !(URL_ATTRIBUTES[tag] || []).includes(name))) {
         scan = after; continue;
       }
-      const where = {tag, attribute: name};
+      const where = {tag, attribute: name, ...context};
       const rewritten = isStyle ? style(attribute.value, where) : rewriteAttributeValue(attribute.value, where, url);
       body += html.slice(cursor, attribute.valueStart) + rewritten + html.slice(attribute.valueEnd, after);
       cursor = scan = after;

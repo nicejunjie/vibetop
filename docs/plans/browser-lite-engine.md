@@ -225,6 +225,21 @@ No build step.
     descriptors ends a candidate) — the rule Browser Lite's own `srcset-patch.cjs`
     exists to impose, because a CDN URL with commas in its query is one image and
     splitting on commas turns it into three broken ones.
+  - **The type segment says what the construct is** (`resource-type.cjs`, pinned by
+    `proxy/resource-type-parity.test.cjs`): `iframe`/`frame` → `i`, `form`/`input`/`button`
+    → `f`, `script` → `s`, `link[rel=import]` → `h`, `link[rel=modulepreload]` and
+    `link[rel=preload][as=script]` → `s`, `object` → `o`, everything else nothing. That is
+    the *measured* rule, obtained by running the old engine's server pass and recording the
+    second argument its `urlReplacer` was called with — its source suggests a longer rule,
+    because `getElementResourceType` asks the browser whether a named `target` exists and
+    whether this document is itself framed, and the server-side parse5 adapter answers both
+    with constants. So no construct ever asks for two flags, and a `target` term would be
+    vocabulary the server cannot evaluate. A URL inside a style, an HLS entry or a
+    `Location` keeps the document's own type (measured too: the old engine's style pass
+    calls the replacer with no type at all). One divergence is recorded rather than matched:
+    the old engine skips `<a target="_parent">` on the server, because it cannot know
+    whether the parent is a frame, so the tab is left a site-relative URL to resolve inside
+    the realm.
   Deferred, and named in the module: `<script>` bodies (rewrite-js), `srcdoc` (a
   nested document needs a nested pass) and `<template>` contents (a scanner cannot
   tell them from text without tracking insertion modes).

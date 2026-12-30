@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_654 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_655 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -677,6 +677,7 @@ _654 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the client bundle is run in a VM, because a `require` cannot see what a page sees](#browser-lite-the-client-bundle-is-run-in-a-vm-because-a-require-cannot-see-what-a-page-sees)
 - [Browser Lite: the client bundle is served as one file, and its shape is checked at boot](#browser-lite-the-client-bundle-is-served-as-one-file-and-its-shape-is-checked-at-boot)
 - [Browser Lite: the door's cookie library is Lite's dependency, not the engine's](#browser-lite-the-doors-cookie-library-is-lites-dependency-not-the-engines)
+- [Browser Lite: what a rewritten URL's type segment says, measured off the old engine's server pass](#browser-lite-what-a-rewritten-urls-type-segment-says-measured-off-the-old-engines-server-pass)
 
 <!-- END TOC -->
 
@@ -24798,3 +24799,43 @@ differently after a hot deploy). Note for the deploy: `build-release.py` compare
 refuses if they differ, so a commit that changes a dependency has to be deployed by an
 explicit `INSTALL_DEPS=1 PNPM_JS=…` install — by design, since `--reuse` would otherwise ship
 a manifest describing a node_modules it does not have.
+
+## Browser Lite: what a rewritten URL's type segment says, measured off the old engine's server pass
+
+**Symptom.** The native page pass had nothing to say about what a rewritten URL *was*: the
+resolver handed the codec the document's own type for every construct, so `<iframe src>`
+would have arrived at the door as a page and `<form action>` too — and the two things the
+door decides from that segment before it has fetched anything (bind a child frame, open a
+navigation transaction) would simply not have happened.
+
+**Cause.** The rule in the engine being replaced (`DomProcessor.getElementResourceType`) is
+written for a DOM node and asks the browser two questions — does this named `target` exist,
+is this document itself inside a frame — so the source suggests a rule with a `target` term
+and combinations of flags (`'if'` is a legal answer there). On the server the parse5 adapter
+answers both questions with constants, so the rule that actually runs is five tags and two
+`link` rels, and nothing ever asks for two flags. Reading the source would have produced a
+rule the native engine could not evaluate and could not test.
+
+**Fix.** `engine/resource-type.cjs` holds the short rule; `proxy/resource-type-parity.test.cjs`
+produces the long evidence. It runs the old engine's own server pass over each construct in a
+parse5 tree and records the second argument its `urlReplacer` was called with, then requires
+`resourceTypeFor(where)` to say the same thing for the same place, and a second test drives
+the native resolver end to end so the *wiring* is pinned and not just the table (a pass that
+computed the right type and failed to hand it to the codec would otherwise pass and still
+send every sub-resource of a page to the door as a document). `rewrite-html.cjs` now reports
+`rel` and `as` in `where`, walking a `<link>`'s attributes once before rewriting it so
+`<link href rel>` is an import in either order, and the resolver adds a type **only** for an
+HTML attribute — a URL inside a style, an HLS entry or a `Location` keeps the document's own
+type, which is what the old engine's style and playlist passes do. One trap is worth keeping:
+the old engine calls its replacer once with `/` to learn the proxy's shape, so a harness that
+records every call finds a phantom resource in every page.
+
+**Rejected.** Reading the rule off the source (a `target` term the server can never evaluate,
+and a flag combination nothing produces); typing every URL by the *request's* type (a
+stylesheet's `url()` would then be fetched as a stylesheet, and the measured answer is the
+document's); deciding per-attribute rather than per-tag (measured: `<input type=image src>` is
+typed `f` exactly like its `formaction`, so the tag decides and the attribute does not);
+matching every divergence (the old engine skips `<a target="_parent">` server-side because it
+cannot know whether the parent is a frame, which leaves the tab a site-relative URL to resolve
+inside the realm — the native engine proxies it as a document, and the parity test names that
+as the one place the two engines differ).
