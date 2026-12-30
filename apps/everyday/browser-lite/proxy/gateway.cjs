@@ -68,6 +68,10 @@ const {createNativeEngine, clientBundle} = require('./engine/adapter.cjs');
 const {createNativeServe} = require('./native-serve.cjs');
 const {createNativeUpstream} = require('./native-upstream.cjs');
 const {upstreamHeaders, responseHeaders, requestDescriptor} = require('./native-request.cjs');
+// Which physical host a destination is served from — the door's own policy, and the reason
+// `realm-origins.cjs` and `realm-policy.cjs` exist. It used to live inside a monkeypatch of
+// the old engine's URL builder; see the header of `realm-url.cjs` for why that changed.
+const {createRealmUrl, webUrl} = require('./realm-url.cjs');
 const clientSource = fs.readFileSync(path.join(__dirname, 'client-bridge.js'), 'utf8');
 const documentHistorySource=fs.readFileSync(path.join(__dirname,'document-history.js'),'utf8');
 const messageTargetSource=fs.readFileSync(path.join(__dirname,'message-target.js'),'utf8');
@@ -109,7 +113,6 @@ const bridgeSource=[messageTargetSource,messageGateSource,cookieStoreSource,link
   }
 }
 let installed = false;
-function webUrl(value) { return String(value).replace(/^ws:/, 'http:').replace(/^wss:/, 'https:'); }
 // The desktop UA every Google request is pinned to (the full Browser is
 // Chromium on Linux and the user's Mac is desktop Safari; Google accepts both,
 // but rejects the same carried session under a phone's mobile UA). A desktop
@@ -626,29 +629,12 @@ class BrowserGateway {
     const registry = this.registry, gateway = this;
     const httpUtils=hammerhead('utils/http'),fetchBody=httpUtils.fetchBody;
     httpUtils.fetchBody=req=>gateway.replayBodies.has(req)?Promise.resolve(gateway.replayBodies.get(req)):fetchBody(req);
-    const getProxyUrl = urls.getProxyUrl;
-    urls.getProxyUrl = function(destination, options) {
-      const prior = urls.parseProxyUrl(destination);
-      if (prior && prior.sessionId === gateway.session.id) destination=prior.destUrl;
-      if (/^about:/.test(destination)) return getProxyUrl(destination,options);
-      // A Location header or link may name a non-web scheme (Booking redirects
-      // to itms-appss:) or embed user:pass@. Mapping such a target used to
-      // throw inside Hammerhead's header transform and crash the runtime,
-      // closing every tab. Leave other schemes untouched, as Hammerhead does,
-      // drop embedded credentials, and fall back to about:blank otherwise.
-      let parsed;try{parsed=new URL(destination);}catch{return getProxyUrl('about:blank',options);}
-      if(!/^(https?|wss?):$/.test(parsed.protocol))return destination;
-      if(parsed.username||parsed.password){parsed.username='';parsed.password='';destination=parsed.href;}
-      try{return mapProxyUrl(destination,options);}catch{return getProxyUrl('about:blank',options);}
-    };
-    function mapProxyUrl(destination, options) {
-      const mapped=registry.isRealm?registry.map(webUrl(destination),options):null;
-      const physical = new URL(mapped?.physical || registry.register(webUrl(destination)));
-      const websocket = /^wss?:/.test(destination);
-      return getProxyUrl(destination,{...options,...(mapped?{windowId:mapped.windowId}:{}),proxyHostname:physical.hostname,
-        proxyPort:physical.port || (physical.protocol === 'https:' ? 443 : 80),
-        proxyProtocol:websocket ? physical.protocol.replace('http','ws') : physical.protocol});
-    };
+    // The door's proxy-URL policy, installed over the old engine's name so that everything
+    // which builds a proxy URL — Lite's `url()` and the old engine's own pipeline alike —
+    // goes through it. It is a function Lite owns now, and it is handed the codec to spell
+    // the answer with; `urls` is still the old engine's module whichever engine was chosen,
+    // which is the next gap (docs/plans/browser-lite-engine.md, the URL-vocabulary bullet).
+    urls.getProxyUrl = createRealmUrl({registry, session: this.session, urls});
     const DomProcessor=hammerhead('processing/dom');
     const processScriptElement=DomProcessor.prototype._processScriptElement;
     DomProcessor.prototype._processScriptElement=function(script,replacer) {

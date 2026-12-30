@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_656 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_657 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -679,6 +679,7 @@ _656 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the door's cookie library is Lite's dependency, not the engine's](#browser-lite-the-doors-cookie-library-is-lites-dependency-not-the-engines)
 - [Browser Lite: what a rewritten URL's type segment says, measured off the old engine's server pass](#browser-lite-what-a-rewritten-urls-type-segment-says-measured-off-the-old-engines-server-pass)
 - [Browser Lite: forking the door onto the native engine, and the header policy that came with it](#browser-lite-forking-the-door-onto-the-native-engine-and-the-header-policy-that-came-with-it)
+- [Browser Lite: the door's proxy-URL policy had to stop being a monkeypatch](#browser-lite-the-doors-proxy-url-policy-had-to-stop-being-a-monkeypatch)
 
 <!-- END TOC -->
 
@@ -24894,3 +24895,45 @@ second trap was caught by the first run of the new tests: a copy-then-override c
 — the tab's `Range` was copied before the playlist rule could say "no range for a `.m3u8`", so
 the site was sent a byte range for a body whose length the rewrite had just changed, and
 `range` now joins `cookie` and `host` as a header the copy leaves for the decision to make.
+
+
+## Browser Lite: the door's proxy-URL policy had to stop being a monkeypatch
+
+**Symptom.** With the door forked (`VT_BROWSER_ENGINE=native` serving a page through
+`serveNative()`), the process still wrote and read every proxy URL with hammerhead's
+parser. Measured on the file: `gateway.cjs` calls the old engine's URL module 17 times
+across five names (`parseProxyUrl` 8, `parseResourceType` 6, `getResourceTypeString` 3,
+`getProxyUrl` 2, `handleUrlsSet` 1). `engine/url-codec.cjs` was load-bearing in the client
+bundle and in the parity tests and nowhere on the server path — so the switch was true of
+the body of a response and false of its addresses.
+
+**Cause.** `installHooks()` replaced `hammerhead('utils/url').getProxyUrl` with a function
+that mapped the destination to its realm host before the engine built the URL. It worked,
+and worked thoroughly — even the engine's own internals called Lite's mapper, because the
+patch replaced the shared module's name — but the most load-bearing policy in the door (one
+origin, one realm host, and what to do with a URL that is not a web page) existed only as a
+rewrite of somebody else's function, and its name *was* the old engine's name. A second
+engine then had two bad options: keep that patch alive for an engine that never calls it, or
+reimplement the policy somewhere else and hope the two agree forever.
+
+**Fix.** `proxy/realm-url.cjs`: `createRealmUrl({registry, session, urls})` returns the
+builder, and `urls` is the door's codec from either engine. `gateway.cjs` still assigns it
+over the old engine's name, so the hammerhead path is unchanged byte for byte — which is
+what the unchanged proxy tier (684 tests) proves — but the policy is now a function Lite
+owns, testable without a gateway, and handed the codec it should write with.
+`realm-url.test.cjs` pins the four rules in the module header, each of which is a scar (the
+nested proxy URL fetched as a destination, `itms-appss:` closing every tab, credentials
+travelling inside a site address, the record-limit throw that once closed every tab), and
+then the thing the move is for: one corpus of eleven destinations through both codecs, same
+string out. Two things were learned writing it and are now asserted rather than assumed:
+hammerhead's `parseProxyUrl` answers `null` for a `wss:` proxy URL, so a websocket address
+is checked by shape; and a *foreign session's* proxy URL is mapped rather than passed
+through — it becomes a destination in a realm of its own, which is exactly what stops a URL
+from another tab's session being silently claimed as this one's.
+
+**Rejected.** Doing `const urls = codec()` in `gateway.cjs` in the same change — the seam is
+only safe once the policy inside it can be tested without a gateway, so the order is patch
+extracted → codec from the seam → the nine built modules, which is where the session id and
+the WebSocket answer have to be settled; reading the policy off the engine's internals at
+call time, which keeps the engine; and rewriting the gateway tests to prove the move, when
+684 tests that did not change is the stronger claim.

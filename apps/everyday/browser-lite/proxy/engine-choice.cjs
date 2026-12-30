@@ -23,7 +23,8 @@
 //
 // `codec('hammerhead')` hands back hammerhead's `utils/url` rather than a copy of
 // its five properties, because gateway.cjs *replaces* `urls.getProxyUrl` at run
-// time (the patch that gives a proxy URL back for an already-proxied one). An
+// time with `realm-url.cjs`'s builder (which unwraps an already-proxied URL and maps
+// the destination to its realm host before the codec spells the answer). An
 // object built by copying properties would have snapshotted the original function
 // and every seam user would quietly keep calling the unpatched one. Reading
 // through the module object means a patch applied before the first request is

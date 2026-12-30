@@ -139,8 +139,10 @@ test('the whole native request path loads with the old engine absent',()=>{
   // for one request, and the engine object that ties them together. `gateway.cjs` is the
   // one file still on the old engine's name at module scope, which is why a request can be
   // served natively in a process that could not resolve hammerhead while the *door* still
-  // loads it (docs/plans/browser-lite-engine.md, the remaining gap).
-  const wanted='engine/url-codec.cjs,native-upstream.cjs,native-serve.cjs,native-request.cjs,engine/adapter.cjs';
+  // loads it (docs/plans/browser-lite-engine.md, the remaining gap). `realm-url.cjs` belongs
+  // in the list because it is the policy the door now installs over the old engine's builder:
+  // a native-mode process must be able to answer URLs with it and without hammerhead.
+  const wanted='engine/url-codec.cjs,native-upstream.cjs,native-serve.cjs,native-request.cjs,realm-url.cjs,engine/adapter.cjs';
   const result=loadWithoutTheOldEngine(wanted,{VT_BROWSER_ENGINE:'native'});
   assert.equal(result.ok,true,'it failed for: '+result.why);
   assert.equal(result.out,'loaded native: '+wanted.split(',').join(' + '));
