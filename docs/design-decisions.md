@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_709 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_711 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -732,6 +732,8 @@ _709 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A frame relation the page reads through a property is still the page's own](#a-frame-relation-the-page-reads-through-a-property-is-still-the-pages-own)
 - [A wrapped callee has no `this`](#a-wrapped-callee-has-no-this)
 - [A policy the site wrote about its own origin does not govern Lite's page scripts](#a-policy-the-site-wrote-about-its-own-origin-does-not-govern-lites-page-scripts)
+- [A site's `Set-Cookie` says what it wants changed, not what the page still needs](#a-sites-set-cookie-says-what-it-wants-changed-not-what-the-page-still-needs)
+- [A page that writes cookies with `document.domain` is writing with the host we told it](#a-page-that-writes-cookies-with-documentdomain-is-writing-with-the-host-we-told-it)
 
 <!-- END TOC -->
 
@@ -27033,3 +27035,89 @@ already decided to replace. Directive surgery on the meta (`script-src`, and `de
 `default-src 'none'` catches scripts the moment `script-src` goes) reopens directives the site set on
 purpose, for a weaker guarantee than simply letting Lite's own policy be the one that enforces. And moving
 Lite's page code into an inline `<script nonce>` — Lite adds no inline scripts to a document, on purpose.
+
+## A site's `Set-Cookie` says what it wants changed, not what the page still needs
+
+(2026-12-30, native engine.)
+
+**Symptom.** `en.wikipedia.org/wiki/Ada_Lovelace` through the native engine read **one** cookie —
+`enwikimwuser-sessionId`, the one the page's own script writes — where the same page in a plain browser reads
+three (`GeoIP` and `NetworkProbeLimit` besides it) and where the engine being replaced reads three. Stable
+across repeats, so not a settle race. The tell was that the *first* load after booting the door saw all
+three, and every load after it saw one. A fresh browser context on the same session saw one too, which ruled
+out the browser having simply forgotten.
+
+**Cause.** The mirror travels *with* a `Set-Cookie` line: `gateway.serveNative` folds the site's lines into
+the jar and mirrors back what `jar._set` returned — the cookies **this response stored**. But a site sends
+`Set-Cookie` for what it wants *changed*. Wikipedia's document response sets `GeoIP` and `NetworkProbeLimit`
+once per session; echo those two back with `curl` and the only `Set-Cookie` that comes back is `WMF-Uniq`.
+Meanwhile the mirror copy is transport for ten minutes (`max-age=600`, `native-cookie.cjs`) and the shim
+*deletes* it once consumed. So after the first load there was no `Set-Cookie` left to hang a mirror on: a
+door-side log of `realmSyncCookies` fired on load 1 and never again, and the tab received zero `Set-Cookie`
+headers across a whole load. The store held both cookies the whole time — read out of the session's jar file
+they were there, non-HttpOnly, correct domains — so this was never the `readable()` gate or a refused write.
+It was a cache being asked to be the store: the browser's copy is short-lived transport, and only a
+document response was ever in a position to refill it.
+
+**Fix.** For `kind === 'page'`, the mirror is built from the store's answer for the address —
+`jar.getCookiesSync(destUrl)`, a new method on `NativeCookieJar` that asks the same jar `getHeader` asks, so
+the page and the site are answered from one place — taken *after* this response's lines were folded in. A
+subresource keeps the narrow answer: it is the same document asking again, and a page's hundred images are
+not each owed a copy of the jar, which is the reason `sync-cookie-policy.cjs` exists at all (150+ sync
+cookies piled under one registrable domain, and the eviction that followed). HttpOnly is still filtered out,
+and `readable()` still refuses a realm no document can read — the `auth.wikimedia.org` and
+`meta.wikimedia.org` resource realms still mirror nothing, measured, which is the guard working.
+After: wikipedia 3 = plain 3 = hammerhead 3, on every load rather than only the first.
+
+**Rejected.** Lengthening the mirror's `max-age` — lifetime was not what ran out, since the shim deletes a
+consumed copy, and a longer-lived transport copy would outlive a change another tab made. Mirroring the
+whole jar on *every* response, which is what the engine being replaced does: honest, but it multiplies the
+jar across every subresource of a document realm for no information the page did not already have. And
+caching the jar in the page's `localStorage` so a document starts with a copy of its own — the store is the
+door's, a write has to be validated against it, and a page-side cache is exactly the second source of truth
+that produced this bug.
+
+Still open, and recorded as such: a page that reads `document.cookie` long after its mirror copies were
+consumed sees less than a plain browser until its next document. Re-seeding on ajax responses would close
+that at the cost the pile-up guard was built to avoid.
+
+## A page that writes cookies with `document.domain` is writing with the host we told it
+
+(2026-12-30, native engine.)
+
+**Symptom.** `github.com/nodejs/node` through the native engine read one cookie (`_octo`, the server's)
+where a plain browser and the engine being replaced read four. The three missing — `tz`, `cpu_bucket`,
+`preferred_color_mode` — are written by the page's own JavaScript about 600 ms into the load, and a poller
+installed *before* Lite's bundle ran showed they were never present at all: the writes were being discarded
+as they happened, not lost afterwards. No page error. Wikipedia's JS-written `enwikimwuser-sessionId` came
+through untouched, so the shim's write path was not broken in general — and a battery of writes issued by
+hand (bare, `path`+`max-age`, `SameSite=Lax`, `expires=`, `domain=github.com`, `Partitioned`, an encoded
+value, an empty value) all landed.
+
+**Cause.** GitHub's cookie helper (`core-*.js`, module 389901) takes the `Domain=` attribute of *every*
+cookie it sets from `document.domain`. Nothing virtualised that read, so on a realm document it answered
+`bl-u1000-….vt-proxy.example.com`, and `cookie.js` discards a whole write whose `Domain=` the site cannot
+claim (`domainMatches(realm.location.hostname, claimed)` — `github.com` does not match a realm host). Three
+writes, silently thrown away, on every GitHub page. The engine being replaced answers `github.com`, measured
+side by side in the same frame: `location.href`, `hostname` and `origin` answer the realm host on **both**
+engines, `document.URL` answers the site on both, and `document.domain` was the one read where they
+disagreed.
+
+**Fix.** `document-uri.js` — the module that already answers `document.URL`, `documentURI`, `Node.baseURI`
+and `Window.origin` in the page's currency — answers `Document.domain` too. The read is the site host off
+`realm.destination`, which is what makes it follow `pushState` like the browser's does. The write is checked
+against the site's domain family (narrowing allowed, widening not, as the browser rules) and remembered in
+the shim, because the browser keeps this value on the *origin* and the origin a realm document really has is
+the realm's; measured on WebKit, its own setter throws `SecurityError: Attempted to use a non-registrable
+domain` for the very value the page read a moment ago, so the shim has to stand in front of the setter and
+not only the getter. A claim outside both families reaches the browser's setter and gets the browser's
+error, and a foreign document (a frame's) keeps the browser's answer and the browser's rule, as every other
+read in that module does. After: github 4 = hammerhead 4 = plain 4, figma 2 → 3 = hammerhead, the named
+interaction gate 3/3, the eleven-site probe 11/11.
+
+**Rejected.** Teaching `cookie.js` to accept a `Domain=` naming the realm's *physical* host — it fixes the
+symptom for the pages that happen to read `document.domain`, and leaves every other page reading Lite's
+hostname out of a realm that only exists to hold one site. Leaving the property read-only, which would throw
+for the pages that narrow it. And patching `location.hostname`/`href` here as well: `window.location` is
+unforgeable, so the only door onto it is the rewrite (`engine/rewrite-js.cjs` wrapping the read in
+`__vt$loc`), and an un-rewritten read answers the realm host on both engines — parity, not a gap.
