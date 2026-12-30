@@ -12,6 +12,7 @@ const {Duplex} = require('node:stream');
 const crypto = require('node:crypto');
 const {LeaseConnections}=require('./lease-connections.cjs');
 const {applyServerHeaders}=require('./server-headers.cjs');
+const {GatewayRoutes}=require('./gateway-routes.cjs');
 const {engineRequire, hammerhead, toughCookie} = require('./engine.cjs');
 const Proxy = engineRequire('./src/classes/RammerheadProxy');
 const Session = engineRequire('./src/classes/RammerheadSession');
@@ -212,9 +213,10 @@ class BrowserGateway {
     this.server = http.createServer({maxHeaderSize:80*1024},(req,res) => this.receive(req,res));
     this.server.on('upgrade',(req,socket,head) => this.receive(req,socket,head));
     if(registry.isRealm)registry.wrap(this.server);
-    // The engine bundles (hammerhead.js alone is 590 KB) are addressed with
+    // The engine's own bundles (hammerhead.js alone is 590 KB) are addressed with
     // ?v=<etag>, so a new build is a new URL: let the browser keep them instead
     // of revalidating every 30 s, a round trip per script on every page load.
+    // This is the engine router's setting — Lite's routes carry their own.
     this.proxy.options.staticContentCaching={maxAge:31536000,mustRevalidate:false};
     // Upstream "disabled" logging currently logs everything (rank 0). Avoid
     // putting browsing URLs and capabilities in the service journal.
@@ -226,9 +228,12 @@ class BrowserGateway {
     // override CORS only after loading it, using original upstream permission.
     this.installCors();
     this.proxy.openSessions.set(this.session.id,this.session);
-    this.proxy.GET(workerModule.runtimePath,(req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, max-age=31536000, immutable');res.end(workerModule.source);});
-    this.proxy.GET('/__vt/bridge.js',{content:Buffer.from(bridgeSource),contentType:'application/javascript; charset=utf-8'});
-    this.proxy.GET('/__vt/client.js',(req,res) => {
+    // Lite's own routes, answered at the door before an engine is asked — the
+    // engine's router served them only because it owned the request.
+    this.routes=new GatewayRoutes();
+    this.routes.GET(workerModule.runtimePath,(req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, max-age=31536000, immutable');res.end(workerModule.source);});
+    this.routes.GET('/__vt/bridge.js',{content:Buffer.from(bridgeSource),contentType:'application/javascript; charset=utf-8'});
+    this.routes.GET('/__vt/client.js',(req,res) => {
       res.setHeader('Content-Type','application/javascript'); res.setHeader('Cache-Control','no-store');
       const params = new URL(req.url,'http://internal').searchParams;
       const document = params.get('document');
@@ -253,7 +258,7 @@ class BrowserGateway {
       if(this.adblock){try{adblockScript=youtubeAdblock.pageScript(new URL(document).hostname);}catch{}}
       res.end('window.__vtBrowserConfig='+JSON.stringify(config).replace(/</g,'\\u003c')+';\n'+adblockScript);
     });
-    this.proxy.GET('/__vt/map',(req,res) => {
+    this.routes.GET('/__vt/map',(req,res) => {
       try {
         const origin = new URL(req.url,registry.protocol+'//'+req.headers.host).searchParams.get('origin');
         const query=new URL(req.url,registry.protocol+'//'+req.headers.host).searchParams;
@@ -263,12 +268,12 @@ class BrowserGateway {
         res.end(JSON.stringify({physical,windowId:mapped?.windowId}));
       } catch { deny(res,400); }
     });
-    this.proxy.GET('/__vt/origin',(req,res)=>{
+    this.routes.GET('/__vt/origin',(req,res)=>{
       const physical=new URL(req.url,'http://internal').searchParams.get('physical');
       res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');
       res.end(JSON.stringify({origin:registry.isRealm && registry.realm(physical)?.resourceOnly?null:registry.original(physical)}));
     });
-    this.proxy.GET('/__vt/message-target',(req,res)=>{
+    this.routes.GET('/__vt/message-target',(req,res)=>{
       try {
         const query=new URL(req.url,'http://internal').searchParams;
         if(!registry.isRealm)throw new Error('Realm required');
@@ -286,7 +291,7 @@ class BrowserGateway {
         res.end(JSON.stringify({physical:target.physical}));
       }catch{deny(res,400);}
     });
-    this.proxy.POST('/__vt/worker',async(req,res)=>{
+    this.routes.POST('/__vt/worker',async(req,res)=>{
       const clientId=req.headers['x-browser-worker-id'];
       try {
         const originalUrl=require('./worker-location.cjs').validatedBlobIdentity(req.headers['x-browser-worker-url'],req.vtRealm.physical);
@@ -308,7 +313,7 @@ class BrowserGateway {
         deny(res,400);
       }
     });
-    this.proxy.GET('/__vt/worker',(req,res)=>this.serveWorker(req,res,new URL(req.url,'http://internal').searchParams.get('id')));
+    this.routes.GET('/__vt/worker',(req,res)=>this.serveWorker(req,res,new URL(req.url,'http://internal').searchParams.get('id')));
   }
   // One door, for a request and for a protocol upgrade alike. The header policy
   // is applied first, so a refusal at the gate carries it too; the gate then
@@ -324,6 +329,10 @@ class BrowserGateway {
       // still pending, the engine would serve a request the door already spent —
       // a form submitted twice, and a second writeHead on a finished response.
       if (await this.gate(req,res,upgrade) === true) return;
+      // Lite's own routes never reach an engine: they are the gateway answering
+      // for itself, on the other side of admission. An upgrade is a website's
+      // WebSocket, so it is never one of these.
+      if (!upgrade && this.routes.route(req,res)) return;
       if (upgrade) this.proxy._onUpgradeRequest(req,res,head);
       else this.proxy._onRequest(req,res);
     } catch (error) {
@@ -601,8 +610,12 @@ class BrowserGateway {
       return toProxyUrl.call(this,url,...args);
     };
     Context.prototype.resolveInjectableUrl = function(url) {
+      // Two tables hold static injectables now: Lite's own bridge lives at the
+      // door, the engine's bundles still behind it. Either way a static body is
+      // addressed by its own etag; anything else is versioned by the document.
       const asset=gateway.proxy.routes.get('GET '+url);
-      if(asset?.isStatic) return resolveInjectable.call(this,url)+'?v='+asset.handler.etag;
+      const etag=gateway.routes.etagFor(url) ?? (asset?.isStatic ? asset.handler.etag : undefined);
+      if (etag) return resolveInjectable.call(this,url)+'?v='+etag;
       return resolveInjectable.call(this,url) + '?document=' + encodeURIComponent(this.dest.url)
         + '&cap=' + encodeURIComponent(registry.isRealm?registry.relay():gateway.relayCapability) + '&nested=' + (this.isIframe ? '1' : '0')
         + (this.isIframe && this.req.vtSource && authorizeChild(this.req.vtSource,this.req.vtRealm)?'&parent='+encodeURIComponent(this.req.vtSource.physical):'')
