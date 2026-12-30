@@ -16,6 +16,9 @@
 // `engine/url-codec.cjs`, which has no dependency on the old engine at all — a
 // claim `engine/independence.test.js` enforces for the whole of `engine/`.
 //
+// It also answers one question that is not about an engine at all: which
+// `tough-cookie` the door's cookie policy uses (`toughCookie` below).
+//
 // WHY THE HAMMERHEAD ANSWER IS THE MODULE OBJECT ITSELF
 //
 // `codec('hammerhead')` hands back hammerhead's `utils/url` rather than a copy of
@@ -73,4 +76,50 @@ function codec(choice = engineChoice()) {
   return built.get(choice);
 }
 
-module.exports = {engineChoice, codec, CHOICES};
+// WHY THE COOKIE LIBRARY IS ASKED OF THE DOOR
+//
+// `cookie-policy.cjs`, `realm-policy.cjs` and `login-import.cjs` need a public-suffix
+// list and a cookie parser — a dependency, not an engine. Until Lite declared
+// `tough-cookie` itself, the only way to get one was through `engine.cjs`, which
+// resolves rammerhead's `package.json` the moment it is required: a process that had
+// chosen the native engine still could not answer "is this a first-party cookie?"
+// without the old engine on disk. So the answer is per choice, like the codec's.
+//
+// WHY BOTH CHOICES GET THE SAME COPY ANYWAY
+//
+// pnpm resolves both spellings to `.pnpm/tough-cookie@<version>/node_modules/tough-cookie`
+// and Node caches by real path, so the two lookups hand back one module object — which
+// is worth knowing rather than assuming, because tough-cookie's `setCookie` rejects a
+// `Cookie` built by a *different* copy of itself ("it *might* be a Cookie object from
+// another loaded version", in its own error text). Lite therefore pins the version the
+// old engine already uses; if a future hammerhead bump moves it, `cookie-library.test.cjs`
+// is what says so loudly instead of a jar silently dropping cookies.
+function nativeToughCookie() {
+  try { return require('tough-cookie'); }
+  catch (error) {
+    // In practice MODULE_NOT_FOUND on a release built with `--reuse`, whose
+    // node_modules was copied from a release that predates the declaration.
+    throw new Error('the native engine needs tough-cookie resolved for Lite itself, and it is not (' + error.code
+      + '); a release built with --reuse copies the previous release\'s node_modules, so install with INSTALL_DEPS=1');
+  }
+}
+
+function hammerheadToughCookie() {
+  return require('./engine.cjs').toughCookie;
+}
+
+const LIBRARY_BUILDERS = {hammerhead: hammerheadToughCookie, native: nativeToughCookie};
+const libraries = new Map();
+
+/**
+ * The cookie library behind the door's cookie policy: `{getPublicSuffix, Cookie}`.
+ * Same rule as `codec` — built once per choice, because callers hold on to it.
+ */
+function toughCookie(choice = engineChoice()) {
+  const build = LIBRARY_BUILDERS[choice];
+  if (!build) throw new Error('VT_BROWSER_ENGINE must be ' + CHOICES.join(' or ') + ' (got "' + choice + '")');
+  if (!libraries.has(choice)) libraries.set(choice, build());
+  return libraries.get(choice);
+}
+
+module.exports = {engineChoice, codec, toughCookie, CHOICES};

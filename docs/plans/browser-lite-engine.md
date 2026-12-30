@@ -385,11 +385,23 @@ says which it is.
   testcafe-hammerhead cannot be resolved. `gateway.cjs` itself still requires the old
   engine at module scope (eight modules before any request exists) and still hands every
   authorized request to `proxy._onRequest`, so a native-only host cannot start yet.
-- **The last thing the door needs the old engine for is `tough-cookie`** — a dependency,
-  not an engine: `cookie-policy.cjs` asks it for nothing else and `realm-origins.cjs`
-  inherits the question through `realm-policy.cjs`. Declaring it moves `pnpm-lock.yaml`,
-  and every host installs with `--frozen-lockfile`, so it wants a release of its own;
-  `engine-choice.test.cjs` pins the blocker and says to delete the test when it goes away.
+- **What the door still needs the old engine for is its cookie jar.** The dependency
+  question is closed: `tough-cookie` is declared in `proxy/package.json` (at the version
+  the old engine already used, so the public-suffix list and the parser are the same
+  bytes either way), `engine-choice.cjs` answers it per choice, and `cookie-policy.cjs`,
+  `realm-policy.cjs` and `login-import.cjs` now load in a process where
+  testcafe-hammerhead cannot be resolved. What is left is `cookie-store.cjs`, which *is*
+  hammerhead's `Cookies` class, and `gateway.cjs`'s module-scope require — both pinned by
+  `engine-choice.test.cjs`. `cookie-library.test.cjs` pins the hazard that made this worth
+  a seam of its own: tough-cookie refuses a `Cookie` built by another copy of itself, so
+  the two choices must keep resolving to one module object.
+- **A dependency change is a deploy of its own.** `build-release.py` compares
+  `package.json` and `pnpm-lock.yaml` byte-for-byte with the installed release when it is
+  given `--reuse` (which is what every ordinary update gives it) and refuses with
+  "Dependencies changed; explicitly build with --download". So the first Lite deploy of
+  this revision has to be an `INSTALL_DEPS=1 PNPM_JS=…` install; the ones after it reuse
+  the node_modules this one laid down — including a top-level `tough-cookie`, without
+  which a native-mode process cannot start.
 - **`viewer.cjs` and `worker-module-runtime.cjs`** still call the old engine's page and
   script processors by name, which is job 2 rather than the door's problem.
 - **`srcdoc` and `<template>`** are deferred in `rewrite-html.cjs`, and a `<link>`

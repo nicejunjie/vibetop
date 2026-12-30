@@ -1,5 +1,5 @@
 'use strict';
-const {toughCookie} = require('./engine.cjs');
+const toughCookie = require('./engine-choice.cjs').toughCookie();
 const {useCookieJar} = require('./origin-policy.cjs');
 function sameSite(a, b) {
   try {

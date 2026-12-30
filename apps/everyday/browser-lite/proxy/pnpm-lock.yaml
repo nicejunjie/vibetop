@@ -14,6 +14,9 @@ importers:
       rammerhead:
         specifier: https://github.com/binary-person/rammerhead/archive/ee5fbb7837f5fe752c4b82c18184f42449678d5b.tar.gz
         version: https://github.com/binary-person/rammerhead/archive/ee5fbb7837f5fe752c4b82c18184f42449678d5b.tar.gz
+      tough-cookie:
+        specifier: 4.1.3
+        version: 4.1.3
 
 packages:
 

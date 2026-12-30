@@ -103,20 +103,34 @@ test('and the same load fails without the switch, which is what makes the test a
   assert.match(result.why,/vt-no-old-engine/,'and it fails for the reason the guard gives, not some other');
 });
 
-test('what the door still needs the old engine for is tough-cookie, a dependency rather than an engine',()=>{
-  // `cookie-policy.cjs` asks the old engine for exactly one thing: the cookie
-  // library behind `getPublicSuffix` and `Cookie.parse`. Until `tough-cookie` is a
-  // declared dependency of Lite itself, that question drags testcafe-hammerhead
-  // into a process that chose the native engine — and `realm-origins.cjs` inherits
-  // it through `realm-policy.cjs`, which asks the same question. The failure is
-  // pinned rather than fixed here, because fixing it moves pnpm-lock.yaml and so
-  // the frozen-lockfile install on every host: a change to make on its own, with a
-  // release in view (docs/plans/browser-lite-engine.md, "What the native engine
-  // cannot do yet").
-  const result=loadWithoutTheOldEngine('cookie-policy.cjs',{VT_BROWSER_ENGINE:'native'});
-  assert.equal(result.ok,false,'if this starts passing, tough-cookie has become a declared dependency — delete this test and say so in the plan');
-  assert.match(result.why,/vt-no-old-engine/,'the guard refused it, so this is the engine being asked for and not a package missing from the store: '+result.why.slice(0,200));
-  assert.match(result.why,/engine\.cjs/,'and the stack names the module that asked, which is the one to change');
+test('the cookie policy loads with the old engine absent, once the native engine is chosen',()=>{
+  // These three asked the old engine for exactly one thing: the cookie library behind
+  // `getPublicSuffix` and `Cookie.parse` — a dependency, not an engine. `tough-cookie`
+  // is now declared in `proxy/package.json`, so answering "is this a first-party
+  // cookie?" no longer drags testcafe-hammerhead into a process that chose the native
+  // engine, and `realm-origins.cjs` stops inheriting it through `realm-policy.cjs`.
+  const wanted='cookie-policy.cjs,realm-policy.cjs,login-import.cjs';
+  const result=loadWithoutTheOldEngine(wanted,{VT_BROWSER_ENGINE:'native'});
+  assert.equal(result.ok,true,'it failed for: '+result.why);
+  assert.equal(result.out,'loaded native: cookie-policy.cjs + realm-policy.cjs + login-import.cjs');
+});
+
+test('and those three are what the switch bought, because without it they still load the old engine',()=>{
+  // The default answer is the old engine, resolved through `engine.cjs` — so the
+  // test above means nothing unless the same load fails with the switch absent.
+  const result=loadWithoutTheOldEngine('cookie-policy.cjs',{});
+  assert.equal(result.ok,false,'a host that says nothing still gets hammerhead, cookie library included');
+  assert.match(result.why,/vt-no-old-engine/,'and it fails for the reason the guard gives: '+result.why.slice(0,200));
+});
+
+test('what the door still needs the old engine for is its cookie jar',()=>{
+  // `cookie-store.cjs` *is* hammerhead's jar (`require('tough-cookie')` inside
+  // `testcafe-hammerhead/lib/session/cookies`), so a native-mode process cannot own
+  // cookies with it until the jar is Lite's own. Pinned so the list of what is left
+  // has one home: when the jar moves behind the native engine, delete this test.
+  const jar=loadWithoutTheOldEngine('cookie-store.cjs',{VT_BROWSER_ENGINE:'native'});
+  assert.equal(jar.ok,false,'cookie-store is the old engine\'s jar: '+jar.why.slice(0,200));
+  assert.match(jar.why,/vt-no-old-engine/,'and for the engine, not for some package missing from the store');
 });
 
 test('the guard refuses both spellings, so a bare require cannot slip past it',()=>{

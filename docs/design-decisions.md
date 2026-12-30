@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_653 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_654 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -676,6 +676,7 @@ _653 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: an XHR's credentials are only known at `send`, so the shim corrects the address there](#browser-lite-an-xhrs-credentials-are-only-known-at-send-so-the-shim-corrects-the-address-there)
 - [Browser Lite: the client bundle is run in a VM, because a `require` cannot see what a page sees](#browser-lite-the-client-bundle-is-run-in-a-vm-because-a-require-cannot-see-what-a-page-sees)
 - [Browser Lite: the client bundle is served as one file, and its shape is checked at boot](#browser-lite-the-client-bundle-is-served-as-one-file-and-its-shape-is-checked-at-boot)
+- [Browser Lite: the door's cookie library is Lite's dependency, not the engine's](#browser-lite-the-doors-cookie-library-is-lites-dependency-not-the-engines)
 
 <!-- END TOC -->
 
@@ -24753,3 +24754,47 @@ time (a deploy that lost a file would then fail per page rather than at boot). O
 recorded too: the source-grep test for the route passed while the code had a typo in the
 variable name, because the test had copied it — the assertion that caught the bug was the
 one that asked the router for the URL.
+
+## Browser Lite: the door's cookie library is Lite's dependency, not the engine's
+
+**Symptom.** With `VT_BROWSER_ENGINE=native` set, the door still could not start on a host
+without rammerhead. `cookie-policy.cjs` asks the engine for nothing but a public-suffix list
+and a cookie parser, yet requiring it pulled in `engine.cjs`, whose first act is
+`require.resolve('rammerhead/package.json')` — and `realm-origins.cjs` inherited the whole
+engine through `realm-policy.cjs`, which asks the same question.
+
+**Cause.** `tough-cookie` was never Lite's dependency; it arrived inside
+testcafe-hammerhead's tree, and pnpm's strict layout means a package that is not declared at
+the top level cannot be *resolved* from the top level — `require('tough-cookie')` fails from
+`proxy/` while hammerhead's own copy sits one `.pnpm` directory away. So the only way to ask
+"is this a first-party cookie?" was to load the engine: a dependency wearing an engine's
+clothes.
+
+**Fix.** Declare `tough-cookie` in `proxy/package.json` **at the version the old engine
+already uses** (4.1.3), because that public-suffix list *is* the first-party boundary — a
+version skew between the two sides of a switch would be two different security answers, not
+two different speeds. `engine-choice.cjs` answers it per choice, exactly like the codec:
+`hammerhead` returns `engine.cjs`'s copy (the same object as today, resolved through the
+engine's tree), `native` resolves Lite's own and, when it cannot, names the fix instead of
+ending in `Cannot find module` — a release built with `--reuse` copies the *previous*
+release's node_modules, so a host can legitimately be one release behind the declaration.
+Both spellings land on the same physical directory, because pnpm dedupes by version and Node
+caches modules by real path, so a process gets **one** module object; that is worth pinning
+rather than assuming, because tough-cookie's `setCookie` refuses a `Cookie` built by another
+copy of itself ("it *might* be a Cookie object from another loaded version", in its own error
+text) — `cookie-library.test.cjs` pins the identity, the suffix answers and that table's
+quirks (`localhost` throws, an IP answers `68.43`, which is why `realm-policy` special-cases
+IPs). The three policy modules ask the door, and `engine-choice.test.cjs` pins the *next*
+blocker rather than this one: `cookie-store.cjs`, which is hammerhead's `Cookies` class.
+
+**Rejected.** Resolving through the engine's tree in native mode when the top level has no
+copy (it silently keeps the old engine on a host declared free of it, which is the one thing
+the milestone is testing); bumping to tough-cookie 5 in the same breath (a behaviour change
+smuggled into a plumbing change, and 4.1.3 is what today's cookies are parsed with); handing
+each module the *function* instead of the library (every call site would grow a `()`; the
+seam resolves once at boot, like `codec()`, and a module that resolved per call could resolve
+differently after a hot deploy). Note for the deploy: `build-release.py` compares
+`package.json` and `pnpm-lock.yaml` with the installed release on a `--reuse` build and
+refuses if they differ, so a commit that changes a dependency has to be deployed by an
+explicit `INSTALL_DEPS=1 PNPM_JS=…` install — by design, since `--reuse` would otherwise ship
+a manifest describing a node_modules it does not have.

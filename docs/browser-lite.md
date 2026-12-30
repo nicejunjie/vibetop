@@ -159,6 +159,13 @@ Lite updates patch only their managed parts of the actual installed nginx site;
 all other bytes must remain identical. OnlyOffice callback hosts remain allowed.
 The normal installer uses the same generator and deployment lock.
 
+An ordinary update **reuses** the installed release's `node_modules`, and the builder
+refuses to do that when `package.json` or `pnpm-lock.yaml` differ from the installed
+release ("Dependencies changed; explicitly build with --download"). So the first update
+after a dependency change must be an explicit `INSTALL_DEPS=1 PNPM_JS=/path/to/pnpm.cjs
+./install-proxy.py`, which installs into a throwaway store and lays down the
+`node_modules` later updates reuse.
+
 Before replacing config/site, the installer writes a durable recovery journal at
 `/var/lib/vibetop/browser-proxy-deploy/pending.json`. It validates nginx before
 committing the release config. Only changed nginx content triggers a reload.
