@@ -84,7 +84,7 @@
       ['vibetopRewriteHtml', 'rewriteHtml'], ['vibetopHtmlSink', 'createHtmlSink'],
       ['vibetopRewriteCss', 'rewriteCss'], ['vibetopCssSink', 'createCssSink'],
       ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim'],
-      ['vibetopDocumentUri', 'createDocumentUri']];
+      ['vibetopDocumentUri', 'createDocumentUri'], ['vibetopPerformance', 'createPerformanceShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -100,6 +100,7 @@
     const createMessageShim = globals.vibetopMessageShim.createMessageShim;
     const createReferrerShim = globals.vibetopReferrer.createReferrerShim;
     const createDocumentUri = globals.vibetopDocumentUri.createDocumentUri;
+    const createPerformanceShim = globals.vibetopPerformance.createPerformanceShim;
     const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
     const rewriteCss = globals.vibetopRewriteCss.rewriteCss;
 
@@ -198,6 +199,19 @@
       try { return new URL(String(value), parsed.destUrl).href; } catch { return String(value); }
     }
 
+    // One step further than the read above: an address that is *ours* — one this bundle built —
+    // answers the site address it stands for. The DOM URL getters read through this every day;
+    // the performance shim gets it too, because the browser's own record of how the document
+    // arrived is a proxy URL and the page reading it has never heard of realms
+    // (`engine/client/performance-shim.js`).
+    function readAsDestination(value) {
+      try {
+        const proxied = codec.parseProxyUrl(String(value));
+        if (proxied && proxied.destUrl) return proxied.destUrl;
+      } catch { /* not one of ours, and not a URL — the read below decides */ }
+      return resolveUrlAsDest(value);
+    }
+
     const realm = createRealm({
       physical,
       destination: parsed.destUrl,
@@ -231,6 +245,14 @@
     // translating the raw value, so a `pushState` moves the address a page reads next
     // (`engine/client/document-uri.js`).
     const documentUri = createDocumentUri({globals, realm, parse: codec.parseProxyUrl});
+
+    // What the browser remembers about how this document arrived (`engine/client/performance-shim.js`).
+    // The navigation timing entry is the browser's own record of the address it navigated to — the
+    // whole proxy URL for a realm document — and analytics code validates it as the site's entry
+    // address: measured 2026-12-30, ChatGPT's `page-view` telemetry answered `400 Invalid app entry
+    // URL` to the realm host where the engine being replaced, recording the site address, got a 204.
+    // Only the navigation entry is translated; resource entries answer proxy URLs on both engines.
+    const performanceShim = createPerformanceShim({resolve: readAsDestination});
 
     // The globals a rewritten script body names. Installed unconditionally, because the
     // rewrite is a server-side decision the page cannot see: if this document's script was
@@ -337,6 +359,7 @@
     const messages = messageShim.patch(globals);
     const refs = referrer ? referrer.patch(globals) : {patched: [], skipped: ['document.referrer']};
     const uris = documentUri.patch(globals);
+    const timings = performanceShim.patch(globals);
 
     // The seam Lite's own page code asks of an engine (`engine/client/engine-api.js`). The
     // bridge is spliced after this bundle and reads four URL names off it; until they are
@@ -363,7 +386,7 @@
 
     const report = {
       realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink, cssSink, messageShim, referrer,
-      documentUri,
+      documentUri, performanceShim,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
       // it did but no config reached this document — either way every stranger's URL is being
@@ -373,9 +396,9 @@
       destination: parsed.destUrl,
       session, window,
       installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched,
-        workers.patched, markup.patched, styles.patched, messages.patched, refs.patched, uris.patched),
+        workers.patched, markup.patched, styles.patched, messages.patched, refs.patched, uris.patched, timings.patched),
       skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
-        workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped, uris.skipped),
+        workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped),
       // Not a snapshot: frames are adopted as the page reaches them, so this object's two arrays
       // grow after the report is built, and a diagnostics read of `__vtClient.frames.patched`
       // answers what the page's own frames have been given *so far*. (`names.frames` is the

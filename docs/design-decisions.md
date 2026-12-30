@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_714 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_715 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -737,6 +737,7 @@ _714 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A page's delete has to say which domain it means, or the next load hands the cookie back](#a-pages-delete-has-to-say-which-domain-it-means-or-the-next-load-hands-the-cookie-back)
 - [The version of HTTP the site is dialled in decides whether Cloudflare answers with the page](#the-version-of-http-the-site-is-dialled-in-decides-whether-cloudflare-answers-with-the-page)
 - [A frame the page names is handed to the door on the page's own realm](#a-frame-the-page-names-is-handed-to-the-door-on-the-pages-own-realm)
+- [The browser's own record of how the document arrived answers in the wrong currency](#the-browsers-own-record-of-how-the-document-arrived-answers-in-the-wrong-currency)
 
 <!-- END TOC -->
 
@@ -27263,3 +27264,36 @@ still the parent's, so every later rule that reads the realm's context (cookies,
 children) would read the wrong one. And a synchronous `/__vt/map?kind=iframe` round trip per new iframe
 origin — that is the per-origin sync XHR that blocked weather.com for ~14 s on the engine being replaced,
 paid again on every page that builds iframes in a loop.
+
+## The browser's own record of how the document arrived answers in the wrong currency
+
+**Symptom.** ChatGPT's `unauth-mweb/events/page-view` telemetry POST answered `400` on the native engine
+and `204` on the engine being replaced — the only failure on an otherwise-equal load. The site's own words,
+which the door's diagnostics finally surfaced: `Invalid app entry URL`.
+
+**Cause.** The posted `entryUrl` is read out of `performance.getEntriesByType('navigation')[0].name` —
+the browser's own record of the address it navigated to. Every other address a page reads had been
+translated into site currency by some shim; this one belonged to no shim, so a realm document handed the
+analytics validator its whole proxy URL, signed capability included, and the site — validating the entry
+address against its own origin — was right to refuse it. Measured on Wikipedia for the comparison: the
+engine being replaced answers the site address for the *navigation* entry, and proxy URLs for *resource*
+entries; only the navigation entry differs between the engines.
+
+**Fix.** `engine/client/performance-shim.js`, installed by the bundle: the navigation entry answers in
+site currency through every read path — `getEntriesByType`, `getEntries`, `getEntriesByName` (including
+the lookup by the site address the page was served, which the browser alone cannot answer), and buffered
+`PerformanceObserver` delivery. The translated entry is a *copy* over the same prototype — every field of
+a real entry is a getter with no setter, so assigning `name` throws in strict code and the catch would
+quietly return the untranslated entry — and `instanceof PerformanceNavigationTiming` survives. The reader
+it translates with is the installer's `readAsDestination`: one of ours answers the destination it stands
+for, anything else resolves against this document like every other read. Measured afterwards: native's
+navigation entry answers `https://en.wikipedia.org/wiki/Ada_Lovelace` where it had answered the realm
+host, and ChatGPT's `page-view` posts `entryUrl: "https://chatgpt.com/"` and answers `204`, 402 bytes,
+the same shape the engine being replaced sends.
+
+**Rejected.** Translating resource entries too — both engines answer those in realm currency (measured),
+and a perf pipeline that groups by URL does not care whose host it groups under; translating only here
+would be a third answer nobody has. Rewriting the entry on the door — it is the *browser* that records
+the name, after the door has long finished with the bytes. And patching `Performance.prototype` rather
+than the instance — the same reach either way, and an instance property keeps a worker that lacks the
+patched class from inheriting a half-install.

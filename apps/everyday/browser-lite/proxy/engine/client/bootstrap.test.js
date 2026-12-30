@@ -13,6 +13,7 @@ const { createFetchShim } = require('./fetch-shim.js');
 const { createCookieShim } = require('./cookie.js');
 const { createReferrerShim } = require('./referrer-shim.js');
 const { createDocumentUri } = require('./document-uri.js');
+const { createPerformanceShim } = require('./performance-shim.js');
 const { createJsHelpers } = require('./js-helpers.js');
 const { createHistoryShim } = require('./history-shim.js');
 const { createWorkerShim } = require('./worker-shim.js');
@@ -76,6 +77,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopRewriteCss: {rewriteCss},
     vibetopCssSink: {createCssSink},
     vibetopMessageShim: {createMessageShim},
+    vibetopPerformance: {createPerformanceShim},
     // The window's own history, and the listener registry a `popstate` arrives
     // through: what the history shim compares `this` against, and what it must not
     // throw at when a context has neither.
@@ -273,6 +275,26 @@ test('a frame the page names is handed to the door on this page\'s own realm', (
   const asset = codec.parseProxyUrl(globals.calls.find(entry => entry.via === 'fetch').input);
   assert.equal(asset.proxy.hostname, realmHost(KEY, 'https://cdn.example', AFFIXES).slice('https://'.length),
     'while an asset of another origin is digested as usual — the frame rule is the frame\'s: ' + asset.proxy.hostname);
+});
+
+test('the browser\'s own record of how the document arrived answers the site address', () => {
+  // The wiring the shim's own file cannot make: it translates with the reader the installer
+  // hands it, and the installer holds the only copy of what this document's address *means*.
+  // Give the shim the plain resolver and every entry still reads as the realm — ChatGPT's
+  // telemetry validator, measured 2026-12-30, answers that `400 Invalid app entry URL`.
+  const globals = fakeWindow();
+  globals.performance = {
+    entries: [{name: PHYSICAL, entryType: 'navigation',
+      toJSON() { return {name: this.name, entryType: this.entryType}; }}],
+    getEntriesByType(type) { return this.entries.filter(entry => entry.entryType === type); },
+    getEntries() { return this.entries.slice(); },
+    getEntriesByName(name) { return this.entries.filter(entry => entry.name === name); },
+  };
+  const report = createClientBundle({globals, codec});
+  assert.ok(report.installed.includes('performance.getEntriesByType'),
+    'the performance shim is part of the install: ' + report.installed.join(', '));
+  assert.equal(globals.performance.getEntriesByType('navigation')[0].name, 'https://site.example/a/b?x=1',
+    'the entry the browser recorded in realm currency reads to the page in site currency');
 });
 
 test('CSS the page hands the browser after the sheets were served goes through the door', () => {
