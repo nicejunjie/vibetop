@@ -5,7 +5,7 @@ const codec = require('../url-codec.cjs');
 const { createRealm } = require('./realm.js');
 const { createDocumentUri, READS } = require('./document-uri.js');
 
-// The three reads are answered from two places — this document from the realm, every other document
+// These reads are answered from two places — this document from the realm, every other document
 // by reading the proxy URL the browser has — so the fixture builds both: a realm at a real proxy
 // address (the codec's own builder, not a hand-written string), and documents whose raw getters
 // answer what a browser sitting on that address would answer.
@@ -23,9 +23,9 @@ function realm({ destination = 'https://site.example/docs/readme' } = {}) {
 }
 
 /**
- * A window with the four reads in the shape a browser has them: on the prototypes, with the raw
- * answers a realm document's browser gives (the proxy URL, and the realm origin), and a setter on
- * none of them.
+ * A window with the reads in the shape a browser has them: on the prototypes, with the raw
+ * answers a realm document's browser gives (the proxy URL, the realm host and origin), and a setter
+ * on all but `domain`.
  */
 function documentWindow({ raw = PHYSICAL, over = {} } = {}) {
   // `Document.prototype` under `Node.prototype`, as a browser has them: that is what makes
@@ -39,6 +39,24 @@ function documentWindow({ raw = PHYSICAL, over = {} } = {}) {
   Object.defineProperties(Document.prototype, {
     URL: { get() { return this.__raw === undefined ? raw : this.__raw; }, configurable: true, enumerable: true },
     documentURI: { get() { return this.__raw === undefined ? raw : this.__raw; }, configurable: true, enumerable: true },
+    // `document.domain`, in the shape WebKit has it (measured 2026-12-30 on en.wikipedia.org): an
+    // accessor on `Document.prototype`, configurable, answering the host the document is *really* on and
+    // accepting only a narrowing of it — `SecurityError: Attempted to use a non-registrable domain` for
+    // a claim outside that family. The host a realm document is really on is the realm's, so the
+    // browser's own setter refuses the site's name; that refusal is what the sink stands in front of.
+    domain: {
+      get() {
+        const host = this.__domain !== undefined ? this.__domain : new URL(this.__raw === undefined ? raw : this.__raw).hostname;
+        return this.__domainThrows ? (() => { throw new Error('a cross-origin document'); })() : host;
+      },
+      set(value) {
+        const host = this.__domain === undefined ? new URL(this.__raw === undefined ? raw : this.__raw).hostname : this.__domain;
+        const claimed = String(value).replace(/^\.+/, '');
+        if (claimed && (host === claimed || host.endsWith('.' + claimed))) { this.__domain = claimed; return; }
+        throw new Error('Attempted to use a non-registrable domain.');
+      },
+      configurable: true, enumerable: true,
+    },
   });
   // The window, as a browser has it: `origin` on `Window.prototype`, answering the *physical* origin
   // (the realm host, for a realm document), and the global object being the window itself — which is
@@ -75,7 +93,7 @@ function documentWindow({ raw = PHYSICAL, over = {} } = {}) {
 const sink = (options = {}) => createDocumentUri(Object.assign(
   { realm: realm(), parse: codec.parseProxyUrl }, options));
 
-test('this document answers the realm address, all three times', () => {
+test('this document answers the realm address every way it reads it', () => {
   // The measured case: `document.baseURI` handing a page a realm host where the engine being
   // replaced hands it the site.
   const globals = documentWindow();
@@ -130,7 +148,51 @@ test('a browser that keeps `origin` on the window itself is patched there', () =
   assert.ok(report.patched.includes('Window.origin'), JSON.stringify(report));
   assert.equal(globals.origin, 'https://site.example', 'the site origin, off the window itself: ' + globals.origin);
   assert.deepEqual(sink({ globals: {} }).patch({}), {patched: [], skipped: READS.map(([i, n]) => i + '.' + n)},
-    'and a context with neither home still reports all four as skipped');
+    'and a context with neither home still reports every read as skipped');
+});
+
+test('`document.domain` answers the host the page believes it is on', () => {
+  // GitHub takes the `Domain=` of every cookie it writes out of this read (`core-*.js`, module 389901),
+  // and `cookie.js` discards a write whose domain the site cannot claim. Measured on
+  // github.com/nodejs/node: the engine being replaced writes `tz`, `cpu_bucket` and
+  // `preferred_color_mode` about 600 ms into the load, this engine wrote none of them — the read had
+  // answered `bl-u1000-…`, so every write was thrown away before it reached the jar.
+  const globals = documentWindow();
+  assert.equal(globals.document.domain, REALM_HOST, 'what the browser alone answers: ' + globals.document.domain);
+  sink({ globals }).patch();
+  assert.equal(globals.document.domain, 'site.example', 'the site host, not the realm\'s: ' + globals.document.domain);
+  // The write a page reaches for is the name it was just given, and that is the write the browser's own
+  // rule refuses, because the host the document is really on is the realm's.
+  const before = documentWindow();
+  assert.throws(() => { before.document.domain = 'site.example'; }, /non-registrable/,
+    'the browser alone refuses it: ' + REALM_HOST);
+  const page = documentWindow();
+  sink({ globals: page }).patch();
+  page.document.domain = 'site.example';
+  assert.equal(page.document.domain, 'site.example', 'the shim accepts its own answer back: ' + page.document.domain);
+  // Narrowing still works, still cannot be undone, and a stranger is still the browser's to refuse.
+  page.document.domain = 'example';
+  assert.equal(page.document.domain, 'example', 'a suffix of the site host: ' + page.document.domain);
+  assert.throws(() => { page.document.domain = 'site.example'; }, /non-registrable/,
+    'and a page cannot widen the domain back out, as in a browser');
+  assert.throws(() => { page.document.domain = 'elsewhere.example'; }, /non-registrable/,
+    'a domain of nobody\'s: ' + page.document.domain);
+});
+
+test('a foreign document keeps the browser\'s answer and the browser\'s rule', () => {
+  // A frame's document is another realm's page, and it runs this sink for itself; until it does, the
+  // honest reading of its `domain` is the one the browser gave, and its writes are the browser's too.
+  const globals = documentWindow();
+  sink({ globals }).patch();
+  const frame = Object.create(globals.Document.prototype);
+  frame.__raw = url('https://cdn.example/app.js');
+  assert.equal(frame.domain, REALM_HOST, 'passed through, not answered from this realm: ' + frame.domain);
+  frame.domain = 'vt-proxy.example';
+  assert.equal(frame.domain, 'vt-proxy.example', 'the browser\'s own narrowing still applies: ' + frame.domain);
+  assert.throws(() => { frame.domain = 'site.example'; }, /non-registrable/, 'and its refusal');
+  const unreadable = Object.create(globals.Document.prototype);
+  unreadable.__domainThrows = true;
+  assert.throws(() => unreadable.domain, /cross-origin/, 'a document this page cannot read still throws');
 });
 
 test('a document that is not this one is translated, not answered', () => {
@@ -172,7 +234,8 @@ test('a browser without one of the reads is a skip, not a throw', () => {
   const globals = documentWindow();
   delete globals.Document.prototype.documentURI;      // an engine that never exposed it
   const report = sink({ globals }).patch();
-  assert.deepEqual(report.patched, ['Document.URL', 'Node.baseURI', 'Window.origin'], JSON.stringify(report));
+  assert.deepEqual(report.patched, ['Document.URL', 'Node.baseURI', 'Window.origin', 'Document.domain'],
+    JSON.stringify(report));
   assert.deepEqual(report.skipped, ['Document.documentURI']);
   const worker = sink({ globals: {} }).patch({});
   assert.deepEqual(worker.patched, [], 'a worker has neither prototype');
@@ -190,7 +253,7 @@ test('patching twice still answers once', () => {
 });
 
 test('a read-only property stays read-only', () => {
-  // The browser has no setter on any of the three; an assignment must still fail (strict) or drop
+  // The browser has no setter on the addresses; an assignment must still fail (strict) or drop
   // (sloppy) exactly as it did, rather than acquiring a setter Lite invented.
   const globals = documentWindow();
   sink({ globals }).patch();

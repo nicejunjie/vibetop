@@ -3,8 +3,8 @@
   else root.vibetopDocumentUri=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // The addresses a page reads about itself — its document's, and its window's origin — answered in
-  // the page's currency.
+  // The addresses a page reads about itself — its document's, its window's origin, and the host it
+  // believes it is on — answered in the page's currency.
   //
   // WHAT THE BROWSER ANSWERS, MEASURED
   //
@@ -49,8 +49,8 @@
   // the missing setter alone keeps an assignment's failure exactly where it was.
   //
   // `document.documentURI` aside, the rest of `Document`'s addresses — `document.cookie` is
-  // `cookie.js`, `document.referrer` is `referrer-shim.js`, and `document.domain` is a different
-  // question (it is an origin Lite does not have).
+  // `cookie.js`, `document.referrer` is `referrer-shim.js`, and `document.domain` is this module's too
+  // (see the section below: it is the host the page believes it is on, which is the site's).
   //
   // `<base href>` itself, which is a DOM URL property and already virtualised by `dom-urls.js`; what
   // this module answers is the *computed* `baseURI` that a `<base>` produces, which is the browser's
@@ -71,6 +71,31 @@
   // frame the door served runs this same sink for itself, so the foreign windows that have their own
   // answer are the ones that get it.
   //
+  // WHY `document.domain` IS HERE, THOUGH IT IS NOT AN ADDRESS
+  //
+  // It is the host the page believes it is on, and a page *writes with it*. GitHub's cookie helper
+  // (`core-*.js`, module 389901) takes the `Domain=` attribute of every cookie it sets from
+  // `document.domain` — measured 2026-12-30 on `github.com/nodejs/node`: on the engine being replaced the
+  // page writes `tz`, `cpu_bucket` and `preferred_color_mode` about 600 ms into the load and reads all
+  // three back; on this engine it writes none of them and the realm's cookie string holds only the
+  // server's `_octo`. The reason is arithmetic, not an exception: the read answered
+  // `bl-u1000-….vt-proxy.example.com`, and `cookie.js` refuses a `Domain=` the site cannot claim, so the
+  // whole write was discarded — three times, silently, on every GitHub page.
+  //
+  // The browser keeps this value on the *origin*, and the origin a realm document really has is the
+  // realm's — which is why the read was once left alone here. But the page is not shown that origin
+  // anywhere else (`Window.origin` two sections above is answered in site currency), so leaving this one
+  // raw gave the page two hostnames for one site, and the cookie jar was where it cost.
+  //
+  // The write is answered here for the same reason. Measured on WebKit: the accessor is on
+  // `Document.prototype`, configurable, and its setter checks a claimed domain against the host the
+  // document is on, throwing `SecurityError: Attempted to use a non-registrable domain` for a stranger.
+  // The host the document is *really* on is the realm's, so the browser's own rule refuses exactly the
+  // value the page read a moment ago; the check is therefore made against the site's domain — narrowed by
+  // whatever the page has already set, so it still cannot be widened back — and the accepted value is
+  // remembered here, because the origin the browser would have stored it on is not this document's. A
+  // claim outside both families still reaches the browser's setter, and gets the browser's error.
+  //
   // `location` itself, which is not this module's to answer: `window.location` is an unforgeable
   // property, so the only door onto it is the rewrite (`engine/rewrite-js.cjs` wraps the read in
   // `__vt$loc`), and a read that pass does not reach answers the realm host on *both* engines —
@@ -82,7 +107,7 @@
   // Each read answers from one of two places, and the pair says which: `ours` is whether the value
   // belongs to the realm this bundle stands for, and `value` is the answer when it does.
   const READS = [['Document', 'URL', 'document'], ['Document', 'documentURI', 'document'],
-    ['Node', 'baseURI', 'document'], ['Window', 'origin', 'origin']];
+    ['Node', 'baseURI', 'document'], ['Window', 'origin', 'origin'], ['Document', 'domain', 'domain']];
 
   /**
    * `createDocumentUri({globals, realm, parse})`
@@ -135,9 +160,39 @@
       try { return new URL(realm.destination).origin; } catch { return null; }
     }
 
+    // The same address one property further down: the host, which is what `document.domain` answers a
+    // page until the page narrows it to a registrable suffix.
+    function siteHost() {
+      try { return new URL(realm.destination).hostname.toLowerCase(); } catch { return null; }
+    }
+
+    // What the page last wrote to `document.domain`. The browser keeps this on the *origin*, and the
+    // origin a realm document really has is the realm's, so it is kept here instead — and a new document
+    // is a new shim, which is the only thing that clears it.
+    let siteDomain = null;
+
+    /**
+     * `document.domain`'s setter, built over the native one this module replaced. The browser checks a
+     * claimed domain against the host the document is on, and the host it is really on is the realm's —
+     * so the browser's own rule refuses the very value the page read a moment ago. Checked against the
+     * site host instead; a claim that is neither that host nor one of its suffixes goes back to the
+     * browser, which answers with its `SecurityError`.
+     */
+    function siteDomainSetter(nativeSet) {
+      return function (value) {
+        // The browser checks the claim against the domain the document has *now*, so a page that has
+        // narrowed it cannot widen it back; the same rule is kept here, one host earlier — the site's,
+        // because the realm host the browser would check against is not a name the page was ever told.
+        const current = siteDomain || siteHost(), claimed = String(value).trim().toLowerCase().replace(/^\.+/, '');
+        if (current && claimed && (claimed === current || current.endsWith('.' + claimed))) { siteDomain = claimed; return; }
+        if (nativeSet) nativeSet.call(this, value);
+      };
+    }
+
     const ANSWERS = {
       document: {ours: isThisDocument, value: () => realm.destination},
       origin: {ours: isThisWindow, value: realmOrigin},
+      domain: {ours: isThisDocument, value: () => siteDomain || siteHost(), setWith: siteDomainSetter},
     };
     READS.forEach(([, , kind]) => {
       if (!ANSWERS[kind]) throw new Error('the document-uri sink has no answer for a ' + kind + ' read');
@@ -166,6 +221,15 @@
         const holder = proto && typeof (Object.getOwnPropertyDescriptor(proto, name) || {}).get === 'function' ? proto : win;
         const found = holder && Object.getOwnPropertyDescriptor(holder, name);
         if (!found || typeof found.get !== 'function') { skipped.push(label); continue; }
+        // A read this module answers in the site's currency needs this module's rule for its *write*
+        // too, because the browser's rule is about the host the document is really on. Every other read
+        // keeps the browser's setter — including a foreign document's, which has its own answer.
+        const setter = answer.setWith
+          ? function (value) {
+            if (answer.ours(this)) return answer.setWith(found.set).call(this, value);
+            if (found.set) found.set.call(this, value);
+          }
+          : found.set;
         try {
           Object.defineProperty(holder, name, {
             configurable: found.configurable !== false, enumerable: found.enumerable !== false,
@@ -178,7 +242,7 @@
             },
             // `undefined` when the browser has none, which keeps an assignment failing exactly as it
             // did before this getter was stood in front of it.
-            set: found.set,
+            set: setter,
           });
           patched.push(label);
         } catch { skipped.push(label); }
