@@ -25,10 +25,19 @@ const SHELL_ORIGIN = 'https://service.example.com';
  * must not change the answer.
  */
 function frame({ depth = 0, ancestors = true, reversed = false } = {}) {
-  const shell = { location: { host: 'service.example.com', hostname: 'service.example.com' } };
+  // A window is not a plain object: it has a prototype (`Window.prototype`), and the helpers are
+  // defined on that too — `patch` shares them one level up so a frame the bundle never ran in
+  // still resolves the names. A fixture whose windows were plain objects would define them on
+  // `Object.prototype` instead, which hands them to every object in the test process.
+  const realmProto = {}, shellProto = {};
+  const shell = Object.create(shellProto);
+  shell.location = { host: 'service.example.com', hostname: 'service.example.com' };
   const chain = [];
-  for (let level = 0; level <= depth; level++)
-    chain.push({ location: { host: REALM_HOST, hostname: REALM_HOST } });
+  for (let level = 0; level <= depth; level++) {
+    const win = Object.create(realmProto);
+    win.location = { host: REALM_HOST, hostname: REALM_HOST };
+    chain.push(win);
+  }
   chain.forEach((win, index) => {
     win.parent = index === 0 ? shell : chain[index - 1];
     win.top = shell;
@@ -141,7 +150,67 @@ test('patch defines the helpers without showing them to the page', () => {
   assert.equal(leaf.__vt$loc, helpers.loc, 'and they are the same functions the shim answers with');
   assert.deepEqual(Object.keys(leaf).filter(name => name.startsWith('__vt$')), [],
     'a page enumerating its own window must not find the rewrite in it');
-  assert.deepEqual(helpers.patch(null), { patched: [], skipped: JS_HELPERS }, 'no target, five skips');
+  assert.deepEqual(helpers.patch(null), { patched: [], skipped: JS_HELPERS, shared: [], frames: 0 },
+    'no target, five skips');
+});
+
+test('a frame the page creates is handed the names before it can run a script', () => {
+  // The GeoGebra case, as a unit: the door served the bytes, the page ran them in a frame it
+  // made itself, and `Can't find variable: __vt$loc` killed a 7.9 MB program. The page has to
+  // read `contentWindow`/`contentDocument` to reach that frame's document at all, so that read
+  // is where the names get handed over — synchronously, before the script is appended.
+  const { leaf, helpers } = harness();
+  const inner = {};
+  const frameProto = () => ({
+    get contentWindow() { return inner; },
+    get contentDocument() { return { defaultView: inner }; },
+  });
+  leaf.HTMLIFrameElement = { prototype: frameProto() };
+  leaf.HTMLFrameElement = { prototype: frameProto() };
+  const report = helpers.patch();
+  assert.equal(report.frames, 4, 'both getters on both frame interfaces');
+  const iframe = Object.create(leaf.HTMLIFrameElement.prototype);
+  assert.equal(iframe.contentWindow, inner, 'the patched getter still answers the frame\'s window');
+  assert.equal(inner.__vt$loc, helpers.loc, 'and reading it adopted the frame');
+  const frame2 = Object.create(leaf.HTMLFrameElement.prototype);
+  assert.equal(frame2.contentDocument.defaultView, inner, 'the document getter answers the document as before');
+  const foreign = { host: 'elsewhere.example' };
+  assert.equal(inner.__vt$loc(foreign), foreign, 'a foreign frame gets its own location back, not a wrong one');
+  assert.deepEqual(Object.keys(inner).filter(name => name.startsWith('__vt$')), [],
+    'the frame enumerating its own window does not trip over them either');
+});
+
+test('adoption leaves a window that already has a name alone', () => {
+  // A cross-origin frame runs its own bundle, and a realm frame's own install may land after
+  // this one; neither may be overwritten by a second realm's answers.
+  const { leaf, helpers } = harness();
+  const inner = { __vt$loc: 'its own' };
+  leaf.HTMLIFrameElement = {
+    prototype: { get contentWindow() { return inner; }, get contentDocument() { return null; } },
+  };
+  helpers.patch();
+  const iframe = Object.create(leaf.HTMLIFrameElement.prototype);
+  assert.equal(iframe.contentWindow, inner, 'the read that adopts it');
+  assert.equal(inner.__vt$loc, 'its own', 'an existing answer is kept');
+  assert.equal(inner.__vt$code, helpers.code, 'and the missing ones are filled in');
+});
+
+test('a document Lite never served still resolves the helper names', () => {
+  // GeoGebra's `web3d.nocache.js` is the reason this exists: a script the door served, running in
+  // a same-origin document the page made for itself, where no bundle had run — so the served
+  // `__vt$loc(…)` was a ReferenceError and the file died at top level.
+  const { leaf, helpers } = harness();
+  const report = helpers.patch();
+  assert.deepEqual(report.shared, JS_HELPERS, 'the five names go on the window prototype as well as the window');
+  const blank = Object.create(Object.getPrototypeOf(leaf));   // a frame the page created, same realm
+  assert.equal(blank.__vt$loc, helpers.loc, 'so a script running there finds the helper instead of throwing');
+  assert.deepEqual(Object.keys(blank).filter(name => name.startsWith('__vt$')), [],
+    'and it is still nowhere a page enumerating a window would trip over');
+  assert.equal(Object.prototype.hasOwnProperty.call(Object.prototype, '__vt$loc'), false,
+    'the definitions went to the window prototype, not to every object in the process');
+  const foreign = { host: 'somewhere-else.example' };
+  assert.equal(blank.__vt$loc(foreign), foreign,
+    'a foreign window\'s location is handed back untouched: the conservative answer, not a wrong one');
 });
 
 test('a rewritten script runs against the installed helpers', () => {

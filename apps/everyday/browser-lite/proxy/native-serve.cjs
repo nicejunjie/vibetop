@@ -56,6 +56,42 @@ function workerBanner(bundle) {
   return bundle.map(source => 'importScripts(' + JSON.stringify(source) + ');').join('');
 }
 
+// The runtime a *module* worker runs before its own code: the same bundle, spelled as an
+// `import`, for the same reason, and in the same position — first in the body.
+//
+// WHY AN IMPORT AND NOT A STATEMENT
+//
+// `importScripts` is a ReferenceError in a module, so the classic banner cannot be reused.
+// The alternative — a prelude of statements, which is what a script body could take — is
+// worse than useless here: an ES module's imports are evaluated *before* its body runs, so
+// statements spliced on top would execute after the first chunk of the worker's own graph
+// had already read a helper. An `import` written first in source order is evaluated first
+// in the graph, which is the only position that means the helpers `engine/rewrite-js.cjs`
+// named (`__vt$parent`, `__vt$loc`) exist when any body in that graph reads one. That is
+// also why the splice belongs on the entry alone: the helpers land on the worker's global
+// scope, so a chunk that reads one finds it there, and importing the bundle per chunk would
+// run the installer once per chunk and patch `fetch` again each time.
+//
+// WHY THE BUNDLE AND NOT A HANDFUL OF HELPERS
+//
+// The old engine's module runtime (`worker-module-runtime.cjs`) defines its own handful of
+// identity helpers, because its own worker bundle needs a settings object and a sandbox
+// this engine does not have. Here the runtime is one file for every context — the page gets
+// it as a `<script>`, a classic worker as `importScripts`, a module worker as `import` — and
+// what a module worker gains beyond the helpers is the fetch shim, which is the difference
+// between a worker's `fetch('./data.json')` reaching the site and reaching the door as a
+// path nobody asked for.
+function moduleWorkerBanner(bundle) {
+  return bundle.map(source => 'import ' + JSON.stringify(source) + ';').join('');
+}
+
+// A body's shebang, if it has one: legal at byte zero of a script or a module, and
+// nothing may be spliced in front of it — an `import` before `#!…` is a syntax error on
+// the site's whole file, which is a worse answer than the one this splice is fixing. The
+// old engine's module pass strips and re-emits the same thing (`processModule`), including
+// the two separators JavaScript ends a line on and a `[^\r\n]` class does not see.
+const SHEBANG = /^#![^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/;
+
 // `content-type` after a rewrite: the body is UTF-8 now, whatever it was, and saying so
 // is what lets a tab ignore whatever the document's own `<meta>` survived.
 function asUtf8(contentType) {
@@ -177,13 +213,20 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
     } else if (requested === 'worker' && bundle.length) {
       // A classic worker gets the runtime the only way a script body can: a relative
       // `importScripts` of the bundle, which the worker resolves against its own proxy
-      // URL and lands on the door's static bundle route. A *module* worker must not get
-      // it — `importScripts` is a ReferenceError in a module — and those stay the door's
-      // old per-request coupling (`worker-module-runtime.cjs`, the plan's named gap).
-      // A blob worker never reaches this pipeline at all (the browser reads the blob
-      // from the page's memory), so its banner is the construction shim's job
-      // (`engine/client/worker-shim.js`).
+      // URL and lands on the door's static bundle route. A blob worker never reaches this
+      // pipeline at all (the browser reads the blob from the page's memory), so its banner
+      // is the construction shim's job (`engine/client/worker-shim.js`).
       result.body = Buffer.from(workerBanner(bundle) + rewritten, 'utf8');
+      result.headers['content-length'] = String(result.body.length);
+    } else if (requested === 'worker-module' && bundle.length) {
+      // A module worker gets the same runtime, as an `import` — see `moduleWorkerBanner`
+      // for why it has to be an import and why one splice covers the whole graph. The
+      // type token says `sm` for the entry the tab constructed and for nothing the entry
+      // imports: a chunk's URL was built by the rewrite pass with no construct behind it
+      // (`engine/resource-type.cjs`), so chunks arrive here as plain scripts and are
+      // rewritten without a second copy of the installer.
+      const shebang = (rewritten.match(SHEBANG) || [''])[0];
+      result.body = Buffer.from(shebang + moduleWorkerBanner(bundle) + rewritten.slice(shebang.length), 'utf8');
       result.headers['content-length'] = String(result.body.length);
     }
     return result;
@@ -192,4 +235,4 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
   return {serve, bundle};
 }
 
-module.exports = {createNativeServe, asUtf8, REDIRECT, workerBanner};
+module.exports = {createNativeServe, asUtf8, REDIRECT, workerBanner, moduleWorkerBanner, SHEBANG};

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_693 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_695 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -716,6 +716,8 @@ _693 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An opaque origin names nobody, so the gate reads the referer instead](#an-opaque-origin-names-nobody-so-the-gate-reads-the-referer-instead)
 - [The referer a site is told is one of the site's own pages, or it is no referer at all](#the-referer-a-site-is-told-is-one-of-the-sites-own-pages-or-it-is-no-referer-at-all)
 - [`document.referrer` is a proxy address to the browser and a page to the page](#documentreferrer-is-a-proxy-address-to-the-browser-and-a-page-to-the-page)
+- [A module worker gets the page's own runtime, as an `import`, because that is the only position that runs first](#a-module-worker-gets-the-pages-own-runtime-as-an-import-because-that-is-the-only-position-that-runs-first)
+- [A name the served bytes call has to exist in the frames the page makes for itself](#a-name-the-served-bytes-call-has-to-exist-in-the-frames-the-page-makes-for-itself)
 
 <!-- END TOC -->
 
@@ -26382,3 +26384,87 @@ setter (the browser's accessor is getter-only; shadowing the getter keeps a writ
 it does in a browser, and strict mode throwing exactly where a browser throws). And leaving it, on the
 grounds that only analytics reads it: the internal-or-stranger test above is not analytics, it is
 navigation logic.
+
+## A module worker gets the page's own runtime, as an `import`, because that is the only position that runs first
+
+(2026-12-30, native engine.)
+
+**Symptom.** The PDF.js viewer loaded, painted its chrome, and never showed a page. WebKit surfaced
+`Can't find variable: __vt$parent` to the page inside pdf.js's own `UnknownErrorException`, and the site
+probe counted **zero** workers where the engine being replaced counted three. The served bytes said why:
+`pdf.worker.mjs` came back rewritten — `engine/rewrite-js.cjs` had turned its `parent` read into
+`__vt$parent(parent)` — with **no prelude of any kind** in front of it.
+
+**Cause.** The native pipeline banners only *classic* workers (`native-serve.cjs`, `requested ===
+'worker'`), and the module runtime the door does have (`worker-module-runtime.cjs`) is registered only
+`if(!nativeDoor)` — because it *is* the old engine's: it loads `worker-hammerhead.js`, checks a `cap`
+in its own query string, and dispatches hammerhead's `__get$`/`__call$` helpers. So on the native engine
+a module worker's body was rewritten by a pass that names helper globals and then run in a worker where
+nobody had defined them. The classic banner could not simply be reused: `importScripts` is a
+ReferenceError in a module.
+
+**Fix.** `moduleWorkerBanner` splices the same list the page and the classic worker get — the config,
+then the bundle — as `import "…";` ahead of the body, keeping a shebang at byte zero as the old engine's
+module pass does. **An import and not a statement is the whole design**: a module's imports are evaluated
+before its own body, so statements spliced on top would run *after* the first chunk of the worker's graph
+had already read a helper, while an import written first in source order is evaluated first in the graph.
+The splice belongs on the **entry** alone, and the URL says which that is: the tab's `new Worker(url,
+{type:'module'})` carries `sm`, while a specifier the rewrite found inside a body carries no type at all
+(`engine/resource-type.cjs` gives such a construct nothing), so chunks arrive as plain scripts — and they
+do not need their own copy, because the helpers land on the worker's global scope. The whole bundle
+rather than a handful of identity helpers, because the runtime is then one file for three contexts (a
+document as a `<script>`, a classic worker as `importScripts`, a module worker as `import`) and what a
+worker gains beyond the helpers is the fetch shim — the difference between a worker's
+`fetch('./data.json')` reaching the site and reaching the door as a path nobody asked for.
+
+**Measured.** PDF.js now **passes** on the native engine (workers 2, page errors 0) — the column for the
+engine being replaced still fails that site — and the viewer renders fourteen pages with a text layer.
+
+**Rejected.** Reusing `worker-module-runtime.cjs` on the native path (it would put the dependency the
+engine directory exists to remove back inside the request pipeline, and its helpers are the other
+engine's names). A statement prelude (hoisting, above). Teaching `rewrite-js.cjs` to withhold its
+helpers from module-worker bodies instead, which fixes the ReferenceError by deleting the rewrite and
+leaves a module worker's own `fetch` untranslated. And letting the site fall back to a *fake* worker on
+the error, which is what pdf.js does for other failures: it renders, so a probe that only checks pixels
+would have missed it — the counter that moved was `workers`.
+
+## A name the served bytes call has to exist in the frames the page makes for itself
+
+(2026-12-30, native engine.)
+
+**Symptom.** GeoGebra's calculator threw `Can't find variable: __vt$loc` at top level on the native
+engine and reported nothing on the engine being replaced. Not a small script either: the file that died
+was the app's 7.9 MB program, so the 3D side of the page never initialised.
+
+**Cause.** Bytes the door served ran in a document the door never served. The measured chain:
+`web3d.nocache.js` fetches its permutation with `fetch()` — `sec-fetch-dest: empty`, and both engines'
+own predicate (`isScriptResource(contentType, accept)`, which the parity test pins) says a JavaScript
+body is a script whatever asked for it, so the door rewrites it — and then appends the text as an
+**inline script into an `about:blank` iframe the page had created**, where it executes synchronously
+inside `appendChild`. That frame runs no bundle, so the name the rewrite emitted was unbound. Two
+plausible fixes were measured and are wrong: the frame's `Window.prototype` is a **different object**
+from the realm page's (WebKit gave the page-made blank document its own realm), so a definition on the
+prototype does not reach it; and at `document.createElement('iframe')` the new window does not exist
+yet, so the creation call is too early to adopt it.
+
+**Fix.** `engine/client/js-helpers.js`'s `patch()` now does three things with the five names: defines
+them on the window as before, **shares** them on the window's prototype (for the frames that *do* share
+the realm, which is the ordinary case), and **adopts** — patching `HTMLIFrameElement`/`HTMLFrameElement`'s
+`contentWindow` and `contentDocument` getters so that the window a page looks at is handed the names
+before it can run anything. The read is the moment worth hooking because the page cannot reach the
+frame's document without it, which is what the synchronous `appendChild` needs; the patched getter
+returns exactly what the native getter returned (a test pins that `contentDocument` still answers a
+document, not the window it adopted). Names the frame already has are left alone, so a frame that runs
+its own bundle keeps its own answers — possible because the definitions are `configurable`. A `WeakSet`
+keeps a page that reads `iframe.contentWindow` in a loop from paying five cross-window reads each time.
+The answers handed over are *this* window's, so `loc`/`top`/`parent` return the value they were given:
+neither identity test matches a foreign window's location. That is the conservative failure this file
+already documents for Safari — the site's program runs and sees Lite's real frame — instead of Lite's
+absence being a ReferenceError inside the site's own code.
+
+**Rejected.** Injecting the bundle into the frame: a dynamically inserted `<script src>` is async, so it
+would arrive after the throw, and a full install (fetch, DOM URLs, cookie) in a document Lite does not
+own is a bigger promise than a ReferenceError asks for. A `MutationObserver` (async, same problem).
+Adopting at `createElement` (no window yet, measured). And teaching the door to withhold its helpers from
+bodies fetched by `fetch()`: the door cannot know what the page will do with the text, and the engine
+being replaced rewrites exactly the same response — matching it is the point.

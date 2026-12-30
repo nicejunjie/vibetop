@@ -153,9 +153,32 @@
     const named={'__vt$loc':helpers.loc,'__vt$top':helpers.top,'__vt$parent':helpers.parent,
       '__vt$moduleUrl':helpers.moduleUrl,'__vt$code':helpers.code};
 
-    /** Define the five globals on `target` (the window). Non-enumerable: a page must not see them. */
+    /**
+     * Define the five globals on `target` (the window), share them one level up, and hand them
+     * to every frame the page creates from now on.
+     *
+     * WHY A DEFINITION ON THE WINDOW IS NOT ENOUGH
+     *
+     * These names are a wire contract with the server pass, so they appear in *served bytes* —
+     * and bytes the door served can run in a document the door never served. GeoGebra is the
+     * measured case: `web3d.nocache.js` fetches its 7.9 MB permutation as text (so the door
+     * rewrites it as a script), then appends it as an inline script into a frame the page made
+     * for itself — an `about:blank` iframe with no runtime in it, where the file died at top
+     * level with `Can't find variable: __vt$loc` while the engine being replaced reported
+     * nothing at all. That frame needs the names *before* the page's next statement, so the
+     * bundle cannot fetch and install itself there: it has to hand them over synchronously.
+     *
+     * A frame that shares this window's realm finds the names on `Window.prototype` (`share`);
+     * the measured one does not — WebKit gave the page-made blank document its own realm, with
+     * its own prototype chain — which is why `adoptFrames` also exists. Both are conservative
+     * by construction: a foreign frame gets *this* window's answers, and since neither identity
+     * test in `loc`/`top`/`parent` matches a foreign window's location, it gets the value it was
+     * handed. That is the same failure mode as the Safari path above — the site's script runs
+     * and sees Lite's real frame — rather than Lite's absence being a ReferenceError inside the
+     * site's own program.
+     */
     function patch(target=globals) {
-      if(!target)return{patched:[],skipped:JS_HELPERS.slice()};
+      if(!target)return{patched:[],skipped:JS_HELPERS.slice(),shared:[],frames:0};
       const patched=[],skipped=[];
       for(const name of JS_HELPERS) {
         try {
@@ -163,10 +186,84 @@
           patched.push(name);
         } catch { skipped.push(name); }
       }
-      return{patched,skipped};
+      return{patched,skipped,shared:share(target),frames:adoptFrames(target)};
     }
 
-    return Object.assign({patch,findTabRoot,nativeLocation,named},helpers);
+    /** The same names on the window's prototype, for a frame that shares this realm. */
+    function share(target) {
+      let proto;
+      try { proto=Object.getPrototypeOf(target); } catch { return []; }
+      if(!proto)return[];
+      const shared=[];
+      for(const name of JS_HELPERS) {
+        if(Object.prototype.hasOwnProperty.call(proto,name))continue;
+        // `writable`, unlike the instance: a frame that assigns to what it inherited gets its own
+        // copy, rather than a strict-mode TypeError for touching a read-only inherited property.
+        try {
+          Object.defineProperty(proto,name,{configurable:true,enumerable:false,writable:true,value:named[name]});
+          shared.push(name);
+        } catch { /* a frozen or exotic global: the instance definitions still stand, as before */ }
+      }
+      return shared;
+    }
+
+    // Frames this bundle has already handed over, so a page that reads `iframe.contentWindow`
+    // in a loop does not pay five cross-window property reads per iteration. A `WeakSet`
+    // because the frame, not this bundle, decides when it is gone.
+    const adopted=typeof WeakSet==='function'?new WeakSet():null;
+
+    /** Give a window the names, leaving any it already has — including its own realm's. */
+    function adopt(target) {
+      if(!target||typeof target!=='object')return target;
+      if(adopted&&adopted.has(target))return target;
+      for(const name of JS_HELPERS) {
+        try {
+          if(typeof target[name]!=='undefined')continue;
+          Object.defineProperty(target,name,{configurable:true,enumerable:false,value:named[name]});
+        } catch { break; }   // a window we may not touch: the ones already set still stand
+      }
+      if(adopted)adopted.add(target);
+      return target;
+    }
+
+    /**
+     * Patch the two getters a page has to read before it can run a script inside a frame it
+     * created, and adopt whatever window each hands back (`contentDocument`'s `defaultView`).
+     *
+     * The read is the moment worth hooking: the page cannot reach the frame's document without
+     * it, so the names are in place before the first script is appended — which is what the
+     * synchronous `appendChild` of an inline script needs. `HTMLFrameElement` is included
+     * because a frameset page's frames are made the same way, and a getter that is missing or
+     * non-configurable (a browser that moved it) is skipped rather than fatal.
+     */
+    function adoptFrames(target) {
+      let patched=0;
+      for(const iface of [target.HTMLIFrameElement,target.HTMLFrameElement]) {
+        const proto=iface&&iface.prototype;
+        if(!proto)continue;
+        for(const name of ['contentWindow','contentDocument']) {
+          let own=null;
+          try { own=Object.getOwnPropertyDescriptor(proto,name); } catch { continue; }
+          if(!own||!own.get||!own.configurable)continue;
+          const get=own.get;
+          try {
+            Object.defineProperty(proto,name,{configurable:true,enumerable:own.enumerable,
+              get() {
+                // The page gets exactly what the native getter answers — a window, or a
+                // document, or null — and the adoption is a side effect of the look, never a
+                // substitution: a page that reads `contentDocument.body` must not find a window.
+                const value=get.call(this);
+                adopt(name==='contentWindow'?value:value&&value.defaultView);
+                return value;
+              }});
+            patched++;
+          } catch { /* an unpatchable prototype: the frame keeps its ReferenceError, as before */ }
+        }
+      }
+      return patched;
+    }
+
+    return Object.assign({patch,adopt,findTabRoot,nativeLocation,named},helpers);
   }
 
   const JS_HELPERS=['__vt$loc','__vt$top','__vt$parent','__vt$moduleUrl','__vt$code'];
