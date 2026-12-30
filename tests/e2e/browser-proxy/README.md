@@ -167,6 +167,9 @@ requests; an escaped request fails the check. Fixtures share ports with the othe
 gateway checks, so run them sequentially.
 
 Use `check-workers.py chromium --native` (or `webkit --native`) for the matching
-unrewritten baseline. Its opt-in HTTP resolver allows only the three owned
+unrewritten baseline — `--native` here means *the browser talking to the site with no
+rewriting at all*, which is a different native from `VT_BROWSER_ENGINE=native` (Lite's own
+engine, still behind the proxy). Read the env line of that script, not the flag, when you
+want to know which of the two ran. Its opt-in HTTP resolver allows only the three owned
 fixture hostnames. All 15 native cases pass in both engines, including the four
 currently failing proxied cases. This baseline does not count as proxy acceptance.
