@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_707 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_708 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -730,6 +730,7 @@ _707 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Two workers on the engine's side of the seam are not two workers on the site's side](#two-workers-on-the-engines-side-of-the-seam-are-not-two-workers-on-the-sites-side)
 - [A destination with no origin has no realm of its own](#a-destination-with-no-origin-has-no-realm-of-its-own)
 - [A frame relation the page reads through a property is still the page's own](#a-frame-relation-the-page-reads-through-a-property-is-still-the-pages-own)
+- [A wrapped callee has no `this`](#a-wrapped-callee-has-no-this)
 
 <!-- END TOC -->
 
@@ -26945,7 +26946,9 @@ handed back untouched. Measured after: the viewer's `isViewerEmbedded` is `false
 `compressed.tracemonkey-pldi-09.pdf`, the value the other engine and a plain browser give. The nine-site
 sweep is unchanged either side of it (Hacker News, Python docs, pdf.js, CodeMirror, GitHub, YouTube 0 page
 errors / 0 worker errors; the try-it editor's 2 and GeoGebra's 1 are the ad stack's and the site's own
-`sworker.js`, in both engines).
+`sworker.js`, in both engines). What that sweep did *not* cover is the one place the change was wrong: it
+wrapped a method along with the reads, and the named-interaction gate on Wikipedia found it — see *A wrapped
+callee has no `this`*.
 
 **Rejected.** Redefining `window.parent` at runtime instead of editing the read — it works in WebKit for that
 one name only, and it lies to the *window*, so it fires for every reader including a document genuinely
@@ -26955,3 +26958,37 @@ parent's DOM, post a message to it, or show a chrome UI at all. This entry is th
 `Location` you cannot patch: the read is edited, under whatever name the window has*: whatever the browser
 refuses to make patchable, the rewrite is the only surface there is, and the next such property found on a
 real page belongs in the same rule rather than in a new mechanism.
+
+## A wrapped callee has no `this`
+
+(2026-12-30, native engine.)
+
+**Symptom.** Wikipedia's acceptance gate failed on the native engine the same day the `.top`/`.parent` member
+rule landed (*A frame relation the page reads through a property is still the page's own*):
+`undefined is not an object (evaluating 'this.length')`, thrown from MediaWiki's combined `load.php` bundle,
+and the gate's follow-up click then reported a 403 because the page had stopped building. The engine being
+replaced passed the same gate, and the nine-site probe stayed green — Wikipedia is not in it — so the change
+looked clean on the way out and the gate is what caught it.
+
+**Cause.** The new rule wraps a member *read*, and a member in callee position is not a read of a value to
+hand back: it is the function about to be called **with its object as receiver**. `__vt$parent(stack.parent)()`
+calls the same function with `this` unset, and a method whose first act is to read `this.length` fails there.
+The `.location` rule carried the same hole from the start — nothing measured had ever written `x.location()`
+on a real page, so nothing had bitten.
+
+**Fix.** `isCallee(node, parent, grand)`: a member that is the callee of a call, a `new`, or a tagged template
+is left exactly as written, including through `?.()`, where acorn puts a `ChainExpression` between the member
+and the call so the call is the grandparent. A call *on* the frame — `window.parent.postMessage(m, "*")` — is
+still a read *of* it, because there the member is the callee's object rather than the callee. Measured after:
+Wikipedia passes on native (and still does with the pdf.js and GitHub rows re-run), pdf.js still names the
+document `compressed.tracemonkey-pldi-09.pdf`, and the nine-site probe is unchanged either side of the guard.
+Two rows of that probe's run-while-guarded output looked like fallout and were not: pdf.js threw
+``Error: The `container` must be absolutely positioned`` and YouTube carried four bare-URL errors, and both
+read 0 errors and the right title when measured alone — a settle race in the probe under nine sequential
+loads, not a difference between engines.
+
+**Rejected.** Making the helper re-bind what it returns (it cannot know it was called, and a `parent` window
+is not a function to bind), and wrapping the callee with `.call(value)` at the sink, which needs a runtime
+test for whether the value is callable at all. The general rule this settles is worth keeping in mind for the
+next property that needs wrapping: **a rewrite that wraps a member expression has to leave callee position
+alone**, because the wrap is a call and a call has no receiver to give the callee.

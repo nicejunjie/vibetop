@@ -180,6 +180,21 @@ function isHelperArgument(node, parent) {
     && JS_HELPERS.includes(parent.callee.name);
 }
 
+// True when `node` is the member being *called* — `stack.parent()`, `$('a').parent`. A wrapped callee
+// loses its receiver: `__vt$parent(o.parent)()` calls the function with `this` unset, which is a worse
+// failure than the read it was protecting (MediaWiki's bundle threw `undefined is not an object
+// (evaluating 'this.length')` for exactly this, 2026-12-30, where the engine being replaced passed).
+function isCallee(node, parent, grand) {
+  if (!parent) return false;
+  if ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && parent.callee === node) return true;
+  if (parent.type === 'TaggedTemplateExpression' && parent.tag === node) return true;
+  // `o.parent?.()` parses as a ChainExpression around the call, so the call is the grandparent.
+  return parent.type === 'ChainExpression' && !!grand
+    && (grand.type === 'CallExpression' || grand.type === 'NewExpression'
+        || grand.type === 'TaggedTemplateExpression')
+    && (grand.callee === parent || grand.tag === parent);
+}
+
 function isCodeCall(node) {
   return node.type === 'CallExpression' && node.callee && node.callee.type === 'Identifier'
     && node.callee.name === '__vt$code';
@@ -273,6 +288,7 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
     if (parent && ((parent.type === 'UnaryExpression' && /^(?:typeof|delete)$/.test(parent.operator))
       || parent.type === 'UpdateExpression')) return null;
     if (isHelperArgument(node, parent)) return null;   // `__vt$loc(window.location)`, one pass ago
+    if (isCallee(node, parent, grand)) return null;    // `history.location()` is somebody's own method
     if (parent && (parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression')
       && parent.left === node) {
       if (!(node.object.type === 'Identifier' && LOCATION_WRITE_RECEIVERS.has(node.object.name))) return null;
@@ -301,6 +317,7 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
     if (parent && ((parent.type === 'UnaryExpression' && /^(?:typeof|delete)$/.test(parent.operator))
       || parent.type === 'UpdateExpression')) return null;
     if (isHelperArgument(node, parent)) return null;   // `__vt$parent(window.parent)`, one pass ago
+    if (isCallee(node, parent, grand)) return null;    // `stack.parent()` is a method, and a wrapped callee has no `this`
     if (parent && (parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression')
       && parent.left === node) return null;
     return {start: node.start, end: node.end,

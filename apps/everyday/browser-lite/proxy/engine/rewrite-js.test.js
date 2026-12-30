@@ -90,6 +90,18 @@ test('a .top or .parent read is the same family as .location, because a window c
       + 'not one — and neither page is asking where this document sits');
   assert.equal(run('window.parent.parent;'), '__vt$parent(__vt$parent(window.parent).parent);',
     'walking up twice wraps twice, and the helper answers by identity each time');
+  assert.equal(run('$("a").parent(); stack.top();'), '$("a").parent(); stack.top();',
+    'a *method* named `parent` or `top` is not a frame read — and this pin is a regression: wrapping a '
+      + 'callee takes its receiver away, and MediaWiki threw `undefined is not an object (evaluating '
+      + '`this.length`)` for exactly that (2026-12-30, the same page passing on the engine being replaced)');
+  assert.equal(run('o.parent?.(); o?.top();'), 'o.parent?.(); o?.top();',
+    'an optional call is a call; `o?.top()` never read a frame in the first place');
+  assert.equal(run('window.parent.postMessage(m, "*");'), '__vt$parent(window.parent).postMessage(m, "*");',
+    'a call *on* the parent window is still a read *of* it — only the member being called is left alone');
+  assert.equal(run('view.location();'), 'view.location();',
+    'the same guard on the `.location` rule: a callee has to keep its receiver');
+  assert.equal(run('window.location.assign(u);'), '__vt$loc(window.location).assign(u);',
+    'but a call on the location object is a read of the location');
 });
 
 test('a .location read is virtualised under whatever name the window has', () => {
