@@ -216,6 +216,7 @@ def test_footer_tracks_stream(proxy, tmp_path, monkeypatch):
     clock[0] -= 4
     event(meter, type="message_delta", delta={}, usage={"output_tokens": 100})
     meter.close()
+    assert json.loads((tmp_path / "abc.last").read_text()) == [1600, 50, 1]
     assert show() == "last reply: prefill ≈1,600 tok/s · decode 50 tok/s", "the API's count, not the estimate"
     assert show("other") == ""
 

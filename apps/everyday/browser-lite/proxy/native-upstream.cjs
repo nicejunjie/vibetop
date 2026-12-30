@@ -22,6 +22,19 @@
 // itself would answer a page's `history` with a destination the proxy URL it was
 // given never mentioned.
 //
+// THE VERSION OF HTTP THE SITE SEES
+//
+// `https://` asks the tunnel pool for HTTP/2 first, over the same CONNECT and the same
+// browser ClientHello, and falls back to the HTTP/1.1 tunnel above. It is not a speed
+// feature. Cloudflare scores a visitor partly on the version the request arrives on, and
+// measured through Lite's own `/cdn-cgi/trace` the two engines were identical on ip,
+// `tls=`, `kex=` and user agent and differed on one line — `http=http/2` for the engine
+// being replaced, `http=http/1.1` for this door — which is what decided codepen.io: over
+// h2 the pen editor loads, over h1.1 Cloudflare answers the document `403` with its
+// managed challenge, and that challenge then asks for a frame this door never gets to
+// serve. The old engine reaches h2 the same way (`vtHttp2SessionFor` in
+// `tunnel-pool-patch.cjs`), so the pool here is that one, unmodified.
+//
 // WHAT A REFUSAL LOOKS LIKE
 //
 // The egress is the policy, and it refuses in two voices: over HTTPS it fails the
@@ -52,7 +65,7 @@
 const http = require('node:http');
 const https = require('node:https');
 const zlib = require('node:zlib');
-const {createTunnelPool, BROWSER_TLS} = require('./tunnel-pool-patch.cjs');
+const {createTunnelPool, createHttp2Pool, BROWSER_TLS} = require('./tunnel-pool-patch.cjs');
 const {zstdSupported} = require('./zstd-patch.cjs');
 
 // RFC 9110 §7.6.1, plus the proxy's own pair: the credential is between this
@@ -114,6 +127,36 @@ function forwardHeaders(headers, overrides) {
   return out;
 }
 
+// HTTP/2 forbids on the wire what `HOP_BY_HOP` already keeps off, plus `Host` (the
+// authority goes in `:authority`) and the `h2-settings` draft header. The same list the
+// old engine's `formatRequestHttp2Headers` subtracts, so both doors hand a site the same
+// header block. Names are lower-cased because the version says they must be — which is
+// also what a browser sends on h2, so the case the page wrote them in is not lost so much
+// as never having been on this particular wire.
+const H2_FORBIDDEN = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'http2-settings', 'host']);
+
+function http2Headers(method, path, authority, headers) {
+  const out = {':method': method, ':path': path, ':authority': authority};
+  for (const [name, value] of Object.entries(headers)) {
+    const lower = name.toLowerCase();
+    if (H2_FORBIDDEN.has(lower)) continue;
+    out[lower] = value;
+  }
+  return out;
+}
+
+// A stream the site never answered was never processed upstream, so the request can be
+// sent again — over HTTP/1.1, which is what the old engine's patched `DestinationRequest`
+// does with exactly these two families: the two `NGHTTP2` protocol errors it names itself
+// (a session that turned out to want HTTP/1.1), and the codes that mean a session was
+// closing under the stream. Anything after a response is a truncated body, which is an
+// error and not a retry: the page has already been told the status.
+function http2Retryable(error, responded) {
+  const text = String(error && error.code) + ' ' + String(error && error.message);
+  if (/ERR_HTTP2_STREAM_ERROR.*(NGHTTP2_PROTOCOL_ERROR|NGHTTP2_HTTP_1_1_REQUIRED)/.test(text)) return true;
+  return !responded && /REFUSED_STREAM|ENHANCE_YOUR_CALM|GOAWAY|ERR_HTTP2_INVALID_SESSION|ERR_HTTP2_STREAM_CANCEL|ERR_HTTP2_SESSION_ERROR/.test(text);
+}
+
 // The egress's plain-HTTP voice of a policy refusal, which arrives as an ordinary
 // response rather than as a failed tunnel.
 function egressRefusal(statusCode, headers) {
@@ -152,15 +195,74 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   const plain = new http.Agent({keepAlive: true, maxSockets, maxFreeSockets: maxSockets, timeout});
   const tunnels = new Map();
   const upgradedTunnels = new Map();
+  // HTTP/2 over the same CONNECT and the same ClientHello, one session per destination —
+  // the old engine's pool, with its ten-minute backoff for a site that answers `http/1.1`
+  // and its 60 s idle close. This door remembers the sessions it was handed so `close()`
+  // can shut the ones it opened (the pool keeps its own map, and drops a session when it
+  // closes, however that happened).
+  const sessionFor = createHttp2Pool(BROWSER_TLS);
+  const sessions = new Set();
 
   function destinationOf(url) { return url.hostname + ':' + (url.port || (url.protocol === 'https:' ? '443' : '80')); }
 
+  // HTTP/1.1, through the tunnel (`https`) or straight at the egress (`http`).
+  // `refusalIsAResponse` is the plain branch's second voice of the egress's policy: a
+  // blocked destination over `http://` answers as an ordinary response carrying
+  // `X-VT-Blocked`, where over `https://` the same policy fails the CONNECT.
+  function sendOverHttp11(transport, where, {method, headers, path}, body, refusalIsAResponse) {
+    return new Promise((resolve, reject) => {
+      const request = transport.request({...where, method, headers, path, timeout}, resolve);
+      // `timeout` is Node's socket idle timeout, so a 50 MB download over one slow
+      // tunnel is not a site that took too long to respond; the CONNECT has its own
+      // 20 s inside the pool. The word `timeout` in the message is load-bearing —
+      // page-error.cjs reads the reason out of it, and a name it cannot classify
+      // blames DNS for a site that was merely slow.
+      request.once('timeout', () => request.destroy(new Error('Upstream timeout: the site took too long to respond')));
+      // A CONNECT the egress refused names itself (tunnel-pool-patch.cjs); a socket
+      // failure arrives as Node's own code, which page-error.cjs reads.
+      request.once('error', reject);
+      if (body === null || body === undefined) request.end();
+      else request.end(body);
+    }).then(response => {
+      const refusal = refusalIsAResponse && egressRefusal(response.statusCode, response.headers);
+      if (refusal) { response.resume(); return Promise.reject(Object.assign(new Error(refusal), {blocked: response.headers['x-vt-blocked']})); }
+      return response;
+    });
+  }
+
+  // The same request over HTTP/2, resolving with the same shape: a readable stream with
+  // `statusCode` and `headers` on it, which is what `collect()` and `stream()` read. The
+  // pseudo-headers are the frame's business, not the header block a page may see, so
+  // `:status` becomes `statusCode` and its cousins are dropped. A stream that dies before
+  // the site answers comes back marked `vtHttp2Retry`, because `send()` can still send
+  // that request — over the tunnel above.
+  function sendOverHttp2(session, {method, path, authority, headers, body}) {
+    return new Promise((resolve, reject) => {
+      let responded = false;
+      const fail = error => reject(Object.assign(error, {vtHttp2Retry: http2Retryable(error, responded)}));
+      let stream;
+      try { stream = session.request(http2Headers(method, path, authority, headers), {endStream: body === null || body === undefined}); }
+      catch (error) { return fail(error); }   // a session closed between asking and sending
+      stream.once('response', answer => {
+        responded = true;
+        const statusCode = Number(answer[':status']);
+        const responseHeaders = {};
+        for (const [name, value] of Object.entries(answer)) if (!name.startsWith(':')) responseHeaders[name] = value;
+        resolve(Object.assign(stream, {statusCode, headers: responseHeaders}));
+      });
+      stream.once('error', fail);
+      // An idle timeout on this stream, with the same meaning it has on a tunnel request.
+      stream.setTimeout(timeout, () => stream.destroy(new Error('Upstream timeout: the site took too long to respond')));
+      if (body !== null && body !== undefined) stream.end(body);
+    });
+  }
+
   // One request, sent. Returns the live response; `fetch` and `stream` decide what
-  // happens to its body.
-  function send({url, method = 'GET', headers = {}, body = null}) {
+  // happens to its body. `https://` asks the site over HTTP/2 first (see the header).
+  async function send({url, method = 'GET', headers = {}, body = null}) {
     const target = typeof url === 'string' ? new URL(url) : url;
     if (target.protocol !== 'http:' && target.protocol !== 'https:') {
-      return Promise.reject(new Error('The egress carries http and https, not ' + target.protocol));
+      throw new Error('The egress carries http and https, not ' + target.protocol);
     }
     const secure = target.protocol === 'https:';
     const port = Number(target.port) || (secure ? 443 : 80);
@@ -177,39 +279,32 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
         sent.authorization = 'Basic ' + Buffer.from(decodeURIComponent(target.username) + ':' + decodeURIComponent(target.password)).toString('base64');
       }
     }
-    const options = {method, headers: sent, path: target.pathname + target.search};
+    const path = target.pathname + target.search;
     if (secure) {
+      // `null` is the pool's way of saying this site is not HTTP/2 — refused CONNECT, no
+      // ALPN match, dial failed — and it parks such a destination for ten minutes, so a
+      // site that is genuinely HTTP/1.1-only pays for one dial, not for every request.
+      const session = await sessionFor(settings, target.hostname, port).catch(() => null);
+      if (session && !session.closed && !session.destroyed) {
+        sessions.add(session);
+        try {
+          return await sendOverHttp2(session, {method, path, authority: target.host, headers: sent, body});
+        } catch (error) {
+          if (!error.vtHttp2Retry) throw error;
+        }
+      }
       const key = destinationOf(target);
       let agent = tunnels.get(key);
       if (!agent) { agent = agentFor(settings, key); tunnels.set(key, agent); }
-      Object.assign(options, {agent, hostname: target.hostname, port, servername: target.hostname, ca});
-    } else {
-      // The absolute URI in the path is what makes this a proxied request rather
-      // than a request to the proxy's own root; the credential rides with it and
-      // the egress removes it before forwarding.
-      Object.assign(options, {agent: plain, host: settings.hostname, port: Number(settings.port),
-        path: target.protocol + '//' + target.host + target.pathname + target.search});
-      if (settings.authHeader) sent['proxy-authorization'] = settings.authHeader;
+      return sendOverHttp11(https, {agent, hostname: target.hostname, port, servername: target.hostname, ca},
+        {method, headers: sent, path}, body, false);
     }
-    return new Promise((resolve, reject) => {
-      const transport = secure ? https : http;
-      const request = transport.request({...options, timeout}, resolve);
-      // `timeout` is Node's socket idle timeout, so a 50 MB download over one slow
-      // tunnel is not a site that took too long to respond; the CONNECT has its own
-      // 20 s inside the pool. The word `timeout` in the message is load-bearing —
-      // page-error.cjs reads the reason out of it, and a name it cannot classify
-      // blames DNS for a site that was merely slow.
-      request.once('timeout', () => request.destroy(new Error('Upstream timeout: the site took too long to respond')));
-      // A CONNECT the egress refused names itself (tunnel-pool-patch.cjs); a socket
-      // failure arrives as Node's own code, which page-error.cjs reads.
-      request.once('error', reject);
-      if (body === null || body === undefined) request.end();
-      else request.end(body);
-    }).then(response => {
-      const refusal = !secure && egressRefusal(response.statusCode, response.headers);
-      if (refusal) { response.resume(); return Promise.reject(Object.assign(new Error(refusal), {blocked: response.headers['x-vt-blocked']})); }
-      return response;
-    });
+    // The absolute URI in the path is what makes this a proxied request rather
+    // than a request to the proxy's own root; the credential rides with it and
+    // the egress removes it before forwarding.
+    if (settings.authHeader) sent['proxy-authorization'] = settings.authHeader;
+    return sendOverHttp11(http, {agent: plain, host: settings.hostname, port: Number(settings.port)},
+      {method, headers: sent, path: target.protocol + '//' + target.host + path}, body, true);
   }
 
   function collect(response) {
@@ -338,10 +433,15 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
       plain.destroy();
       for (const agent of tunnels.values()) agent.destroy();
       for (const agent of upgradedTunnels.values()) agent.destroy();
+      // `close()` not `destroy()`: a session that is mid-stream would have its streams cut,
+      // and the pool drops each of these from its own map the same way on an idle close.
+      for (const session of sessions) { try { session.close(); } catch (error) { /* already gone */ } }
+      sessions.clear();
       tunnels.clear();
       upgradedTunnels.clear();
     },
   };
 }
 
-module.exports = {createNativeUpstream, parseEgressProxy, acceptEncoding, forwardHeaders, header, decodeBody, egressRefusal, HOP_BY_HOP};
+module.exports = {createNativeUpstream, parseEgressProxy, acceptEncoding, forwardHeaders, header, decodeBody, egressRefusal,
+  http2Headers, http2Retryable, HOP_BY_HOP, H2_FORBIDDEN};

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_712 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_713 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -735,6 +735,7 @@ _712 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A site's `Set-Cookie` says what it wants changed, not what the page still needs](#a-sites-set-cookie-says-what-it-wants-changed-not-what-the-page-still-needs)
 - [A page that writes cookies with `document.domain` is writing with the host we told it](#a-page-that-writes-cookies-with-documentdomain-is-writing-with-the-host-we-told-it)
 - [A page's delete has to say which domain it means, or the next load hands the cookie back](#a-pages-delete-has-to-say-which-domain-it-means-or-the-next-load-hands-the-cookie-back)
+- [The version of HTTP the site is dialled in decides whether Cloudflare answers with the page](#the-version-of-http-the-site-is-dialled-in-decides-whether-cloudflare-answers-with-the-page)
 
 <!-- END TOC -->
 
@@ -27182,3 +27183,48 @@ wrote, which is a cookie the deleting page had no right to delete. Making the do
 remove a host-only cookie that merely shares a name. And fixing it only in the door by ignoring `hostOnly`
 whenever a `Domain=` is present — the flags field is what the shim writes *for the door to read*, and a key
 that lies about the cookie it describes is the bug, not the workaround.
+
+## The version of HTTP the site is dialled in decides whether Cloudflare answers with the page
+
+(2026-12-30, native engine, found on codepen.io.)
+
+**Symptom.** codepen.io through the native engine stops at `Just a moment...` — Cloudflare's managed
+challenge — where the engine being replaced loads the pen editor. The challenge's own script
+(`/orchestrate/chl_page/v1`) is answered `200`, and then the challenge asks for nothing at all: no iframe is
+ever created, so there is nothing for the door to serve. A page that loads is not the same as a page that
+was answered, and this one was never answered.
+
+**Cause.** Not a header, not the TLS suite. Cloudflare's own echo of the connection — `/cdn-cgi/trace`,
+opened through each engine — was identical on `ip=`, `tls=TLSv1.3`, `kex=X25519MLKEM768`, `colo=` and `uag=`,
+and differed on one line: `http=http/2` for hammerhead, `http=http/1.1` for the native door. The mechanism
+was in `native-upstream.cjs`: the door reached a site with `createTunnelPool(BROWSER_TLS)`, whose TLS sets
+`ALPNProtocols:['http/1.1']`, while the patched old engine reaches a proxied https site through
+`createHttp2Pool` (ALPN `['h2','http/1.1']`) and falls back per request. A zone that scores a visitor partly
+on the protocol version is therefore looking at a different visitor, and answers one with a page and the
+other with a challenge — which is also why every header-level explanation of this symptom had failed: the
+headers were already the same.
+
+**Fix.** `send()` asks Lite's own HTTP/2 pool — `createHttp2Pool(BROWSER_TLS)`, unmodified, because editing
+it would bump the engine-tree marker (`vt-tunnel-pool-v5`) for a change the old engine does not need — for a
+session before it asks for a tunnel, sends `:method`/`:path`/`:authority` with the header block HTTP/2
+forbids subtracted, and resolves with the stream itself carrying `statusCode` and `headers` minus the
+pseudo-headers. That shape is what `collect()` and `stream()` already read, so `fetch()` and `stream()` did
+not change at all. Two ways back to HTTP/1.1, both pinned in `native-upstream.test.cjs`: the pool answers
+`null` (no ALPN h2 — and it parks that destination for ten minutes, so an HTTP/1.1-only site pays one dial
+rather than one per request), and a stream the site refused *before answering* — `REFUSED_STREAM`, `GOAWAY`,
+a session that just closed, the two `NGHTTP2` protocol errors — is re-sent over the tunnel, which is the old
+engine's rule including its "only before the answer", because after the answer the status already belongs to
+the page. `upgrade()` keeps its own http/1.1 pool: a WebSocket handshake has no HTTP/2 form. Measured
+afterwards, native answers `http=http/2`, the two engines' trace lines are identical, and codepen's editor
+loads with its own textarea. One measured wrinkle worth knowing: the pool does its own TLS and takes no `ca`,
+so a certificate it cannot verify fails *before* the ALPN question and the probe repeats per request (it only
+parks a destination that answered `http/1.1`) — harmless in the deployment that exists, where `egressMitm`
+makes the pool trust the local hop, and the reason the tests set that flag rather than a CA file.
+
+**Rejected.** Turning HTTP/2 on only for Cloudflare-hosted sites — a host list is a second source of truth,
+and the fingerprint difference is not Cloudflare's private business; any WAF may score it. Learning h2 from
+Alt-Svc or HTTPS RR the way a browser does — a browser does not probe an origin it has never spoken to
+either, and the probe here is one CONNECT whose cost the pool's backoff already bounds. And giving the pool a
+`ca` to match the tunnel's — the deployment that would need it is the one where the pool already trusts the
+local hop, the old engine's pool has the same shape, and a door that verified differently from the engine it
+replaces is exactly the difference being removed.

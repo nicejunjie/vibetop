@@ -1,9 +1,9 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const fs=require('node:fs'),http=require('node:http'),https=require('node:https'),net=require('node:net'),os=require('node:os'),path=require('node:path'),zlib=require('node:zlib');
+const fs=require('node:fs'),http=require('node:http'),http2=require('node:http2'),https=require('node:https'),net=require('node:net'),os=require('node:os'),path=require('node:path'),zlib=require('node:zlib');
 const {execFileSync}=require('node:child_process');
-const {createNativeUpstream,parseEgressProxy,acceptEncoding,forwardHeaders,header,decodeBody,egressRefusal}=require('./native-upstream.cjs');
+const {createNativeUpstream,parseEgressProxy,acceptEncoding,forwardHeaders,header,decodeBody,egressRefusal,http2Headers,http2Retryable}=require('./native-upstream.cjs');
 const {EgressProxy}=require('./egress.cjs');
 const {pageErrorBlock,pageErrorReason}=require('./page-error.cjs');
 const {createNativeEngine}=require('./engine/adapter.cjs');
@@ -135,17 +135,23 @@ test('both engines\' error names are the ones page-error.cjs reads',()=>{
 
 test('a page and its asset reach the DOM through the guarded egress, HTTP and HTTPS alike',{timeout:30000},async()=>{
   const {key,cert}=certificate('secure.example');
-  let requests=[],connections=0;
+  let requests=[],secureConnects=0;
+  const secureSockets=new Set();
   const site=http.createServer((req,res)=>{requests.push(req.url);res.writeHead(200,{'content-type':'text/html'});res.end('<html><body>ok</body></html>');});
   const sitePort=await listen(site);
-  const secure=https.createServer({key,cert},(req,res)=>{requests.push(req.url);res.writeHead(200,{'content-type':'text/css','content-encoding':'gzip'});res.end(zlib.gzipSync('a{color:red}'));});
-  secure.on('secureConnection',()=>{connections++;});
+  const secure=https.createServer({key,cert},(req,res)=>{requests.push(req.url);secureSockets.add(req.socket);res.writeHead(200,{'content-type':'text/css','content-encoding':'gzip'});res.end(zlib.gzipSync('a{color:red}'));});
   const securePort=await listen(secure);
   // The egress checks a public address and pins it; the dial is steered to the test
   // servers, which is how egress.test.cjs keeps a real proxy in the loop without a
   // network. The URL keeps the standard port, because that is what the egress allows.
   const egress=new EgressProxy({resolve:async hostname=>[{address:hostname==='secure.example'?'93.184.216.34':'1.1.1.1',family:4}],
-    connect:({host,port})=>net.createConnection({host:'127.0.0.1',port:host==='93.184.216.34'?securePort:sitePort})});
+    connect:({host})=>{if(host==='93.184.216.34')secureConnects++;return net.createConnection({host:'127.0.0.1',port:host==='93.184.216.34'?securePort:sitePort});}});
+  // `egressMitm` as the deployed config sets it (`runtime.cjs` turns it into
+  // `VT_EGRESS_MITM`): the egress terminates TLS, so the HTTP/2 pool trusts the local hop
+  // and gets to ask the ALPN question. Without that, a self-signed fixture site fails
+  // verification before the ALPN answer, and the pool parks only a destination that
+  // *answered* http/1.1 — so the probe below would repeat per request for the wrong reason.
+  process.env.VT_EGRESS_MITM='1';
   const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
   try {
     const page=await upstream.fetch({url:'http://site.example/'});
@@ -157,9 +163,10 @@ test('a page and its asset reach the DOM through the guarded egress, HTTP and HT
     assert.equal(asset.encoding,'gzip');
     const again=await upstream.fetch({url:'https://secure.example/b.css'});
     assert.equal(again.body.toString(),'a{color:red}');
-    assert.equal(connections,1,'two requests over one tunnel, which is the whole point of the pool');
+    assert.equal(secureSockets.size,1,'two requests over one tunnel, which is the whole point of the pool');
+    assert.equal(secureConnects,2,'and the site was dialled twice, not three times: the one HTTP/2 probe this site could not answer in kind, then the tunnel. The pool parks such a destination for ten minutes rather than probing per request — and the probe never reaches the site as a TLS session, because the door hangs up as soon as the ALPN answer is in.');
     assert.deepEqual(requests.filter(url=>url[0]==='/'),['/','/a.css','/b.css']);
-  } finally {await upstream.close();site.closeAllConnections();secure.closeAllConnections();await egress.close();
+  } finally {await upstream.close();delete process.env.VT_EGRESS_MITM;site.closeAllConnections();secure.closeAllConnections();await egress.close();
     await Promise.all([new Promise(r=>site.close(r)),new Promise(r=>secure.close(r))]);}
 });
 
@@ -214,6 +221,132 @@ test('a body that is not read keeps its bytes, its encoding and its status',{tim
     const collected=await new Promise(resolve=>{const chunks=[];response.res.on('data',c=>chunks.push(c));response.res.on('end',()=>resolve(Buffer.concat(chunks)));});
     assert.deepEqual(collected,gzipped,'streamed, not decoded: a video the proxy unzips is a video nobody can play');
   } finally {await upstream.close();site.closeAllConnections();await egress.close();await new Promise(r=>site.close(r));}
+});
+
+// THE VERSION OF HTTP THE SITE IS DIALED IN
+//
+// Measured through Lite's own `/cdn-cgi/trace`, the two engines were identical on ip,
+// `tls=`, `kex=` and user agent and differed on one line — `http=http/2` for the engine
+// being replaced, `http=http/1.1` for this door — and that one line decided whether
+// Cloudflare answers a page or its managed challenge. So these tests pin the version, the
+// header block the version allows, and the two ways the answer comes back as HTTP/1.1: a
+// site that will not do h2 at the ALPN, and a stream refused before it was answered.
+//
+// Fixture note: the HTTP/2 pool does its own TLS and takes no `ca` (the site's certificate
+// is the egress's business once the egress terminates TLS — hence `VT_EGRESS_MITM`, which
+// is how tunnel-pool.test.cjs tests the same pool in-process), so these tests set that
+// flag rather than booting a child with NODE_EXTRA_CA_CERTS. With it on, the probe is
+// trusted, which is what makes "fell back to HTTP/1.1" mean "the site does not speak h2"
+// and not "the certificate was not believed".
+
+test('an https site that speaks HTTP/2 is dialled over HTTP/2, on one session',{timeout:30000},async()=>{
+  const {key,cert}=certificate('h2.example');
+  const seen=[];
+  const site=http2.createSecureServer({key,cert,allowHTTP1:true},(req,res)=>{
+    const chunks=[];
+    req.on('data',chunk=>chunks.push(chunk));
+    req.on('end',()=>{
+      seen.push({version:req.httpVersion,authority:req.authority,url:req.url,headers:req.headers,body:Buffer.concat(chunks).toString()});
+      res.writeHead(200,{'content-type':'text/css','content-encoding':'gzip'});
+      res.end(zlib.gzipSync('a{color:red}'));
+    });
+  });
+  // An HTTP/2 server has no `closeAllConnections`, and a session outlives the requests it
+  // carried, so teardown ends the sockets themselves (the note above `upgrade()`).
+  const siteSockets=new Set();
+  site.on('secureConnection',socket=>siteSockets.add(socket));
+  const sitePort=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
+  process.env.VT_EGRESS_MITM='1';
+  const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
+  try {
+    const page=await upstream.fetch({url:'https://h2.example/',headers:{'Accept-Encoding':'gzip, deflate, br','X-Trace-Case':'kept'}});
+    assert.equal(page.body.toString(),'a{color:red}','a gzipped stylesheet arrives as text over h2 as it does over h1');
+    const posted=await upstream.fetch({url:'https://h2.example/save',method:'POST',body:'hello'});
+    assert.equal(posted.statusCode,200);
+    assert.deepEqual(seen.map(row=>row.version),['2.0','2.0'],'a page and a POST, both over HTTP/2');
+    assert.equal(siteSockets.size,1,'and one TLS connection carried both, which is what a browser does and eight tunnels per host could not — counted on the server, because Node hands each h2 request its own `req.socket` for one real connection');
+    assert.deepEqual([...new Set(seen.map(row=>row.authority))],['h2.example'],'the site\'s own authority, not the egress\'s address');
+    assert.equal(seen[1].body,'hello','a POST keeps its body when the stream opens with `endStream: false`');
+    assert.equal(seen[0].headers['x-trace-case'],'kept','and the header block crosses over, lower-cased as the version says it must be');
+    assert.equal(seen[0].headers.connection,undefined,'the connection-specific headers stay off this wire');
+    assert.equal(seen[0].headers['proxy-authorization'],undefined,'including the egress credential');
+  } finally {await upstream.close();delete process.env.VT_EGRESS_MITM;
+    for(const socket of siteSockets)socket.destroy();
+    await egress.close();await new Promise(r=>site.close(r));}
+});
+
+test('a stream the site refuses before answering is sent again over HTTP/1.1',{timeout:30000},async()=>{
+  const {key,cert}=certificate('refused.example');
+  const versions=[];
+  const site=http2.createSecureServer({key,cert,allowHTTP1:true},(req,res)=>{
+    versions.push(req.httpVersion);
+    if(req.httpVersion==='2.0'){req.stream.close(http2.constants.NGHTTP2_REFUSED_STREAM);return;}
+    res.writeHead(200,{'content-type':'text/plain'});res.end('over http/1.1');
+  });
+  const siteSockets=new Set();
+  site.on('secureConnection',socket=>siteSockets.add(socket));
+  const sitePort=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
+  process.env.VT_EGRESS_MITM='1';
+  const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
+  try {
+    const page=await upstream.fetch({url:'https://refused.example/'});
+    assert.equal(page.body.toString(),'over http/1.1','the page is served rather than failed: a stream refused before its answer was never processed upstream');
+    assert.deepEqual(versions,['2.0','1.1'],'asked over HTTP/2, refused, answered over the tunnel');
+    const again=await upstream.fetch({url:'https://refused.example/again'});
+    assert.equal(again.body.toString(),'over http/1.1');
+    assert.deepEqual(versions,['2.0','1.1','2.0','1.1'],'and a site that refuses every stream is not decided for the whole session: it is asked, refused and served, each time');
+  } finally {await upstream.close();delete process.env.VT_EGRESS_MITM;
+    for(const socket of siteSockets)socket.destroy();
+    await egress.close();await new Promise(r=>site.close(r));}
+});
+
+test('a body that is not read keeps its bytes, its encoding and its 206 over HTTP/2 as well',{timeout:30000},async()=>{
+  const gzipped=zlib.gzipSync('a very long video indeed');
+  const {key,cert}=certificate('h2.example');
+  const site=http2.createSecureServer({key,cert,allowHTTP1:true},(req,res)=>{
+    res.writeHead(206,{'content-type':'video/mp4','content-encoding':'gzip','content-range':'bytes 0-22/23','content-length':String(gzipped.length)});
+    res.end(gzipped);
+  });
+  const siteSockets=new Set();
+  site.on('secureConnection',socket=>siteSockets.add(socket));
+  const sitePort=await listen(site);
+  const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
+  process.env.VT_EGRESS_MITM='1';
+  const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
+  try {
+    const response=await upstream.stream({url:'https://h2.example/clip.mp4',headers:{range:'bytes=0-22'}});
+    assert.equal(response.statusCode,206,'the answer is the same shape over h2: a status, headers with no pseudo-headers, and a live body');
+    assert.equal(response.headers['content-range'],'bytes 0-22/23');
+    assert.equal(response.headers[':status'],undefined,'the frame\'s business is not part of the header block a caller may forward');
+    assert.equal(response.res.readableEnded,false,'the body is still unread, for the caller to pipe');
+    const collected=await new Promise(resolve=>{const chunks=[];response.res.on('data',c=>chunks.push(c));response.res.on('end',()=>resolve(Buffer.concat(chunks)));});
+    assert.deepEqual(collected,gzipped,'streamed, not decoded, over HTTP/2 too');
+  } finally {await upstream.close();delete process.env.VT_EGRESS_MITM;
+    for(const socket of siteSockets)socket.destroy();
+    await egress.close();await new Promise(r=>site.close(r));}
+});
+
+test('the HTTP/2 header block is the one the version allows',()=>{
+  assert.deepEqual(http2Headers('GET','/a?b=1','site.example',{Host:'site.example',Connection:'keep-alive','Accept-Encoding':'gzip, br','X-Custom-Case':'1'}),
+    {':method':'GET',':path':'/a?b=1',':authority':'site.example','accept-encoding':'gzip, br','x-custom-case':'1'},
+    'Host becomes the authority, the connection-specific pair is dropped, and names are lower-cased');
+  assert.deepEqual(http2Headers('HEAD','/','site.example',{'http2-settings':'AAEAAQAAAAAA','keep-alive':'timeout=5','transfer-encoding':'chunked','upgrade':'websocket'}),
+    {':method':'HEAD',':path':'/',':authority':'site.example'},'every header the version forbids on a request');
+});
+
+test('only a stream that died before its answer can be sent again',()=>{
+  const refused={code:'ERR_HTTP2_STREAM_ERROR',message:'Stream closed with error code NGHTTP2_REFUSED_STREAM'};
+  assert.equal(http2Retryable(refused,false),true,'the code Node gives a stream the site closed, as measured');
+  assert.equal(http2Retryable({code:'ERR_HTTP2_INVALID_SESSION',message:'Session closed'},false),true,'a session that closed between asking and sending');
+  assert.equal(http2Retryable({code:'ERR_HTTP2_SESSION_ERROR',message:'GOAWAY'},false),true,'and one hung up under the stream');
+  assert.equal(http2Retryable(refused,true),false,'once the site has answered the status is the page\'s: a truncated body is an error, not a retry');
+  assert.equal(http2Retryable({code:'ERR_HTTP2_STREAM_ERROR',message:'Received RST_STREAM with code 1 (NGHTTP2_PROTOCOL_ERROR)'},true),true,
+    'a session that turned out to want HTTP/1.1 is sent again even after a response, because it was never processed');
+  assert.equal(http2Retryable({code:'ERR_HTTP2_STREAM_ERROR',message:'Stream closed with error code NGHTTP2_INTERNAL_ERROR'},false),false,
+    'a stream the site refused for its own reason is the site\'s answer, not a session that was closing');
+  assert.equal(http2Retryable(new Error('ECONNRESET'),false),false,'a socket reset is named by Node, and the tunnel path is where that name is produced');
 });
 
 test('the engine\'s fetch slot is filled by this, and only by this',async()=>{

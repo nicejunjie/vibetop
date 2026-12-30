@@ -168,7 +168,8 @@ class StreamMeter:
         """The API's own count, over the time it was sending. Not for a title or other scrap."""
         took = time.monotonic() - self.first
         if self.first and took >= 0.5 and tokens >= 30:
-            self.write(self.last_path, [self.prefill, tokens / took])
+            # Keep the first two fields compatible with the original statusline.
+            self.write(self.last_path, [self.prefill, tokens / took, self.first - self.start])
 
     def close(self):
         for path in (self.path, self.path + ".tmp"):
