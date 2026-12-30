@@ -105,21 +105,20 @@ def test_realm_pages_ask_for_their_own_agent_cluster():
     assert "Origin-Agent-Cluster" not in ui
 
 
-def test_realm_preflights_skip_the_cookie_gate():
+def test_realm_preflights_are_recognised_by_the_auth_subrequest():
     from browser_proxy_nginx import render
     rendered = render("example.com", "https://lite.example.com", ["https://main.example.com"])
-    # A CORS preflight carries no credentials by spec, so it can never pass the auth
-    # subrequest — and a 401 on it kills the credentialed request behind it before that
-    # request is ever sent (Google's `$rpc` POSTs died at exactly this 401, 2026-12-30).
-    # The method goes to the door instead, which answers the preflight itself.
-    assert "map $request_method $vt_browser_preflight_auth {" in rendered
-    assert "OPTIONS off;" in rendered
+    # A CORS preflight carries no credentials by spec, so the auth subrequest is the one
+    # place that can still tell it apart and route it to the door that answers it — a 401
+    # on the preflight kills the credentialed request behind it before that request is
+    # ever sent (Google's `$rpc` POSTs, 2026-12-30). `auth_request` takes no variables
+    # (a `$var` there is fetched as a literal path and 404s, taking the realm down with
+    # 500s), so the discrimination travels as a forwarded header, not a conditional.
     realm = rendered.split(r"-[a-f0-9]{32}\.example\.com$", 1)[1]
+    auth_location = realm.split("location = /__browser_auth {", 1)[1].split("location / {", 1)[0]
+    assert "proxy_set_header Access-Control-Request-Method $http_access_control_request_method;" in auth_location
     location = realm.split("location / {", 1)[1]
-    assert "auth_request $vt_browser_preflight_auth;" in location
-    # And the socket the auth reply would have named has a default, so the OPTIONS that
-    # skips auth still reaches its own user's door.
-    assert "set $bl_socket /run/vibetop-browser-proxy/$bl_host_uid/ingress.sock;" in location
+    assert "auth_request /__browser_auth;" in location
 
 
 def test_realm_server_accepts_large_cookie_headers():

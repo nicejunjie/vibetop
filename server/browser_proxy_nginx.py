@@ -48,15 +48,6 @@ def render(domain, ui_origin, main_origins, *, listen="80", manager="127.0.0.1:7
     return (main_host_map(main_origins) if include_main_map else "") + f"""# BEGIN VIBETOP BROWSER LITE
 # Browser Lite has its own auth boundary; never call the desktop allowlist.
 limit_conn_zone $bl_host_uid zone=browser_lite_users:1m;
-# A CORS preflight carries no credentials by spec (the Fetch spec sends it across origins
-# with the cookie jar closed), so it can never satisfy the auth subrequest below — and a
-# 401 on it kills the credentialed request behind it before that request is ever sent
-# (Google's $rpc POSTs, 2026-12-30). Let the method through to the door, which answers
-# the preflight itself and demands full identity from the real request a moment later.
-map $request_method $vt_browser_preflight_auth {{
-    default /__browser_auth;
-    OPTIONS off;
-}}
 server {{
 {listeners}
     server_name {ui_host};
@@ -102,13 +93,15 @@ server {{
         proxy_set_header Referer $http_referer;
         proxy_set_header Sec-Fetch-Mode $http_sec_fetch_mode;
         proxy_set_header Sec-Fetch-Dest $http_sec_fetch_dest;
+        # A CORS preflight carries no cookies (Fetch spec: credentials mode `same-origin`),
+        # so this is where the auth subrequest can still tell it apart: the method it asks
+        # about. The ingress routes that shape to the user's own door and the door answers
+        # it itself (`gateway.cjs`); a 401 here would kill the credentialed request behind
+        # it before that request is ever sent (Google's `$rpc` widgets, 2026-12-30).
+        proxy_set_header Access-Control-Request-Method $http_access_control_request_method;
     }}
     location / {{
-        # The socket the auth reply names, pre-set to the per-user ingress socket for the
-        # OPTIONS that skips auth via $vt_browser_preflight_auth: the run root below is
-        # `BrowserProxyRuntime`'s fixed default, and the uid is the realm host's own label.
-        set $bl_socket /run/vibetop-browser-proxy/$bl_host_uid/ingress.sock;
-        auth_request $vt_browser_preflight_auth;
+        auth_request /__browser_auth;
 {auth_fields}
         auth_request_set $bl_cookie $upstream_http_set_cookie;
         auth_request_set $bl_forward_cookie $upstream_http_x_vt_browser_cookie;

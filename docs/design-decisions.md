@@ -27933,23 +27933,33 @@ this method" and kills the real POST before it is ever sent — which is why the
 showed a POST with no answer and the door saw nothing at all. The old engine never had a
 preflight to fail: its tabs were same-origin with the proxy, so no cross-origin check ever ran.
 
-**Fix.** The door answers the preflight itself, and nginx lets exactly that shape through.
+**Fix.** The door answers the preflight itself, and the ingress is what lets it through.
 `gateway.cjs`'s `gate()` recognises `OPTIONS` + `Origin` + `Access-Control-Request-Method`
 (`Access-Control-Request-Headers` is a forbidden header — no page script can write it, so the
 shape is reliably the browser's own, never a page's OPTIONS call) and replies 204 with the
-grants echoed in the tab's realm currency before the identity gate it cannot pass; the realm
-host itself is still verified as one of the door's first. nginx's realm location maps
-`$request_method` to `auth_request` (`OPTIONS off`) and pre-sets `$bl_socket` to the per-user
-ingress socket so the auth-skipped OPTIONS still reaches its own user's door. The answer decides
-nothing: the real request a moment later still carries full identity, passes the gate, and must
+grants echoed in the tab's realm currency, before the identity gate it cannot pass; the realm
+host itself is still verified as one of the door's first. In nginx the realm location keeps its
+`auth_request` on every request and forwards the preflight's method header to the auth
+subrequest; `browser_proxy.py`'s `ingress()` recognises the shape there and routes it to the
+uid's own door on that user's freshest live lease with role `preflight` — a reply that grants
+nothing. The real request a moment later still carries full identity, passes the gate, and must
 bring the site's own `Access-Control-Allow-Origin` back before the page can read a byte.
-`gateway-native.test.cjs` pins the whole shape: a credentialless preflight gets 204 with the
-grants and never reaches the site; the POST that follows does, in the site's currency.
+`gateway-native.test.cjs` pins the door half (a credentialless preflight gets 204 with the
+grants and never reaches the site; the POST that follows does, in the site's currency) and
+`test_browser_proxy_bridge.py` the ingress half (shape routed, bare OPTIONS still refused,
+another uid's host cannot borrow the lease).
+
+**The trap on the way (measured on live, 2026-12-30).** The first cut skipped auth with
+`auth_request $vt_browser_preflight_auth;` fed by a `map $request_method`. nginx parses that
+happily — and then fetches the auth URI as a **literal path**: every realm request 500'd
+(`open() "/usr/share/nginx/html$vt_browser_preflight_auth"`). `auth_request` takes no variables,
+and `nginx -t` will not tell you. The discrimination therefore travels as a forwarded header
+into the subrequest, not as a conditional around it.
 
 **Rejected.** Authenticating the preflight (there is nothing to authenticate — the browser
 deliberately sends it anonymous, and minting claims per uid without a credential would invent a
 weaker cookie); forwarding it upstream (same 401, and the upstream's answer could only name
-origins the door then rewrites anyway); letting OPTIONS through nginx *unauthenticated to the
-door's full pipeline* (the branch answers before anything a preflight has no business touching —
+origins the door then rewrites anyway); letting OPTIONS reach the door's full pipeline
+unauthenticated (the branch answers before anything a preflight has no business touching —
 entry tickets, the jar, the upstream); and returning to one proxy origin, which is the model the
 realms replaced.

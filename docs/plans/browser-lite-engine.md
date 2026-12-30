@@ -597,10 +597,12 @@ says which it is.
   the same rule `Origin` and `Referer` already follow (`upstreamHeaders`). And the preflight in
   front of it: the Fetch spec sends it with the cookie jar closed, so it can never pass the
   ingress' cookie gate, and a 401 on it killed Google's `$rpc` POSTs before those POSTs were
-  ever sent (the widgets' endless retries). nginx lets the preflight shape through
-  (`auth_request` off for OPTIONS) and the door answers it in place — an empty 204 granting what
+  ever sent (the widgets' endless retries). The auth subrequest is the one place that can
+  still recognise the shape (it carries no cookies to check), so the ingress routes it to the
+  user's own door and the door answers it in place — an empty 204 granting what
   the tab asked about — while the real request still has to carry full identity and the site's
-  own CORS answer (`gate()`, `browser_proxy_nginx.py`, both pinned).
+  own CORS answer (`gate()`, `ingress()` — `auth_request` takes no variables, so the shape
+  travels to the auth subrequest as a forwarded header, both halves pinned).
   What remains open: the
   full rewrite cache the engine being replaced leans on, and the rewrite pool that would take
   the parse CPU off the door's loop entirely.

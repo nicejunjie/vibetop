@@ -156,6 +156,25 @@ class Bridge:
             cookie = unique_cookie(headers.get("Cookie"), name)
             if cookie:
                 claims, role = self.auth.verify(cookie, "content", uid), "auth"
+            elif headers.get("X-Original-Method") == "OPTIONS" and headers.get("Access-Control-Request-Method"):
+                # A CORS preflight is sent with the cookie jar closed (Fetch spec: credentials
+                # mode `same-origin`), so it can never present Lite identity — and a 401 here
+                # kills the credentialed request behind it before that request is ever sent
+                # (measured on the deployed realm: Google's `$rpc` widgets retried forever).
+                # Route the shape to this user's own door on their freshest live lease: the
+                # door answers the preflight itself and trusts nothing derived here, and the
+                # real request a moment later authenticates for real. The method header named
+                # is a forbidden header, so no page script can fake this shape to reach a
+                # socket it has no claim on — and the reply grants nothing either.
+                with self.auth.lock:
+                    live = [(lease_id, record) for lease_id, record in self.auth.state["leases"].items()
+                            if record["uid"] == uid and record["exp"] > self.auth.now()]
+                    if not live:
+                        raise ValueError("Browser session is not running")
+                    lease_id, record = max(live, key=lambda item: item[1]["exp"])
+                    claims = {"uid": record["uid"], "profile": record["profile"],
+                              "epoch": record["epoch"], "lease": lease_id}
+                    role = "preflight"
             else:
                 # Read only the explicit relay field, never any upstream query.
                 # The rewriter independently checks the full engine descriptor.

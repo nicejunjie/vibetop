@@ -67,6 +67,29 @@ def test_cookie_role_and_entry_replay_are_checked_at_root():
         bridge.ingress(source)
 
 
+def test_credentialless_preflights_route_to_their_own_users_door():
+    # A CORS preflight arrives with the cookie jar closed (Fetch spec), so the ingress can
+    # never verify it — and refusing it kills the credentialed request behind it before
+    # that request is sent (Google's `$rpc` widgets, 2026-12-30). It goes to the door of
+    # the uid the realm host already names, on that user's freshest live lease; the door
+    # answers it itself and grants nothing.
+    bridge, lease = setup()
+    host = "bl-u1000-" + "a" * 32 + ".realms.example.com"
+    source = headers(Host=host, X_Forwarded_Proto="https", X_Original_URI="/ENGINE*CTX~TAB/https://api.example.com/$rpc",
+                     X_Original_Method="OPTIONS", Access_Control_Request_Method="POST")
+    result = bridge.ingress(source)
+    assert result["X-VT-Browser-Role"] == "preflight"
+    assert result["X-VT-Browser-Socket"] == "/run/browser/1000/ingress.sock"
+    assert result["X-VT-Browser-Uid"] == "1000"
+    # OPTIONS alone is not a preflight: without the shape, the 401 still stands.
+    with pytest.raises(ValueError):
+        bridge.ingress(headers(Host=host, X_Forwarded_Proto="https", X_Original_URI="/task.js", X_Original_Method="OPTIONS"))
+    # And another uid's realm host cannot borrow this uid's lease.
+    source.replace_header("Host", "bl-u1001-" + "b" * 32 + ".realms.example.com")
+    with pytest.raises(ValueError):
+        bridge.ingress(source)
+
+
 def test_only_current_engine_sync_cookies_can_reach_per_user_process():
     bridge, lease = setup()
     record = bridge.auth.realm_config(1000)
