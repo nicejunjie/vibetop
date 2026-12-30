@@ -163,6 +163,15 @@ function isGoogleHost(host) {
   if (GOOGLE_COUNTRY_HOST.test(host)) return true;
   return GOOGLE_UA_DOMAINS.some(domain => host === domain || host.endsWith('.' + domain));
 }
+// The realm's own lookup routes are same-origin for the frame that runs the bridge,
+// but a child frame lives on a different realm host and calls them cross-realm:
+// without an answer header the browser refuses the reply and the page logs a CORS
+// error for a request that succeeded (astrumu.io, qq.com, top-500 sweep 2026-12-30).
+// Echo, as the ad-block 204 does — these answers name nothing the caller did not
+// already hold, and the bridge sends no credentials.
+function answerOriginCors(req, res) {
+  if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+}
 function deny(res, code = 403) {
   if(process.env.VT_BROWSER_DIAGNOSTICS==='1')console.error('Browser request denied',code,new Error().stack.split('\n')[2]?.trim());
   if (res.writeHead) { res.writeHead(code, {'Cache-Control':'no-store'}); res.end('Browser request unavailable'); }
@@ -410,12 +419,14 @@ class BrowserGateway {
         const mapped=registry.isRealm?registry.map(origin,{resourceType:query.get('kind')==='iframe'?'i':undefined}):null;
         const physical = mapped?.physical || registry.register(origin);
         res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');
+        answerOriginCors(req,res);
         res.end(JSON.stringify({physical,windowId:mapped?.windowId}));
       } catch { deny(res,400); }
     });
     this.routes.GET('/__vt/origin',(req,res)=>{
       const physical=new URL(req.url,'http://internal').searchParams.get('physical');
       res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');
+      answerOriginCors(req,res);
       res.end(JSON.stringify({origin:registry.isRealm && registry.realm(physical)?.resourceOnly?null:registry.original(physical)}));
     });
     this.routes.GET('/__vt/message-target',(req,res)=>{

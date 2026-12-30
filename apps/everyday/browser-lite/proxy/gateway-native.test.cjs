@@ -515,6 +515,27 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'and the tab is handed a permission naming the address it is actually on: '+served.headers['access-control-allow-origin']);
   });
 
+  test('the lookup routes answer a cross-realm caller with the header it needs',async()=>{
+    // A child frame lives on its own realm host and calls `/__vt/origin` and `/__vt/map`
+    // across realms; an answer without `Access-Control-Allow-Origin` is a browser error
+    // for a request that succeeded (astrumu.io, qq.com, top-500 sweep 2026-12-30).
+    const page=await door.open('/');
+    // The real caller is a sandboxed/opaque frame on the same realm: the gate admits it
+    // on the referer (sourceRecord steps past `Origin: null`), and WebKit then requires
+    // an answer header to let that frame read the 200.
+    const asked=await door.get(new URL('http://'+page.host+'/__vt/origin?physical='+encodeURIComponent('http://'+page.host)),{referer:page.location,origin:'null'});
+    assert.equal(asked.status,200,asked.text.slice(0,80));
+    assert.equal(asked.headers['access-control-allow-origin'],'null',
+      'a caller that sent Origin gets its own origin back: '+JSON.stringify(asked.headers));
+    const unregistered=await door.get(new URL('http://'+page.host+'/__vt/origin?physical='+encodeURIComponent('https://nowhere.example')),{referer:page.location,origin:'null'});
+    assert.equal(unregistered.status,200,'an unregistered physical answers 200, not 500: '+unregistered.status);
+    assert.equal(JSON.parse(unregistered.text).origin,null);
+    assert.equal(unregistered.headers['access-control-allow-origin'],'null');
+    const mapped=await door.get(new URL('http://'+page.host+'/__vt/map?origin='+encodeURIComponent(SITE)),{referer:page.location,origin:'null'});
+    assert.equal(mapped.status,200,mapped.text.slice(0,80));
+    assert.equal(mapped.headers['access-control-allow-origin'],'null','/__vt/map answers the same caller too');
+  });
+
   test('the door hands a page the key to name a stranger\'s realm',async()=>{
     // The other half of the assertion above. A page cannot ask the door which host a
     // third party's bytes live on — rewriting is synchronous, and a round trip per origin is
