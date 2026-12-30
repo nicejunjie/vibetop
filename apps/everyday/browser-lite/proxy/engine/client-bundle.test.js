@@ -36,7 +36,7 @@ test('each file publishes the global the next one looks for', () => {
     return [name, match[1]];
   }));
   assert.deepEqual([...published.values()],
-    ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopClient'],
+    ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
 
   // The installer's own dependency list, read off its source: every global it looks for
@@ -45,7 +45,7 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 3, 'realm, dom-urls and fetch-shim: ' + JSON.stringify(needs));
+  assert.equal(needs.length, 4, 'realm, dom-urls, fetch-shim and cookie: ' + JSON.stringify(needs));
   const earlier = CLIENT_BUNDLE.slice(0, CLIENT_BUNDLE.length - 1).map(name => published.get(name));
   needs.forEach(([namespace, factoryName], index) => {
     const name = CLIENT_BUNDLE[index];
@@ -74,7 +74,7 @@ function asAPage() {
 test('the bundle loads in a page, and installs itself', () => {
   const page = asAPage();
   for (const [namespace, factoryName] of [['vibetopRealm','createRealm'],['vibetopDomUrls','createDomUrls'],
-    ['vibetopFetchShim','createFetchShim'],['vibetopClient','createClientBundle']])
+    ['vibetopFetchShim','createFetchShim'],['vibetopCookie','createCookieShim'],['vibetopClient','createClientBundle']])
     assert.equal(typeof (page[namespace] || {})[factoryName], 'function', namespace + '.' + factoryName + ' did not reach the global object');
   const attrs = {}, calls = [];
   page.fetch = (input, init) => { calls.push(input); return Promise.resolve('answered'); };
@@ -97,6 +97,63 @@ test('the bundle loads in a page, and installs itself', () => {
   assert.equal(element.href, 'https://site.example/next', 'a rewritten link reads as the site\'s address, in a page');
   page.fetch('/api/x');
   assert.equal(codec.parseProxyUrl(calls[0]).destUrl, 'https://site.example/api/x', 'and a fetch asks for the site, not the realm');
+  // This sandbox has no `document`, which is what a worker looks like: the cookie shim is
+  // skipped by name rather than the bundle throwing at a window that is simply not a page.
+  assert.equal(bundle.cookies, null, 'no document, no cookie shim');
+  assert.ok(bundle.skipped.includes('document.cookie'), 'and the report says so: ' + JSON.stringify(bundle.skipped));
+});
+
+test('a window with a document gets `document.cookie`, decoded out of the mirror', () => {
+  // The wiring, not the shim: `cookie.test.js` proves the shim reads and writes the mirror,
+  // and this proves the bundle actually installs it and that a page therefore never sees a
+  // `__Host-…` name. The name below is the wire format the door already sends — nine
+  // `|`-fields after `__Host-`, the same shape `cookie-wire.test.cjs` pins for the old engine.
+  const page = asAPage();
+  const jar = new Map();
+  // A jar that behaves like a browser's about one thing: a write whose attributes say
+  // "expired" is a *delete*, not a set. A jar that only ever sets would let a shim pass by
+  // never actually removing anything — which is exactly the mistake this fixture made first.
+  const put = line => {
+    const [pair, ...attrs] = String(line).split(';');
+    const at = pair.indexOf('=');
+    const name = (at < 0 ? pair : pair.slice(0, at)).trim();
+    if (!name) return;
+    const expired = attrs.some(attr => {
+      const text = attr.trim().toLowerCase();
+      if (text.startsWith('max-age=')) { const n = Number(text.slice(8)); return Number.isFinite(n) && n <= 0; }
+      if (text.startsWith('expires=')) { const d = Date.parse(text.slice(8)); return !Number.isNaN(d) && d <= Date.now(); }
+      return false;
+    });
+    if (expired) jar.delete(name); else jar.set(name, at < 0 ? '' : pair.slice(at + 1));
+  };
+  const proto = {};
+  Object.defineProperty(proto, 'cookie', {
+    get() { return [...jar].map(([name, value]) => name + '=' + value).join('; '); },
+    set(line) { put(line); },
+    configurable: true, enumerable: true,
+  });
+  page.document = Object.create(proto);
+  const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
+  assert.ok(bundle.installed.includes('document.cookie'), 'the bundle installs it: ' + JSON.stringify(bundle.installed));
+
+  const FLAGS = encodeURIComponent(JSON.stringify({ secure: false, sameSite: '', hostOnly: false }));
+  jar.set(['__Host-s', 'sess1', 'sid', 'site.example', '%2F', '', '1600000000', '', FLAGS].join('|'), 'abc123');
+  jar.set('vt-session-cookie', 'keepme');
+  assert.equal(page.document.cookie, 'sid=abc123',
+    'a server copy reads as the site\'s own name, and Lite\'s own cookie stays invisible');
+
+  page.document.cookie = 'theme=dark; Path=/';
+  assert.equal(page.document.cookie, 'sid=abc123; theme=dark', 'and a write is readable in the same document');
+  // The names in the jar are the interesting part. Lite's own cookie may live on a realm
+  // host — that is exactly why a site's cookie has to be encoded rather than written bare —
+  // but the *site's* names must never appear bare, or two sites sharing a realm host would
+  // read each other's `sid`. The server copy is also gone, re-spelled as a window copy: an
+  // unconsumed `s` copy is what resurrects a value the page has since overwritten.
+  const bare = [...jar.keys()].filter(name => !name.startsWith('__Host-'));
+  assert.deepEqual(bare, ['vt-session-cookie'], 'only Lite\'s own cookie is bare: ' + bare.join(', '));
+  assert.ok(!jar.has('sid') && !jar.has('theme'), 'a site name never reaches the physical jar bare');
+  assert.ok(![...jar.keys()].some(name => name.startsWith('__Host-s|')),
+    'the server copy was consumed: ' + [...jar.keys()].join(', '));
 });
 
 test('the bundle is spliced as one script, not as a module graph', () => {

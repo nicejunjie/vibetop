@@ -1,0 +1,228 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { createRealm } = require('./realm.js');
+const { createCookieShim, encodeMirrorValue, decodeMirrorValue } = require('./cookie.js');
+
+// A realm page's `document.cookie`, tested against a jar that behaves like a browser's:
+// pairs joined with `; `, a value truncated at the first `;` (the fake splits the write
+// there, exactly as a browser's parser does), and an `Expires`/`Max-Age` in the past
+// deleting the name. The mirror names it holds are built with the same nine-field format
+// the door sends (`sync-cookie-policy.cjs`), so a test that passes here is a test of the
+// wire format and not of a private one.
+const HOST = 'https://bl-u1000-3f.vt-proxy.example:443';
+const NOW = 1700000000000;
+const clock = () => NOW;
+const b36 = value => Number(value).toString(36);
+const FLAGS = encodeURIComponent(JSON.stringify({ secure: false, sameSite: '', hostOnly: false }));
+// A mirror name in the door's own shape; `type` defaults to the server's one-shot copy.
+const mirror = (name, options = {}) => ['__Host-' + (options.type || 's'), options.sid || 'sess1',
+  encodeURIComponent(name), encodeURIComponent(options.domain || 'site.example'),
+  encodeURIComponent(options.path || '/'), options.expires === undefined ? '' : b36(options.expires),
+  b36(options.at === undefined ? 1600000000000 : options.at),
+  options.maxAge === undefined ? '' : b36(options.maxAge), options.flags || FLAGS].join('|');
+
+function fakeJar(seed = '') {
+  const jar = new Map();
+  const put = line => {
+    const [pair, ...attrs] = String(line).split(';');
+    const at = pair.indexOf('=');
+    const name = (at < 0 ? pair : pair.slice(0, at)).trim();
+    if (!name) return;
+    const value = at < 0 ? '' : pair.slice(at + 1);
+    const expired = attrs.some(attr => {
+      const text = attr.trim().toLowerCase();
+      if (text.startsWith('max-age=')) { const n = Number(text.slice(8)); return Number.isFinite(n) && n <= 0; }
+      if (text.startsWith('expires=')) { const d = Date.parse(text.slice(8)); return !Number.isNaN(d) && d <= Date.now(); }
+      return false;
+    });
+    if (expired) jar.delete(name); else jar.set(name, value);
+  };
+  for (const pair of seed.split(';')) if (pair.trim()) put(pair);
+  return { jar, put, get: () => [...jar].map(([name, value]) => name + '=' + value).join('; ') };
+}
+
+function harness({ seed = '', destination = 'https://site.example/a/b', sessionId = 'sess1', now = clock } = {}) {
+  const store = fakeJar(seed);
+  // The accessor sits on a prototype, as `cookie` sits on `Document.prototype`, so the
+  // shim has to find it the way a browser's own lookup would.
+  const proto = {};
+  Object.defineProperty(proto, 'cookie', {
+    get() { return store.get(); }, set(value) { store.put(value); }, configurable: true, enumerable: true,
+  });
+  const document = Object.create(proto);
+  const realm = createRealm({ physical: HOST, destination, proxy: d => d });
+  const shim = createCookieShim({ realm, document, sessionId, now });
+  return { store, document, realm, shim, jar: store.jar, proto };
+}
+
+test('a page reads the mirror as the site\'s own cookies, and nothing else', () => {
+  const { shim, store } = harness({ seed: 'vt-session=keepme; ' + mirror('sid') + '=abc123' });
+  assert.equal(shim.read(), 'sid=abc123', 'decoded out of the key, in the site\'s name');
+  assert.ok(!shim.read().includes('__Host-'), 'the mirror\'s name encoding never leaks to a page');
+  assert.ok(store.get().includes('vt-session=keepme'), 'Lite\'s own cookie is left alone in the jar');
+  assert.equal(shim.readJar(), store.get(), 'and the jar the browser holds is still the transport, not the page\'s list');
+});
+
+test('a cookie the mirror did not send must not appear', () => {
+  const { shim } = harness({ seed: 'leftover=x; other=y; ' + mirror('gone', { sid: 'other' }) + '=1' });
+  assert.equal(shim.read(), '', 'a realm leftover and another session\'s copy are nobody\'s site cookies here');
+  const { shim: any } = harness({ seed: mirror('shared') + '=1', sessionId: null });
+  assert.equal(any.read(), 'shared=1', 'a shim given no session filters on nothing');
+});
+
+test('the name written for a page cookie is the mirror\'s own, field for field', () => {
+  const { shim, jar } = harness();
+  shim.write('theme=dark');
+  assert.equal(jar.size, 1, 'one copy, in the jar, for the one cookie: ' + [...jar.keys()]);
+  const key = [...jar.keys()][0];
+  assert.equal(key, '__Host-cw|sess1|theme|site.example|%2F||' + b36(NOW) + '||' +
+    encodeURIComponent(JSON.stringify({ secure: false, sameSite: '', hostOnly: true })),
+    'type, session, name, domain, path, no expiry (a session cookie), lastAccessed, no max-age, flags');
+  assert.equal(jar.get(key), 'dark');
+});
+
+test('a write survives a re-read in the same document, and an update re-reads once', () => {
+  const { shim, jar } = harness();
+  shim.write('theme=dark');
+  assert.equal(shim.read(), 'theme=dark');
+  shim.write('theme=light');
+  assert.equal(shim.read(), 'theme=light');
+  assert.equal(jar.size, 1, 'the same name again updates the same mirror copy rather than adding a second');
+});
+
+test('attributes stay out of the value and inside the key', () => {
+  const { shim, jar } = harness();
+  shim.write('s=1; Domain=site.example; Path=/app; Expires=' + new Date(1800000000000).toUTCString() + '; Secure; SameSite=Lax');
+  assert.equal(shim.read(), 's=1', 'a page reads a value, not a header');
+  const key = [...jar.keys()][0];
+  const fields = key.slice(7).split('|');
+  assert.equal(fields.length, 9, 'the nine fields the door parses: ' + key);
+  assert.equal(fields[0], 'cw');
+  assert.equal(fields[2], 's');
+  assert.equal(fields[3], 'site.example', 'the domain rides in the key, not on the realm');
+  assert.equal(fields[4], '%2Fapp', 'and so does the path');
+  assert.equal(fields[5], b36(1800000000000), 'the expiry, base-36');
+  assert.equal(jar.get(key), '1', 'the value is the value: no `Path=` in it');
+  assert.deepEqual(JSON.parse(decodeURIComponent(fields[8])), { secure: true, sameSite: 'lax', hostOnly: false });
+});
+
+test('a Domain the site cannot claim discards the write, as a browser does', () => {
+  const { shim, jar } = harness();
+  shim.write('x=1; Domain=other.test');
+  assert.equal(shim.read(), '');
+  assert.equal(jar.size, 0, 'and nothing reached the jar to corrupt it');
+});
+
+test('a value with = round-trips', () => {
+  const { shim, jar } = harness();
+  shim.write('t=a=b');
+  assert.equal(shim.read(), 't=a=b');
+  const key = [...jar.keys()][0];
+  assert.ok(!key.includes('='), 'the mirror name carries no `=` of its own, so the first `=` is the pair: ' + key);
+  assert.equal(jar.get(key), 'a=b');
+});
+
+test('a value with ; round-trips, because the jar copy encodes it', () => {
+  const { shim, jar } = harness();
+  shim.write('t=x;y');
+  assert.equal(shim.read(), 't=x;y', 'the page reads back what it wrote');
+  assert.equal(jar.get([...jar.keys()][0]), 'x%3By', 'and the transport copy survives a jar that ends a value at `;`');
+});
+
+test('a value with % round-trips, and a mirror sends %3B meaning `;`', () => {
+  const { shim, jar } = harness();
+  shim.write('t=100%');
+  assert.equal(shim.read(), 't=100%');
+  assert.equal(jar.get([...jar.keys()][0]), '100%25');
+  const seeded = harness({ seed: mirror('k') + '=a%3Bb' });
+  assert.equal(seeded.shim.read(), 'k=a;b');
+  assert.equal(decodeMirrorValue(encodeMirrorValue('a%;=b')), 'a%;=b', 'the codec is unambiguous both ways');
+});
+
+test('deleting a page cookie takes it out of the page and the jar', () => {
+  const { shim, jar } = harness();
+  shim.write('t=1');
+  shim.write('t=; Max-Age=0');
+  assert.equal(shim.read(), '');
+  assert.equal(jar.size, 0, 'the tombstone is a minute old at most and already folded away by the read');
+});
+
+test('deleting a server-set cookie works too', () => {
+  const { shim, jar } = harness({ seed: mirror('sid') + '=1' });
+  assert.equal(shim.read(), 'sid=1');
+  shim.write('sid=; Max-Age=0');
+  assert.equal(shim.read(), '');
+  assert.equal(jar.size, 0, 'the consumed copy is gone, not waiting to resurrect the name');
+});
+
+test('the mirror is consumed once — no resurrection', () => {
+  const { shim, jar } = harness({ seed: mirror('sid') + '=1' });
+  assert.equal(shim.read(), 'sid=1');
+  shim.write('sid=2');
+  assert.equal(shim.read(), 'sid=2', 'the page\'s own write outranks the mirror it arrived after');
+  assert.ok(![...jar.keys()].some(key => key.startsWith('__Host-s|')), 'the `s` copy was consumed: ' + [...jar.keys()]);
+  assert.equal(jar.get([...jar.keys()].find(key => key.startsWith('__Host-cw|'))), '2');
+});
+
+test('a copy written by another window is folded on the next read', () => {
+  const { store, shim } = harness();
+  store.put(mirror('shared', { type: 'w', at: NOW + 1000 }) + '=from-b');
+  assert.equal(shim.read(), 'shared=from-b', 'no storage event, no polling — the jar is the message');
+});
+
+test('a malformed mirror name is ignored, not parsed, and left for the door to expire', () => {
+  const { shim, store } = harness({ seed: '__Host-s|short=1; __Host-x|a|b|c|d|e|f|g|h=2' });
+  assert.equal(shim.read(), '');
+  assert.ok(store.get().includes('__Host-s|short=1'), 'an unknown shape is not this shim\'s to delete');
+});
+
+test('Max-Age outranks Expires, and either one can delete', () => {
+  const { shim } = harness();
+  shim.write('t=1; Expires=' + new Date(NOW - 86400000).toUTCString() + '; Max-Age=600');
+  assert.equal(shim.read(), 't=1', 'a future Max-Age beats a past Expires');
+  shim.write('u=1; Expires=' + new Date(NOW + 86400000).toUTCString() + '; Max-Age=0');
+  assert.equal(shim.read(), 't=1', 'and Max-Age=0 deletes whatever Expires said');
+});
+
+test('the page\'s own order survives, and an update keeps its place', () => {
+  const { shim } = harness();
+  shim.write('b=1');
+  shim.write('a=2');
+  shim.write('b=3');
+  assert.equal(shim.read(), 'b=3; a=2');
+});
+
+test('a cookie written without `=` has the empty value a browser gives it', () => {
+  const { shim } = harness();
+  shim.write('flag');
+  assert.equal(shim.read(), 'flag=');
+});
+
+test('patch installs over the document and leaves the browser\'s accessor underneath', () => {
+  const { shim, document, proto, store } = harness();
+  assert.deepEqual(shim.patch({ document }).patched, ['document.cookie']);
+  document.cookie = 'a=1';
+  assert.equal(document.cookie, 'a=1', 'the page reads its own write back synchronously');
+  assert.ok(Object.getOwnPropertyDescriptor(proto, 'cookie').get.call(document).includes('__Host-cw|'),
+    'the native jar holds the mirror, which is what the transport reads');
+  assert.ok(!Object.getOwnPropertyDescriptor(proto, 'cookie').get.call(document).includes('a=1'),
+    'and holds no bare site cookie of its own');
+  assert.deepEqual(shim.patch({}).skipped, ['document.cookie'], 'a window without this document says so');
+});
+
+test('remove is the delete a caller reaches for, path and all', () => {
+  const { shim, jar } = harness();
+  shim.write('t=1; Path=/app');
+  assert.equal(jar.size, 1);
+  shim.remove('t', { path: '/app' });
+  assert.equal(shim.read(), '');
+  assert.equal(jar.size, 0);
+});
+
+test('the shim says what it is missing', () => {
+  assert.throws(() => createCookieShim({}), /needs a realm/);
+  const realm = createRealm({ physical: HOST, destination: 'https://site.example/', proxy: d => d });
+  assert.throws(() => createCookieShim({ realm }), /needs a document/);
+  assert.throws(() => createCookieShim({ realm, document: {} }), /cookie accessor/);
+});

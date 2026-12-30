@@ -21,9 +21,12 @@
   // It does not decide *when* to run. The `<script>` tags that `engine/inject.cjs`
   // splices before the page's own first script are what order this against the
   // document; by the time this runs, `window` is real and the page has read nothing
-  // yet. It does not touch `history`, `document.cookie` or workers either — those are
-  // the remaining pieces of job 4, and each will be installed here rather than
-  // somewhere else, so that "what the bundle does" has one answer.
+  // yet. It does not touch `history` or workers yet — those are the remaining pieces of
+  // job 4, and each will be installed here rather than somewhere else, so that "what the
+  // bundle does" has one answer. `document.cookie` *is* installed here: a realm's cookies
+  // live in the server's jar, so a page's view of them is a shim's job and not the
+  // browser's, and a window with no `document` (a worker, or a bare VM) is reported as
+  // skipping it rather than being thrown at.
   //
   // The return value is a report, not a handle to hold: `installed` and `skipped` are
   // what a diagnostics panel and a failing page both read, and a shim that silently
@@ -38,13 +41,15 @@
     // the bundle is these files concatenated in order and a page has no module system.
     // The namespaces are named in the failure, because the failure is a missing
     // `<script>` and the message should say which one.
-    const SHIMS = [['vibetopRealm', 'createRealm'], ['vibetopDomUrls', 'createDomUrls'], ['vibetopFetchShim', 'createFetchShim']];
+    const SHIMS = [['vibetopRealm', 'createRealm'], ['vibetopDomUrls', 'createDomUrls'],
+      ['vibetopFetchShim', 'createFetchShim'], ['vibetopCookie', 'createCookieShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
     const createRealm = globals.vibetopRealm.createRealm;
     const createDomUrls = globals.vibetopDomUrls.createDomUrls;
     const createFetchShim = globals.vibetopFetchShim.createFetchShim;
+    const createCookieShim = globals.vibetopCookie.createCookieShim;
 
     const physical = String(globals.location.href);
     const parsed = codec.parseProxyUrl(physical);
@@ -75,16 +80,22 @@
 
     const domUrls = createDomUrls({realm, url: destination => url(destination), parse: codec.parseProxyUrl});
     const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials});
+    // Cookies need a `document`, which a worker does not have: the shim reads the native
+    // accessor in order to shadow it, so it is constructed only where there is one to read.
+    // Skipping is a line in the report, not an exception — the bundle runs in a worker-ish
+    // context too, and "this window has no document" is not a failure of the bundle.
+    const cookies = globals.document ? createCookieShim({realm, document: globals.document, sessionId: session}) : null;
 
     const dom = domUrls.patchAll(globals);
     const net = fetchShim.patch(globals);
+    const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
 
     return {
-      realm, domUrls, fetchShim,
+      realm, domUrls, fetchShim, cookies,
       destination: parsed.destUrl,
       session, window,
-      installed: dom.patched.concat(net.patched),
-      skipped: dom.skipped.concat(net.skipped),
+      installed: dom.patched.concat(net.patched, jar.patched),
+      skipped: dom.skipped.concat(net.skipped, jar.skipped),
     };
   }
 

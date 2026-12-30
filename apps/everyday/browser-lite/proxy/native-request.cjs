@@ -41,9 +41,12 @@ const {parseResourceType} = require('./engine/url-codec.cjs');
 //   set-cookie — the realm's jar owns cookies, and `gateway.serveNative` feeds that jar from
 //     this path, which is what makes dropping it honest rather than lossy: the value is kept,
 //     just not where the site expects. A `Domain=.example.com` cookie would be refused against
-//     a `bl-…` realm host anyway. What a realm page still cannot do is read or write its own
-//     cookies: the sync-cookie shim that lets it (`client-bridge.js`) reads `%hammerhead%`, so
-//     a native page has no `document.cookie` yet.
+//     a `bl-…` realm host anyway. What the native path does not yet send instead is the
+//     *mirror*: on the old engine a realm page's `document.cookie` is hammerhead's own cookie
+//     sandbox reading the `__Host-s|…` copies its pipeline generates (Lite's `client-bridge.js`
+//     only layers the async `cookieStore` API over whatever `document.cookie` the engine left),
+//     so until this path generates those copies a native page reads only what it set itself —
+//     which `engine/client/cookie.js` makes work, and which `sync-cookie-policy.cjs` filters.
 const DROPPED = new Set(['x-frame-options', 'set-cookie']);
 
 // The sandbox the embed policy is enforced with, even when a site finds a URL the

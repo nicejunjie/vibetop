@@ -101,11 +101,11 @@ function rewrite({kind, text, baseUrl, url, style}) {
 
 // The client bundle, in the order a page needs it. Each file publishes a UMD global
 // and the next one looks for it, so the order is a contract rather than a preference:
-// the three shims first, then `bootstrap.js`, which is the installer that looks for
-// all three. `proxy/client-bundle.test.cjs` pins this against the files themselves —
+// the four shims first, then `bootstrap.js`, which is the installer that looks for all
+// four. `engine/client-bundle.test.js` pins this against the files themselves —
 // including running them the way a browser does, with no module system — because a
 // renamed global breaks a page in a browser and no Node test would notice.
-const CLIENT_BUNDLE = ['realm.js', 'dom-urls.js', 'fetch-shim.js', 'bootstrap.js'];
+const CLIENT_BUNDLE = ['realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js', 'bootstrap.js'];
 
 /**
  * The `<script>` sources to splice into a document: **one** URL, because the gateway

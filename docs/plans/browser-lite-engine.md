@@ -394,11 +394,15 @@ says which it is.
 - **`rewrite-js.cjs`** — a script body travels untouched. `location`, bare `top`/`parent`,
   dynamic `import()` and `import.meta.url` are therefore not virtualised yet. Half a
   JavaScript rewrite is worse than none, so nothing is done rather than something.
-- **`engine/client/`** — the realm's `location`, the DOM URL properties and the
-  `fetch`/`XMLHttpRequest` shim exist (all as shims to be installed, the first two with
-  their tables pinned against the old engine's); `getAttribute`/`setAttribute`,
-  `history.pushState`, `document.cookie`, worker construction and `postMessage` origins do
-  not, so no page can run unaided yet. `engine/client/bootstrap.js` installs what does
+- **`engine/client/`** — the realm's `location`, the DOM URL properties, the
+  `fetch`/`XMLHttpRequest` shim and `document.cookie` exist (all as shims to be installed,
+  the first two with their tables pinned against the old engine's); `getAttribute`/
+  `setAttribute`, `history.pushState`, worker construction and `postMessage` origins do
+  not, so no page can run unaided yet. `engine/client/cookie.js` is the cookie shim: a
+  realm page's `document.cookie` is decoded out of the sync-cookie mirror rather than read
+  off the browser's jar, and it keeps the page-visible jar **in memory** because the
+  physical one truncates, evicts and refuses values — see
+  `docs/design-decisions.md`. `engine/client/bootstrap.js` installs what does
   exist, and the gateway serves it — `proxy/native-client.cjs` concatenates `CLIENT_BUNDLE`
   at boot and registers it at `/__vt/engine/client.js`, one script with an etag, the way
   `/__vt/bridge.js` is served. A native page now asks for it: `serveNative()` passes
@@ -408,17 +412,26 @@ says which it is.
   is still missing is everything the *bridge* does today: Lite's own page shims
   (`client-bridge.js` and the eight beside it) are not injected on the native path, because
   they read `window['%hammerhead%']`, so a native page has its realm shim and nothing else.
-- **A native page cannot read its own cookies, and has no POST.** The *jar* is fed from the
-  native path now: `gateway.serveNative()` asks it for the site's own address and sends that
-  upstream — never the tab's `Cookie`, which names the realm host and would be a cookie the site
-  never set — and puts the response's `Set-Cookie` into the jar instead of dropping it, while the
-  tab still receives none (`gateway-native.test.cjs`: a `sid` comes back on a later same-origin
-  request, a `Path=/private` cookie is not sent for `/app.js`, and the tab sees no `set-cookie`).
-  So a native site that checks a cookie on the server works; what it cannot do is *see* its
-  cookies, because the shim that gives a page synchronous `document.cookie` (`client-bridge.js`)
-  reads `window['%hammerhead%']` — the client half of task #19, not a server gap. A form POST is
-  still answered 501 rather than forwarded with a body nobody read; a WebSocket upgrade is still
-  answered by the old engine, harmlessly, because it carries no body to rewrite.
+- **A native page's cookies go one way, and there is no POST.** Three pieces, landed in two
+  of them. **(1) The jar is fed:** `gateway.serveNative()` asks it for the site's own address
+  and sends that upstream, and puts the response's `Set-Cookie` into it instead of dropping it,
+  while the tab still receives none (`gateway-native.test.cjs`: a `sid` comes back on a later
+  same-origin request, a `Path=/private` cookie is not sent for `/app.js`, and the tab sees no
+  `set-cookie`). A site that checks a cookie server-side therefore works. **(2) The page can
+  read and write its own cookies:** `engine/client/cookie.js` shadows `document.cookie` with
+  the mirror's decoding, and the bundle installs it (`engine/client-bundle.test.js` asserts a
+  page sees `sid=abc123` and never a `__Host-…` name, and that a window with no `document`
+  reports the skip rather than throwing). What the old engine used to provide here was its own
+  cookie sandbox inside `hammerhead.js` — not `client-bridge.js`, which only layers the *async*
+  `cookieStore` API over whatever the engine left in place. **(3) What is still missing is the
+  mirror itself:** the native path drops `set-cookie` and generates no `__Host-s|…` copies, so
+  a page cannot see the cookies the *server* set, and the door ignores the tab's `Cookie`
+  header, so the `__Host-cw|…` copies a page writes never reach the site either. Both ends of
+  that are one unit — generate the mirror on the native path (filtered by
+  `sync-cookie-policy.cjs`, formatted the way the client shim already reads it) and fold the
+  tab's copies back into the jar. A form POST is still answered 501 rather than forwarded with
+  a body nobody read; a WebSocket upgrade is still answered by the old engine, harmlessly,
+  because it carries no body to rewrite.
 - **The switch is read, and the gateway forks on it.** `proxy/engine-choice.cjs` is where
   `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by name, and a
   gateway constructor that refuses one too), and it answers the door's codec names from

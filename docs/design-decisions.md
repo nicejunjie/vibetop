@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_661 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_662 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -684,6 +684,7 @@ _661 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the engine is a process choice, because the door's URL vocabulary is](#browser-lite-the-engine-is-a-process-choice-because-the-doors-url-vocabulary-is)
 - [Browser Lite: loading the door without the old engine installed, and what booting still wants](#browser-lite-loading-the-door-without-the-old-engine-installed-and-what-booting-still-wants)
 - [Browser Lite: the native path had no cookies, and the tab's `Cookie` header was the wrong thing to send](#browser-lite-the-native-path-had-no-cookies-and-the-tabs-cookie-header-was-the-wrong-thing-to-send)
+- [Browser Lite: a realm page's `document.cookie` is decoded out of a mirror, and the mirror's name is the contract](#browser-lite-a-realm-pages-documentcookie-is-decoded-out-of-a-mirror-and-the-mirrors-name-is-the-contract)
 
 <!-- END TOC -->
 
@@ -25115,3 +25116,48 @@ tab the site's raw `Set-Cookie` (a `Domain=.example.com` line is refused against
 host anyway, and it would deposit the site's cookies into the browser's shared jar, where the
 whole point of a realm is that the browser does not hold them); and leaving the gap named-but-
 unfixed, which costs the next reader an hour of reading request headers to notice.
+
+
+## Browser Lite: a realm page's `document.cookie` is decoded out of a mirror, and the mirror's name is the contract
+
+**Symptom.** On the native engine a page's `document.cookie` was the realm's *browser* jar:
+Lite's own session cookie, any sync copies a previous page had left, and none of the site's
+cookies under the names the site uses for them. A page that wrote a cookie and read it back in
+the same tick got a value only by luck, and a site reading `document.cookie` to decide whether
+the visitor had seen its banner saw every visitor as new.
+
+**Cause.** A realm host is shared real estate. Lite's own session lives there, and a bare
+`sid=…` written straight to the realm is a name the site already uses for something else — so
+the site's cookies cannot simply be written to the browser under their own names, and two sites
+sharing a realm host would read each other's. The old engine's answer was to encode the cookie's
+*identity inside its name*: nine `|`-separated fields after `__Host-`
+(`type|session|name|domain|path|expires|lastAccessed|maxAge|flags`, the flags the
+`{secure,sameSite,hostOnly}` JSON Lite's patched format carries), with the types `s`, `c`, `w`
+and `cw` saying who wrote the copy. That makes the browser's jar transport rather than truth —
+and it means the decoding has to happen **in the page**, because `document.cookie` is a
+synchronous property and a page cannot await a round trip to the server's jar. The engine being
+replaced did this decoding inside `hammerhead.js` (its own cookie sandbox — *not*
+`client-bridge.js`, which only layers the async `cookieStore` API over whatever
+`document.cookie` the engine left there), so a page on the native engine had none of it.
+
+**Fix.** `engine/client/cookie.js` keeps the page's visible jar in a `Map` and treats the
+physical jar as one-way traffic with three rules, each of them a scar the engine being replaced
+already paid for: an `s` copy is *consumed* when folded (an unconsumed one resurrects a value the
+page has since overwritten, and accumulates until the browser's per-site cap evicts Lite's own
+session); a `w` copy is folded when it is newer, which is how another tab's write arrives without
+a storage event or a poll; and copies of one cookie are de-duplicated by `lastAccessed`. A delete
+is a memory delete plus a one-minute tombstone, so the next request's `Cookie` header can carry
+the removal. Values are percent-encoded for `%` and `;` — a raw `;` ends a pair in any jar, and
+encoding `%` itself is what makes decoding unambiguous in both directions.
+
+**Rejected.** Writing the site's cookies into the browser's jar under their own names (the two
+sites on one realm host reading each other's `sid`, above); making the read async (a page's
+`document.cookie` read is synchronous, and a shim that returns a promise is a shim no site can
+use); and letting the physical jar be the truth — it truncates a value at the first `;`, caps how
+many cookies a host may carry, drops writes outright in a cross-site iframe, and evicts what it
+does not drop, which is the eviction `sync-cookie-policy.cjs` exists to stop.
+
+**Trap worth naming.** The first fake jar in `engine/client-bundle.test.js` only ever *set*
+names, never expired them, so a shim that consumed its `s` copy by writing a past `expires`
+looked like a shim that had failed to delete anything. A test double for a browser cookie jar has
+to implement deletion, not just assignment.

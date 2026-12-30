@@ -5,6 +5,7 @@ const codec = require('../url-codec.cjs');
 const { createRealm } = require('./realm.js');
 const { createDomUrls } = require('./dom-urls.js');
 const { createFetchShim } = require('./fetch-shim.js');
+const { createCookieShim } = require('./cookie.js');
 const { createClientBundle } = require('./bootstrap.js');
 
 // The whole client, in a window made of the pieces a page actually touches. This is the
@@ -35,9 +36,15 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     fetch(input, init) { calls.push({ via: 'fetch', input, init }); return Promise.resolve('answered'); },
     Request: function FakeRequest(url, init) { this.url = url; this.init = init; this.clone = () => this; },
     XMLHttpRequest: function FakeXhr() {},
+    // The namespaces the installer looks for. This window has no `document`, which is not an
+    // oversight: it models a global that is not a page, and the bundle's answer to that is to
+    // report `document.cookie` as skipped rather than to throw. The window that *is* a page —
+    // and therefore gets a `document.cookie` decoded out of the mirror — is
+    // `engine/client-bundle.test.js`, which runs the concatenated files the way a browser does.
     vibetopRealm: {createRealm},
     vibetopDomUrls: {createDomUrls},
     vibetopFetchShim: {createFetchShim},
+    vibetopCookie: {createCookieShim},
   };
   globals.XMLHttpRequest.prototype = {
     withCredentials: false,
