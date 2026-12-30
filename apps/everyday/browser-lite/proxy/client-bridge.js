@@ -145,10 +145,20 @@
       // A popup this document opened, or the window that opened it: a main
       // document of that origin (see start(): popups).
       top:config.realmMode && (popups.has(target) || (target===window.opener && target!==window))?origin=>messageTarget(origin,'top'):null});
-    // Exactly one native send on every path preserves synchronous clone errors,
-    // transfer ownership and FIFO ordering, including messages that are dropped.
-    args[0].targetUrl=targetOrigin==='*'?'*':new URL(targetOrigin==='/'?config.documentOrigin:targetOrigin).origin;
-    return native.postMessage.call(target,args[0],destination,args[2]);
+    // Where the message is going, written into the message itself. On the old engine this always
+    // lands on an envelope: it wraps every message in `{message, originUrl, targetUrl, type}`
+    // before this runs, and its receiving half refuses a message whose `targetUrl` does not match,
+    // so the field it rewrites is its own. The native engine sends the page's message as written,
+    // so what is being stamped here is the page's value — and a page sends a *string* as often as
+    // an object, which a property cannot be assigned to. Measured on YouTube: two `postMessage`s
+    // per load with a string message, both lost, because the assignment threw (`Attempted to
+    // assign to readonly property`) before the one native send below it. A message that cannot
+    // carry the hint is sent without it, which is what an unproxied browser sends; the `new URL`
+    // stays outside the guard, because a malformed `targetOrigin` is the page's own SyntaxError to
+    // get, exactly as the browser gives it.
+    const stamp=args[0],hint=targetOrigin==='*'?'*':new URL(targetOrigin==='/'?config.documentOrigin:targetOrigin).origin;
+    if(stamp===Object(stamp))try{stamp.targetUrl=hint;}catch{}   // a frozen message is the page's, not ours to rewrite
+    return native.postMessage.call(target,stamp,destination,args[2]);
   };
   window.vibetopNativeOriginStorage = true;
   window.rammerheadDisableLocalStorageImplementation = true;
