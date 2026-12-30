@@ -14,10 +14,18 @@ const {LeaseConnections}=require('./lease-connections.cjs');
 const {applyServerHeaders}=require('./server-headers.cjs');
 const {GatewayRoutes}=require('./gateway-routes.cjs');
 const {engineRequire, hammerhead, toughCookie} = require('./engine.cjs');
+// The engine this process chose, and its codec — asked for before anything else, because the
+// door's URL vocabulary comes from here (see `urls` below).
+const {engineChoice, codec, CHOICES} = require('./engine-choice.cjs');
 const Proxy = engineRequire('./src/classes/RammerheadProxy');
 const Session = engineRequire('./src/classes/RammerheadSession');
 const RammerheadJSMemCache = engineRequire('./src/classes/RammerheadJSMemCache');
-const urls = hammerhead('utils/url');
+// The door's URL vocabulary, from whichever engine this process chose: for `hammerhead` the
+// seam hands back the old engine's module object itself, so this line is the same object it
+// always was; for `native` it is `engine/url-codec.cjs` wearing the door's names. The
+// five names the door calls are pinned against the seam by `engine-choice.test.cjs`, which
+// reads them out of this file rather than from a typed list.
+const urls = codec();
 const Context = hammerhead('request-pipeline/context');
 require('./response-coalesce.cjs').installResponseCoalescing(Context);
 const transforms = hammerhead('request-pipeline/header-transforms/transforms');
@@ -63,7 +71,6 @@ const nativeClientSource = clientBundleSource();
 // engine-choice.cjs). Requiring these at boot is not the same as asking for them: the
 // native path is only walked when the choice says so, and the old engine is still loaded
 // either way until gateway.cjs stops needing it at all.
-const {engineChoice, CHOICES} = require('./engine-choice.cjs');
 const {createNativeEngine, clientBundle} = require('./engine/adapter.cjs');
 const {createNativeServe} = require('./native-serve.cjs');
 const {createNativeUpstream} = require('./native-upstream.cjs');
@@ -141,12 +148,18 @@ class BrowserGateway {
     // `VT_BROWSER_ENGINE`, unless a caller names one: a test says which engine it is testing
     // instead of inheriting whatever the host it runs on happens to have set.
     engine = engineChoice(), nativeUpstream = null, nativeServe = null} = {}) {
+    // Refused before any of it is built, and before the profile guard: an engine name nobody
+    // knows is a typo in a caller, and silently serving with the default would hide it in
+    // whichever path the host runs.
+    if (!CHOICES.includes(engine)) throw new Error('Unknown browser engine ' + JSON.stringify(engine));
+    // …and it cannot be a *different* engine from the process's. The door's URL vocabulary is
+    // built once per process (`codec()` is memoised, and the guard below allows one
+    // gateway per process), so a gateway of another engine would write a page's URLs with one codec
+    // and read them back with the other — which fails as a wrong destination, not as an error.
+    if (engine !== engineChoice()) throw new Error('This process chose the ' + engineChoice() + ' engine; a gateway cannot be ' + engine + ' (say which engine with VT_BROWSER_ENGINE)');
     if (installed) throw new Error('Only one browser profile per process');
     if (!externalProxy) throw new Error('A guarded egress proxy is required');
     if (registry.protocol !== 'https:') throw new Error('Browser content requires HTTPS origins');
-    // Refused before any of it is built: an engine name nobody knows is a typo in a caller,
-    // and silently serving with the default would hide it in whichever path the host runs.
-    if (!CHOICES.includes(engine)) throw new Error('Unknown browser engine ' + JSON.stringify(engine));
     installed = true;
     this.registry = registry; this.authority = authority; this.parentOrigin = new URL(parentOrigin).origin;
     this.ingressIdentity=ingressIdentity;

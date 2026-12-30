@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_658 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_659 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -681,6 +681,7 @@ _658 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: forking the door onto the native engine, and the header policy that came with it](#browser-lite-forking-the-door-onto-the-native-engine-and-the-header-policy-that-came-with-it)
 - [Browser Lite: the door's proxy-URL policy had to stop being a monkeypatch](#browser-lite-the-doors-proxy-url-policy-had-to-stop-being-a-monkeypatch)
 - [Browser Lite: one srcset parser, and the engine patch that inlines its source text](#browser-lite-one-srcset-parser-and-the-engine-patch-that-inlines-its-source-text)
+- [Browser Lite: the engine is a process choice, because the door's URL vocabulary is](#browser-lite-the-engine-is-a-process-choice-because-the-doors-url-vocabulary-is)
 
 <!-- END TOC -->
 
@@ -24982,3 +24983,39 @@ do not rebuild it anyway, so a rebuild would have been a dependency change for n
 to *whitespace*, so `srcset="a.png,,b.png 2x"` is one request for `a.png,,b.png`, and only
 `a.png,` (a URL ending in a comma) terminates a candidate. It is the spec's reading and
 browsers' behaviour, and it looks like a bug in any parser that does it.
+
+
+## Browser Lite: the engine is a process choice, because the door's URL vocabulary is
+
+**Symptom.** `const urls = codec()` in `gateway.cjs` — the step that was supposed to make a
+native-mode door write and read its proxy URLs with `engine/url-codec.cjs` — failed 16 tests
+before anything was tested, and then the first honest assertion about it failed in a way that
+looked like a bug: `urls.getProxyUrl` was `[Function: realmUrl]`, not the codec's `proxyUrl`.
+
+**Cause.** Two things, both about *when* a decision is made. (1) `engine-choice.cjs` was
+required near the bottom of the door's require list, so calling `codec()` on the URL-vocabulary
+line read a `const` in its temporal dead zone — every test file died on `require`, which reads
+as a broken codec and is not one. (2) `installHooks()` assigns Lite's realm policy over the
+codec's name (`urls.getProxyUrl = createRealmUrl(...)`), so after boot `getProxyUrl` *is*
+`realmUrl` and the codec is the `build` it closed over. The real hazard underneath both: the
+codec is memoised per process and the engine was a per-gateway constructor option, so a
+gateway could name an engine its own process's codec was not built for — and it would then
+write a page's URLs with one codec and read them back with the other, which arrives as a wrong
+destination rather than as an error.
+
+**Fix.** The require moved above the vocabulary line, with a comment saying why the order is
+load-bearing; the constructor now refuses a mismatched engine by name (`This process chose the
+native engine; a gateway cannot be hammerhead`), *before* the one-profile-per-process guard,
+because a mixed process is a programming error and should not have to be the second thing you
+notice; and `gateway-native.test.cjs` sets `VT_BROWSER_ENGINE=native` before requiring the
+door, so that file says what it now proves — that the native door's URLs are built and parsed
+by `engine/url-codec.cjs`, not merely that its body was rewritten natively. The assertion pair
+reads accordingly: `parseProxyUrl` is the codec's function, `getProxyUrl` is `realmUrl`, and
+the two round-trip together.
+
+**Rejected.** Making `urls` a per-gateway property (17 call sites, most of them inside
+module-scope patches of the old engine that only run on the hammerhead path anyway, and it
+would let a process hold two engines — which is the thing the switch says does not exist);
+leaving the constructor free to disagree with the process and documenting it (the failure is
+silent); and testing the mismatch guard after the profile guard, which is what made the first
+version of the new assertion fail for the wrong reason.

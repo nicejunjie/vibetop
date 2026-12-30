@@ -366,7 +366,10 @@ names and its cookie library from either engine, **and `gateway.cjs` now forks o
 `receive()` sends an admitted GET/HEAD to `serveNative()` — the native pipeline, with the
 old engine's header decisions made in `proxy/native-request.cjs` — instead of
 `proxy._onRequest`. A request can therefore be served by either engine in one process, and
-`gateway-native.test.cjs` proves it against a real egress and a real site. The door's
+`gateway-native.test.cjs` proves it against a real egress and a real site — with the door's
+proxy URLs themselves built and parsed by `engine/url-codec.cjs`, because `gateway.cjs` takes
+its URL vocabulary from the seam (`const urls = codec()`) and refuses a gateway whose engine
+differs from the process's. The door's
 proxy-URL policy then left the monkeypatch it had lived in since the beginning and became
 `proxy/realm-url.cjs`, which is handed its codec from the seam — the precondition for the
 door's own URL vocabulary to come from the choice rather than from the engine being replaced
@@ -419,22 +422,27 @@ says which it is.
   `realm-url.cjs`, `engine/adapter.cjs` — pinned by `engine-choice.test.cjs`). `gateway.cjs`
   itself still requires the old engine at module scope (nine modules before any request
   exists), which is the last thing between a native-mode process and a native-only host.
-- **The native path still speaks the old engine's URLs.** `gateway.cjs` calls
-  `hammerhead('utils/url')` seventeen times over five names (`parseProxyUrl` 8,
-  `parseResourceType` 6, `getResourceTypeString` 3, `getProxyUrl` 2, `handleUrlsSet` 1), so
-  even in native mode every proxy URL the door writes and reads is written and read by the
-  engine being replaced: `engine/url-codec.cjs` is load-bearing in the client bundle and in
-  the parity tests, not on the server path. The precondition is done — the policy that lived
-  inside the `getProxyUrl` patch is now `proxy/realm-url.cjs`, takes its codec as an argument,
-  and is proved to answer the same string from either codec (`realm-url.test.cjs`, eleven
+- **The door's URLs come from the seam; its nine built modules do not.** `gateway.cjs` used to
+  call `hammerhead('utils/url')` seventeen times over five names (`parseProxyUrl` 8,
+  `parseResourceType` 6, `getResourceTypeString` 3, `getProxyUrl` 2, `handleUrlsSet` 1), so even
+  in native mode every proxy URL was written and read by the engine being replaced and
+  `engine/url-codec.cjs` was load-bearing only in the client bundle and the parity tests. What
+  made the swap safe, in order: the policy that lived inside the `getProxyUrl` patch became
+  `proxy/realm-url.cjs`, which takes its codec as an argument and is proved to answer the same
+  string from either codec (`realm-url.test.cjs`, eleven
   destinations). **(a) is done:** the last name the seam did not answer, `handleUrlsSet`, is
   Lite's own srcset parser (`engine/srcset.cjs`, which the engine's patch now inlines as
   *source text* rather than as a paraphrase), and `engine-choice.test.cjs` derives the list of
   names from `gateway.cjs` itself, so the seam cannot silently fall behind the door.
-  **Order from here:** (b) `const urls = codec()` in `gateway.cjs`, which is when a
-  native-mode process starts writing and reading its URLs with `engine/url-codec.cjs`; (c) the
-  nine built modules, which is where the session id and the WebSocket answer have to be
-  settled.
+  **(b) is done too:** `gateway.cjs` takes its URL vocabulary from the seam
+  (`const urls = codec()`), so a native-mode door writes and reads every proxy URL with
+  `engine/url-codec.cjs` — proved by `gateway-native.test.cjs`, which now sets
+  `VT_BROWSER_ENGINE` before requiring the door and asserts that `parseProxyUrl` is the codec's
+  own function. That also settled a question the switch had left open: **the engine is a process
+  choice**, and a gateway whose `engine` differs from its process's is refused by name rather
+  than silently writing URLs with one codec and reading them with the other.
+  **Order from here:** (c) the nine built modules behind the choice, which is where the session
+  id and the WebSocket answer have to be settled.
 - **What the door still needs the old engine for is its cookie jar.** The dependency
   question is closed: `tough-cookie` is declared in `proxy/package.json` (at the version
   the old engine already used, so the public-suffix list and the parser are the same

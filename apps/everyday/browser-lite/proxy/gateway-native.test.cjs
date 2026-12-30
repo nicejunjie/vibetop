@@ -1,11 +1,17 @@
 'use strict';
 const {describe,before,after,test}=require('node:test');
 const assert=require('node:assert/strict');
+// Said before `gateway.cjs` is required, because the door's URL vocabulary is a process-wide
+// choice (`codec()` is memoised per engine): this file is what proves a native-mode door
+// writes and reads its proxy URLs with `engine/url-codec.cjs` rather than with the parser it
+// is replacing, which is a different claim from "the body was rewritten natively".
+process.env.VT_BROWSER_ENGINE='native';
 const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {BrowserGateway}=require('./gateway.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
 const {EgressProxy}=require('./egress.cjs');
 const codec=require('./engine/url-codec.cjs');
+const {codec:seamCodec}=require('./engine-choice.cjs');
 
 // The switch, end to end: a real gateway, a real egress, a real site, and requests through
 // the door answered by the native pipeline instead of the engine's request path. This is
@@ -79,6 +85,19 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.ok(gateway.nativeUpstream,'the native path has its own way out through the egress');
     assert.deepEqual(gateway.nativeInject,['/__vt/engine/client.js?v='+gateway.routes.etagFor('/__vt/engine/client.js')],
       'one script, addressed by the hash of its own bytes');
+    // The claim this file exists for, stated directly: in this process the door's URL
+    // vocabulary *is* Lite's codec. Every URL below is then written and read through it, so
+    // the parity tests are not the only place `engine/url-codec.cjs` is load-bearing.
+    const urls=seamCodec();
+    assert.equal(urls.parseProxyUrl,codec.parseProxyUrl,'the door reads proxy URLs with `engine/url-codec.cjs`');
+    assert.equal(urls.getProxyUrl.name,'realmUrl',
+      'and writes them with Lite\'s own realm policy, installed over the codec\'s name — which in this process is the same codec');
+    assert.equal(codec.parseProxyUrl(urls.getProxyUrl('https://shop.example/a',{sessionId:gateway.session.id})).destUrl,
+      'https://shop.example/a','policy and codec round-trip together, which is what the door runs on');
+    assert.throws(()=>new BrowserGateway({registry:{protocol:'https:'},externalProxy:'http://x:1',
+      parentOrigin:'https://ui.proxy.example.com',engine:'hammerhead'}),
+      /This process chose the native engine; a gateway cannot be hammerhead/,
+      'a door cannot write URLs with one codec and read them back with the other');
   });
 
   test('a page arrives rewritten, injected, and with the door\'s headers',async()=>{
