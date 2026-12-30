@@ -208,10 +208,14 @@
   // opener's number with each open command (it reaches its page config).
   let spare=null;const frameOrder=[];
   // A page in a tab may do what it may in a browser tab without asking. Never
-  // what needs a prompt (clipboard-read, geolocation, camera): the answer given
-  // to Vibetop once would then count for every site. browser-lite.html has to
+  // what needs a prompt (clipboard-read, geolocation): the answer given
+  // to Vibetop once would then count for every site. camera and microphone are
+  // the measured exception — the *policy* is not the prompt: without them the
+  // realm page's mediaDevices.enumerateDevices() rejects on load ("Not allowed
+  // to call enumerateDevices"), which broke linkedin, twitter and ebay, and a
+  // site that only enumerates never prompts at all. browser-lite.html has to
   // list the same features, or they stop there.
-  const ALLOW=['fullscreen','clipboard-write','autoplay','picture-in-picture','encrypted-media','screen-wake-lock','web-share'].map(name=>name+' *').join('; ');
+  const ALLOW=['fullscreen','clipboard-write','autoplay','picture-in-picture','encrypted-media','screen-wake-lock','web-share','camera','microphone'].map(name=>name+' *').join('; ');
   function pageFrame(){const frame=document.createElement('iframe');frame.title='Webpage';frame.setAttribute('referrerpolicy','origin');frame.setAttribute('allow',ALLOW);frame.setAttribute('allowfullscreen','');frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-pointer-lock');return frame;}
   function attachFrame(frame){$('stage').append(frame);frameOrder.push(frame);}
   function detachFrame(frame){const at=frameOrder.indexOf(frame);if(at>=0)frameOrder.splice(at,1);}

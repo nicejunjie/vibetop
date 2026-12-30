@@ -131,7 +131,7 @@ async function main() {
       const clientId=crypto.randomUUID(),entry=await control('open',{url,clientId,operation:1,tabId:crypto.randomUUID(),epoch:1});
       res.setHeader('Content-Type','text/html');res.setHeader('Cache-Control','no-store');
       res.end(`<!doctype html><meta name="referrer" content="origin"><title>Browser acceptance test</title><style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style>
-        <iframe id="browser" referrerpolicy="origin" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals" src="${entry.entry.replace(/&/g,'&amp;')}"></iframe>
+        <iframe id="browser" referrerpolicy="origin" allow="camera *; microphone *" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-modals" src="${entry.entry.replace(/&/g,'&amp;')}"></iframe>
         <script src="/controller.js"></script><script>window.browserStates=[];
         window.browserController=new BrowserProxyController({frame:document.getElementById('browser'),onState:state=>browserStates.push(state),onError:error=>console.error(error),
           request:async(command,body)=>{const response=await fetch('/api/'+command,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok)throw new Error('Browser request failed');return response.json();}});
