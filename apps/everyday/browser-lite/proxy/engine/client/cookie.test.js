@@ -64,6 +64,48 @@ test('a page reads the mirror as the site\'s own cookies, and nothing else', () 
   assert.equal(shim.readJar(), store.get(), 'and the jar the browser holds is still the transport, not the page\'s list');
 });
 
+test('a folded cookie outlives its physical copy: the jar is transport, not the page\'s memory', () => {
+  // The question #52 asked: the mirror copies are ten-minute transport (`max-age=600`), so does a
+  // long-lived SPA reading `document.cookie` twenty minutes in see less? No — the fold moved the
+  // value into the shim's memory with the *site's* expiry, and the physical copy lapsing afterwards
+  // takes nothing off the page's list. Measured on a real Wikipedia tab in three columns (native,
+  // the engine being replaced, and no proxy all read the same names at t+11 min as at load);
+  // pinned here against a jar that forgets a pair when the clock passes the max-age it was written
+  // with, which is what a browser's jar does with the shim's transport copies.
+  let at = NOW;
+  const jar = new Map();
+  const put = line => {
+    const [pair, ...attrs] = String(line).split(';');
+    const equals = pair.indexOf('=');
+    const name = (equals < 0 ? pair : pair.slice(0, equals)).trim();
+    if (!name) return;
+    let expiry = Infinity;
+    for (const attr of attrs) {
+      const text = attr.trim().toLowerCase();
+      if (text.startsWith('max-age=')) { const n = Number(text.slice(8)); if (Number.isFinite(n)) expiry = at + n * 1000; }
+      // The shim's delete is a past `expires`, and a jar that ignored it would store the
+      // tombstone instead of removing the name.
+      if (text.startsWith('expires=')) { const d = Date.parse(text.slice(8)); if (!Number.isNaN(d)) expiry = d; }
+    }
+    if (expiry <= at) jar.delete(name); else jar.set(name, { value: equals < 0 ? '' : pair.slice(equals + 1), expiry });
+  };
+  const get = () => {
+    for (const [name, entry] of [...jar]) if (entry.expiry <= at) jar.delete(name);
+    return [...jar].map(([name, entry]) => name + '=' + entry.value).join('; ');
+  };
+  const proto = {};
+  Object.defineProperty(proto, 'cookie', { get, set: put, configurable: true });
+  put(mirror('sid') + '=abc123;path=/;Secure;max-age=600');   // the door's one-shot copy, as `serverSyncCookies` sends it
+  const shim = createCookieShim({
+    realm: createRealm({ physical: HOST, destination: 'https://site.example/a/b', proxy: d => d }),
+    document: Object.create(proto), sessionId: 'sess1', now: () => at,
+  });
+  assert.equal(shim.read(), 'sid=abc123');
+  at = NOW + 11 * 60e3;
+  assert.equal(get(), '', 'the ten-minute transport copy is gone from the jar, as a browser would drop it');
+  assert.equal(shim.read(), 'sid=abc123', 'and the page still reads its cookie, until the site\'s own expiry says otherwise');
+});
+
 test('a cookie the mirror did not send must not appear', () => {
   const { shim } = harness({ seed: 'leftover=x; other=y; ' + mirror('gone', { sid: 'other' }) + '=1' });
   assert.equal(shim.read(), '', 'a realm leftover and another session\'s copy are nobody\'s site cookies here');
