@@ -29,6 +29,37 @@ IDENTITY_ROOT = Path('/var/lib/vibetop/browser-proxy')
 GUARD_USER = 'vibetop-browser-egress'
 
 
+def stage_source(checkout):
+    """Copy exactly the build inputs build-release.py reads into a clean checkout.
+
+    proxy/ is walked **recursively** because the rewrite engine is a directory
+    (proxy/engine/), and build-release.py refuses to build without it. A flat
+    listing staged a source the builder then called incomplete — and nothing but
+    a real deploy runs this staging, so the gap surfaced there. node_modules is
+    the one directory that must stay out, so it is named rather than the
+    extensions being widened to catch everything.
+    """
+    here = Path(__file__).resolve().parent
+    app = checkout / 'apps/everyday/browser-lite'
+    (app / 'proxy').mkdir(parents=True, mode=0o755)
+    (checkout / 'server').mkdir(parents=True, mode=0o755)
+    shutil.copyfile(ROOT / 'server/browser_proxy_release.py', checkout / 'server/browser_proxy_release.py')
+    shutil.copyfile(Path(__file__), app / 'install-proxy.py')
+    shutil.copyfile(here / 'build-release.py', app / 'build-release.py')
+    for item in sorted((here / 'proxy').rglob('*')):
+        relative = item.relative_to(here / 'proxy')
+        if not item.is_file() or 'node_modules' in relative.parts:
+            continue
+        if not (item.suffix in ('.cjs', '.js', '.css', '.html') or item.name in ('package.json', 'pnpm-lock.yaml')):
+            continue
+        target = app / 'proxy' / relative
+        target.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
+        shutil.copyfile(item, target)
+    (app / 'chrometls').mkdir(mode=0o755)
+    shutil.copyfile(here / 'chrometls' / 'vt-chrometls', app / 'chrometls' / 'vt-chrometls')
+    return app
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path, help='Initial HTTPS host configuration; explicit installation only')
@@ -132,19 +163,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='vt-browser-install-', dir='/var/tmp') as temporary:
             stage = Path(temporary)
             stage.chmod(0o755)
-            checkout = stage / 'source'
-            app = checkout / 'apps/everyday/browser-lite'
-            app.mkdir(parents=True, mode=0o755)
-            (checkout / 'server').mkdir(mode=0o755)
-            shutil.copyfile(ROOT / 'server/browser_proxy_release.py', checkout / 'server/browser_proxy_release.py')
-            shutil.copyfile(Path(__file__), app / 'install-proxy.py')
-            shutil.copyfile(Path(__file__).with_name('build-release.py'), app / 'build-release.py')
-            (app / 'proxy').mkdir(mode=0o755)
-            for item in Path(__file__).with_name('proxy').iterdir():
-                if item.is_file() and (item.suffix in ('.cjs', '.js', '.css', '.html') or item.name in ('package.json', 'pnpm-lock.yaml')):
-                    shutil.copyfile(item, app / 'proxy' / item.name)
-            (app / 'chrometls').mkdir(mode=0o755)
-            shutil.copyfile(Path(__file__).with_name('chrometls') / 'vt-chrometls', app / 'chrometls' / 'vt-chrometls')
+            app = stage_source(stage / 'source')
             build = stage / 'build'
             build.mkdir(mode=0o755)
             os.chown(build, account.pw_uid, account.pw_gid)

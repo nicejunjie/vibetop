@@ -1,6 +1,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,3 +31,22 @@ def test_installer_creates_the_identity_store_the_manager_opens():
     assert "IDENTITY_ROOT = Path('/var/lib/vibetop/browser-proxy')" in source
     assert 'directory(IDENTITY_ROOT, 0, 0, 0o700)' in source
     assert 'IdentityStore("/var/lib/vibetop/browser-proxy")' in manager
+
+
+def test_staging_carries_every_input_the_release_builder_demands(tmp_path):
+    # build-release.py names each input it refuses to build without. Staging
+    # proxy/ with a flat listing staged a source missing proxy/engine — a
+    # directory, not a file — so the gap only surfaced on a real deploy, after
+    # the source had been pulled and the old release rolled back. Deriving the
+    # check from the builder's own messages is what stops the two drifting again.
+    spec = importlib.util.spec_from_file_location('lite_staging_installer', ROOT / 'apps/everyday/browser-lite/install-proxy.py')
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    app = installer.stage_source(tmp_path / 'source')
+    builder = (ROOT / 'apps/everyday/browser-lite/build-release.py').read_text()
+    required = re.findall(r'parser\.error\("([^"]+?) is missing', builder)
+    assert 'proxy/engine' in required, 'the builder must keep naming what it requires'
+    for requirement in required:
+        assert (app / requirement).exists(), f'staged source lacks {requirement}'
+    assert (app / 'proxy' / 'engine' / 'url-codec.test.js').is_file(), 'the release runs the engine units'
+    assert not list((app / 'proxy').rglob('node_modules')), 'dependencies are reused, not staged'
