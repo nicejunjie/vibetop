@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_659 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_660 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -682,6 +682,7 @@ _659 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the door's proxy-URL policy had to stop being a monkeypatch](#browser-lite-the-doors-proxy-url-policy-had-to-stop-being-a-monkeypatch)
 - [Browser Lite: one srcset parser, and the engine patch that inlines its source text](#browser-lite-one-srcset-parser-and-the-engine-patch-that-inlines-its-source-text)
 - [Browser Lite: the engine is a process choice, because the door's URL vocabulary is](#browser-lite-the-engine-is-a-process-choice-because-the-doors-url-vocabulary-is)
+- [Browser Lite: loading the door without the old engine installed, and what booting still wants](#browser-lite-loading-the-door-without-the-old-engine-installed-and-what-booting-still-wants)
 
 <!-- END TOC -->
 
@@ -25019,3 +25020,43 @@ would let a process hold two engines — which is the thing the switch says does
 leaving the constructor free to disagree with the process and documenting it (the failure is
 silent); and testing the mismatch guard after the profile guard, which is what made the first
 version of the new assertion fail for the wrong reason.
+
+
+## Browser Lite: loading the door without the old engine installed, and what booting still wants
+
+**Symptom.** A host that chose `VT_BROWSER_ENGINE=native` could serve a page through the
+native pipeline and still could not *start* without rammerhead installed. Nothing in the
+native path asked the old engine for anything; the process died on `require`.
+
+**Cause.** One line with a wide shadow: `engine.cjs` resolved `rammerhead/package.json` at
+load time, and nearly every module in `proxy/` requires `engine.cjs` for something — so the
+dependency was in the require graph rather than in the behaviour, and it was invisible from
+any single file. Measured it is 51 modules, of which five runtime ones pulled the engine in:
+`engine.cjs` itself, then `gateway.cjs` (three server classes plus four module-scope patches
+of the old pipeline), `runtime.cjs` and `viewer.cjs` (through it), `worker-module-runtime.cjs`
+(the engine's script parser and worker bundle), and `cookie-store.cjs` (its jar's class).
+Guessing from the file that looked responsible would have missed both ends of that list.
+
+**Fix.** The engine is resolved on first use, everywhere it is only *used*: `engine.cjs`
+memoises its `createRequire` (and exposes `toughCookie` as a getter, because
+`const {toughCookie} = require('./engine.cjs')` evaluates the property at require time and
+would put the resolution straight back); `gateway.cjs` builds the three server classes through
+an `oldEngine()` accessor and runs its pipeline patches — module-scope ones, `installCors()`,
+and everything after the realm policy in `installHooks()` — only when the process chose the
+old engine; `worker-module-runtime.cjs` builds its runtime on first touch; `cookie-store.cjs`
+takes its jar class when a jar is made. The measurement is now a test: a child process where
+`rammerhead|testcafe-hammerhead` cannot be resolved requires the door, its entry point and the
+rest, with the native engine chosen — and the same child with `hammerhead` chosen fails, which
+is what stops the assertion being vacuous.
+
+**What is left, named rather than smoothed over.** Loading is free of the old engine;
+*booting* is not, in exactly two places: the constructor builds hammerhead's `Session` and
+`Proxy` (the native path needs only the session's id, and WebSockets are still answered by the
+old engine), and the cookie jar is hammerhead's class. Both are already bullets in
+`docs/plans/browser-lite-engine.md`, and one of them is why the native path has no cookies yet.
+
+**Rejected.** Making `urls`/`Context`/`transforms` per-gateway properties (the patches are
+process-wide by nature, and one process holds one gateway); leaving `engine.cjs` eager and
+adding a `native`-only require shim beside it (two doors to the same engine, and the second
+would drift); and asserting only the positive half in the test — without the `hammerhead`
+control, a guard that never bites would pass it forever.

@@ -1,7 +1,13 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {hammerhead}=require('./engine.cjs');
-const Cookies=hammerhead('session/cookies');
+// The jar itself is still the old engine's (`session/cookies`) — that is the dependency the
+// plan names as what the door last needs it for. Asking for it here rather than at module
+// scope is the difference between *loading* the door and *booting* it: a process that chose
+// the native engine can require this file, and only pays the engine's price when a jar is
+// actually built (`CookieStore.get`), which on that path happens on the first page.
+let Jar=null;
+const cookieJar=()=>Jar||(Jar=hammerhead('session/cookies'));
 class CookieStore {
  constructor({file,maxJars=1024,maxCookies=3000}={}) {
   Object.assign(this,{file,maxJars,maxCookies});this.jars=new Map();this.saved=new Map();
@@ -21,7 +27,7 @@ class CookieStore {
  get(key,existing) {
   if(this.jars.has(key))return this.jars.get(key);
   if(new Set([...this.jars.keys(),...this.saved.keys()]).size>=this.maxJars && !this.saved.has(key))throw new Error('Cookie partition limit');
-  const jar=existing||new Cookies();if(this.saved.has(key)){jar.setJar(this.saved.get(key));this.saved.delete(key);}
+  const jar=existing||new (cookieJar())();if(this.saved.has(key)){jar.setJar(this.saved.get(key));this.saved.delete(key);}
   const set=jar._set,store=this;
   jar._set=function(...args){const result=set.apply(this,args);if(result.length)store.save();return result;};
   this.jars.set(key,jar);return jar;

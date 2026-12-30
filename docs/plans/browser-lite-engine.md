@@ -441,8 +441,16 @@ says which it is.
   own function. That also settled a question the switch had left open: **the engine is a process
   choice**, and a gateway whose `engine` differs from its process's is refused by name rather
   than silently writing URLs with one codec and reading them with the other.
-  **Order from here:** (c) the nine built modules behind the choice, which is where the session
-  id and the WebSocket answer have to be settled.
+  **(c) is half done, and the half that is done is measured:** with the native engine chosen,
+  every runtime module in the door — `gateway.cjs`, its entry point `runtime.cjs`, `viewer.cjs`,
+  `cookie-store.cjs`, `worker-module-runtime.cjs`, `engine.cjs` — now *loads* in a process where
+  rammerhead cannot be resolved at all (`engine-choice.test.cjs`, with a `hammerhead`-chosen
+  control that must fail). `engine.cjs` resolving `rammerhead/package.json` at load was what
+  coupled all 51 modules to it; the engine is resolved on first use now. **What still reaches
+  for it is booting, in two places:** the constructor builds hammerhead's `Session` and `Proxy`
+  (the native path needs only the session's id, and WebSockets are still the old engine's
+  answer) and the cookie jar is hammerhead's class. Settle those two and a native-only host is
+  real — which is the milestone's central claim, not a performance idea.
 - **What the door still needs the old engine for is its cookie jar.** The dependency
   question is closed: `tough-cookie` is declared in `proxy/package.json` (at the version
   the old engine already used, so the public-suffix list and the parser are the same

@@ -79,13 +79,15 @@ test('the codec is built once, because callers hold on to it',()=>{
 // `Module._resolveFilename` is patched in the child before anything is required, so
 // this is a real resolution failure rather than a mocked one — and the negative
 // control below is what proves the guard bites.
-const GUARD=`
+const GUARD_HEAD=`
 const Module=require('node:module');const resolve=Module._resolveFilename;
 Module._resolveFilename=function(request,...rest){
   if(/^(rammerhead|testcafe-hammerhead)(\\/|$)/.test(request))throw new Error('vt-no-old-engine: '+request);
   return resolve.call(this,request,...rest);
 };
 const here=process.argv[1];
+`;
+const GUARD=GUARD_HEAD+`
 const seam=require(here+'/engine-choice.cjs');
 const choice=seam.engineChoice();
 if(typeof seam.codec(choice).getResourceTypeString!=='function')process.exit(3);
@@ -98,6 +100,15 @@ function loadWithoutTheOldEngine(modules,env={}){
     return {ok:true,out:cp.execFileSync(process.execPath,['-e',GUARD,__dirname,modules],
       {env:{...process.env,...env},encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()};
   } catch (error) { return {ok:false,why:String(error.stderr||'')+String(error.message||'')}; }
+}
+// The same guard around any code, for the claims that are not about *requiring* something:
+// a module may load perfectly well and still reach for the old engine the first time it is
+// used, which is a different gap and worth naming separately (`cookie-store.cjs`'s jar).
+function runWithoutTheOldEngine(code,env={}){
+  try {
+    return cp.execFileSync(process.execPath,['-e',GUARD_HEAD+code,__dirname,''],
+      {env:{...process.env,...env},encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
+  } catch (error) { return String(error.stderr||'')+String(error.message||''); }
 }
 
 test('the door loads its origin policy with the old engine absent, once the native engine is chosen',()=>{
@@ -132,14 +143,35 @@ test('and those three are what the switch bought, because without it they still 
   assert.match(result.why,/vt-no-old-engine/,'and it fails for the reason the guard gives: '+result.why.slice(0,200));
 });
 
-test('what the door still needs the old engine for is its cookie jar',()=>{
-  // `cookie-store.cjs` *is* hammerhead's jar (`require('tough-cookie')` inside
-  // `testcafe-hammerhead/lib/session/cookies`), so a native-mode process cannot own
-  // cookies with it until the jar is Lite's own. Pinned so the list of what is left
-  // has one home: when the jar moves behind the native engine, delete this test.
-  const jar=loadWithoutTheOldEngine('cookie-store.cjs',{VT_BROWSER_ENGINE:'native'});
-  assert.equal(jar.ok,false,'cookie-store is the old engine\'s jar: '+jar.why.slice(0,200));
-  assert.match(jar.why,/vt-no-old-engine/,'and for the engine, not for some package missing from the store');
+test('the door loads its cookie bookkeeping without the old engine, and still builds its jar from it',()=>{
+  // Two halves of one gap, which moved at different times. Requiring `cookie-store.cjs` no
+  // longer resolves the old engine, so a native-mode process can load the door's jar
+  // bookkeeping at all. The jar it *builds* is still hammerhead's
+  // (`testcafe-hammerhead/lib/session/cookies`, which is where tough-cookie comes in), so
+  // cookies are not Lite's own yet: that is the half to delete when the jar moves behind the
+  // native engine, and the reason a native-mode host still needs the old engine installed.
+  const loaded=loadWithoutTheOldEngine('cookie-store.cjs',{VT_BROWSER_ENGINE:'native'});
+  assert.equal(loaded.ok,true,'requiring the store must not need the old engine: '+loaded.why);
+  const jar=runWithoutTheOldEngine(`
+const {CookieStore}=require(here+'/cookie-store.cjs');
+try{new CookieStore().get('main');console.log('jar built with no old engine')}
+catch(e){console.log('jar needs it: '+(e.message||e))}`,{'VT_BROWSER_ENGINE':'native'});
+  assert.match(jar,/vt-no-old-engine/,'the jar itself is still the old engine\'s: '+jar.slice(0,200));
+});
+
+test('the whole door loads with the old engine absent, once the native engine is chosen',()=>{
+  // The require graph, measured rather than reasoned about: `gateway.cjs` used to resolve
+  // rammerhead the moment it was required — as did its entry point `runtime.cjs` — which is
+  // why a native-mode host could not even load the door without the old engine installed.
+  // Loading is free of it now. *Booting* still reaches for the old engine in two named
+  // places, hammerhead's Session/Proxy and the cookie jar above, and those are the remaining
+  // bullets in docs/plans/browser-lite-engine.md rather than a surprise in a deploy.
+  const wanted='gateway.cjs,runtime.cjs,viewer.cjs,cookie-store.cjs,worker-module-runtime.cjs,engine.cjs';
+  const native=loadWithoutTheOldEngine(wanted,{VT_BROWSER_ENGINE:'native'});
+  assert.equal(native.ok,true,'it failed for: '+native.why);
+  const hammer=loadWithoutTheOldEngine(wanted,{VT_BROWSER_ENGINE:'hammerhead'});
+  assert.equal(hammer.ok,false,'a host that chose the old engine still cannot load the door without it');
+  assert.match(String(hammer.why),/vt-no-old-engine/,'and it fails for the engine, not for a missing package');
 });
 
 test('the whole native request path loads with the old engine absent',()=>{

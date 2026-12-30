@@ -2,7 +2,10 @@
 const {scriptCacheKey,cacheTab}=require('./script-cache-key.cjs');
 // Marks the tab token inside cached rewritten scripts (per process, unguessable).
 globalThis.vtCacheTabMark ||= 'vtTab'+require('node:crypto').randomBytes(12).toString('hex')+'x';
-const workerModule=require('./worker-module-runtime.cjs');
+// The old engine's module-worker runtime, required on first use: a native-mode process loads
+// the door without it (the native engine has its own worker story, still a named gap).
+let workerRuntime=null;
+const workerModule=()=>workerRuntime||(workerRuntime=require('./worker-module-runtime.cjs'));
 // One user/profile per process. Production listens on a private Unix socket in a
 // PrivateNetwork namespace; the root ingress must authenticate before routing.
 const fs = require('node:fs');
@@ -13,36 +16,48 @@ const crypto = require('node:crypto');
 const {LeaseConnections}=require('./lease-connections.cjs');
 const {applyServerHeaders}=require('./server-headers.cjs');
 const {GatewayRoutes}=require('./gateway-routes.cjs');
-const {engineRequire, hammerhead, toughCookie} = require('./engine.cjs');
+const {engineRequire, hammerhead} = require('./engine.cjs');
 // The engine this process chose, and its codec — asked for before anything else, because the
-// door's URL vocabulary comes from here (see `urls` below).
-const {engineChoice, codec, CHOICES} = require('./engine-choice.cjs');
-const Proxy = engineRequire('./src/classes/RammerheadProxy');
-const Session = engineRequire('./src/classes/RammerheadSession');
-const RammerheadJSMemCache = engineRequire('./src/classes/RammerheadJSMemCache');
+// door's URL vocabulary comes from here (see `urls` below), and because everything the old
+// engine owns below is only built when the choice says the old engine is the one running.
+const {engineChoice, codec, toughCookie: toughCookieFor, CHOICES} = require('./engine-choice.cjs');
+const nativeDoor = engineChoice() === 'native';
+// The old engine's three server classes, resolved on first use instead of at require time:
+// they are what *runs* the old request pipeline, so a process that chose the native engine
+// never asks for them. That is the difference between a native-mode host needing the old
+// engine on disk and not needing it at all.
+let engineClasses = null;
+const oldEngine = () => engineClasses || (engineClasses = {
+  Proxy: engineRequire('./src/classes/RammerheadProxy'),
+  Session: engineRequire('./src/classes/RammerheadSession'),
+  JSMemCache: engineRequire('./src/classes/RammerheadJSMemCache'),
+});
 // The door's URL vocabulary, from whichever engine this process chose: for `hammerhead` the
 // seam hands back the old engine's module object itself, so this line is the same object it
 // always was; for `native` it is `engine/url-codec.cjs` wearing the door's names. The
 // five names the door calls are pinned against the seam by `engine-choice.test.cjs`, which
 // reads them out of this file rather than from a typed list.
 const urls = codec();
-const Context = hammerhead('request-pipeline/context');
-require('./response-coalesce.cjs').installResponseCoalescing(Context);
-const transforms = hammerhead('request-pipeline/header-transforms/transforms');
-// A plain-http page the egress refused by policy arrives as the egress's own
-// 403 (X-VT-Blocked), which the tab showed as bare text. Give it the error page
-// an HTTPS refusal gets (page-error.cjs).
-const pipelineUtils = hammerhead('request-pipeline/utils');
-const sendDestinationRequest = pipelineUtils.sendRequest;
-pipelineUtils.sendRequest = async function(ctx) {
-  await sendDestinationRequest.call(this, ctx);
-  const kind = ctx.destRes?.statusCode === 403 && ctx.destRes.headers['x-vt-blocked'];
-  if ((kind === 'local' || kind === 'port') && ctx.isPage && !ctx.isIframe && !ctx.res.headersSent) {
-    ctx.destRes.resume(); ctx.goToNextStage = false;
-    ctx.session.handlePageError(ctx, 'Destination blocked (VT-BLOCKED:' + kind + ')');
-  }
-};
-if(process.env.VT_BROWSER_DIAGNOSTICS==='1'){require('./stage-timing.cjs').installStageTiming(hammerhead('request-pipeline/stages'));require('./stage-timing.cjs').installRawCookieCheck(require('node:http'));}
+if (!nativeDoor) {
+  // Everything in here patches the old engine's request pipeline, so a native-mode process
+  // neither pays for it nor is changed by it; the rest of those patches live in
+  // `installHooks()`, which returns early on that path.
+  require('./response-coalesce.cjs').installResponseCoalescing(hammerhead('request-pipeline/context'));
+  // A plain-http page the egress refused by policy arrives as the egress's own
+  // 403 (X-VT-Blocked), which the tab showed as bare text. Give it the error page
+  // an HTTPS refusal gets (page-error.cjs).
+  const pipelineUtils = hammerhead('request-pipeline/utils');
+  const sendDestinationRequest = pipelineUtils.sendRequest;
+  pipelineUtils.sendRequest = async function(ctx) {
+    await sendDestinationRequest.call(this, ctx);
+    const kind = ctx.destRes?.statusCode === 403 && ctx.destRes.headers['x-vt-blocked'];
+    if ((kind === 'local' || kind === 'port') && ctx.isPage && !ctx.isIframe && !ctx.res.headersSent) {
+      ctx.destRes.resume(); ctx.goToNextStage = false;
+      ctx.session.handlePageError(ctx, 'Destination blocked (VT-BLOCKED:' + kind + ')');
+    }
+  };
+  if(process.env.VT_BROWSER_DIAGNOSTICS==='1'){require('./stage-timing.cjs').installStageTiming(hammerhead('request-pipeline/stages'));require('./stage-timing.cjs').installRawCookieCheck(require('node:http'));}
+}
 const {requestOrigin, uniqueCookie} = require('./origin-policy.cjs');
 const {cookieView,sameSite} = require('./cookie-policy.cjs');
 const {rewriteImportMap} = require('./import-map.cjs');
@@ -94,7 +109,7 @@ const extraUrlAttrsSource=fs.readFileSync(path.join(__dirname,'extra-url-attrs.j
 // of a no-store download per page and per iframe.
 const bridgeSource=[messageTargetSource,messageGateSource,cookieStoreSource,linkTargetSource,blobFrameSource,sourceTextSource,documentHistorySource,realmHostSource,extraUrlAttrsSource,clientSource].join('\n');
 // Server page pass: URL attributes the engine's table misses (extra-url-attrs.js).
-{
+if (!nativeDoor) {
   const DomProcessor=hammerhead('processing/dom');
   const processElement=DomProcessor.prototype.processElement;
   if(!processElement.vtExtra) {
@@ -192,7 +207,7 @@ class BrowserGateway {
     if(registry.isRealm)registry.relayCapability=this.relayCapability;
     // The stable engine ID retains cookie identity across restart. The expiring
     // public-only relay credential has its own field in the proxy descriptor.
-    this.session = new Session({id:registry.isRealm?(engineSessionId||authority.engineSessionId()):this.relayCapability, disableShuffling:true,
+    this.session = new (oldEngine().Session)({id:registry.isRealm?(engineSessionId||authority.engineSessionId()):this.relayCapability, disableShuffling:true,
       prependScripts:['/__vt/client.js','/__vt/bridge.js']});
     this.session.setExternalProxySettings(externalProxy.replace(/^http:\/\//,''));
     this.session.disableHttp2();
@@ -232,8 +247,8 @@ class BrowserGateway {
       ctx.res.end(page.body);
     };
     this.installHooks();
-    this.proxy = new Proxy({dontListen:true,crossDomainPort:null,disableLocalStorageSync:true,disableHttp2:true,
-      jsCache:new RammerheadJSMemCache(192*1024*1024),
+    this.proxy = new (oldEngine().Proxy)({dontListen:true,crossDomainPort:null,disableLocalStorageSync:true,disableHttp2:true,
+      jsCache:new (oldEngine().JSMemCache)(192*1024*1024),
       getServerInfo:req => {
         let hostname='invalid';try {hostname=new URL(registry.protocol+'//'+req.headers.host).hostname;}catch{}
         return {hostname,port:registry.port || 443,protocol:registry.protocol};
@@ -264,7 +279,7 @@ class BrowserGateway {
     // Lite's own routes, answered at the door before an engine is asked — the
     // engine's router served them only because it owned the request.
     this.routes=new GatewayRoutes();
-    this.routes.GET(workerModule.runtimePath,(req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, max-age=31536000, immutable');res.end(workerModule.source);});
+    this.routes.GET(workerModule().runtimePath,(req,res)=>{res.setHeader('Content-Type','application/javascript; charset=utf-8');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Cache-Control','private, max-age=31536000, immutable');res.end(workerModule().source);});
     this.routes.GET('/__vt/bridge.js',{content:Buffer.from(bridgeSource),contentType:'application/javascript; charset=utf-8'});
     // The native engine's client bundle, concatenated from `engine/client/` at boot. It
     // is served whether or not this process chose that engine: four files, no behaviour,
@@ -475,8 +490,8 @@ class BrowserGateway {
     const {windowId}=parsed,owner=this.registry.map(realm.context.documentOrigin,{resourceType:kind,windowId});
     // The engine's Blob hook has already rewritten a source made of strings, as
     // a classic script: drop that header, which a module worker cannot run.
-    return workerModule.processModule(hammerhead('processing/script/header').remove(source),url=>this.url(new URL(url,base).href,{resourceType:kind,windowId,charset:'utf-8'}),
-      workerModule.runtimeUrl(owner.physical,parsed.sessionId,windowId),base);
+    return workerModule().processModule(hammerhead('processing/script/header').remove(source),url=>this.url(new URL(url,base).href,{resourceType:kind,windowId,charset:'utf-8'}),
+      workerModule().runtimeUrl(owner.physical,parsed.sessionId,windowId),base);
   }
   workerPolicy() {
     const host='*.'+this.registry.domain+(this.registry.port?':'+this.registry.port:'');
@@ -640,14 +655,20 @@ class BrowserGateway {
   }
   installHooks() {
     const registry = this.registry, gateway = this;
+    // The door's proxy-URL policy, installed over the codec's name so that everything which
+    // builds a proxy URL — Lite's `url()` and the old engine's own pipeline alike — goes
+    // through it. It is a function Lite owns, and it is handed the codec to spell the answer
+    // with, which is the one this process chose (`urls`, from the seam).
+    urls.getProxyUrl = createRealmUrl({registry, session: this.session, urls});
+    // Everything below patches the old engine's request pipeline, so the native path — which
+    // answers requests through `serveNative()` instead — installs the policy and nothing else.
+    // `nativeDoor` is the process's choice, and the constructor refuses a gateway whose engine
+    // differs from it, so this is the same decision `this.native` makes further down.
+    if (nativeDoor) return;
     const httpUtils=hammerhead('utils/http'),fetchBody=httpUtils.fetchBody;
     httpUtils.fetchBody=req=>gateway.replayBodies.has(req)?Promise.resolve(gateway.replayBodies.get(req)):fetchBody(req);
-    // The door's proxy-URL policy, installed over the old engine's name so that everything
-    // which builds a proxy URL — Lite's `url()` and the old engine's own pipeline alike —
-    // goes through it. It is a function Lite owns now, and it is handed the codec to spell
-    // the answer with; `urls` is still the old engine's module whichever engine was chosen,
-    // which is the next gap (docs/plans/browser-lite-engine.md, the URL-vocabulary bullet).
-    urls.getProxyUrl = createRealmUrl({registry, session: this.session, urls});
+    const Context = hammerhead('request-pipeline/context');
+    const transforms = hammerhead('request-pipeline/header-transforms/transforms');
     const DomProcessor=hammerhead('processing/dom');
     const processScriptElement=DomProcessor.prototype._processScriptElement;
     DomProcessor.prototype._processScriptElement=function(script,replacer) {
@@ -753,7 +774,7 @@ class BrowserGateway {
           if (value.secure && !this.dest.url.startsWith('https:')) continue;
           if (value.sameSite === 'none' && !value.secure) continue;
           if(this.req.vtRealm && cookieContext(this.req.vtRealm)==='none' && value.sameSite!=='none')continue;
-          this.session.cookies._set(this.dest.url,new toughCookie.Cookie({...value,
+          this.session.cookies._set(this.dest.url,new (toughCookieFor(this.engine)).Cookie({...value,
             domain:value.hostOnly ? undefined : value.domain}),true);
         }
       }
@@ -762,6 +783,11 @@ class BrowserGateway {
     gateway.session.takePendingSyncCookies = () => [];
   }
   installCors() {
+    // Every rule below is a patch of the old engine's transform tables. The native path makes
+    // the same decisions in `native-request.cjs` instead, so a native-mode process neither
+    // patches those tables nor resolves the old engine to boot.
+    if (nativeDoor) return;
+    const transforms = hammerhead('request-pipeline/header-transforms/transforms');
     const location=transforms.responseTransforms.location;
     transforms.responseTransforms.location=(value,ctx)=>ctx.vtRedirectChallenge || location(value,ctx);
     transforms.forcedRequestTransforms.cookie = (_value,ctx) => ctx.session.cookies.getHeader(ctx.dest) || undefined;
@@ -977,10 +1003,10 @@ class BrowserGateway {
         }
         const kind=urls.getResourceTypeString({isScript:true,isWorkerModule:true});
         const owner=this.registry.map(req.vtRealm.context.documentOrigin,{resourceType:kind,windowId:parsed.windowId});
-        const runtime=workerModule.runtimeUrl(owner.physical,parsed.sessionId,parsed.windowId);
-        req.vtProcessModule=(script,replacer)=>workerModule.processModule(script,url=>replacer(url,kind,'utf-8'),runtime,parsed.destUrl);
+        const runtime=workerModule().runtimeUrl(owner.physical,parsed.sessionId,parsed.windowId);
+        req.vtProcessModule=(script,replacer)=>workerModule().processModule(script,url=>replacer(url,kind,'utf-8'),runtime,parsed.destUrl);
         req.vtCacheKey=scriptCacheKey({physical,sessionId:this.session.id,windowId:parsed.windowId,
-          resourceType:kind,charset:'utf-8',destination:parsed.destUrl,relay:parsed.windowId.split('~')[2]})+'\0'+workerModule.revision;
+          resourceType:kind,charset:'utf-8',destination:parsed.destUrl,relay:parsed.windowId.split('~')[2]})+'\0'+workerModule().revision;
         req.vtCacheTab=cacheTab(parsed.windowId);
        } catch {return deny(res);}
       }
@@ -1002,7 +1028,7 @@ class BrowserGateway {
       return deny(res);
     }
     if (upgrade || req.method !== 'GET') return deny(res);
-    const staticPaths = [workerModule.runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js'];
+    const staticPaths = [workerModule().runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js'];
     if (staticPaths.includes(location.pathname)) return false;
     if (!auth) return deny(res);
     if(this.registry.isRealm && req.vtRealm.resourceOnly)return deny(res);
