@@ -43,9 +43,12 @@ test('a message that cannot carry a field is still sent, because the stamp is no
   assert.equal(sent[2][0].targetUrl,'*','`*` travels as itself');
   post(target,[Object.freeze({state:'ready'}),'https://x.example'],'https://x.example');
   assert.equal(sent.length,4,'a frozen message is sent too, rather than lost to the same throw');
-  assert.throws(()=>post(target,['x','garbage'],'garbage'),TypeError,
+  post(target,[{m:'vt-relative'},'x'],'feed');
+  assert.equal(sent.length,5,'a relative targetOrigin sends, because the browser resolves one against the document');
+  assert.equal(sent[4][0].targetUrl,'https://site.example','and the hint names the resolved origin');
+  assert.throws(()=>post(target,['x','http:// bad'],'http:// bad'),TypeError,
     'a malformed targetOrigin still fails the call rather than sending to a destination nobody named');
-  assert.equal(sent.length,4,'and it failed before the send, as the browser\'s own check does');
+  assert.equal(sent.length,5,'and it failed before the send, as the browser\'s own check does');
 });
 
 test('calling what is not a function throws a TypeError, as in a browser',()=>{

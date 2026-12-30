@@ -156,7 +156,9 @@
     // carry the hint is sent without it, which is what an unproxied browser sends; the `new URL`
     // stays outside the guard, because a malformed `targetOrigin` is the page's own SyntaxError to
     // get, exactly as the browser gives it.
-    const stamp=args[0],hint=targetOrigin==='*'?'*':new URL(targetOrigin==='/'?config.documentOrigin:targetOrigin).origin;
+    // The base is what makes a relative `targetOrigin` parseable here as it is in the
+    // browser; without it the hint line threw before the resolver below ever ran.
+    const stamp=args[0],hint=targetOrigin==='*'?'*':new URL(targetOrigin==='/'?config.documentOrigin:targetOrigin,config.documentOrigin).origin;
     if(stamp===Object(stamp))try{stamp.targetUrl=hint;}catch{}   // a frozen message is the page's, not ours to rewrite
     return native.postMessage.call(target,stamp,destination,args[2]);
   };
