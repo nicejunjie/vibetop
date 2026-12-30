@@ -1,0 +1,106 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { CLIENT_BUNDLE } = require('./adapter.cjs');
+const codec = require('./url-codec.cjs');
+
+// The client bundle is a list of files concatenated into a page, with no module system
+// and no build step to catch a mistake. So these tests are about the seams between the
+// files: is every file listed, is every listed file there, does each publish the global
+// the next one looks for, and does the whole thing work when it is run the way a browser
+// runs it — which is the one path no `require` in a Node test exercises.
+const CLIENT = path.join(__dirname, 'client');
+const read = name => fs.readFileSync(path.join(CLIENT, name), 'utf8');
+
+test('every file the bundle names is on disk', () => {
+  for (const name of CLIENT_BUNDLE)
+    assert.ok(fs.existsSync(path.join(CLIENT, name)), name + ' is in the bundle but not in engine/client/');
+});
+
+test('every file in engine/client/ is named by the bundle', () => {
+  // The other direction, and the one that bites: a new shim that nobody added to the
+  // list is tested on every host and shipped to no page.
+  const onDisk = fs.readdirSync(CLIENT).filter(name => name.endsWith('.js') && !name.endsWith('.test.js')).sort();
+  assert.deepEqual([...CLIENT_BUNDLE].sort(), onDisk,
+    'a file in `client/` that the bundle does not name is a shim no page ever loads');
+});
+
+test('each file publishes the global the next one looks for', () => {
+  const published = new Map(CLIENT_BUNDLE.map(name => {
+    const source = read(name);
+    const match = source.match(/root\.(vibetop\w+)\s*=\s*factory\(\)/);
+    assert.ok(match, `${name} is not a UMD factory in the shape the bundle is concatenated from: ${source.slice(0, 80)}`);
+    return [name, match[1]];
+  }));
+  assert.deepEqual([...published.values()],
+    ['vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopClient'],
+    'each file owns a namespace, and the bundle is the order they arrive in');
+
+  // The installer's own dependency list, read off its source: every global it looks for
+  // must be published by an *earlier* entry, or the page throws on load.
+  const bootstrap = read('bootstrap.js');
+  const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
+  assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
+  const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
+  assert.equal(needs.length, 3, 'realm, dom-urls and fetch-shim: ' + JSON.stringify(needs));
+  const earlier = CLIENT_BUNDLE.slice(0, CLIENT_BUNDLE.length - 1).map(name => published.get(name));
+  needs.forEach(([namespace, factoryName], index) => {
+    const name = CLIENT_BUNDLE[index];
+    assert.equal(published.get(name), namespace,
+      `bootstrap.js looks for ${namespace} at position ${index}, but ${name} publishes ${published.get(name)}`);
+    assert.ok(read(name).includes(factoryName), `${namespace} should publish ${factoryName}`);
+  });
+});
+
+// The browser's branch of the UMD: no `module`, so each file assigns onto the global
+// object. Run in a fresh context, in order, with nothing from Node but the codec handed
+// in — which is exactly what the spliced `<script>` tags do.
+function asAPage() {
+  // A page's globals are not just the language: `URL` is a web API, and the shims parse
+  // with it. The VM has the builtins and none of the web, so the two the bundle needs
+  // are handed in — which is also the honest statement of what the client depends on.
+  const sandbox = { URL, location: { href: codec.proxyUrl('https://site.example/a/b', {
+    sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 }) } };
+  for (const name of CLIENT_BUNDLE) vm.runInNewContext(read(name), sandbox, { filename: name });
+  return sandbox;
+}
+
+test('the bundle loads in a page, and installs itself', () => {
+  const page = asAPage();
+  for (const [namespace, factoryName] of [['vibetopRealm','createRealm'],['vibetopDomUrls','createDomUrls'],
+    ['vibetopFetchShim','createFetchShim'],['vibetopClient','createClientBundle']])
+    assert.equal(typeof (page[namespace] || {})[factoryName], 'function', namespace + '.' + factoryName + ' did not reach the global object');
+  const attrs = {}, calls = [];
+  page.fetch = (input, init) => { calls.push(input); return Promise.resolve('answered'); };
+  page.XMLHttpRequest = function () {};
+  page.XMLHttpRequest.prototype = { withCredentials: false, open() {}, send() {} };
+  const anchor = function () {};
+  anchor.prototype = {};
+  Object.defineProperty(anchor.prototype, 'href', {
+    get() { return attrs.href === undefined ? null : attrs.href; },
+    set(value) { attrs.href = String(value); },
+    configurable: true, enumerable: true,
+  });
+  page.HTMLAnchorElement = anchor;
+
+  const bundle = page.vibetopClient.createClientBundle({ globals: page, codec });
+  assert.equal(bundle.destination, 'https://site.example/a/b', 'the document read out of its own address');
+  attrs.href = codec.proxyUrl('https://site.example/next', {
+    sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:', proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 });
+  const element = Object.create(anchor.prototype);
+  assert.equal(element.href, 'https://site.example/next', 'a rewritten link reads as the site\'s address, in a page');
+  page.fetch('/api/x');
+  assert.equal(codec.parseProxyUrl(calls[0]).destUrl, 'https://site.example/api/x', 'and a fetch asks for the site, not the realm');
+});
+
+test('the bundle is spliced as sources, not as a module graph', () => {
+  // `native-serve.cjs` injects `<script src>` tags, so what a page gets is a URL per
+  // file — and the order above is the order the tags have to arrive in.
+  const { clientBundle } = require('./adapter.cjs');
+  assert.deepEqual(clientBundle({ prefix: '/__vt/engine' }),
+    ['/__vt/engine/realm.js', '/__vt/engine/dom-urls.js', '/__vt/engine/fetch-shim.js', '/__vt/engine/bootstrap.js']);
+  assert.deepEqual(clientBundle(), clientBundle({}), 'and the default prefix is the one the gateway answers');
+});

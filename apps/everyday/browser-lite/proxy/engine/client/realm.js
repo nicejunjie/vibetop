@@ -1,6 +1,6 @@
 (function(root,factory){
   if(typeof module==='object' && module.exports)module.exports=factory();
-  else root.vibetopCreateRealm=factory();
+  else root.vibetopRealm=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
   // The realm, seen from inside the page: the first piece of the native engine's

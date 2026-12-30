@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_651 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_652 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -674,6 +674,7 @@ _651 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the engine switch lives at the door's codec, and the old engine's answer is its live module](#browser-lite-the-engine-switch-lives-at-the-doors-codec-and-the-old-engines-answer-is-its-live-module)
 - [Browser Lite: one URL attribute, three tables — so the client's is pinned against the engine being replaced](#browser-lite-one-url-attribute-three-tables-so-the-clients-is-pinned-against-the-engine-being-replaced)
 - [Browser Lite: an XHR's credentials are only known at `send`, so the shim corrects the address there](#browser-lite-an-xhrs-credentials-are-only-known-at-send-so-the-shim-corrects-the-address-there)
+- [Browser Lite: the client bundle is run in a VM, because a `require` cannot see what a page sees](#browser-lite-the-client-bundle-is-run-in-a-vm-because-a-require-cannot-see-what-a-page-sees)
 
 <!-- END TOC -->
 
@@ -24687,3 +24688,35 @@ proxy URL built late is a proxy URL the door has not seen at the time the reques
 prepared); always re-opening (an extra `open` on every XHR, which resets response state in
 some engines); putting the credentials in a per-request side table instead of the descriptor
 (the server reads the descriptor, and a side table is a second truth to keep in step).
+
+## Browser Lite: the client bundle is run in a VM, because a `require` cannot see what a page sees
+
+**Symptom.** `engine/client/bootstrap.js` looked up its shims as `globals.vibetopCreateRealm`
+and expected a function. Every Node test passed. In a page it would have thrown on load,
+because the UMD line assigns the factory's *return value*, and every client file returns a
+namespace object (`{createRealm, LOCATION_PROPERTIES}`) — so the global was an object and
+`typeof … === 'function'` was false.
+
+**Cause.** `module.exports = factory()` and `root.vibetopX = factory()` are the same
+expression, but the two consumers want different things from it: the Node side destructures
+the namespace, so a test written against `require` cannot tell a namespace from a factory,
+and the page side reaches for the global by name. Nothing in the suite had ever run the
+files the way a page runs them — concatenated, sharing one global object, with no `module`
+in sight.
+
+**Fix.** Each client file owns a **namespace** (`root.vibetopRealm`, `vibetopDomUrls`,
+`vibetopFetchShim`, `vibetopClient`) and the installer looks inside it
+(`globals.vibetopRealm.createRealm`), so the two consumers want the same shape and the name
+says what it is. `engine/client-bundle.test.js` then runs the four files in bundle order in
+a fresh `vm` context and installs the bundle against that same object as its `window`: a
+renamed global, a wrong order, or a shim whose file is not in `CLIENT_BUNDLE` is a test
+failure rather than a page that throws. The context has the language's builtins and none of
+the web's, which is why the test hands it `URL` — and that is the honest statement of what
+the client depends on, written down where someone can count it.
+
+**Rejected.** Making each global the function itself and hanging its constants off the
+function (reads slightly better in a page, breaks `const {createRealm} = require(…)` for
+every test, and puts constants on a callable); letting bootstrap accept *either* shape (a
+contract that accepts two has none, and the next module would pick a third); trusting a
+`require` of the files in order (a `require` gives each file its own `module`, which is
+exactly the thing a page does not have).

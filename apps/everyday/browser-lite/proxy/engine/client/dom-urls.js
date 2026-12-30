@@ -1,6 +1,6 @@
 (function(root,factory){
   if(typeof module==='object' && module.exports)module.exports=factory();
-  else root.vibetopCreateDomUrls=factory();
+  else root.vibetopDomUrls=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
   // The URL properties of the elements that have them: `a.href`, `img.src`,

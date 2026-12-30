@@ -1,6 +1,6 @@
 (function(root,factory){
   if(typeof module==='object' && module.exports)module.exports=factory();
-  else root.vibetopCreateFetchShim=factory();
+  else root.vibetopFetchShim=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
   // `fetch` and `XMLHttpRequest`, seen from inside the page.

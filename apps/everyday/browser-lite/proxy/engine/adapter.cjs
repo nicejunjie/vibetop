@@ -85,6 +85,23 @@ function rewrite({kind, text, baseUrl, url, style}) {
 }
 
 // `url` is required: the gateway owns the session, the realm host and the window, so
+// The client bundle, in the order a page needs it. Each file publishes a UMD global
+// and the next one looks for it, so the order is a contract rather than a preference:
+// the three shims first, then `bootstrap.js`, which is the installer that looks for
+// all three. `proxy/client-bundle.test.cjs` pins this against the files themselves —
+// including running them the way a browser does, with no module system — because a
+// renamed global breaks a page in a browser and no Node test would notice.
+const CLIENT_BUNDLE = ['realm.js', 'dom-urls.js', 'fetch-shim.js', 'bootstrap.js'];
+
+/**
+ * The `<script>` sources to splice into a document. `prefix` is where the gateway
+ * serves them (Lite's own `/__vt/…` routes, which are answered at the door); the
+ * bundle's own order is not the gateway's to decide.
+ */
+function clientBundle({prefix = '/__vt/engine'} = {}) {
+  return CLIENT_BUNDLE.map(name => prefix + '/' + name);
+}
+
 // it binds its own proxy-URL builder rather than having this one guess.
 function createNativeEngine({url, injectables, fetch} = {}) {
   if (typeof url !== 'function') throw new Error('the native engine needs a proxy-URL builder');
@@ -99,11 +116,10 @@ function createNativeEngine({url, injectables, fetch} = {}) {
     decode: (bytes, charset) => decoderFor(charset).decode(bytes),
     rewrite: options => rewrite({...options, url}),
     // The client bundle that has to exist before a page can run: the realm shim that
-    // virtualises `location`, `fetch`, `document.cookie` and worker construction in
-    // place of the old engine's in-page sandbox.
-    injectables: injectables ?? (() => {
-      throw new Error('the native engine has no client bundle yet (engine/client/)');
-    }),
+    // virtualises `location`, the URL properties and `fetch`/`XMLHttpRequest` in place
+    // of the old engine's in-page sandbox. `document.cookie`, `history` and workers are
+    // still to come, and will be installed by `bootstrap.js` when they land.
+    injectables: injectables ?? (() => clientBundle()),
     // Upstream I/O through Lite's own guarded egress, which is the other half of
     // request-path.cjs and lands with the adapter that owns a connection.
     fetch: fetch ?? (request => {
@@ -112,4 +128,4 @@ function createNativeEngine({url, injectables, fetch} = {}) {
   };
 }
 
-module.exports = {createNativeEngine, createResolver, rewrite, isNonRequest, codec};
+module.exports = {createNativeEngine, createResolver, rewrite, isNonRequest, codec, CLIENT_BUNDLE, clientBundle};

@@ -9,12 +9,17 @@ const url = destination => `P/${destination}`;
 const PAGE = 'https://site.test/dir/page.html';
 const engine = createNativeEngine({url});
 
-test('the engine presents the four jobs, and says which two are not written yet', () => {
+test('the engine presents the four jobs, and says which one it will not do alone', () => {
   assert.equal(engine.name, 'native');
   for (const part of ['codec', 'url', 'kind', 'charsetOf', 'decode', 'rewrite', 'injectables', 'fetch'])
     assert.ok(engine[part], `an engine must offer ${part}`);
-  assert.throws(() => engine.injectables(), /no client bundle yet/);
-  assert.throws(() => engine.fetch({url: 'https://site.test/a'}), /cannot fetch https:\/\/site\.test\/a yet/);
+  assert.deepEqual(engine.injectables(), ['/__vt/engine/realm.js', '/__vt/engine/dom-urls.js',
+    '/__vt/engine/fetch-shim.js', '/__vt/engine/bootstrap.js'],
+    'the client bundle is a list of sources to splice, in the order their globals depend on each other');
+  assert.deepEqual(createNativeEngine({ url, injectables: () => ['/a.js'] }).injectables(), ['/a.js'],
+    'and the gateway decides the prefix, because it owns the routes that serve them');
+  assert.throws(() => engine.fetch({url: 'https://site.test/a'}), /cannot fetch https:\/\/site\.test\/a yet/,
+    'upstream I/O arrives with the adapter that owns a connection, so it is the one job with no default');
   assert.throws(() => createNativeEngine({}), /proxy-URL builder/, 'a gateway that forgets to bind one fails at once');
 });
 

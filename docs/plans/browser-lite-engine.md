@@ -289,7 +289,16 @@ No build step.
   carries the credential mode (the codec's own enum) in the descriptor, which upstream CORS
   reads and nothing can recover afterwards; because `withCredentials` is set *after* `open`,
   an XHR's address is corrected at `send` and re-opened only when that changed it
-  (`docs/design-decisions.md`).
+  (`docs/design-decisions.md`). **`engine/client/bootstrap.js`** is the installer that ties
+  them together and the answer to job 4: it reads the document's destination, session and
+  window out of its own `location.href` (the wire format makes a proxied page's address a
+  proxy URL, so nothing has to be fetched to learn where the page is), builds the three
+  shims on one proxy-URL builder, patches them onto the window, and reports what it
+  installed and what it skipped. Each file publishes a namespace global
+  (`root.vibetopRealm = {createRealm, …}`) and the order in `adapter.cjs`'s `CLIENT_BUNDLE`
+  is a contract — the installer looks for the namespaces before it, so a wrong order is a
+  page that throws on load. `engine/client-bundle.test.js` runs the files in a `vm` context
+  the way a page does, which is the only test that can see the page's view of them.
 - `adapter.cjs` — the four-part interface.
 
 Tests are `engine/**/*.test.js`, which — because the engine has no dependency on
@@ -363,9 +372,10 @@ says which it is.
   `fetch`/`XMLHttpRequest` shim exist (all as shims to be installed, the first two with
   their tables pinned against the old engine's); `getAttribute`/`setAttribute`,
   `history.pushState`, `document.cookie`, worker construction and `postMessage` origins do
-  not, so no page can run unaided yet — and **nothing installs them yet**: the bundle that
-  calls `patchAll`/`patch` against a real `window` is job 4's remaining half, and until it
-  exists every one of these modules is exercised by tests and by nothing else.
+  not, so no page can run unaided yet. `engine/client/bootstrap.js` installs what does
+  exist, and `adapter.cjs`'s `CLIENT_BUNDLE` is the list to splice — but **the gateway does
+  not serve those URLs yet** (`/__vt/engine/<file>` is a route to add), so the bundle is
+  exercised in a `vm` context and by no browser.
 - **The switch exists, and the gateway does not yet read it.** `proxy/engine-choice.cjs`
   is where `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by
   name) and it answers the door's five codec names from either engine — so
