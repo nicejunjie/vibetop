@@ -110,20 +110,19 @@ const {NativeSession, NativeProxy} = require('./native-session.cjs');
 // `realm-origins.cjs` and `realm-policy.cjs` exist. It used to live inside a monkeypatch of
 // the old engine's URL builder; see the header of `realm-url.cjs` for why that changed.
 const {createRealmUrl, webUrl} = require('./realm-url.cjs');
-const clientSource = fs.readFileSync(path.join(__dirname, 'client-bridge.js'), 'utf8');
-const documentHistorySource=fs.readFileSync(path.join(__dirname,'document-history.js'),'utf8');
-const messageTargetSource=fs.readFileSync(path.join(__dirname,'message-target.js'),'utf8');
-const messageGateSource=fs.readFileSync(path.join(__dirname,'message-gate.js'),'utf8');
-const cookieStoreSource=fs.readFileSync(path.join(__dirname,'cookie-store-page.js'),'utf8');
-const linkTargetSource=fs.readFileSync(path.join(__dirname,'link-target.js'),'utf8');
-const blobFrameSource=fs.readFileSync(path.join(__dirname,'blob-frame.js'),'utf8');
-const sourceTextSource=fs.readFileSync(path.join(__dirname,'source-text.js'),'utf8');
-const realmHostSource=fs.readFileSync(path.join(__dirname,'realm-host.js'),'utf8');
-const extraUrlAttrsSource=fs.readFileSync(path.join(__dirname,'extra-url-attrs.js'),'utf8');
+// Lite's own page code, in the order it is concatenated. The order is load order — each
+// file publishes a global the next one takes — and the list is exported because the seam
+// between this bundle and an engine has two ends: one file answers it (`engine/client/engine-api.js`)
+// and every file here reads it. `engine-seam.test.cjs` therefore pins the answer against
+// this list rather than against `client-bridge.js` alone; the history journal reads three
+// originals that no line of the bridge mentions, and a seam proved against the bridge only
+// shipped a page whose Back button threw.
+const BRIDGE_FILES=['message-target.js','message-gate.js','cookie-store-page.js','link-target.js','blob-frame.js',
+  'source-text.js','document-history.js','realm-host.js','extra-url-attrs.js','client-bridge.js'];
 // The bridge (54 KB) is the same for every document; only its config line
 // differs. It is a static, etag-versioned asset the browser keeps, instead
 // of a no-store download per page and per iframe.
-const bridgeSource=[messageTargetSource,messageGateSource,cookieStoreSource,linkTargetSource,blobFrameSource,sourceTextSource,documentHistorySource,realmHostSource,extraUrlAttrsSource,clientSource].join('\n');
+const bridgeSource=BRIDGE_FILES.map(name => fs.readFileSync(path.join(__dirname, name), 'utf8')).join('\n');
 // Server page pass: URL attributes the engine's table misses (extra-url-attrs.js).
 if (!nativeDoor) {
   const DomProcessor=hammerhead('processing/dom');
@@ -477,6 +476,12 @@ class BrowserGateway {
       // is not something to cache across a context change) while the bundle is content-versioned.
       this.nativeInject = [clientConfigPath].concat(
         clientBundle().map(source => bundleVersion ? source + '?v=' + bundleVersion : source));
+      // Lite's own page code, for documents only — see `nativeDocumentInject`. The bridge is one
+      // concatenated file the door already serves (the tab's history journal, the message gate,
+      // the cookie store, the link targets, the state report), and like the runtime bundle it is
+      // the same bytes for every document, so it is addressed by the hash of those bytes.
+      const bridgeVersion = this.routes.etagFor('/__vt/bridge.js');
+      this.bridgeInject = ['/__vt/bridge.js' + (bridgeVersion ? '?v=' + bridgeVersion : '')];
       // A test's own pipeline, for a fork test that means to watch the door rather than a
       // site. Production leaves it null and `serveNative` builds the real one per request,
       // because the engine it wraps is bound to the request's window.
@@ -525,6 +530,27 @@ class BrowserGateway {
   // What is left is the part between the door and the wire (`native-serve.cjs`) and the two
   // header decisions that used to live inside the old engine's pipeline
   // (`native-request.cjs`).
+  /**
+   * The scripts a native **document** gets, in order: the realm config, the engine runtime, this
+   * document's bridge config, and Lite's page code.
+   *
+   * The last two are what a native page did not have, and their absence was not a page error — it
+   * was a page that worked and told nobody. With no bridge there is no `{action:'state'}` report
+   * to the shell, so an SPA that routes with `pushState` leaves the toolbar's address box and its
+   * Back button behind: measured on GitHub 2026-12-30, the realm moved, the browser's address
+   * moved, the new page rendered, and the box sat where it was while the frame posted nothing at
+   * all. A classic worker is bannered with `nativeInject` alone, because the bridge is `window`
+   * and `document` from its first line — which is why this is per-request rather than a longer
+   * `nativeInject`.
+   */
+  nativeDocumentInject(req, destination, {iframe = false} = {}) {
+    const query = new URLSearchParams({document: destination,
+      cap: this.registry.isRealm ? this.registry.relay() : this.relayCapability,
+      nested: iframe ? '1' : '0'});
+    if (iframe && req.vtSource && authorizeChild(req.vtSource, req.vtRealm)) query.set('parent', req.vtSource.physical);
+    if (this.registry.isRealm && req.vtWindowId) query.set('windowId', String(req.vtWindowId));
+    return this.nativeInject.concat('/__vt/client.js?' + query.toString(), this.bridgeInject);
+  }
   async serveNative(req,res) {
     // A method that is not a read has a body, and the bytes have to be *had* before they can
     // travel — otherwise a form submit reaches the site as a POST with nothing in it, which is
@@ -583,6 +609,9 @@ class BrowserGateway {
       body,
       requested:descriptor.requested,
       redirectContext:descriptor.redirectContext,
+      // A document gets Lite's page code on top of the runtime; the pipeline uses this list for
+      // `kind === 'page'` bodies only, so a worker or a script never sees it.
+      inject: this.nativeDocumentInject(req, parsed.destUrl, {iframe: descriptor.iframe}),
     });
     // Into the jar, and out of the tab's headers as its mirror: `responseHeaders` drops the
     // site's raw `set-cookie` because the realm's cookie space is not the site's, and what the
@@ -1288,4 +1317,4 @@ class BrowserGateway {
     if (this.nativeUpstream) await this.nativeUpstream.close();
   }
 }
-module.exports = {BrowserGateway};
+module.exports = {BrowserGateway, BRIDGE_FILES};

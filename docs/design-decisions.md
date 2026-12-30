@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_687 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_688 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -710,6 +710,7 @@ _687 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A script that declares no charset is UTF-8; only markup defaults to ISO-8859-1](#a-script-that-declares-no-charset-is-utf-8-only-markup-defaults-to-iso-8859-1)
 - [A page may hand our own proxy URL back, and it is not another origin](#a-page-may-hand-our-own-proxy-url-back-and-it-is-not-another-origin)
 - [A `Location` you cannot patch: the read is edited, under whatever name the window has](#a-location-you-cannot-patch-the-read-is-edited-under-whatever-name-the-window-has)
+- [Lite's own page code on the native engine: the seam gets bound, and is read by ten files](#lites-own-page-code-on-the-native-engine-the-seam-gets-bound-and-is-read-by-ten-files)
 
 <!-- END TOC -->
 
@@ -26119,3 +26120,57 @@ by assigning a wrapper onto the `history` *instance* shadowed the shim's own pro
 every call fell through to the native method and threw a `SecurityError` that looked exactly like
 the bug under test — a `PASS`/`FAIL` that changes what it measures. Patch such a hook on the
 prototype, or read the realm's address instead of the browser's.
+
+## Lite's own page code on the native engine: the seam gets bound, and is read by ten files
+
+**Symptom.** GitHub on the native engine worked and told nobody. The realm address moved, the new
+page painted, the heading changed — and the toolbar's address box sat on the old URL while the frame
+posted *nothing* to the shell: no `ready`, no `state`, no page error either.
+
+**Cause.** Two things, one behind the other. A native document was spliced with the engine bundle
+and none of Lite's own page code, so `client-bridge.js` never ran (the door now hands a document the
+bridge as well as the runtime — `nativeDocumentInject`). And everything the bridge does is behind
+its `start` listener — the tab's history journal, the link-target hooks, the first `{action:'state'}`
+report — which it registers through `window.rammerheadStartListeners`, with its URL wrapper
+registered through `window.overrideGetProxyUrl`. Both of those are **window globals** on the engine
+being replaced: the first is an array its client drains once the page has started, the second is
+assigned to the window by that client rather than exported on its namespace object. The seam answered
+them only as properties of `__vtEngine`. Its URL reads were never bound either — nothing in the
+bundle called `bindUrl`, so `getProxyUrl` answered `not bound yet`.
+
+**Fix.** `engine/client/bootstrap.js` hands the seam the bundle's own vocabulary and then says the
+engine has started. `getProxyUrl` is the installer's realm-aware `url()` — not `codec.proxyUrl`, so a
+URL the bridge builds carries this document's session, window and realm exactly as a rewritten
+`<img src>` does — with the argument resolved first, because the codec reads a destination as written
+and `/x/y` would otherwise come out as a proxy URL whose destination is `/x/y`.
+`resolveUrlAsDest` resolves against *this document's* site address, which is why it is the
+installer's job and not the codec's. `engine/client/engine-api.js` publishes the two globals beside
+their twins on the seam, and its start registry queues until `started()` and runs on arrival after
+it — the order this path has, the bridge being spliced *after* the bundle, rather than the order the
+old client had. Measured on GitHub: the toolbar address follows a Turbo `pushState`, and every guard
+in the shell's `state` handler passes.
+
+**Symptom, second round.** Back did nothing, and the frame answered the shell's `traverse` with
+`{action:'traversed', failed:true}`.
+
+**Cause, second round.** The history journal is a different file in the same bundle, and it reads
+three originals the bridge never mentions: `native.historyReplaceState` (to replay a stored physical
+URL behind the engine's own shim, where re-proxying it on the way in would be wrong),
+`native.historyPushState`, and `native.dispatchEvent` (to hand the page its `popstate`). The seam
+captured 14 of the 17 names the bundle reads, and `engine-seam.test.cjs` — the test whose whole job
+is to prove the two ends of the seam agree — scanned `client-bridge.js` alone, so it called a
+14-of-17 seam complete and a real page threw inside `journal.traverse`.
+
+**Fix, second round.** `captureNativeMethods` takes the three off `History.prototype` and
+`EventTarget.prototype` at load, before this bundle's own history shim patches them, and `gateway.cjs`
+exports `BRIDGE_FILES` — the list it concatenates `/__vt/bridge.js` from — so the seam test pins the
+answer against every file a page reads it from. Measured: Back moves the realm and the toolbar
+together, and answers `traversed` without `failed`.
+
+**Rejected.** Rewriting the bridge to read `engine.overrideGetProxyUrl` and `engine.start` instead of
+the window globals — the old engine does expose `utils.url.overrideGetProxyUrl`, but it rebinds a
+different function from the one its window global rebinds, so a seam that means to serve either
+engine has to answer the window names anyway; draining and deleting `window.rammerheadStartListeners`
+the way that engine's client does, which would leave a late registration silently never run; and
+inventing engine-neutral names for the three history originals, since the journal is shared page code
+and one name set for both engines is what the seam exists to buy.

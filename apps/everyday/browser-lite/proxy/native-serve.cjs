@@ -81,6 +81,11 @@ function asUtf8(contentType) {
  * (its type, and for an ajax request its credential mode) — the pipeline cannot derive it,
  * because a body's URLs are typed by their construct and not by the request, while a
  * `Location` is the request again. `native-request.cjs`'s `redirectContext()` builds it.
+ *
+ * `inject` replaces the spliced script list **for this response's document** (a `kind === 'page'`
+ * body). It exists because the door knows something the pipeline cannot: whether the bytes it is
+ * about to hand over are a document that has Lite's own page code to run, or a script that has
+ * none. The worker banner is always the pipeline's own list.
  */
 function createNativeServe({engine, inject = [], fetch} = {}) {
   if (!engine || typeof engine.rewrite !== 'function') throw new Error('the native pipeline needs an engine');
@@ -88,7 +93,8 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
   if (typeof send !== 'function') throw new Error('the native pipeline needs a way out (proxy/native-upstream.cjs)');
   const bundle = inject.filter(Boolean);
 
-  async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null, redirectContext = null} = {}) {
+  async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null,
+    redirectContext = null, inject = null} = {}) {
     const destination = typeof url === 'string' ? url : url.href;
     // Headers first, bytes second: the type is what decides whether reading the body is
     // worth doing, and a 40 MB video is not.
@@ -160,8 +166,13 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
     result.headers['content-type'] = asUtf8(contentType);
     result.headers['content-length'] = String(result.body.length);
     result.rewritten = rewritten !== text;
-    if (kind === 'page' && bundle.length) {
-      result.body = Buffer.from(injectScripts(result.body.toString('utf8'), bundle), 'utf8');
+    // A document's scripts and a worker's banner start from the same list and may diverge: the
+    // door hands a *document* more than the next when it has page code of its own to run
+    // (`gateway.cjs`'s `nativeDocumentInject`), while a worker gets the runtime and nothing that
+    // wants a `window`.
+    const scripts = inject ? inject.filter(Boolean) : bundle;
+    if (kind === 'page' && scripts.length) {
+      result.body = Buffer.from(injectScripts(result.body.toString('utf8'), scripts), 'utf8');
       result.headers['content-length'] = String(result.body.length);
     } else if (requested === 'worker' && bundle.length) {
       // A classic worker gets the runtime the only way a script body can: a relative

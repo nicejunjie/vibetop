@@ -218,6 +218,34 @@ test('the bundle loads in a page, and installs itself', () => {
   assert.ok(worker.__vtClient.skipped.includes('document.cookie'), 'and the report says so: ' + JSON.stringify(worker.__vtClient.skipped));
 });
 
+test('the installed bundle answers the URL questions Lite\'s own page code asks', () => {
+  // `proxy/client-bridge.js` is spliced after this bundle and asks four questions of
+  // `__vtEngine.utils.url`, plus one that runs on the window. A bundle that patched the
+  // window and never told the seam about the codec left the bridge reading named errors —
+  // which is a page whose media artwork, `poster` and link targets quietly stopped being
+  // rewritten, with no page error to show for it.
+  const page = asAPage();
+  const url = page.__vtEngine.utils.url;
+  assert.equal(url.resolveUrlAsDest('/cdn/a.png'), 'https://site.example/cdn/a.png',
+    'a relative reference means this document\'s site, not its realm host');
+  assert.equal(url.resolveUrlAsDest('//cdn.example/b.png'), 'https://cdn.example/b.png');
+  assert.equal(url.resolveUrlAsDest('https://cdn.example/b.png'), 'https://cdn.example/b.png');
+  const built = url.getProxyUrl('https://cdn.example/b.png');
+  assert.equal(codec.parseProxyUrl(built).destUrl, 'https://cdn.example/b.png');
+  assert.equal(new URL(built).hostname, PROXY.proxyHostname, 'built on this document\'s own realm');
+  assert.equal(codec.parseProxyUrl(url.getProxyUrl('/relative')).destUrl, 'https://site.example/relative',
+    'and a relative value is resolved before it is built, as the old engine\'s builder resolves it');
+  assert.equal(url.parseResourceType('s').isScript, true);
+  // The bridge registers its start listener through the window global, after the runtime has
+  // installed — the order the seam has to serve. Nothing runs it here but the seam itself.
+  let ran = 0;
+  page.rammerheadStartListeners.push(() => { ran++; });
+  assert.equal(ran, 1, 'the bridge would run, on a page that only loaded the bundle');
+  page.overrideGetProxyUrl(original => address => 'wrapped:' + original(address));
+  assert.match(url.getProxyUrl('https://cdn.example/c.png'), /^wrapped:/,
+    'and a wrapper registered the bridge\'s way wraps the read the bridge uses');
+});
+
 test('a window that is not on a proxy URL reports the refusal instead of losing its scripts', () => {
   // The address is the whole decision (see `bootstrap.js`), and Lite's own shell loads
   // scripts too — so a non-realm window must get a report, not an exception: a

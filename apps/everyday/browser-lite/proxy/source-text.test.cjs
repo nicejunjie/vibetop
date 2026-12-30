@@ -65,5 +65,8 @@ test('the served client routes Function.prototype.toString through the reversal'
   const {engineRequire}=require('./engine.cjs');
   const client=fs.readFileSync(engineRequire.resolve('testcafe-hammerhead/lib/client/hammerhead.js'),'utf8');
   assert.ok(client.includes('window.vibetopUnprocessSource(vtSource)'),'toString hook missing from the built client');
-  assert.ok(fs.readFileSync(require('node:path').join(__dirname,'gateway.cjs'),'utf8').includes("sourceTextSource,"),'bridge does not ship source-text.js');
+  // The door's own list of what it splices, rather than a grep for a variable name that
+  // only existed to feed the concatenation.
+  const {BRIDGE_FILES}=require('./gateway.cjs');
+  assert.ok(BRIDGE_FILES.includes('source-text.js'),'bridge does not ship source-text.js');
 });

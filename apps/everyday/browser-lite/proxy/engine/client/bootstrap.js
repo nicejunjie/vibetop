@@ -143,6 +143,16 @@
       }, realmOf(destination) || {}, options || {}));
     }
 
+    // The same address read the other way: what a URL written on this page *means* as a site
+    // address. The codec cannot answer it alone, because the answer needs this document's own
+    // destination — which is why it is the installer's job and not the codec's. A value that
+    // is not a URL is returned as written, because the caller that reads it (`client-bridge.js`
+    // rewriting a `poster` or a media-artwork `src`) treats a failure as "leave this attribute
+    // alone", and inventing an address for `#blur` would be worse than leaving it.
+    function resolveUrlAsDest(value) {
+      try { return new URL(String(value), parsed.destUrl).href; } catch { return String(value); }
+    }
+
     const realm = createRealm({
       physical,
       destination: parsed.destUrl,
@@ -190,7 +200,30 @@
     const hist = historyShim.patch(globals);
     const workers = workerShim.patch(globals);
 
-    return {
+    // The seam Lite's own page code asks of an engine (`engine/client/engine-api.js`). The
+    // bridge is spliced after this bundle and reads four URL names off it; until they are
+    // bound each answers with a named error, so an installer that patched the window and
+    // forgot the seam leaves a page whose media artwork, `poster` and link targets are still
+    // being asked of a codec that never got told where it is.
+    //
+    // The builder handed over is the bundle's own `url`, not `codec.proxyUrl`: a URL the bridge
+    // builds then carries this document's session, window and realm exactly as a rewritten
+    // `<img src>` does. The bridge's own wrapper (`window.overrideGetProxyUrl`) is applied on
+    // top of it at call time, which is what the old engine does to the same read — its
+    // `utils.url.getProxyUrl` is a getter over a function whose last step is the very binding
+    // that global reassigns — so the two engines answer a wrapped call the same way.
+    const seam = globals.__vtEngine;
+    if (seam && typeof seam.bindUrl === 'function') seam.bindUrl({
+      // Resolved first, because the old engine's builder resolves too: the codec reads a
+      // destination as written, and `/x/y` handed to it would come out as a proxy URL whose
+      // destination is `/x/y` — a URL the door would refuse rather than a mistake.
+      getProxyUrl: (destination, options) => url(resolveUrlAsDest(destination), options),
+      parseProxyUrl: codec.parseProxyUrl,
+      resolveUrlAsDest,
+      parseResourceType: codec.parseResourceType,
+    });
+
+    const report = {
       realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
@@ -203,6 +236,16 @@
       installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched, workers.patched),
       skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped, workers.skipped),
     };
+
+    // The engine has started, which on the path this replaces is the moment that engine's
+    // client drains `window.rammerheadStartListeners` — after its own runtime is in place,
+    // before the page's first script. Lite's page code waits for exactly this to install the
+    // tab's history journal, hook link targets and report the first `{action:'ready'}`, so an
+    // installer that installed everything and never said so left a page that worked and told
+    // nobody: measured on GitHub, the realm moved, the page rendered, and the toolbar's address
+    // box sat where it was while the frame posted nothing at all.
+    if (seam && typeof seam.started === 'function') seam.started();
+    return report;
   }
 
   // On a page — and now in a classic worker too, whose bundle the door prepends — the
