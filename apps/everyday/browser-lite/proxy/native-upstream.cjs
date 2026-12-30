@@ -257,6 +257,17 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
     });
   }
 
+  // Diagnostics only (`VT_BROWSER_DIAGNOSTICS=1`): name the request a site answered badly.
+  // The destination is the one thing a proxy URL hides — the browser sees a hashed token
+  // path — so without this line "a `400` on chatgpt.com" is a symptom with no route, and the
+  // only way to get one is to reproduce the page in a fixture. Status and URL only, never a
+  // header or a body.
+  function noteStatus(response, target) {
+    if (process.env.VT_BROWSER_DIAGNOSTICS !== '1' || !(response.statusCode >= 400)) return response;
+    console.error('Browser upstream ' + response.statusCode + ' ' + String(target.href).slice(0, 160));
+    return response;
+  }
+
   // One request, sent. Returns the live response; `fetch` and `stream` decide what
   // happens to its body. `https://` asks the site over HTTP/2 first (see the header).
   async function send({url, method = 'GET', headers = {}, body = null}) {
@@ -288,7 +299,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
       if (session && !session.closed && !session.destroyed) {
         sessions.add(session);
         try {
-          return await sendOverHttp2(session, {method, path, authority: target.host, headers: sent, body});
+          return noteStatus(await sendOverHttp2(session, {method, path, authority: target.host, headers: sent, body}), target);
         } catch (error) {
           if (!error.vtHttp2Retry) throw error;
         }
@@ -296,15 +307,15 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
       const key = destinationOf(target);
       let agent = tunnels.get(key);
       if (!agent) { agent = agentFor(settings, key); tunnels.set(key, agent); }
-      return sendOverHttp11(https, {agent, hostname: target.hostname, port, servername: target.hostname, ca},
-        {method, headers: sent, path}, body, false);
+      return noteStatus(await sendOverHttp11(https, {agent, hostname: target.hostname, port, servername: target.hostname, ca},
+        {method, headers: sent, path}, body, false), target);
     }
     // The absolute URI in the path is what makes this a proxied request rather
     // than a request to the proxy's own root; the credential rides with it and
     // the egress removes it before forwarding.
     if (settings.authHeader) sent['proxy-authorization'] = settings.authHeader;
-    return sendOverHttp11(http, {agent: plain, host: settings.hostname, port: Number(settings.port)},
-      {method, headers: sent, path: target.protocol + '//' + target.host + path}, body, true);
+    return noteStatus(await sendOverHttp11(http, {agent: plain, host: settings.hostname, port: Number(settings.port)},
+      {method, headers: sent, path: target.protocol + '//' + target.host + path}, body, true), target);
   }
 
   function collect(response) {
