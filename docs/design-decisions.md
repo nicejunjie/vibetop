@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_701 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_702 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -724,6 +724,7 @@ _701 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A policy that reports is a policy that sends, and Lite's violations are not the site's to hear](#a-policy-that-reports-is-a-policy-that-sends-and-lites-violations-are-not-the-sites-to-hear)
 - [The addresses a page reads about itself are answered from the realm, wherever the browser keeps them](#the-addresses-a-page-reads-about-itself-are-answered-from-the-realm-wherever-the-browser-keeps-them)
 - [A URL written on the realm's own host is a page composing out of the one address Lite cannot virtualise](#a-url-written-on-the-realms-own-host-is-a-page-composing-out-of-the-one-address-lite-cannot-virtualise)
+- [An error the site wrote for itself is not Lite's to swallow](#an-error-the-site-wrote-for-itself-is-not-lites-to-swallow)
 
 <!-- END TOC -->
 
@@ -26727,3 +26728,48 @@ telemetry POST on. Wrapping `origin` reads in the JS pass instead: the pass cann
 composes this, which is the whole cause. And letting it stand because "it is only telemetry": the error
 is counted, the retry storm is visible in the request log, and the shape — `origin + '/api/…'` — is one
 of the most common ways a page writes an endpoint.
+
+## An error the site wrote for itself is not Lite's to swallow
+
+(2026-12-30, native engine.)
+
+**Symptom.** The last row in the six-site parity table where the native engine reads worse than the
+engine being replaced: Excalidraw reports one page error natively, `ReferenceError: Can't find variable:
+action`, and zero under hammerhead. Every other count on that load — escaped requests, failed
+subresources, the drawing itself — agrees.
+
+**Cause.** Excalidraw's own markup, in bytes both engines serve identically:
+
+```js
+if (window.self !== window.top) { scriptEle.addEventListener("load", () => {
+  if (window.sa_pageview) { window.window.sa_event(action, { category: "iframe", … }); }
+}); }
+```
+
+`action` is declared nowhere in the snippet, so the statement is a live ReferenceError that only fires
+when the page is **framed** — a top-level visitor never installs the listener, which is why upstream has
+carried it unnoticed. Lite always frames, so Lite always reaches it; SimpleAnalytics' `latest.js` defines
+`sa_pageview` and its `load` fires, so the branch runs. Measured on both engines: `window.self !==
+window.top` is true, `latest.js` answers 200 and `simple.gif` follows it. The native engine then runs the
+statement the way a browser does, and the undeclared read throws. The engine being replaced executes every
+script body inside its global-variable sandbox — a window-scoped wrapper — where a bare unknown identifier
+is a property read on the proxy window, so `action` is `undefined` and the analytics event goes out with an
+undefined *name* instead of an error. (The wrapper is not in the served HTML — counted 0 `with (` there —
+because that engine wraps at execution time; the same processing is what mangled a probe script injected
+from the page into `Invalid regular expression: missing )`.)
+
+**Fix.** Nothing. This is the deliberate consequence of the native engine having no global sandbox — the
+590 KB / 44k-line `hammerhead.js` payload it exists to remove. The row is a heavier engine's silence, not
+a better page.
+
+**Measured.** Served statement, both engines: `if (window.sa_pageview) { window.window.sa_event(action, {
+category: "iframe", label: "embed", …` — no rewrite touched it (the only edit in that region is ours on
+the *next* line, `window.location…` → `__vt$loc(…)`). Framing and delivery as above; native page errors
+`["Can't find variable: action"]`, hammerhead `[]`.
+
+**Rejected.** Wrapping page scripts in a window scope to match the count: it would turn every undeclared
+global read on every site into a silent `undefined` to hide one analytics call, and that indirection is
+precisely the mechanism whose bugs this engine was written to end. Suppressing the error rather than
+running the statement: the parity count is a measuring instrument, and muting it teaches nothing. And
+treating it as a Lite defect to keep hunting — the table now reads `excalidraw 1` with a known owner,
+which is the point of keeping the column.
