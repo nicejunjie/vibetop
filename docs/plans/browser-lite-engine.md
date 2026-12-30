@@ -1,10 +1,10 @@
 # Browser Lite: a self-developed rewrite engine
 
 Status: **approved and in progress** (started 2026-12-29). Milestone 0 has landed
-and shipped; three engine modules are in — `url-codec.cjs`, pinned to the old
-engine's wire format, plus `rewrite-css.cjs` and `rewrite-html.cjs`, each pinned to
-the old engine's *answers* by a differential test — and Lite's own routes are
-answered at the gateway's door.
+and shipped; four engine modules are in — `url-codec.cjs`, pinned to the old
+engine's wire format, plus `rewrite-css.cjs`, `rewrite-html.cjs` and
+`request-path.cjs`, each pinned to the old engine's *answers* by a differential
+test — and Lite's own routes are answered at the gateway's door.
 Nothing user-visible changes until the native engine can serve a page, so
 `VERSION`/`sw.js` stay untouched until then.
 
@@ -183,6 +183,20 @@ No build step.
   Deferred, and named in the module: `<script>` bodies (rewrite-js), `srcdoc` (a
   nested document needs a nested pass) and `<template>` contents (a scanner cannot
   tell them from text without tracking insertion modes).
+- `request-path.cjs` — what a response *is*: `resourceKind` (page / css / script /
+  hls / manifest / text / raw) and `charsetOf` (BOM > `Content-Type` > the
+  destination's `?charset=` > `<meta>` > HTTP's ISO-8859-1). **In** for the
+  classification half; the fetch half lands with the adapter, where it can be tested
+  against the real egress. Two things it does differently, both pinned in
+  `proxy/request-path-parity.test.cjs`: it answers **once** (the old engine keeps
+  independent booleans, so a `text/css` body requested by a `<script>` tag is two
+  truths and the answer depends on which processor asks first), and it uses
+  **`TextDecoder` as its label table** instead of shipping one — which normalises
+  `utf8`/`UTF-8` to `utf-8` and `gb2312` to `gbk` exactly as a browser does, honours a
+  quoted `charset="UTF-8"` the old engine's table rejects, and refuses to let a label
+  nobody can decode hijack the ladder. That engine's greedy `(.+)(?:;|$)` also
+  swallows a following parameter, so `charset=UTF-8; foo=bar` decodes as ISO-8859-1
+  there and as UTF-8 here.
 - `rewrite-js.cjs` — a maintained, upgradable parser (`acorn` current, vendored
   here) with span edits only, for a deliberately short named list: `location`
   virtualisation (a non-configurable native accessor; a leaked `bl-*` host breaks

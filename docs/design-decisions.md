@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_643 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_644 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -666,6 +666,7 @@ _643 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the WebKit realm fixture failed on an uncaught "Blocked a frame" thrown inside hammerhead](#browser-lite-the-webkit-realm-fixture-failed-on-an-uncaught-blocked-a-frame-thrown-inside-hammerhead)
 - [Browser Lite: the native CSS pass is a scanner, because the old engine's regex cannot see a quoted URL with a space](#browser-lite-the-native-css-pass-is-a-scanner-because-the-old-engines-regex-cannot-see-a-quoted-url-with-a-space)
 - [Browser Lite: a parity test against the old engine measured it *unpatched*, because requiring `gateway.cjs` is what applies the patches](#browser-lite-a-parity-test-against-the-old-engine-measured-it-unpatched-because-requiring-gatewaycjs-is-what-applies-the-patches)
+- [Browser Lite: the native engine uses `TextDecoder` as its charset-label table, rather than shipping one](#browser-lite-the-native-engine-uses-textdecoder-as-its-charset-label-table-rather-than-shipping-one)
 
 <!-- END TOC -->
 
@@ -24389,3 +24390,34 @@ unit test would then need a build to run, and the release is a flat copy whose
 layout only the installer knows); asserting the unpatched answers and listing
 Browser Lite's patches somewhere else (the native engine would be pinned to an
 engine nobody runs, which is how a differential test stops being differential).
+
+## Browser Lite: the native engine uses `TextDecoder` as its charset-label table, rather than shipping one
+
+**Symptom.** Writing `proxy/engine/request-path.cjs`, the charset needed a label
+table: sites write `UTF-8`, `utf8`, `x-sjis` and `gb2312`, and a decoder wants one
+canonical name. The engine being replaced carries a generated table
+(`processing/encoding/labels.js`) plus a conversion library, because it predates
+`TextDecoder` being everywhere.
+
+**Cause.** That table is not really a table — it is the WHATWG encoding spec's label
+list, copied so a server could do what a browser does. Copying it again means the
+server's idea of a valid encoding can drift from the browser's on the other end of
+the same response, and it already has: the old engine's `fromContentType` *rejects* a
+label its table does not contain, so `charset="UTF-8"` — a quoted parameter, which the
+header grammar allows — is no declaration at all there, and the page is decoded as the
+HTTP default. It also reads the parameter with `(.+)(?:;|$)`, which is greedy, so
+`charset=UTF-8; foo=bar` names an encoding nobody knows.
+
+**Fix.** `normalizeLabel` asks `new TextDecoder(label)` and keeps `decoder.encoding`:
+the platform's table, the same one the browser on the other end uses, with no file to
+regenerate. An unknown label returns `null`, which lets the next authority in the
+ladder speak instead of hijacking it. Both differences from the old engine are rows in
+`proxy/request-path-parity.test.cjs` rather than prose, and that corpus runs against
+the old engine's own `Charset` class.
+
+**Rejected.** Vendoring or importing a label table (it is the thing that can drift,
+and the drift is invisible until a page is mojibake on one realm); passing the raw
+label to `TextDecoder` at decode time without normalising first (a caller comparing
+`UTF-8` to `utf-8` is wrong half the time); reproducing the old engine's rejection of
+a quoted parameter (parity for its own sake, on a case where the browser and the
+header grammar both agree it is a label).
