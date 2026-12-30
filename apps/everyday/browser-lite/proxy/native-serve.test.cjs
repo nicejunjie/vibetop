@@ -267,3 +267,37 @@ test('a pipeline with no bundle injects nothing and says so',async()=>{
     assert.equal(Number(page.headers['content-length']),page.body.length,'so its length is the rewrite\'s, not a splice\'s');
   } finally {await site.close();}
 });
+
+test('a rewrite storm cannot hold the door’s other traffic behind it',async()=>{
+  // ChatGPT asks for ~30 script bundles at once. Their responses arrive together, each
+  // `collect` resolves in the same microtask/nextTick chain, and a rewrite is synchronous
+  // CPU — 240 ms for ChatGPT's startup bundle, measured 2026-12-30 — so without a seam the
+  // storm runs back to back and no macrotask runs until it ends. On prod that cost the app's
+  // own `conversation/init` answer 4.7 s (400 ms of real work), its replacement was aborted
+  // at the app's 5 s timeout, and the composer mounted, took the typed message, and never
+  // started the send. Here every script rewrite burns 100 ms of CPU, the six bundles chain
+  // through microtasks only, and the JSON answer arrives on a later turn — like a real one.
+  // Without the seam the answer waits for all six burns; with it, at most one.
+  const {Readable}=require('node:stream');
+  const burn=()=>{const t=Date.now();while(Date.now()-t<100);};
+  const engine={
+    kind:({contentType})=>contentType.includes('json')?'raw':'script',
+    charsetOf:()=>({charset:'utf-8',priority:0}),
+    decode:bytes=>bytes.toString('utf8'),
+    rewrite:({text})=>{burn();return text+'/*r*/';},
+    url:destination=>destination,
+  };
+  const fetch=async({url})=>{
+    if(url.endsWith('.js'))return {statusCode:200,headers:{'content-type':'application/javascript'},res:Readable.from([Buffer.from('location;')])};
+    await new Promise(r=>setImmediate(r));   // the init answer arrives on a later turn, like a real one
+    return {statusCode:200,headers:{'content-type':'application/json'},res:Readable.from([Buffer.from('{}')])};
+  };
+  const {serve}=createNativeServe({engine,fetch,inject:[]});
+  const storm=Array.from({length:6},(_,i)=>serve({url:'http://site.example/b'+i+'.js'}));
+  const t0=Date.now();
+  const api=await serve({url:'http://site.example/api/conversation/init'});
+  const waited=Date.now()-t0;
+  await Promise.all(storm);
+  assert.equal(api.kind,'raw','the shape the init POST is: an answer the pipeline does not read');
+  assert.ok(waited<350,'the JSON answer waited '+waited+' ms for the loop — one burn is 100 ms and the storm is six');
+});

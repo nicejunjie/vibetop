@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_730 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_731 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -753,6 +753,7 @@ _730 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the options shape of `postMessage` carries its origin and its ports in the dictionary, so the bridge reads them there](#browser-lite-the-options-shape-of-postmessage-carries-its-origin-and-its-ports-in-the-dictionary-so-the-bridge-reads-them-there)
 - [Browser Lite: a blank frame stands in its parent's origin, so the parent's message seams go on it when the page first touches it](#browser-lite-a-blank-frame-stands-in-its-parents-origin-so-the-parents-message-seams-go-on-it-when-the-page-first-touches-it)
 - [Browser Lite: an optional-chain member read cannot be wrapped when the chain continues, because the next link would read the call result instead of the short circuit](#browser-lite-an-optional-chain-member-read-cannot-be-wrapped-when-the-chain-continues-because-the-next-link-would-read-the-call-result-instead-of-the-short-circuit)
+- [Browser Lite: a rewrite pass yields the event loop to the door's other traffic, because a bundle storm is a chain of synchronous CPU](#browser-lite-a-rewrite-pass-yields-the-event-loop-to-the-doors-other-traffic-because-a-bundle-storm-is-a-chain-of-synchronous-cpu)
 
 <!-- END TOC -->
 
@@ -27766,3 +27767,37 @@ prevents, and is the behavior from before the member rule existed.
 the location itself is nullish, and cannot form an assignment target at all); and never wrapping
 `?.location` regardless of what follows (it would un-virtualise the common defensive
 `window?.location` reads for a case that cannot crash).
+
+## Browser Lite: a rewrite pass yields the event loop to the door's other traffic, because a bundle storm is a chain of synchronous CPU
+
+**Symptom.** ChatGPT on the native engine: the page painted, the composer mounted, the message
+was typed and sent — and no answer ever started. The door's own capture showed every
+`backend-api` GET answering in 0.3-1 s while the POSTs that decide the chat —
+`conversation/init` at 4.7 s, `sentinel/finalize` at 2.8 s — crawled, one `init` was aborted at
+exactly 5.0 s (the app's own timeout), and the send never began. The same POSTs fetched direct
+answered in 0.4 s; a 30-request parallel probe through the door's own upstream answered in
+115 ms; a POST through the fixture door cost 4 ms. The door's way out was innocent — the wait
+was inside the door.
+
+**Cause.** One process, one event loop. ChatGPT asks for ~30 script bundles at once; their
+responses arrive in one poll phase, their `collect`s resolve in one microtask/nextTick chain,
+and each rewrite is a synchronous parse of a megabyte-class file (~240 ms for the startup
+bundle) — so the storm runs back to back and no macrotask touches the loop until it ends. The
+`conversation/init` answer — 400 ms of real work, none of it rewritten — queued behind all of
+it. The engine being replaced hides the same storm behind its 192 MB rewritten-script cache;
+the native path has no cache yet, so every load paid the full CPU.
+
+**Fix.** `native-serve.cjs` awaits one `setImmediate` before each rewrite pass. Each rewrite
+becomes its own macrotask, the poll phase runs between two bundles, and the worst a small
+answer can wait is one rewrite instead of the whole storm. The storm still costs its total CPU
+— that is the site's own weight — but it can no longer hold the door's other traffic behind
+it. The test burns 100 ms per rewrite in a microtask-chained storm and times a JSON answer
+through the same door: 603 ms without the seam, one burn's worth with it.
+
+**Rejected.** A `worker_threads` rewrite pool (the complete fix — the loop never blocks — but
+the rewrite's URL resolver is a per-session closure, and feeding workers means serializing the
+door's routing state; the seam bounds the damage at one bundle for one line, so the pool stays
+a follow-up, not this change's bet); a rewritten-script cache keyed by bytes (it saves the CPU
+on reload, not the first load, which is the complaint — and cache-key bugs around the URLs the
+rewrite embeds deserve their own change); and prioritizing API requests in a scheduler (a
+queue that guesses which requests matter is a workaround with a settings knob on it).

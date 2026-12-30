@@ -578,7 +578,12 @@ says which it is.
   else's window). And the JS rewrite stopped wrapping an optional-chain member whose chain
   continues: the wrapped `x()?.location.locationAccuracy` read the helper's `undefined` where
   ChatGPT had written a short circuit, and that one `TypeError` unmounted the composer on every
-  page without the location cookie. **Mapping an origin to its realm now does**:
+  page without the location cookie. And the door yields the event loop between rewrite passes
+  (`native-serve.cjs`'s `turn()`): ChatGPT's thirty-bundle storm is a chain of synchronous CPU
+  that starved the app's own `conversation/init` answer past its 5 s timeout — the composer
+  mounted, took the message, and never sent — so now a small answer waits at most one bundle,
+  while the full rewrite cache the engine being replaced leans on is still open work for this one.
+  **Mapping an origin to its realm now does**:
   `nativeInject` is `[config, bundle]` — `/__vt/engine/config.js` first, because the installer
   reads `window.__vtClientConfig` while it installs — and `engine/client/realm-map.js` names a
   stranger's host locally from the `resourceKey` and `realmHost` affixes that config carries, so a

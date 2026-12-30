@@ -36,6 +36,22 @@ const {injectScripts, dropMetaPolicy} = require('./engine/inject.cjs');
 const {decodeBody, DECODERS} = require('./native-upstream.cjs');
 const {rewritePlaylist} = require('./hls-patch.cjs');
 
+// One turn of the event loop, as a promise.
+//
+// A ChatGPT-class page asks for thirty script bundles at once, and this door is one process:
+// their responses arrive in one poll phase, their `collect`s resolve in one microtask chain,
+// and each rewrite is a synchronous parse of a megabyte-class file (~240 ms for ChatGPT's
+// startup bundle measured 2026-12-30) — so the whole storm runs back to back with nothing
+// else touching the loop until it ends. What that cost on prod: the app's own
+// `conversation/init` POST — 400 ms of real work — sat behind the chain for 4.7 s, its
+// replacement was aborted at the app's 5 s timeout, and the composer mounted, took the typed
+// message, and never started the send. The fix is a seam, not a scheduler: one `setImmediate`
+// ahead of each rewrite gives every waiting request a poll phase between two bundles, so the
+// worst a small answer can wait is one rewrite instead of the whole storm. The storm still
+// costs its total CPU — that is the site's own weight — but it can no longer hold the door's
+// other traffic behind it.
+function turn() { return new Promise(resolve => setImmediate(resolve)); }
+
 function collect(response) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -207,6 +223,8 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
       return result;
     }
 
+    // One turn of the event loop before a rewrite pass — see `turn()`.
+    await turn();
     const rewritten = kind === 'hls'
       // A playlist is line-based, and Lite already owns that scanner.
       ? rewritePlaylist(text, value => engine.url(new URL(value, destination).href, {where: {kind: 'hls'}}))
