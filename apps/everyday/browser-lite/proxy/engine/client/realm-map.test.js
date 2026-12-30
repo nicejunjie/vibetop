@@ -1,4 +1,12 @@
 'use strict';
+// Said before `realm-policy.cjs` is required, because that module asks the seam for its
+// vocabulary at load: on the default choice the answer is the old engine's, and a host with
+// no `node_modules` — which is what CI installs, and what a native-only host has — cannot
+// answer it. The digest this test is about is the same bytes either way; the choice only
+// decides which cookie library the registry's *site* rule came from.
+// `engine/independence.test.js` runs every engine test this way, so the tier cannot quietly
+// need the engine it replaces again.
+process.env.VT_BROWSER_ENGINE = 'native';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const realmHost = require('../../realm-host.js');

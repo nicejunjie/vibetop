@@ -3,7 +3,16 @@ const crypto = require('node:crypto');
 // The credential modes are numbers on the wire, and both engines answer with the
 // same ones — which is why this comes from the seam rather than from the engine
 // being installed (`engine-choice.cjs`).
-const {Credentials} = require('./engine-choice.cjs').codec();
+//
+// Read where it is used, not at require. `codec()` answers the *chosen* engine and memoises
+// per choice, so a module-scope read pins the choice at the moment this file is first
+// required — before the door has necessarily said which engine it is — and on the default
+// hammerhead choice it also means a process cannot so much as require this file without the
+// old engine installed. Measured on CI, 2026-12-30, which installs no `node_modules`: an
+// engine test that needs `realm-policy.cjs` died reaching through this chain for one
+// constant used inside one function. `engine/independence.test.js` now runs every engine
+// test with the old engine unresolvable, which catches the class and not just this instance.
+const {codec} = require('./engine-choice.cjs');
 
 function upstreamUrl(input) {
   const url = new URL(input);
@@ -62,6 +71,7 @@ class OriginRegistry {
 // A relay capability authenticates public network use only. It NEVER grants
 // access to a profile cookie jar, even if the URL claims credentials=include.
 function useCookieJar({role, credentials, sourceOrigin, targetOrigin}) {
+  const Credentials = codec().Credentials;
   if (role !== 'auth' || credentials === Credentials.omit) return false;
   return credentials !== Credentials.sameOrigin || sourceOrigin === targetOrigin;
 }
