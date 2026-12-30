@@ -24,11 +24,14 @@
 // trade it makes is `getAttribute('href')`, which will read back the destination
 // rather than the author's relative spelling until the client virtualises it.
 //
-// Deferred on purpose, and named so the next reader is not surprised: `<script>`
-// bodies (rewrite-js), `srcdoc` (a nested document, so a nested pass), and
-// `<template>` contents (a scanner cannot tell them from text without tracking
-// insertion modes — the old engine's parser can, and its template-patch says the
-// difference mattered).
+// Deferred on purpose, and named so the next reader is not surprised: `<script>` bodies
+// (rewrite-js) and `srcdoc` (a nested document, so a nested pass — unescape, rewrite against
+// the parent's base, re-escape without double-escaping). `<template>` is *not* on that list,
+// which is the one place this design beats the one it replaces: parse5 keeps a template's
+// children in `content` rather than `childNodes`, so the old engine had to be patched to walk
+// them at all (`template-patch.cjs`, whose reason for existing was ad markup cloned in with
+// native DOM methods), while a scanner reads them as the markup they are in the bytes.
+// `rewrite-html.test.js` pins both halves of that sentence.
 //
 // THE ATTRIBUTE TABLE
 //
