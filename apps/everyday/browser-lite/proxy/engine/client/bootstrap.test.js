@@ -20,6 +20,7 @@ const { createWorkerShim } = require('./worker-shim.js');
 const { createHtmlSink } = require('./html-sink.js');
 const { createCssSink } = require('./css-sink.js');
 const { createMessageShim } = require('./message-shim.js');
+const { createSriShim } = require('./sri-shim.js');
 const { rewriteHtml, encodeAttributeValue } = require('../rewrite-html.cjs');
 const { rewriteCss } = require('../rewrite-css.cjs');
 const { createClientBundle } = require('./bootstrap.js');
@@ -78,6 +79,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopCssSink: {createCssSink},
     vibetopMessageShim: {createMessageShim},
     vibetopPerformance: {createPerformanceShim},
+    vibetopSri: {createSriShim},
     // The window's own history, and the listener registry a `popstate` arrives
     // through: what the history shim compares `this` against, and what it must not
     // throw at when a context has neither.

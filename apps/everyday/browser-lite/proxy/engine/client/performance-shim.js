@@ -48,6 +48,15 @@
         const fields = Object.assign({}, typeof entry.toJSON === 'function' ? entry.toJSON() : {}, {name});
         for (const key of Object.keys(fields))
           Object.defineProperty(copy, key, {value: fields[key], enumerable: true, writable: true, configurable: true});
+        // The copy wears the entry's prototype but is not one, and WebKit's `toJSON` brand-checks
+        // its `this`: `JSON.stringify(performance.getEntriesByType('navigation'))` — which is what
+        // analytics pipelines do before they POST timings — calls `entry.toJSON()` and the impostor
+        // answered `TypeError: Can only call PerformanceNavigationTiming.toJSON on instances of
+        // PerformanceNavigationTiming` (measured 2026-12-30 on linkedin.com and the Microsoft site
+        // behind fastly.net, both untitled). An own `toJSON` answering the same fields is what the
+        // prototype method would have said about the real entry, in the one field that matters.
+        Object.defineProperty(copy, 'toJSON',
+          {value: () => Object.assign({}, fields), enumerable: false, writable: true, configurable: true});
         return copy;
       } catch {
         return entry;

@@ -235,7 +235,15 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
     if (parent.type === 'CatchClause' && parent.param === node) return null;
     if (parent.type === 'RestElement' || parent.type === 'ArrayPattern' || parent.type === 'ObjectPattern') return null;
     if (parent.type === 'AssignmentPattern' && parent.left === node) return null;
-    if (FUNCTION_TYPES.test(parent.type) && (parent.id === node || parent.params.includes(node))) return null;
+    // Arrow parameters are the one function shape the `FUNCTION_TYPES` spelling misses — and
+    // wrapping one is not a wrong value but a parse error the whole script pays for, measured
+    // 2026-12-30 on adobe.com: `(location) =>` came out of the door as `(__vt$loc(location)) =>`
+    // and the page died with "Unexpected token '('. Expected a parameter pattern or a ')' in
+    // parameter list". The `params` guard is the same accident one step away in the other
+    // direction: a class's superclass *is* a read, and `ClassDeclaration` has no `params` to ask
+    // (`class X extends location {}` used to throw out of `decide` itself).
+    if ((FUNCTION_TYPES.test(parent.type) || parent.type === 'ArrowFunctionExpression')
+      && (parent.id === node || (parent.params || []).includes(node))) return null;
     if ((parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') && parent.left === node) return null;
     if (/^Import.*Specifier$/.test(parent.type) || parent.type === 'ExportSpecifier') return null;
     if (parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' || parent.type === 'ContinueStatement') return null;

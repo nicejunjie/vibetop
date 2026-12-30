@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_720 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_723 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -743,6 +743,9 @@ _720 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A candidate list is a URL attribute too, so the page that assigns one at runtime needs the door's splitter](#a-candidate-list-is-a-url-attribute-too-so-the-page-that-assigns-one-at-runtime-needs-the-doors-splitter)
 - [A stylesheet has more than one front door, and a text node is one of them](#a-stylesheet-has-more-than-one-front-door-and-a-text-node-is-one-of-them)
 - [Browser Lite: a `<base href>` moves where every relative lands, so every resolver has to answer it](#browser-lite-a-base-href-moves-where-every-relative-lands-so-every-resolver-has-to-answer-it)
+- [Browser Lite: a rewritten script cannot keep its `integrity`, because the hash describes bytes the door already changed](#browser-lite-a-rewritten-script-cannot-keep-its-integrity-because-the-hash-describes-bytes-the-door-already-changed)
+- [Browser Lite: an arrow parameter is a binding, and wrapping it is a parse error the whole script pays for](#browser-lite-an-arrow-parameter-is-a-binding-and-wrapping-it-is-a-parse-error-the-whole-script-pays-for)
+- [Browser Lite: the translated navigation entry is an impostor to WebKit's brand-checked `toJSON`](#browser-lite-the-translated-navigation-entry-is-an-impostor-to-webkits-brand-checked-tojson)
 
 <!-- END TOC -->
 
@@ -27467,3 +27470,76 @@ cache invalidated by a `MutationObserver` over `<base>` mutations, which is the 
 (`updateBase` on every insertion): reading the browser's live `baseURI` costs one native getter and is
 already correct when a page writes `base.href` at runtime, because `dom-urls.js` keeps that attribute
 translated.
+
+## Browser Lite: a rewritten script cannot keep its `integrity`, because the hash describes bytes the door already changed
+
+**Symptom.** The top-500 sweep (2026-12-30) found a class of untitled realms — cloudflare.com,
+cloudflare.net, workers.dev, zoom.us, shopify.com, epicgames.com, centinel-analytica.com — whose only
+page error was WebKit's `Cannot load script due to integrity mismatch`. The document arrived, its
+first-party scripts were requested through the door and answered 200, and none of them executed.
+
+**Cause.** Subresource Integrity is a hash of the bytes the browser receives, and the native engine
+changes those bytes on purpose: the JS pass wraps `location` reads, the CSS pass lengthens every
+`url()`. The browser recomputes the hash over the rewritten body, it does not match the site's
+original, and the script is refused outright — not warned about. The engine being replaced has carried
+the answer since testcafe 15: remove `integrity` server-side and store the value
+(`_processIntegrityAttr`, `<script>` and `<link>` only), plus client overrides so runtime writes keep
+working. The native engine had never heard of the attribute.
+
+**Fix.** The HTML pass renames `integrity` to `data-vt-integrity` on `<script>` and `<link>`
+(`RENAME_ATTRIBUTES` in `rewrite-html.cjs`) — renamed, not deleted, so the page still reads its own
+hash back, and the rename rides the same scanner the HTML sink runs, so a `<script integrity=…>`
+written into `innerHTML` is renamed too. The client's `sri-shim.js` is the runtime half:
+`setAttribute`/`getAttribute`/`removeAttribute`/`hasAttribute` redirect the name for those two tags,
+and the `integrity` property on `HTMLScriptElement`/`HTMLLinkElement` reads the stored attribute and
+writes only the stored attribute — a page that sets a hash at runtime (`s.integrity = …`, the CDN
+loader shape) does not re-arm enforcement of a hash over bytes it never saw.
+
+**Rejected.** Recomputing the SHA over the rewritten body at the door (exact, but a hash per script
+per realm and a base64 dependency for a value nobody reads); deleting the attribute outright (the
+engine being replaced stores it, and a page that remembers its hashes then reads `''`); and
+suppressing enforcement with a response header, which SRI does not have.
+
+## Browser Lite: an arrow parameter is a binding, and wrapping it is a parse error the whole script pays for
+
+**Symptom.** adobe.com's realm died with `Unexpected token '('. Expected a parameter pattern or a ')'
+in parameter list` — the page parsed nothing, titled nothing. Found by the top-500 sweep, 2026-12-30.
+
+**Cause.** `rewrite-js.cjs` leaves binding positions alone, and its function-shaped check was
+`/^(?:Function|Class)(?:Declaration|Expression)$/` — which misses `ArrowFunctionExpression`, the one
+function shape minified code is full of. `(location) =>` came out of the door as
+`(__vt$loc(location)) =>`: not a wrong value but a script that does not parse, so one parameter cost
+the whole bundle. The same line had the mirror accident one step away: `class X extends location {}`
+asked a `ClassDeclaration` for its `params`, which it has none of, and threw out of `decide` itself.
+
+**Fix.** The binding test now takes `ArrowFunctionExpression` and asks `params` defensively
+(`(parent.params || []).includes(node)`), so a superclass stays the read it is and an arrow parameter
+stays the binding it is. Pinned in `rewrite-js.test.js`, including the unparenthesised
+`location => …` spelling, where the wrap would leave `__vt$loc(location) =>`.
+
+**Rejected.** Running the arrow's parameters through `AssignmentPattern`-style guards only (misses the
+plain `(location) =>`), and skipping the rewrite inside any arrow entirely — the body of an arrow is
+the most common place a minified bundle reads `location`.
+
+## Browser Lite: the translated navigation entry is an impostor to WebKit's brand-checked `toJSON`
+
+**Symptom.** linkedin.com and the Microsoft site behind fastly.net threw `TypeError: Can only call
+PerformanceNavigationTiming.toJSON on instances of PerformanceNavigationTiming` on the sweep
+(2026-12-30), both untitled.
+
+**Cause.** `performance-shim.js` translates the navigation timing entry by copying it — a new object
+over the same prototype, because `name` is a getter and assigning to it throws. But `toJSON` is a
+*method* on that prototype, and WebKit's implementation brand-checks `this` against real entries, not
+against the prototype chain. A page doing the ordinary analytics thing —
+`JSON.stringify(performance.getEntriesByType('navigation'))` — calls `toJSON` on the copy and the
+brand check refuses the impostor.
+
+**Fix.** The copy gets an own `toJSON` answering the same fields the prototype method would have
+(built once from the real entry's own `toJSON()`, which is where the field list came from). Pinned by
+making the test fixture's `toJSON` brand-check like WebKit's, so the existing
+`read.toJSON().name` assertion actually bites.
+
+**Rejected.** Translating by `Proxy` over the real entry (every perf pipeline that enumerates entries
+would then see a proxy's traps, and `instanceof` questions arrive at the handler); and leaving the
+entry untranslated with only `name` shadowed by an own property — which is exactly the shape, brand
+check and all, that produced the measured error.

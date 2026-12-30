@@ -211,6 +211,27 @@ test('decoding covers what appears in URLs', () => {
   assert.equal(decodeEntities('no ampersands'), 'no ampersands');
 });
 
+test('integrity is renamed on the two tags whose bytes the door rewrites', () => {
+  // SRI hashes the bytes the browser receives, and the JS and CSS passes change them — an
+  // `integrity` that survives refuses the script it describes (measured on cloudflare.com and
+  // epicgames.com as `Cannot load script due to integrity mismatch`). Renamed rather than
+  // deleted, so the page can still read its hash back; the engine being replaced does the same
+  // under its own stored name.
+  assert.equal(run('<script integrity="sha384-a" src="a.js">'),
+    '<script data-vt-integrity="sha384-a" src="a.js{src}">');
+  assert.equal(run('<link rel=stylesheet href="a.css" integrity=\'sha256-b\'>'),
+    '<link rel=stylesheet href="a.css{href}" data-vt-integrity=\'sha256-b\'>');
+  assert.equal(run('<script INTEGRITY="x" src=a.js>'), '<script data-vt-integrity="x" src=a.js{src}>',
+    'attribute names are case-insensitive; the stored name is not');
+  assert.equal(run('<script integrity=sha384-a>'), '<script data-vt-integrity=sha384-a>',
+    'an unquoted value keeps its bytes and just changes name');
+  assert.equal(run('<script integrity>'), '<script integrity>', 'a valueless integrity is nobody\'s hash');
+  assert.equal(run('<a integrity="x" href="/y">'), '<a integrity="x" href="/y{href}">',
+    'only the two enforcing tags move; an `<a>` keeps the attribute the browser ignores anyway');
+  assert.equal(run('<script constructor="x" integrity="s">'), '<script constructor="x" data-vt-integrity="s">',
+    'the rename table is asked with an own-property question: `script.constructor` is Object');
+});
+
 test('firstBaseHref finds the document\'s base, and only a real one', () => {
   assert.equal(firstBaseHref('<head><base href="/app/"><a href="x">'), '/app/');
   assert.equal(firstBaseHref('<base href="/one/"><base href="/two/">'), '/one/', 'the first base wins, as the browser has it');

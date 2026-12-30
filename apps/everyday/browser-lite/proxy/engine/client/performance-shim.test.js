@@ -15,15 +15,24 @@ const PROXY = codec.proxyUrl('https://site.example/a/b?x=1', {
   proxyProtocol: 'https:', proxyHostname: REALM_HOST, proxyPort: 443,
 });
 
+// WebKit brand-checks `toJSON` against real entries, not against the prototype: an object that
+// merely wears `PerformanceNavigationTiming.prototype` answers a TypeError. The fixture models
+// that, because it is the difference between a shim's copy surviving `JSON.stringify` and the
+// analytics pipeline that stringifies entries throwing on the page.
+const REAL_ENTRIES = new WeakSet();
 class PerformanceEntry {
   constructor({ name, entryType, startTime = 0, duration = 0 }) {
     Object.defineProperty(this, '_v', { value: { name, entryType, startTime, duration } });
+    REAL_ENTRIES.add(this);
   }
   get name() { return this._v.name; }
   get entryType() { return this._v.entryType; }
   get startTime() { return this._v.startTime; }
   get duration() { return this._v.duration; }
-  toJSON() { return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration }; }
+  toJSON() {
+    if (!REAL_ENTRIES.has(this)) throw new TypeError('Can only call PerformanceNavigationTiming.toJSON on instances of PerformanceNavigationTiming');
+    return { name: this.name, entryType: this.entryType, startTime: this.startTime, duration: this.duration };
+  }
 }
 class PerformanceNavigationTiming extends PerformanceEntry {}
 
@@ -59,6 +68,8 @@ test('the navigation entry answers the site address and keeps its kind', () => {
   assert.equal(read.name, 'https://site.example/a/b?x=1', 'the page reads the address it was served, not the realm: ' + read.name);
   assert.ok(read instanceof PerformanceNavigationTiming, 'the copy is still the entry class a perf pipeline checks');
   assert.equal(read.toJSON().name, 'https://site.example/a/b?x=1', 'and the serialised view agrees with the property');
+  assert.equal(JSON.parse(JSON.stringify(read)).name, 'https://site.example/a/b?x=1',
+    'the analytics pipeline that stringifies entries reaches `toJSON` on the copy, which the brand-checked prototype method would have refused');
   assert.equal(read.duration, entry.duration, 'the timings travel untouched');
   assert.equal(entry.name, PROXY, 'the browser\'s own record is not edited');
 });

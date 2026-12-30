@@ -161,6 +161,21 @@ test('bindings are not reads, and a shadowed read still passes its value', () =>
   assert.equal(run('class A { location = 1 }'), 'class A { location = 1 }');
 });
 
+test('an arrow parameter binds, whatever the arrow is doing', () => {
+  // The case the function-shaped rules missed: `(location) =>` came out of the door as
+  // `(__vt$loc(location)) =>`, which is not a value with the wrong answer but a script that
+  // does not parse — adobe.com's whole bundle, 2026-12-30, "Unexpected token '('. Expected a
+  // parameter pattern or a ')' in parameter list".
+  assert.equal(run('var f = (location) => location.href;'), 'var f = (location) => __vt$loc(location).href;');
+  assert.equal(run('var f = location => location.href;'), 'var f = location => __vt$loc(location).href;',
+    'the unparenthesised spelling, where a wrap would leave `__vt$loc(location) =>`');
+  assert.equal(run('x.map(top => top.y);'), 'x.map(top => __vt$top(top).y);', 'the whole family, not just location');
+  assert.equal(run('var f = (a, location = 1) => a;'), 'var f = (a, location = 1) => a;',
+    'a defaulted parameter binds through its AssignmentPattern');
+  assert.equal(run('class X extends location {}'), 'class X extends __vt$loc(location) {}',
+    'a superclass is a read — and a ClassDeclaration has no params to ask, which used to throw out of decide');
+});
+
 test('a shorthand property is a read wearing a key', () => {
   assert.equal(run('var o = {top};'), 'var o = {top: __vt$top(top)};');
   assert.equal(run('var o = {location};'), 'var o = {location: __vt$loc(location)};');

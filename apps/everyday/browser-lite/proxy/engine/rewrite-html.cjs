@@ -124,6 +124,21 @@
   // the way a browser splits it, which is not on every comma.
   const CANDIDATE_LIST_ATTRIBUTES = new Set(['srcset', 'imagesrcset']);
 
+  // Attributes that must not survive the rewrite *under their own name*. Subresource
+  // Integrity is a hash of the bytes the browser receives, and this pass changes them
+  // (the JS pass wraps `location` reads, the CSS pass lengthens every `url()`), so a
+  // served `<script integrity="sha384-…">` is refused by the browser's own SRI check —
+  // measured 2026-12-30 on cloudflare.com, epicgames.com and centinel-analytica.com,
+  // whose page errors read `Cannot load script due to integrity mismatch` and whose
+  // pages never title themselves. The value is kept under a name the browser does not
+  // enforce so the page can still read it back; the engine being replaced makes the
+  // same move (`_processIntegrityAttr` removes `integrity` and stores it as
+  // `data-hammerhead-integrity`, for these same two tags).
+  const RENAME_ATTRIBUTES = {
+    script: {integrity: 'data-vt-integrity'},
+    link: {integrity: 'data-vt-integrity'},
+  };
+
   // Elements whose content is not markup. `script`/`style` are raw text (no entities,
   // no tags); `textarea`/`title` are escapable raw text (entities, still no tags).
   // Either way the scanner must not read a `<` inside them as a tag.
@@ -398,6 +413,16 @@
         const after = Math.max(attribute.end, k + 1);
         const name = attribute.name && attribute.name.toLowerCase();
         const isStyle = name === 'style';
+        // A renamed attribute keeps the author's value and quoting and replaces only the
+        // name's bytes — and the inner lookup is an own-property question, because
+        // `RENAME_ATTRIBUTES.script.constructor` is `Object.prototype.constructor` and a
+        // `<script constructor="x">` is markup, not a hash to enforce.
+        const renamed = attribute.value !== null && hasOwn(RENAME_ATTRIBUTES, tag)
+          && hasOwn(RENAME_ATTRIBUTES[tag], name) ? RENAME_ATTRIBUTES[tag][name] : null;
+        if (renamed) {
+          body += html.slice(cursor, k) + renamed + html.slice(k + attribute.name.length, after);
+          cursor = scan = after; continue;
+        }
         // An attribute this pass has no business changing leaves `cursor` where it
         // is, so the bytes around the next rewrite carry it out verbatim.
         if (attribute.value === null || (!isStyle && !urlAttributes.includes(name))) {

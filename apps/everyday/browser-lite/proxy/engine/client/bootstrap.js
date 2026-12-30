@@ -84,7 +84,8 @@
       ['vibetopRewriteHtml', 'rewriteHtml'], ['vibetopHtmlSink', 'createHtmlSink'],
       ['vibetopRewriteCss', 'rewriteCss'], ['vibetopCssSink', 'createCssSink'],
       ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim'],
-      ['vibetopDocumentUri', 'createDocumentUri'], ['vibetopPerformance', 'createPerformanceShim']];
+      ['vibetopDocumentUri', 'createDocumentUri'], ['vibetopPerformance', 'createPerformanceShim'],
+      ['vibetopSri', 'createSriShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -101,6 +102,7 @@
     const createReferrerShim = globals.vibetopReferrer.createReferrerShim;
     const createDocumentUri = globals.vibetopDocumentUri.createDocumentUri;
     const createPerformanceShim = globals.vibetopPerformance.createPerformanceShim;
+    const createSriShim = globals.vibetopSri.createSriShim;
     const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
     const rewriteCss = globals.vibetopRewriteCss.rewriteCss;
 
@@ -279,6 +281,14 @@
     // Only the navigation entry is translated; resource entries answer proxy URLs on both engines.
     const performanceShim = createPerformanceShim({resolve: readAsDestination});
 
+    // Subresource Integrity (`engine/client/sri-shim.js`). The door's HTML pass has already renamed
+    // a served `integrity` out of the browser's way — the hash describes bytes the rewrite changed,
+    // and WebKit refuses the script outright (measured on cloudflare.com and epicgames.com) — and
+    // this shim is the runtime half: an `s.integrity = …` or `setAttribute('integrity', …)` from a
+    // CDN loader lands on the stored attribute instead of re-arming enforcement of a stale hash.
+    // It patches after `domUrls.patchAttributes`, so its wrappers sit on top of that module's.
+    const sriShim = createSriShim({globals});
+
     // The globals a rewritten script body names. Installed unconditionally, because the
     // rewrite is a server-side decision the page cannot see: if this document's script was
     // rewritten, `__vt$top(top)` is already in it, and a missing helper is a ReferenceError on
@@ -374,6 +384,7 @@
 
     const dom = domUrls.patchAll(globals);
     const attrs = domUrls.patchAttributes(globals);
+    const integrity = sriShim.patch(globals);   // after `attrs`: it wraps the attribute API that patched
     const net = fetchShim.patch(globals);
     const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
     const names = jsHelpers.patch(globals, adoptSinks);
@@ -411,7 +422,7 @@
 
     const report = {
       realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, htmlSink, cssSink, messageShim, referrer,
-      documentUri, performanceShim,
+      documentUri, performanceShim, sriShim,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
       // it did but no config reached this document — either way every stranger's URL is being
@@ -420,9 +431,9 @@
       realmMap: realms,
       destination: parsed.destUrl,
       session, window,
-      installed: dom.patched.concat(attrs.patched, net.patched, jar.patched, names.patched, hist.patched,
+      installed: dom.patched.concat(attrs.patched, integrity.patched, net.patched, jar.patched, names.patched, hist.patched,
         workers.patched, markup.patched, styles.patched, messages.patched, refs.patched, uris.patched, timings.patched),
-      skipped: dom.skipped.concat(attrs.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
+      skipped: dom.skipped.concat(attrs.skipped, integrity.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
         workers.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped),
       // Not a snapshot: frames are adopted as the page reaches them, so this object's two arrays
       // grow after the report is built, and a diagnostics read of `__vtClient.frames.patched`
