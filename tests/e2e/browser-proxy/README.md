@@ -104,8 +104,26 @@ results are failures, not skipped passes. Screenshots go to `/tmp/vt-acceptance-
 Do not repeatedly hammer a site after it returns a throttle; investigate using
 controlled regression fixtures instead. No actual accounts are used.
 
-The older `origin-fixture.cjs`, `check-origins.py` and `engine.patch` are historical
-feasibility artifacts, not current acceptance or deployment instructions.
+### The wider probe, when a gate is not the question
+
+`probe-sites.py` takes the same harness JSON and prints one JSON line per site — a
+module worker that renders, a canvas SPA, a sandboxed editor, a WASM calculator, and two
+mostly-plain pages as the baseline an engine fails when it breaks something simple. It is
+a **probe, not a gate**: it never exits nonzero, and the interesting column is usually
+`page_errors` rather than `status`. Run it once per engine (`VT_BROWSER_ENGINE=…`, harness
+restarted between) and read the two outputs side by side — an engine's verdict only means
+something next to the other one's. `--plain` drops the proxy and shows what the site does
+to a real browser, which is how you avoid blaming Lite for a stale expectation. On this
+host use `webkit`: Playwright's Chromium cannot sandbox here.
+
+```sh
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/probe-sites.py webkit /tmp/vt-public-harness.log
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/probe-sites.py webkit --plain --sites pdfjs
+```
+
+A PASS here is **weaker** than a PASS from `check-public.py`: the probe asks that a
+selector exist somewhere in any frame, not that the site did the thing, which is how
+CodeMirror passed the probe while throwing on every load.
 
 ## Immutable bundle and version rollover
 
