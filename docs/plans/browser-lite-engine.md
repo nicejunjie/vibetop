@@ -5,9 +5,10 @@ and shipped; five engine modules are in — `url-codec.cjs`, pinned to the old
 engine's wire format, plus `rewrite-css.cjs`, `rewrite-html.cjs` and
 `request-path.cjs`, each pinned to the old engine's *answers* by a differential
 test, and `adapter.cjs` holding them behind the four-part interface — Lite's own
-routes are answered at the gateway's door, and the adapter's third job has a real
-`fetch` through the guarded egress (`proxy/native-upstream.cjs`). Of the four jobs,
-only the client bundle still throws by name.
+routes are answered at the gateway's door, the adapter's third job has a real `fetch`
+through the guarded egress (`proxy/native-upstream.cjs`), and the fourth has its first
+piece (`engine/client/realm.js`, the virtual `location`). Of the four jobs, only the
+client bundle still throws by name — as a whole; it is no longer empty.
 Nothing user-visible changes until the native engine can serve a page, so
 `VERSION`/`sw.js` stay untouched until then.
 
@@ -241,13 +242,23 @@ No build step.
   `document.cookie` (the jar is server-side; keep synchronous `document.cookie`
   semantics), worker construction against the existing `/__vt/worker` upload
   contract, `postMessage` origin rewriting. Native storage stays — no storage
-  sandbox to write.
+  sandbox to write. **Started**: `client/realm.js` is the virtual `location` — every
+  address a page reads is the site's and never the realm's, a write is resolved
+  against the *document* and handed to the bridge as a proxy URL, and a hash change is
+  not a navigation (a proxy that re-fetched there reloads a hash-routing SPA on every
+  link click). It keeps two same-document rules apart on purpose: a navigation stays
+  in the document only if the document is the same, while a `pushState`-style `record`
+  always does, and only another origin refuses it. Like `extra-url-attrs.js` it is a
+  factory that also exports itself to `module.exports`, because there is no build step
+  and the bundle is these files concatenated.
 - `adapter.cjs` — the four-part interface.
 
-Tests are `engine/*.test.js`, which — because the engine has no dependency on
+Tests are `engine/**/*.test.js`, which — because the engine has no dependency on
 `node_modules` — lets them join the hermetic `./run-tests.sh` JS tier that globs
 `*.test.js` (and so misses every proxy `.test.cjs`). `build-release.py` stages the
-directory and runs them again inside the bundle.
+directory and runs them again inside the bundle — **recursively**, which it was not at
+first: its discovery was one level deep, so a unit in `engine/client/` ran on every
+host and in no release (`docs/design-decisions.md`).
 
 - `adapter.cjs` — the four jobs behind one object, so the gateway can hold either
   engine without knowing which: `codec`/`url` (part 1), `rewrite` (part 2, dispatching

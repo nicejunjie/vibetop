@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_645 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_646 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -668,6 +668,7 @@ _645 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a parity test against the old engine measured it *unpatched*, because requiring `gateway.cjs` is what applies the patches](#browser-lite-a-parity-test-against-the-old-engine-measured-it-unpatched-because-requiring-gatewaycjs-is-what-applies-the-patches)
 - [Browser Lite: the native engine uses `TextDecoder` as its charset-label table, rather than shipping one](#browser-lite-the-native-engine-uses-textdecoder-as-its-charset-label-table-rather-than-shipping-one)
 - [Browser Lite: the native engine's way out is `proxy/native-upstream.cjs`, not a file in `engine/`](#browser-lite-the-native-engines-way-out-is-proxynative-upstreamcjs-not-a-file-in-engine)
+- [Browser Lite: a test in `engine/client/` ran in `./run-tests.sh` and silently did not run in the release build](#browser-lite-a-test-in-engineclient-ran-in-run-testssh-and-silently-did-not-run-in-the-release-build)
 
 <!-- END TOC -->
 
@@ -24463,3 +24464,32 @@ already ships and has tuned); following redirects inside the engine (a page's
 `history` would then contain a destination its proxy URL never mentioned); leaving the
 plain-HTTP `403` as a response and patching it at the gateway as the deployed path
 does (the two voices are the bug, not a detail to preserve).
+
+## Browser Lite: a test in `engine/client/` ran in `./run-tests.sh` and silently did not run in the release build
+
+**Symptom.** The first piece of the native engine's client bundle landed with its
+units at `proxy/engine/client/realm.test.js`. `./run-tests.sh` ran them, the proxy
+suite ran them, and `build-release.py` — the one place that promises "a release must
+not be able to ship without them passing" — shipped a bundle in which they had never
+been executed.
+
+**Cause.** The release build discovers tests in two ways that do not match. The
+proxy's own are found with `stage.iterdir()`, one level, and the engine's were added
+with `"engine/" + path.name` over `engine.iterdir()` — also one level. `./run-tests.sh`
+discovers with `find … -name '*.test.js'`, which is recursive, so a subdirectory of
+`engine/` is invisible to exactly the one gate that runs inside the shipped artefact.
+This is the same shape as the staging trap that killed the first `engine/` deploy
+(`install-proxy.py` copied `proxy/` with `is_file()`, so the directory itself never
+arrived): the release build fails *quietly* about anything expressed as a directory,
+because both were written when `proxy/` was flat.
+
+**Fix.** `build-release.py` walks the engine with `rglob("*")` and records paths
+relative to the stage, so `engine/client/realm.test.js` is run and then unlinked like
+any other. The staging side already walks with `rglob`, which is why the file reached
+the bundle at all — the two halves now agree on what a directory means.
+
+**Rejected.** Moving the client's units up to `engine/` to suit the glob (the
+directory is the plan's, and a test belongs beside the module it tests); running the
+whole suite twice in the build (it already runs every proxy `.test.cjs`, and the
+bundle's own run is the proof); trusting `./run-tests.sh` to cover it (it never runs
+inside the bundle, where `engine/` is resolved as a directory the release built).

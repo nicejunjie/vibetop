@@ -86,8 +86,11 @@ def main():
         tests = sorted(path.name for path in stage.iterdir() if path.name.endswith((".test.cjs", ".test.js")))
         # The engine's units are run here as well as by ./run-tests.sh: they are
         # the only proof of the wire format both engines have to agree on, and a
-        # release must not be able to ship without them passing.
-        tests += sorted("engine/" + path.name for path in (stage / "engine").iterdir() if path.name.endswith((".test.cjs", ".test.js")))
+        # release must not be able to ship without them passing. Recursively, because
+        # the client bundle is a directory (engine/client/) and a release that shipped
+        # it untested would be shipping the page code no one had run.
+        tests += sorted(str(path.relative_to(stage)) for path in (stage / "engine").rglob("*")
+                        if path.is_file() and path.name.endswith((".test.cjs", ".test.js")))
         subprocess.run([node, "--test", *tests], cwd=stage, check=True)
         # Ship licenses carried by dependency packages. Keep source patches so
         # an offline upgrade is reproducible, but omit test fixtures from code.

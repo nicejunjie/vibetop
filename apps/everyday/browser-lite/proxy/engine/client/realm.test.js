@@ -1,0 +1,142 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { createRealm, LOCATION_PROPERTIES } = require('./realm.js');
+
+const PHYSICAL = 'https://bl-u1000-0123456789abcdef0123456789abcdef.vt-proxy.example.com/sess1*tab2/https://site.example/a/b?x=1';
+const DESTINATION = 'https://site.example/a/b?x=1#frag';
+// A realm host that leaked into anything the page reads is the bug this file exists
+// to prevent, so the fake builder hands back something that cannot be mistaken for
+// the site's own address.
+const proxy = url => 'https://bl-u1000-0123.vt-proxy.example.com/sess1/' + url;
+
+function realm(options = {}) {
+  const sent = [];
+  const instance = createRealm({
+    physical: PHYSICAL,
+    destination: DESTINATION,
+    proxy,
+    navigate: (url, info) => sent.push({ url, info }),
+    ...options,
+  });
+  return { realm: instance, sent, location: instance.location };
+}
+
+test('every address a page can read is the site\'s, never the realm\'s', () => {
+  const { realm: instance, location } = realm();
+  const site = new URL(DESTINATION);
+  for (const name of LOCATION_PROPERTIES) {
+    assert.ok(name in location, 'a location has a ' + name);
+    assert.doesNotMatch(String(location[name]), /vt-proxy|bl-u1000/, 'location.' + name + ' leaked the realm host');
+  }
+  assert.equal(location.href, DESTINATION);
+  assert.equal(location.origin, 'https://site.example', 'a site\'s own same-origin check compares against this');
+  assert.equal(location.hostname, 'site.example');
+  assert.equal(location.pathname, '/a/b');
+  assert.equal(location.search, '?x=1');
+  assert.equal(location.hash, '#frag');
+  assert.equal(String(location), DESTINATION, 'a location is a string as far as a page is concerned');
+  assert.equal('' + location, DESTINATION);
+  assert.equal(instance.destination, DESTINATION);
+  assert.equal(instance.physical, PHYSICAL, 'and the physical address is still there for the bridge to compare against');
+});
+
+test('a relative write is resolved against the document, not the realm', () => {
+  const { realm: instance, sent, location } = realm();
+  location.pathname = '/next';
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, proxy('https://site.example/next?x=1#frag'),
+    'the navigator is handed a proxy URL, which is the only address the physical window understands');
+  assert.equal(sent[0].info.destination, 'https://site.example/next?x=1#frag');
+  assert.equal(location.pathname, '/next', 'and the page reads the new address back in the site\'s terms');
+  assert.equal(instance.resolve('../up'), 'https://site.example/up',
+    'the resolver the rest of the bundle will share is the same one the setters use');
+  assert.equal(instance.resolve(''), instance.location.href, 'an empty value is the document itself, wherever it is now');
+});
+
+test('a cross-origin URL a page computed is proxied, whatever the realm it was computed in', () => {
+  const { realm: instance, sent } = realm();
+  instance.assign('https://api.other.test/v2/items?page=2');
+  assert.equal(sent[0].info.destination, 'https://api.other.test/v2/items?page=2');
+  assert.match(sent[0].url, /api\.other\.test/, 'the destination rides inside the proxy URL rather than replacing it');
+  instance.replace('https://other.test/');
+  assert.equal(sent[1].info.replace, true, 'a replace says so, or the tab grows a history entry the page never asked for');
+});
+
+test('a hash change is not a navigation', () => {
+  const { realm: instance, sent, location } = realm();
+  location.hash = '#/route/2';
+  assert.equal(sent.length, 0, 'a proxy that re-fetched here would reload a hash-routing SPA on every link click');
+  assert.equal(location.href, 'https://site.example/a/b?x=1#/route/2');
+  assert.equal(location.hash, '#/route/2');
+  assert.equal(instance.location.search, '?x=1', 'and the rest of the address is untouched');
+});
+
+test('a search may be written with or without its mark', () => {
+  for (const written of ['?y=2', 'y=2']) {
+    const { realm: instance, sent } = realm();
+    instance.location.search = written;
+    assert.equal(sent[0].info.destination, 'https://site.example/a/b?y=2#frag', written);
+  }
+  const { realm: instance, sent } = realm();
+  instance.location.search = '';
+  assert.equal(sent[0].info.destination, 'https://site.example/a/b#frag', 'clearing it removes the query');
+});
+
+test('without a navigator a write says so and changes nothing', () => {
+  const { realm: instance, location } = realm({ navigate: null });
+  assert.equal(location.href, DESTINATION, 'a read-only realm is still useful: the page sees the right address');
+  assert.throws(() => { location.pathname = '/gone'; }, /no navigator/);
+  assert.equal(location.pathname, '/a/b', 'and the address is where it was, not half-moved');
+  assert.throws(() => instance.reload(), /no navigator/);
+});
+
+test('without a proxy-URL builder a read still works and a write is named', () => {
+  const { realm: instance } = realm({ proxy: null });
+  assert.equal(instance.location.origin, 'https://site.example');
+  assert.throws(() => instance.assign('https://other.test/'), /no proxy-URL builder/);
+});
+
+test('a reload is a navigation even when the address has a fragment', () => {
+  const { realm: instance, sent } = realm();
+  instance.reload();
+  assert.equal(sent.length, 1, 'move() would have called this a same-document change, which is why reload is not move');
+  assert.equal(sent[0].info.reload, true);
+  assert.equal(sent[0].url, proxy(DESTINATION));
+});
+
+test('a same-document address change can be applied without leaving the document', () => {
+  const { realm: instance, sent } = realm();
+  const applied = instance.record('/a/b?x=2');
+  assert.equal(applied.sameDocument, true);
+  assert.equal(sent.length, 0, 'this is the half history.pushState will call; the history itself is the bridge\'s');
+  assert.equal(instance.location.search, '?x=2');
+  const elsewhere = instance.record('/somewhere/else');
+  assert.equal(elsewhere.sameDocument, true, 'a pushState to another path is still the same document, and never a fetch');
+  const away = instance.record('https://elsewhere.test/');
+  assert.equal(away.sameDocument, false, 'another origin is what a browser refuses to pushState');
+  assert.equal(sent.length, 0, 'recording is never a navigation, even across origins — that is what makes it record');
+});
+
+test('the navigator can be wired after the realm exists', () => {
+  const { realm: instance, location } = realm({ navigate: null });
+  const sent = [];
+  assert.equal(instance.navigator((url, info) => sent.push(url + ' ' + info.destination)), null);
+  location.href = 'https://site.example/late';
+  assert.deepEqual(sent, [proxy('https://site.example/late') + ' https://site.example/late']);
+  assert.equal(typeof instance.navigator(null), 'function', 'and it can be taken away again, returning the previous one');
+  assert.throws(() => { location.href = 'https://site.example/later'; }, /no navigator/);
+});
+
+test('a realm is built from a destination, and says what it was not given', () => {
+  assert.throws(() => createRealm({}), /needs the destination URL/);
+  assert.throws(() => createRealm({ destination: 'not a url' }), /not a URL/);
+  assert.throws(() => { const r = createRealm({ destination: 'https://site.example/' }); r.navigator(() => {}); r.location.href = '/x'; }, /no proxy-URL builder/);
+});
+
+test('an unparseable value leaves the page where it is', () => {
+  const { realm: instance, sent } = realm();
+  instance.assign('http://');
+  assert.equal(sent.length, 0, 'a browser would not navigate either, and the realm does not throw at the caller');
+  assert.equal(instance.destination, DESTINATION);
+});
