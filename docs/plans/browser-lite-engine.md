@@ -36,12 +36,49 @@ cheap counters.
 
 ### Milestone 0 — invert server ownership (no behaviour change)
 
-Move HTTP/WS server creation, `/__vt/*` routing, response-header transforms,
-tunnel pooling, response coalescing and zstd decoding out of the hammerhead hooks
-into `gateway.cjs`, and select the engine **before** requiring it. The hammerhead
-path must stay behaviourally identical (the `proxy/*.test.cjs` suite plus the
-e2e fixture prove that). After this step the gateway no longer needs the engine
-to serve a request — which is what lets a second engine exist at all.
+**Landed** (2026-12-29, `6e14a06` + `5075156`): the gateway creates the HTTP/WS
+server (same 80 KiB header limit hammerhead built its own with), runs the
+admission gate at its own door rather than inside the engine's request pipeline,
+and decides response headers there — `proxy/server-headers.cjs`, with the
+engine's map emptied so the decision lives in exactly one place. An upgrade no
+longer needs the WeakSet that stopped it being gated twice, because the gate is
+no longer in the path an approved upgrade re-enters.
+
+**Moved to the adapter step** rather than done here, because each wants the
+consumer that will settle its shape: `/__vt/*` is still *declared* in
+`gateway.cjs` but *dispatched* by the engine's router, and the engine is still
+`require`d at module scope (`engine.cjs`, and the class imports at the top of
+`gateway.cjs`) so nothing can run with rammerhead absent yet. Both belong with
+`hammerhead-adapter.cjs` / `engine/adapter.cjs`, where a second engine forces
+the question. Tunnel pooling, response coalescing and zstd decoding stay
+engine-side on purpose: upstream I/O is the engine's third responsibility, not
+the door's.
+
+The hammerhead path stayed behaviourally identical — 395 proxy tests, the realm
+fixture on WebKit and Chromium, and both UI lanes — and deployed to prod with
+the public-site acceptance pass green (wikipedia, github, codemirror on WebKit;
+`check-public.py chromium` cannot start on this host, because this Chromium
+build sits in a home directory and so lacks AppArmor permission for its
+sandbox).
+
+Two things this step cost that are worth not re-learning:
+
+- **Staging had no directories.** `install-proxy.py` copied `proxy/` with
+  `iterdir()` + `is_file()`, so the new `proxy/engine/` directory never reached
+  the release build and the first deploy failed and rolled back. Nothing but a
+  real deploy runs that staging, so the guard is now a test that derives its
+  requirements from `build-release.py`'s own refusal messages.
+- **The WebKit realm lane was already red on `main`.** An uncaught
+  `Blocked a frame with origin …` thrown inside hammerhead's own message
+  listener (`getTopSameDomainWindow` walks `window.parent` unguarded) failed 7 of
+  9 clean runs *before* this change. It is documented in `docs/design-decisions.md`
+  and tolerated in the fixture only while every JavaScript frame is inside
+  `hammerhead.js`.
+
+The goal, stated once: the gateway must not need the engine in order to accept a
+connection, decide admission and shape the response headers — that is what lets
+a second engine exist at all. It now does not, for everything except dispatching
+the routes named above.
 
 Two external reviews (`agy`, `codex`) rejected the first draft's two
 load-bearing ideas, and both corrections are adopted:
