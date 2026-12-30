@@ -128,9 +128,19 @@ function createHttp2Pool(browserTls) {
     });
     req.end();
   }
-  return function sessionFor(proxy, host, port) {
+  // `lane` splits one destination across more than one session. A ChatGPT-class load asks for
+  // ~300 script bundles at once; over the single session this pool keeps per host they fill the
+  // server's maxConcurrentStreams (Cloudflare answers 100) and Node queues the rest FIFO — so the
+  // app's own `conversation/init` POST, issued into that storm, waits behind ~200 queued bundle
+  // GETs for a stream slot (measured through this pool against a 100-slot server: 5.7 s behind 300
+  // slow GETs, 0 ms after). A browser never shares one connection between a script flood and its
+  // XHRs; it keeps separate connections, and h2's one-connection-per-host is the whole reason the
+  // queue exists. So the door asks for a second lane for non-GET traffic: same host, same browser
+  // TLS, its own 100 slots, so a POST never queues behind the bundle storm. The old engine's
+  // patched agent calls this with three arguments and stays on the one shared lane it always had.
+  return function sessionFor(proxy, host, port, lane) {
     port = Number(port) || 443;
-    var destination = host + ':' + port, key = proxy.hostname + ':' + proxy.port + ':' + (proxy.authHeader || '') + '|' + destination;
+    var destination = host + ':' + port, key = proxy.hostname + ':' + proxy.port + ':' + (proxy.authHeader || '') + '|' + destination + (lane ? '#' + lane : '');
     var failed = h1Only.get(destination);
     if (failed && Date.now() - failed < H1_RETRY_MS) return Promise.resolve(null);
     var current = sessions.get(key);

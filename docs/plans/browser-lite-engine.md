@@ -585,7 +585,12 @@ says which it is.
   The storm's other half was bytes, not CPU: the door answers a rewritten body plain, and
   ChatGPT's ~14 MB of decompressed bundles saturated the Cloudflare last mile even for a tab on
   the same host, queueing the 307-byte `init` 4.6 s behind them — so the door now gzips a
-  rewritten body ≥1 KB back to a tab whose `Accept-Encoding` names gzip. What remains open: the
+  rewritten body ≥1 KB back to a tab whose `Accept-Encoding` names gzip. Compression was not the
+  whole story either: the door keeps one HTTP/2 session per host, so ~300 bundle GETs fill the
+  server's stream slots and the `init` POST queues behind them on that one session (measured: 5.7 s
+  behind 300 slow GETs, 0 ms after) — so a non-GET method now rides its own session (`lane` in
+  `createHttp2Pool`), reads together and writes apart, the way a browser's separate connections do.
+  What remains open: the
   full rewrite cache the engine being replaced leans on, and the rewrite pool that would take
   the parse CPU off the door's loop entirely.
   **Mapping an origin to its realm now does**:

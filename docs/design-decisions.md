@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_732 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_733 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -755,6 +755,7 @@ _732 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: an optional-chain member read cannot be wrapped when the chain continues, because the next link would read the call result instead of the short circuit](#browser-lite-an-optional-chain-member-read-cannot-be-wrapped-when-the-chain-continues-because-the-next-link-would-read-the-call-result-instead-of-the-short-circuit)
 - [Browser Lite: a rewrite pass yields the event loop to the door's other traffic, because a bundle storm is a chain of synchronous CPU](#browser-lite-a-rewrite-pass-yields-the-event-loop-to-the-doors-other-traffic-because-a-bundle-storm-is-a-chain-of-synchronous-cpu)
 - [Browser Lite: a rewritten body goes back compressed to the tab that asked, because the door's last mile is the same uplink its small answers queue behind](#browser-lite-a-rewritten-body-goes-back-compressed-to-the-tab-that-asked-because-the-doors-last-mile-is-the-same-uplink-its-small-answers-queue-behind)
+- [Browser Lite: a POST gets its own HTTP/2 session, because one connection per host is what makes a bundle storm queue an API call behind it](#browser-lite-a-post-gets-its-own-http2-session-because-one-connection-per-host-is-what-makes-a-bundle-storm-queue-an-api-call-behind-it)
 
 <!-- END TOC -->
 
@@ -27835,3 +27836,36 @@ the nine failures were the harness honestly refusing it); brotli (gzip is in eve
 list, the last mile is the constraint rather than the ratio, and a slower compressor burns the
 door's CPU to save bytes nobody was waiting on); and letting a future rewrite cache "solve" it
 (the cache saves the parse CPU on reload; the first load still pays these bytes on the wire).
+
+## Browser Lite: a POST gets its own HTTP/2 session, because one connection per host is what makes a bundle storm queue an API call behind it
+
+**Symptom.** After the rewrite-yield and the response-compression fixes, ChatGPT on prod native
+still lost its send: the capture showed `conversation/init` — a 307-byte POST, 0.4 s direct —
+arriving 6–9 s after the tab asked, past the app's own timeout, while its GETs stayed fast.
+Compression was confirmed live on the wire (the door's answer went from ~42 MB plain to ~12 MB
+gzipped), so it was not the last-mile bytes this time.
+
+**Cause.** The native door keeps **one HTTP/2 session per host** (`createHttp2Pool`), and a
+ChatGPT-class load asks for ~300 script bundles at once. They fill the server's
+`maxConcurrentStreams` (Cloudflare answers 100) and Node queues the rest FIFO on that one session;
+the app's own POST, issued into the storm, waits for a free stream slot behind ~200 queued bundle
+GETs. Measured through the real pool against a 100-slot server: a POST issued after 300 slow GETs
+waits **5.7 s**, and **0 ms** once they drain. The old engine never showed this because its proxy
+served everything from one browser-side origin and fanned upstream over an HTTP/1.1 pool of eight
+tunnels per host — a POST shared a tunnel with a few requests, not a stream queue with three
+hundred.
+
+**Fix.** `createHttp2Pool`'s `sessionFor` takes an optional `lane` that joins the session cache
+key; `native-upstream.cjs` asks for the `api` lane for any non-GET/HEAD method, so a mutation rides
+its own session with its own 100 slots and never queues behind the GET storm. A browser does the
+same thing with separate connections; h2's one-connection-per-host is the only reason the queue
+existed. The old engine's patched agent still calls `sessionFor` with three arguments and stays on
+the single shared lane it always had. `tunnel-pool.test.cjs` pins both halves: an api-lane POST
+during a 12-GET storm answers in <400 ms while the same POST on the shared session waits >400 ms.
+
+**Rejected.** Prioritising the local stream queue (Node's http2 client exposes no per-stream
+priority to the queue and no way to jump a POST ahead of queued GETs); opening a session per
+request (the handshake cost, and it throws away h2's multiplexing for the GETs, which is the whole
+point of h2); and raising the slot ceiling (it is the server's to set — Cloudflare's is ~100, and
+the door cannot make a host grant more). Two sessions per host is the honest shape: reads together,
+writes apart.

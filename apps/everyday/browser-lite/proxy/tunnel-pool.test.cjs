@@ -131,6 +131,59 @@ test('when the egress terminates TLS the pools trust the local hop',{timeout:200
   proxy.closeAllConnections();
   await Promise.all([new Promise(r=>site.close(r)),new Promise(r=>proxy.close(r))]);
 });
+// A heavy load asks for hundreds of bundles at once; over one session per host they fill the
+// server's stream slots and Node queues the rest, so a POST issued into the storm waits behind
+// them. The door gives non-GET traffic its own lane so it never does. This exercises the real
+// `createHttp2Pool` (the one `native-upstream.cjs` uses) against a server that grants few slots.
+test('a POST on its own lane is not queued behind a GET storm on the shared session',{timeout:30000},async()=>{
+  const {createHttp2Pool,BROWSER_TLS}=require('./tunnel-pool-patch.cjs');
+  const {key,cert}=certificate('lane.example');
+  process.env.VT_EGRESS_MITM='1'; // the local h2 server is self-signed
+  try {
+    // GET /big holds a stream slot ~600 ms; POST /api answers at once. 4 slots, so 12 GETs = 3 waves.
+    const server=require('node:http2').createSecureServer({key,cert,settings:{maxConcurrentStreams:4}});
+    server.on('stream',(stream,headers)=>{
+      stream.on('error',()=>{});
+      if(headers[':method']==='GET'){
+        stream.respond({':status':200});
+        const chunk=Buffer.alloc(32*1024,0x61);let sent=0;
+        const tick=()=>{if(sent++>=6){stream.end();return;}stream.write(chunk);setTimeout(tick,100);};
+        tick();
+      } else { stream.respond({':status':200}); stream.end('{"ok":true}'); }
+    });
+    const sitePort=await listen(server);
+    const proxy=http.createServer();
+    proxy.on('connect',(req,client)=>{
+      const [host,port]=req.url.split(':');
+      const remote=net.connect(Number(port),host,()=>{client.write('HTTP/1.1 200 Connection Established\r\n\r\n');remote.pipe(client);client.pipe(remote);});
+      remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
+    });
+    const proxyPort=await listen(proxy);
+    const settings={hostname:'127.0.0.1',port:String(proxyPort),authHeader:''};
+    const sessionFor=createHttp2Pool(BROWSER_TLS);
+    // `127.0.0.1` because `open()` dials the host literally through the CONNECT proxy and the
+    // local server is not reachable by a made-up name; MITM mode skips the certificate check.
+    const get=()=>new Promise(res=>sessionFor(settings,'127.0.0.1',sitePort).then(s=>{
+      const st=s.request({':method':'GET',':path':'/big'});st.on('error',()=>res());st.resume();st.on('close',()=>res());}));
+    const post=lane=>new Promise((res,rej)=>sessionFor(settings,'127.0.0.1',sitePort,lane).then(s=>{
+      const t0=Date.now();const st=s.request({':method':'POST',':path':'/api'});
+      st.on('error',rej);st.on('response',()=>{st.resume();st.on('end',()=>res(Date.now()-t0));});
+      setTimeout(()=>rej(new Error('POST never answered on lane '+(lane||'default'))),8000);}));
+    const storm=Array.from({length:12},get);
+    await new Promise(r=>setTimeout(r,120)); // let the GETs take the shared session's slots first
+    const waited=await post('api');
+    assert.ok(waited<400,'the api-lane POST waited '+waited+' ms behind the GET storm — it should have its own slots');
+    // The control: a POST on the shared session is the queue this fixes. It waits for a slot.
+    const shared=await post(null);
+    assert.ok(shared>400,'the shared-session POST did NOT queue ('+shared+' ms) — the storm is not holding slots, so the test proves nothing');
+    await Promise.all(storm);
+    const idle=await post('api');
+    assert.ok(idle<200,'and after the storm it is still instant: '+idle+' ms');
+    for(const s of [await sessionFor(settings,'127.0.0.1',sitePort),await sessionFor(settings,'127.0.0.1',sitePort,'api')])s.close();
+    proxy.closeAllConnections();server.close();
+    await Promise.all([new Promise(r=>server.close(r)),new Promise(r=>proxy.close(r))]);
+  } finally { delete process.env.VT_EGRESS_MITM; }
+});
 // Yahoo Finance's data API refused Node's default ClientHello with 429.
 function cipherSuites(hello) {
   let at=5+4+2+32;at+=1+hello[at];

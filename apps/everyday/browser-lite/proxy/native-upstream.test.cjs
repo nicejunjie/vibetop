@@ -239,7 +239,7 @@ test('a body that is not read keeps its bytes, its encoding and its status',{tim
 // trusted, which is what makes "fell back to HTTP/1.1" mean "the site does not speak h2"
 // and not "the certificate was not believed".
 
-test('an https site that speaks HTTP/2 is dialled over HTTP/2, on one session',{timeout:30000},async()=>{
+test('an https site that speaks HTTP/2 is dialled over HTTP/2, GETs on one session and a POST on its own',{timeout:30000},async()=>{
   const {key,cert}=certificate('h2.example');
   const seen=[];
   const site=http2.createSecureServer({key,cert,allowHTTP1:true},(req,res)=>{
@@ -262,12 +262,18 @@ test('an https site that speaks HTTP/2 is dialled over HTTP/2, on one session',{
   try {
     const page=await upstream.fetch({url:'https://h2.example/',headers:{'Accept-Encoding':'gzip, deflate, br','X-Trace-Case':'kept'}});
     assert.equal(page.body.toString(),'a{color:red}','a gzipped stylesheet arrives as text over h2 as it does over h1');
+    // More GETs, to show they share one session however many there are; the POST is the one that
+    // rides apart, so it cannot queue behind a bundle storm on the shared session.
+    for (let i=0;i<3;i++) await upstream.fetch({url:'https://h2.example/asset/'+i,headers:{'Accept-Encoding':'gzip'}});
     const posted=await upstream.fetch({url:'https://h2.example/save',method:'POST',body:'hello'});
     assert.equal(posted.statusCode,200);
-    assert.deepEqual(seen.map(row=>row.version),['2.0','2.0'],'a page and a POST, both over HTTP/2');
-    assert.equal(siteSockets.size,1,'and one TLS connection carried both, which is what a browser does and eight tunnels per host could not — counted on the server, because Node hands each h2 request its own `req.socket` for one real connection');
+    assert.deepEqual(seen.map(row=>row.version),['2.0','2.0','2.0','2.0','2.0'],'a page, three assets and a POST, all over HTTP/2');
+    // The GETs share one session; the POST opens its own (its own lane) — two connections, not the
+    // eight tunnels-per-host an HTTP/1.1 pool would spend, and the split is deliberate: a mutation
+    // must not queue behind a GET storm once the shared session's stream slots fill.
+    assert.equal(siteSockets.size,2,'GETs on one session, the POST on its own — counted on the server, because Node hands each h2 request its own `req.socket` for one real connection');
     assert.deepEqual([...new Set(seen.map(row=>row.authority))],['h2.example'],'the site\'s own authority, not the egress\'s address');
-    assert.equal(seen[1].body,'hello','a POST keeps its body when the stream opens with `endStream: false`');
+    assert.equal(seen[seen.length-1].body,'hello','a POST keeps its body when the stream opens with `endStream: false`');
     assert.equal(seen[0].headers['x-trace-case'],'kept','and the header block crosses over, lower-cased as the version says it must be');
     assert.equal(seen[0].headers.connection,undefined,'the connection-specific headers stay off this wire');
     assert.equal(seen[0].headers['proxy-authorization'],undefined,'including the egress credential');

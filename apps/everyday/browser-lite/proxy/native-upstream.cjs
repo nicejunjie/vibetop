@@ -295,7 +295,11 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
       // `null` is the pool's way of saying this site is not HTTP/2 — refused CONNECT, no
       // ALPN match, dial failed — and it parks such a destination for ten minutes, so a
       // site that is genuinely HTTP/1.1-only pays for one dial, not for every request.
-      const session = await sessionFor(settings, target.hostname, port).catch(() => null);
+      // Non-GET traffic gets its own HTTP/2 session (see `createHttp2Pool`'s `lane`): a page's
+      // POST — ChatGPT's `conversation/init`, a form submit, a `fetch` mutation — must not queue
+      // behind the ~300 bundle GETs that fill the shared session's stream slots on a heavy load.
+      const lane = method === 'GET' || method === 'HEAD' ? undefined : 'api';
+      const session = await sessionFor(settings, target.hostname, port, lane).catch(() => null);
       if (session && !session.closed && !session.destroyed) {
         sessions.add(session);
         try {
