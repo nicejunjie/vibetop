@@ -90,6 +90,21 @@ function patchTopLevel(engineRequire) {
   code=fs.readFileSync(transformers,'utf8');
   if(!code.includes('vt-top-parent-get'))
     fs.writeFileSync(transformers,edit(code,"    location_get_1.default,\n","    location_get_1.default,\n    ("+vtTopParentTransformer.toString()+")(esotope_hammerhead_1.Syntax),\n",transformers));
+  // The transform above rewrites bare top/parent reads in every processed
+  // script, so a classic worker's source (which reaches this same processScript
+  // through the upload route or the script cache) carries __vt$top(...) calls.
+  // The window client defines the helpers, but a dedicated worker has no
+  // window and worker-hammerhead.js does not define them either, so the first
+  // read of a bound `top` died with ReferenceError: __vt$top is not defined.
+  // The script header's worker branch — which no page script ever runs —
+  // defines them as identity: a worker's self is not a WindowProxy, there is
+  // no tab root to reconcile, the value is already correct (as in
+  // worker-module-runtime.cjs, whose scripts get no header at all).
+  const header=lib('processing/script/header.js');
+  code=fs.readFileSync(header,'utf8');
+  if(!code.includes(marker))
+    fs.writeFileSync(header,edit(code,"        ${IMPORT_WORKER_HAMMERHEAD}",
+      "        "+marker+" var __vt$top = function (v) { return v; }, __vt$parent = function (v) { return v; };\n        ${IMPORT_WORKER_HAMMERHEAD}",header));
   const client=lib('client/hammerhead.js');
   code=fs.readFileSync(client,'utf8');
   if(!code.includes(marker)) {

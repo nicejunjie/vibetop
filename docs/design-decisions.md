@@ -24213,8 +24213,17 @@ engine — wide blast radius on every parse, and the codebase's idiom is narrow
 compat patches: optional-chain, modern-script). Stripping `v` from the source
 before parsing (wrong: `v` changes runtime semantics, and the proxy must emit
 it). Skipping the transform for workers (the transform's `condition` gets only
-node/parent, not the resolver, so it cannot see "this is a worker"). Classic
-workers still lack the helpers — pre-existing and rarer; see the plan follow-up.
+node/parent, not the resolver, so it cannot see "this is a worker").
+
+**Follow-up (closed), classic workers.** The same transform rewrites their
+sources too (the upload route and the script cache call the same
+`processScript`), but the helpers existed only on the page `window` and in the
+module runtime, so the first bare read of a *bound* `top`/`parent` in a classic
+worker died with `ReferenceError: __vt$top is not defined` (an unbound read
+throws natively anyway). `top-level-patch.cjs` now defines the identity pair in
+the script header's worker branch — the text prepended to every classic worker
+script and never run by a page — pinned by `worker-globals.test.cjs` running a
+processed classic-worker script in a window-less context.
 
 ## Browser Lite: every site that registers a service worker shows one 403 and one uncaught TypeError
 
