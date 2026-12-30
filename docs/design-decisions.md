@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_650 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_651 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -673,6 +673,7 @@ _650 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native pipeline reads the headers before it reads the body, and decodes the charset twice](#browser-lite-the-native-pipeline-reads-the-headers-before-it-reads-the-body-and-decodes-the-charset-twice)
 - [Browser Lite: the engine switch lives at the door's codec, and the old engine's answer is its live module](#browser-lite-the-engine-switch-lives-at-the-doors-codec-and-the-old-engines-answer-is-its-live-module)
 - [Browser Lite: one URL attribute, three tables — so the client's is pinned against the engine being replaced](#browser-lite-one-url-attribute-three-tables-so-the-clients-is-pinned-against-the-engine-being-replaced)
+- [Browser Lite: an XHR's credentials are only known at `send`, so the shim corrects the address there](#browser-lite-an-xhrs-credentials-are-only-known-at-send-so-the-shim-corrects-the-address-there)
 
 <!-- END TOC -->
 
@@ -24649,3 +24650,40 @@ property (it would store a proxied candidate list and read back a destination li
 looks correct until a descriptor like `2x` is dropped); patching SVG's `href` in the same
 loop (it is an `SVGAnimatedString`, not a string, so the descriptor shape is different and
 its absence from the table is stated rather than discovered).
+
+## Browser Lite: an XHR's credentials are only known at `send`, so the shim corrects the address there
+
+**Symptom.** `engine/client/fetch-shim.js` builds the proxy URL at `open`, where the
+address is. The credentials slot — the number the descriptor carries, which is what makes
+upstream CORS answer correctly — came out wrong for exactly the commonest shape of XHR
+code:
+
+```js
+const xhr = new XMLHttpRequest();
+xhr.open('POST', '/api/x');
+xhr.withCredentials = true;      // set *after* open, as most code does
+xhr.send(body);
+```
+
+**Cause.** The browser's API splits the request across two calls, and the part that
+decides credentialed-ness arrives second. A shim that must write the descriptor at `open`
+either guesses (and a guessed `same-origin` turns a credentialed cross-origin call into a
+CORS failure that looks like a site bug) or reads a field that is not set yet. `fetch` does
+not have this problem — `init.credentials` arrives with the address — which is why the
+asymmetry is in the XHR path alone.
+
+**Fix.** `open` records what the page asked for *and* what the browser was told, in a
+`WeakMap` keyed on the request; `send` — where `withCredentials` is finally knowable —
+translates again and re-opens natively **only when the correction changed the address**.
+An XHR that never touches credentials is opened once, and one that does is opened twice with
+the method and the effective async mode preserved (`open('GET', url)` means async, so the
+record keeps the *effective* mode rather than the argument, or the re-open would silently
+switch a synchronous request). The credential spellings are translated in one function,
+`credentialsFor`, and anything it does not recognise becomes `unknown` rather than a guess.
+
+**Rejected.** Reading `withCredentials` at `open` and being wrong for most pages;
+deferring the whole URL build to `send` (a page can set headers between the two, and a
+proxy URL built late is a proxy URL the door has not seen at the time the request was
+prepared); always re-opening (an extra `open` on every XHR, which resets response state in
+some engines); putting the credentials in a per-request side table instead of the descriptor
+(the server reads the descriptor, and a side table is a second truth to keep in step).

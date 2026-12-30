@@ -282,6 +282,14 @@ No build step.
   against the old engine's, not against our own server table:
   `proxy/dom-attribute-parity.test.cjs` reads hammerhead's `URL_ATTR_TAGS` at run time and
   caught a missing `input[formaction]` in the server's table on its first run.
+  **`engine/client/fetch-shim.js`** is the same translation for `fetch` and `XMLHttpRequest`:
+  a page's `fetch('/api/x')` otherwise arrives at the gateway as a bare path on the realm,
+  with no session and no resource type — and the resource type is not decoration, it is how
+  the server knows a `text/html` answer is data rather than a document to rewrite. It also
+  carries the credential mode (the codec's own enum) in the descriptor, which upstream CORS
+  reads and nothing can recover afterwards; because `withCredentials` is set *after* `open`,
+  an XHR's address is corrected at `send` and re-opened only when that changed it
+  (`docs/design-decisions.md`).
 - `adapter.cjs` — the four-part interface.
 
 Tests are `engine/**/*.test.js`, which — because the engine has no dependency on
@@ -351,11 +359,13 @@ says which it is.
 - **`rewrite-js.cjs`** — a script body travels untouched. `location`, bare `top`/`parent`,
   dynamic `import()` and `import.meta.url` are therefore not virtualised yet. Half a
   JavaScript rewrite is worse than none, so nothing is done rather than something.
-- **`engine/client/`** — the realm's `location` and the DOM URL properties exist (the
-  second as a shim to be installed, with its table pinned against the old engine's);
-  `getAttribute`/`setAttribute`, `fetch`/`XMLHttpRequest`, `history.pushState`,
-  `document.cookie`, worker construction and `postMessage` origins do not, so no page can
-  run unaided yet — and nothing installs the shim into a page until the bundle exists.
+- **`engine/client/`** — the realm's `location`, the DOM URL properties and the
+  `fetch`/`XMLHttpRequest` shim exist (all as shims to be installed, the first two with
+  their tables pinned against the old engine's); `getAttribute`/`setAttribute`,
+  `history.pushState`, `document.cookie`, worker construction and `postMessage` origins do
+  not, so no page can run unaided yet — and **nothing installs them yet**: the bundle that
+  calls `patchAll`/`patch` against a real `window` is job 4's remaining half, and until it
+  exists every one of these modules is exercised by tests and by nothing else.
 - **The switch exists, and the gateway does not yet read it.** `proxy/engine-choice.cjs`
   is where `VT_BROWSER_ENGINE` is read (unset = `hammerhead`, an unknown value refused by
   name) and it answers the door's five codec names from either engine — so
