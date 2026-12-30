@@ -215,8 +215,14 @@ const lower = value => String(value === undefined || value === null ? '' : value
 // order the two sit in. Only these tags need them today, so only they pay for walking twice.
 const CONTEXT_ATTRIBUTES = {link: new Set(['rel', 'as']), script: new Set(['src', 'type'])};
 
+// Both tables here are keyed by a name the *page* chose, so both are asked with an own-property
+// question — `CONTEXT_ATTRIBUTES.constructor` is `Object.prototype.constructor`, which is truthy and
+// has no `.has`, so a document containing a `<constructor>` element used to fail here with a
+// TypeError rather than with a rewritten page. `NAMES` in `rewrite-js.cjs` is the same trap and
+// carries the longer note; the lowercase spelling matters, since a scanner lowercases tag names
+// before looking them up, and `constructor` is the one prototype name that survives that.
 function contextAttributes(html, from, tag) {
-  const wanted = CONTEXT_ATTRIBUTES[tag];
+  const wanted = Object.hasOwn(CONTEXT_ATTRIBUTES, tag) ? CONTEXT_ATTRIBUTES[tag] : null;
   if (!wanted) return {};
   const found = {};
   let scan = from;
@@ -276,6 +282,7 @@ function rewriteHtml(html, {url, baseUrl = null,
     // around attributes reach the output as written and only a value ever changes.
     let body = html.slice(i, j), cursor = j, scan = j, end = html.length;
     const context = contextAttributes(html, j, tag);
+    const urlAttributes = Object.hasOwn(URL_ATTRIBUTES, tag) ? URL_ATTRIBUTES[tag] : [];
     while (scan < html.length) {
       let k = scan;
       while (k < html.length && isSpace(html[k])) k++;
@@ -289,7 +296,7 @@ function rewriteHtml(html, {url, baseUrl = null,
       const isStyle = name === 'style';
       // An attribute this pass has no business changing leaves `cursor` where it
       // is, so the bytes around the next rewrite carry it out verbatim.
-      if (attribute.value === null || (!isStyle && !(URL_ATTRIBUTES[tag] || []).includes(name))) {
+      if (attribute.value === null || (!isStyle && !urlAttributes.includes(name))) {
         scan = after; continue;
       }
       const where = {tag, attribute: name, ...context};

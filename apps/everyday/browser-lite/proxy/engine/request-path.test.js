@@ -65,6 +65,34 @@ test('a worker module is UTF-8 because the specification says so', () => {
   assert.equal(charsetOf({contentType: 'text/html; charset=iso-8859-1', requested: 'worker-module'}).charset, 'utf-8');
 });
 
+// The undeclared default is where a *script* and a *document* part company, and the pipeline
+// decodes with whatever it answers before re-encoding as UTF-8. Guessing ISO-8859-1 for a script is
+// therefore not a garbled comment: GitHub's `96683-*.js` keys a Mac keymap with bare non-ASCII
+// identifiers including the ligature `ﬂ`, the double-encode wrote that one as `ï¬‚`, and `¬` is not
+// an identifier character — the browser answered `Invalid character '¬'`, costing a 467 KB chunk on
+// a page whose HTML was fine.
+test('a script or stylesheet that declares nothing is UTF-8; a document still is not', () => {
+  assert.equal(charsetOf({contentType: 'application/javascript', kind: 'script'}).charset, 'utf-8');
+  assert.equal(charsetOf({contentType: 'text/css', kind: 'css'}).charset, 'utf-8');
+  assert.equal(charsetOf({contentType: 'application/x-mpegURL', kind: 'hls'}).charset, 'utf-8',
+    'a playlist is UTF-8 by its own specification');
+  assert.equal(charsetOf({contentType: 'text/html', kind: 'page'}).charset, DEFAULT_CHARSET,
+    'the HTTP default is a markup rule, and it stays the fallback for markup');
+  assert.equal(charsetOf({contentType: 'application/javascript', kind: 'script'}).priority, 0,
+    'still a guess, and still visible as one');
+  // A declared encoding is what the site asked for, and a browser obeys it whatever the body is.
+  assert.equal(charsetOf({contentType: 'text/javascript; charset=iso-8859-1', kind: 'script'}).charset, 'windows-1252',
+    'honoured, and normalised the way the platform names that label');
+  // The failure, stated as bytes: read the way the ladder now answers, the file comes back as it
+  // went in — which is the round trip that used to cost the script.
+  const source = 'var keymap = {ˆ: "I", ﬂ: "^"}; // é is a letter, ﬂ is a ligature';
+  const bytes = Buffer.from(source, 'utf8');
+  const {charset} = charsetOf({contentType: 'application/javascript', kind: 'script', bytes});
+  assert.equal(decoderFor(charset).decode(bytes), source);
+  assert.notEqual(decoderFor(DEFAULT_CHARSET).decode(bytes).normalize(), source.normalize(),
+    'and ISO-8859-1 really is what broke it, not something else in the pipeline');
+});
+
 test('a charset is read out of a header in the spellings sites use', () => {
   assert.equal(charsetFromContentType('text/html; charset=utf-8'), 'utf-8');
   assert.equal(charsetFromContentType('text/html;charset=UTF-8'), 'utf-8');

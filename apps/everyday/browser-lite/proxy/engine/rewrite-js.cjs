@@ -111,6 +111,18 @@ const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$moduleUrl', '__
 
 // Bare reads of these become calls of their helper, with the value passed
 // through so a shadowed binding survives (see the header).
+//
+// A page's identifier is looked up in this table, and a page's identifiers are whatever the page's
+// author wrote — so the lookup has to answer "is this name in the table?" rather than "does the
+// table chain to something for it?". `NAMES.toString` is `Object.prototype.toString`, which is
+// truthy, which made every script that read a bare `toString` or `hasOwnProperty` — the unbound
+// `hasOwnProperty.call(obj, prop)` of a polyfill, `toString.call(e)` of a type check — come out as
+// `function hasOwnProperty() { [native code] }(hasOwnProperty)`: the *stringified function* pasted
+// where a helper name belonged, and `[native code]` is not an array. One bad span costs the whole
+// file, so w3schools' `main.v1.0.24.js` and sparteo's `crossfire.js` both died on it. The engine
+// this replaces asks the same question the same way (`top-level-patch.cjs` guards with
+// `Object.prototype.hasOwnProperty.call(NAMES, …)`); `constructor` and `__proto__` are the next
+// names in line for the same accident.
 const NAMES = {location: '__vt$loc', top: '__vt$top', parent: '__vt$parent'};
 
 const FUNCTION_TYPES = /^(?:Function|Class)(?:Declaration|Expression)$/;
@@ -166,7 +178,7 @@ function functionSink(node) {
 // (`prefix`/`suffix` around the same span, so edits nested inside survive).
 function decide(node, parent, grand, {baseUrl, resolve}) {
   if (node.type === 'Identifier') {
-    const helper = NAMES[node.name];
+    const helper = Object.hasOwn(NAMES, node.name) ? NAMES[node.name] : null;
     if (!helper || !parent) return null;
     // `a.location` / `a?.location`: a property name is not a read of the name.
     if (parent.type === 'MemberExpression' && parent.property === node && !parent.computed) return null;

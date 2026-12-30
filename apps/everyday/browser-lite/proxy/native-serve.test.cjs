@@ -155,6 +155,32 @@ test('a script is rewritten only where the named list reaches, and costs nothing
   } finally {await named.close();}
 });
 
+// What the charset guess costs when it is wrong for the body: the pipeline decodes by the guess and
+// re-encodes as UTF-8, so a UTF-8 script read as ISO-8859-1 comes back double-encoded, and a
+// non-ASCII byte *outside a string* becomes a character the parser rejects. GitHub's `96683-*.js`
+// keys a Mac keymap with bare identifiers including the ligature `ﬂ`, which the double-encode wrote
+// as `ï¬‚`, and the browser answered `Invalid character '¬'` — a 467 KB chunk lost, on a page whose
+// HTML and URLs were fine.
+test('a script that declares nothing comes back as the bytes it went in as',async()=>{
+  const source='var keymap={ˆ:"I",ﬂ:"^",é:"e"}; // three identifiers a browser accepts\nvar here=location.href;';
+  const site=await up((req,res)=>{res.writeHead(200,{'content-type':'application/javascript'});res.end(source);});
+  try {
+    const script=await site.serve({url:'http://site.example/keymap.js'});
+    assert.equal(script.charset,'utf-8','nothing declared it, and a script is UTF-8');
+    assert.equal(script.body.toString('utf8'),'var keymap={ˆ:"I",ﬂ:"^",é:"e"}; // three identifiers a browser accepts\nvar here=__vt$loc(location).href;',
+      'only the rewrite changes a byte, so the identifiers survive to the parser — read as ISO-8859-1 they came back `ï¬‚`, which is not an identifier');
+  } finally {await site.close();}
+  // The other half: a `<meta>` is markup, so a script body that happens to contain the text
+  // `charset=…` is not declaring its own encoding, and must not be re-read by it.
+  const mention=await up((req,res)=>{res.writeHead(200,{'content-type':'application/javascript'});
+    res.end('var meta="charset=shift_jis", key="ˆ";');});
+  try {
+    const script=await mention.serve({url:'http://site.example/mention.js'});
+    assert.equal(script.charset,'utf-8','a label inside a script body is content, not a declaration');
+    assert.ok(script.body.toString('utf8').includes('ˆ'),'so the bytes are still the character they were');
+  } finally {await mention.close();}
+});
+
 test('a playlist has its segments proxied',async()=>{
   const site=await up((req,res)=>{res.writeHead(200,{'content-type':'application/vnd.apple.mpegurl'});res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nlow.m3u8\n');});
   try {

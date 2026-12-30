@@ -119,12 +119,15 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
     if (transfer) { delete result.headers['content-encoding']; delete result.headers['content-length']; }
     result.bytes = bytes;
 
-    const declared = engine.charsetOf({contentType, url: destination, bytes, requested});
+    const declared = engine.charsetOf({contentType, url: destination, bytes, requested, kind});
     let text = engine.decode(bytes, declared.charset);
     result.charset = declared.charset;
 
-    // The meta pass, only where a meta can actually win.
-    if (declared.priority <= PRIORITY.meta) {
+    // The meta pass, only where a meta can actually win. Which is only in a document: a script
+    // body that contains the text `charset=gb2312` somewhere — in a string, in a comment — is not
+    // declaring its own encoding, and re-decoding the whole file by what was read out of it would
+    // be a second wrong guess on top of the first.
+    if (kind === 'page' && declared.priority <= PRIORITY.meta) {
       const fromMeta = charsetFromMeta(text);
       if (fromMeta && fromMeta !== declared.charset) {
         text = engine.decode(bytes, fromMeta);

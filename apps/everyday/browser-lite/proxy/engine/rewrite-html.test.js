@@ -26,6 +26,16 @@ test('the URL attributes of a document are rewritten, and only those', () => {
     'ping is a beacon, and the deployed engine does not proxy it');
 });
 
+test('a tag named after something on Object.prototype is still just a tag', () => {
+  // Both tables in this pass are keyed by a name the page chose. Asked with `table[tag]`, a
+  // document carrying `<constructor>` reached `Object.prototype.constructor` and the pass threw a
+  // TypeError instead of serving the page — a 500 out of an HTML scanner, for markup that is legal.
+  assert.equal(run('<constructor href="/x">t</constructor>'), '<constructor href="/x">t</constructor>');
+  assert.equal(run('<constructor><a href="/y">l</a></constructor>'), '<constructor><a href="/y{href}">l</a></constructor>',
+    'the guard is about the table, not about which tags get rewritten');
+  assert.equal(run('<script constructor="x">var a = 1;</script>'), '<script constructor="x">var a = 1;</script>');
+});
+
 test('everything that is not a rewritten value is copied byte for byte', () => {
   const html = '<!doctype html>\n<HTML>\n<body class="a b"   data-x=1\t><img src="i.png" width=10 alt=hi  /></body>\n';
   assert.equal(rewriteHtml(html, {url: value => value}), html, 'a resolver that declines changes nothing');

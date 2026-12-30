@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_683 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_685 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -706,6 +706,8 @@ _683 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A destructuring target is not a read, renamed or not](#a-destructuring-target-is-not-a-read-renamed-or-not)
 - [An A/B harness has to report the engine it ran, not the one it asked for](#an-ab-harness-has-to-report-the-engine-it-ran-not-the-one-it-asked-for)
 - [An import map is data the browser fetches, so its values are URLs](#an-import-map-is-data-the-browser-fetches-so-its-values-are-urls)
+- [A name the rewrite table inherits is not a name in the table](#a-name-the-rewrite-table-inherits-is-not-a-name-in-the-table)
+- [A script that declares no charset is UTF-8; only markup defaults to ISO-8859-1](#a-script-that-declares-no-charset-is-utf-8-only-markup-defaults-to-iso-8859-1)
 
 <!-- END TOC -->
 
@@ -25973,3 +25975,66 @@ matches against, and rewriting it stops the match); and parsing every data block
 that any JSON might hold a URL — `application/json` stays byte-for-byte, pinned by its own
 assertion, so the rule stays "import maps are special because the browser fetches them" rather
 than "the pass guesses at data".
+
+## A name the rewrite table inherits is not a name in the table
+
+**Symptom.** Two of w3schools' scripts died under the native engine with
+`Unexpected identifier 'code'. Expected either a closing ']' or a ',' following an array
+element.` — `lib/common-deps/main.v1.0.24.js:58` and `sync.sparteo.com/crossfire.js:1`, the same
+message at both. The served bytes read `if (function hasOwnProperty() { [native code]
+}(hasOwnProperty).call(obj, prop))`. Hammerhead served both files clean.
+
+**Cause.** `rewrite-js` decides a bare identifier read by looking it up in
+`NAMES = {location: …, top: …, parent: …}`, and a page's identifiers are whatever its author
+wrote. `NAMES.hasOwnProperty` is `Object.prototype.hasOwnProperty` — truthy — so the pass
+claimed a name that was never in the table, and emitted `String(theFunction) + "(" + name + ")"`:
+the *stringified native function* where a helper name belonged. `[native code]` is not an array,
+which is exactly what WebKit was describing. One span that does not parse costs the whole file, so
+a polyfill's `hasOwnProperty.call(obj, prop)` and a type check's `toString.call(e)` each took a
+script down with it. The engine being replaced asks the question properly
+(`top-level-patch.cjs` guards with `Object.prototype.hasOwnProperty.call(NAMES, …)`).
+
+**Fix.** `Object.hasOwn(NAMES, node.name)`, and the same question on the two other tables here
+that are keyed by a page's own words: `URL_ATTRIBUTES[tag]` and `CONTEXT_ATTRIBUTES[tag]`, where a
+document containing a `<constructor>` element reached `Object.prototype.constructor` and threw
+`wanted.has is not a function` — a 500 out of an HTML scanner, for markup that is legal.
+`constructor` is the only prototype name that survives a scanner lowercasing the tag, which is why
+it is the one that bites. The test pins both halves: the emitted bytes, and that they parse
+(`rewrite-html.test.js`, `rewrite-js.test.js`).
+
+**Rejected.** Null-prototype tables (equivalent, but it hides the question at the lookup, which is
+where a reader needs to see it); a deny-list of the awkward names (the list is "everything on the
+chain", so ask instead of enumerate); and wrapping the pass in a try/catch — a source the parser
+cannot place already comes back as written, and this bug was worse than a throw, because it
+produced text that looked plausible and broke a *page*.
+
+## A script that declares no charset is UTF-8; only markup defaults to ISO-8859-1
+
+**Symptom.** GitHub under the native engine: `Invalid character '¬'` at `assets/96683-*.js:140`,
+and the 467 KB chunk never ran. Under hammerhead on the same page: no such error.
+
+**Cause.** The charset ladder (`charsetOf`) ends in HTTP/1.1's ISO-8859-1 when nothing has spoken,
+and it ended there for *every* kind of body. The pipeline decodes by that answer and re-encodes as
+UTF-8, so a UTF-8 script read as ISO-8859-1 comes back **double-encoded** — and a non-ASCII byte
+outside a string is then a different character. That chunk keys a Mac keymap with bare non-ASCII
+identifiers, one of them the ligature `ﬂ` (EF AC 82), which the double-encode wrote as `ï¬‚`; `¬`
+is no one's identifier character, so the file stopped parsing. A second wrong guess sat behind the
+first: the `<meta>` pass ran on *any* undeclared body, so a script whose text happens to contain
+`charset=gb2312` — in a string, in a comment — could be re-read by a label it was never declaring.
+
+**Fix.** The last rung splits by kind: a script, a stylesheet or a playlist is UTF-8, because the
+language says so and that is what every current browser does; markup keeps the ISO-8859-1 fallback.
+A *declared* encoding still wins whatever the body is — that is what the site asked for, and a
+browser obeys it (the test pins the WHATWG normalisation too: `charset=iso-8859-1` answers
+`windows-1252`). The meta pass now runs only for a document, where a meta can actually win. The
+engine being replaced reads a script as UTF-8, so the guess was a divergence as well as a bug.
+
+**Trap worth naming.** The fix made GitHub's error count go **up** — two new errors appeared the
+moment that chunk could run. A script-loss bug fixed looks like a regression in an error counter,
+and the two new ones are the real work (task list: GitHub's `history.replaceState` refusal). Count
+of errors is a signal, not a score.
+
+**Rejected.** UTF-8 sniffing (a heuristic where the platform has a rule, and it would change what a
+genuinely latin-1 page means); leaving scripts as untouched bytes (the rewrite needs text, and
+something still has to decide how it was written); and keeping the meta pass for scripts, which is
+a second guess stacked on the first rather than a source of truth.

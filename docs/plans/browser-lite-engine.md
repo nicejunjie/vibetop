@@ -809,6 +809,31 @@ says which it is.
   site did the thing. And a selector can lie in the other direction too — this probe's GitHub
   row failed on both engines until it stopped asserting on an `href`, which Lite rewrites, and
   started asserting on text.
+
+  **Re-measured the same day, after two more native-only bugs were fixed** — a rewrite table
+  consulted through the prototype chain (so `hasOwnProperty.call(…)` was rewritten to the
+  stringified native function, and the file stopped parsing), and the charset ladder defaulting a
+  *script* to ISO-8859-1 (so a UTF-8 script came back double-encoded, and a non-ASCII identifier
+  became `Invalid character '¬'`; GitHub's 467 KB chunk was dead). Both in the decisions doc.
+  Same host, same probe, webkit, native column only where it changed:
+
+  | site (`probe-sites.py`) | hammerhead | native, before | native, after |
+  |---|---|---|---|
+  | w3s-tryit (srcdoc editor) | PASS, 2 JSON parse errors | PASS, 2 parse errors (two scripts dead) | **PASS, 0 errors** |
+  | github | PASS, 0 errors, 0 escaped | PASS, `Invalid character '¬'`, 0 escaped | PASS, 2 errors, 2 escaped |
+  | hnews, python docs, geogebra, codemirror | PASS | PASS | PASS (geogebra: a `sworker.js` load failure) |
+  | Excalidraw | PASS, 0 errors | PASS, `Can't find variable: action`, 2 escaped | unchanged |
+  | pdf.js viewer | FAIL | FAIL | FAIL — `Can't find variable: __vt$parent`, 2 workers |
+
+  Three things worth reading off that table. The GitHub row is the trap named in the decisions
+  doc: fixing a script-loss bug **raised** its error count, because the script that now runs is
+  the one that complains — those two errors are the next task, and hammerhead has none of them.
+  Excalidraw's remaining error is not ours: a plain WebKit with the site in an iframe throws the
+  identical `Can't find variable: action` (the site's own free identifier, reached because Lite
+  puts the page in a frame), and hammerhead shows nothing there only because its sandbox reads an
+  undeclared global as `undefined` — so on that row *we* are the faithful one. And w3s-tryit,
+  which used to disagree by accident, now agrees by being better: 0 errors against the old
+  engine's 2.
 - A checked-in **known-gaps list** for the native engine — explicit, not silently
   failing — and deleting hammerhead requires every isolation assertion to pass on
   the native engine first.

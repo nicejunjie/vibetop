@@ -28,12 +28,13 @@
 // parsed and rewritten rather than shown as text), `text/javascript1.4` counts as a
 // script, and a response with no `Content-Type` at all counts as text.
 //
-// `charsetOf` keeps the old engine's priority ladder — a BOM beats the header, the
-// header beats a `<meta>`, a `<meta>` beats the HTTP default of ISO-8859-1 — but
-// not its decoder: Node's `TextDecoder` speaks the WHATWG label table, so
-// `normalizeLabel`/`decoderFor` accept what a site writes (`UTF-8`, `utf8`,
-// `x-sjis`) and fall back to UTF-8 on a label no browser knows either. The old
-// engine shipped a label table and a conversion library for the same reason.
+// `charsetOf` keeps the old engine's priority ladder — a BOM beats the header, the header beats a
+// `<meta>` — but not its decoder: Node's `TextDecoder` speaks the WHATWG label table, so
+// `normalizeLabel`/`decoderFor` accept what a site writes (`UTF-8`, `utf8`, `x-sjis`) and fall back
+// to UTF-8 on a label no browser knows either. The old engine shipped a label table and a
+// conversion library for the same reason. Where *nothing* speaks, the ladder ends in two answers
+// rather than one, because a script and a document have different defaults (`DEFAULT_CHARSET`
+// below says why).
 
 const PAGE_MIMES = ['text/html', 'text/xml', 'application/xhtml+xml', 'application/xml', 'application/x-ms-application'];
 const SCRIPT_MIMES = ['application/ecmascript', 'application/javascript', 'application/x-ecmascript', 'application/x-javascript',
@@ -50,7 +51,20 @@ const BOMS = [['utf-8', [0xEF, 0xBB, 0xBF]], ['utf-16le', [0xFF, 0xFE]], ['utf-1
 
 // HTTP/1.1 says ISO-8859-1 when nothing says otherwise. It is the wrong guess most
 // of the time, which is why everything above it outranks it.
+//
+// And it is a *markup* rule, which is why the ladder ends in two answers rather than one. A
+// script, a stylesheet or a playlist that declares nothing is read as UTF-8 by every current
+// browser, because the language says so — and the cost of guessing ISO-8859-1 there is not a
+// garbled comment: the pipeline decodes with the guessed label and re-encodes as UTF-8, so a
+// UTF-8 file comes back double-encoded, and any non-ASCII byte outside a string becomes a
+// different character. GitHub's `96683-*.js` is the measured case — a Mac keymap whose keys are
+// bare non-ASCII identifiers, one of them the ligature `ﬂ` — where the double-encode wrote that
+// identifier as `ï¬‚`, `¬` being no one's identifier character, and the browser answered
+// `Invalid character '¬'`: a 467 KB chunk lost, on a page whose HTML and URLs were fine. The
+// engine this replaces reads a script as UTF-8 (`ctx.payload.toString()`), so the guess is a
+// divergence, not a parity.
 const DEFAULT_CHARSET = 'iso-8859-1';
+const UTF8_KINDS = new Set(['script', 'css', 'hls']);
 const PRIORITY = {bom: 3, contentType: 2, url: 1, meta: 1, none: 0};
 
 const includes = (header, mime) => header.toLowerCase().includes(mime);
@@ -121,10 +135,11 @@ function charsetFromBom(bytes) {
   return null;
 }
 
-// `{contentType, url, meta, bytes, requested}` — the ladder, highest authority
+// `{contentType, url, meta, bytes, requested, kind}` — the ladder, highest authority
 // first. Returns `{charset, priority}` so a caller can tell "the site said" from
-// "nothing said".
-function charsetOf({contentType = '', url = '', meta = null, bytes = null, requested = null} = {}) {
+// "nothing said". `kind` (the answer of `resourceKind`) is used only at the last rung: a
+// declared encoding is what the site asked for, and a browser honours it whatever the body is.
+function charsetOf({contentType = '', url = '', meta = null, bytes = null, requested = null, kind = null} = {}) {
   if (requested === 'worker-module') return {charset: 'utf-8', priority: PRIORITY.bom};   // the spec says UTF-8
   if (bytes) {
     const bom = charsetFromBom(bytes);
@@ -139,7 +154,7 @@ function charsetOf({contentType = '', url = '', meta = null, bytes = null, reque
   if (fromUrl) return {charset: fromUrl, priority: PRIORITY.url};
   const declaredMeta = normalizeLabel(meta);
   if (declaredMeta) return {charset: declaredMeta, priority: PRIORITY.meta};
-  return {charset: DEFAULT_CHARSET, priority: PRIORITY.none};
+  return {charset: UTF8_KINDS.has(kind) ? 'utf-8' : DEFAULT_CHARSET, priority: PRIORITY.none};
 }
 
 function decoderFor(charset) {

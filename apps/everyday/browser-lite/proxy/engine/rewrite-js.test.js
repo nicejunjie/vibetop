@@ -99,6 +99,28 @@ test('a destructuring target binds on its value side, renamed or not', () => {
   assert.equal(run('f({a: parent});'), 'f({a: __vt$parent(parent)});');
 });
 
+// The names of `Object.prototype` are the ones a page's own code is most likely to use for
+// something else — `hasOwnProperty.call(obj, prop)` and `toString.call(e)` are how a polyfill and a
+// type check are written — and a table consulted with `table[name]` answers *truthy* for all of
+// them. The emitted text was then the stringified function, `[native code]` included, so the file
+// stopped parsing: w3schools' `main.v1.0.24.js` and sparteo's `crossfire.js` both went out of the
+// page this way, on scripts whose HTML and URLs were otherwise fine.
+test('a name the table inherits is not a name in the table', () => {
+  assert.equal(run('if (hasOwnProperty.call(obj, prop)) go();'), 'if (hasOwnProperty.call(obj, prop)) go();');
+  assert.equal(run('var t = toString.call(e);'), 'var t = toString.call(e);');
+  assert.equal(run('f(valueOf, constructor, isPrototypeOf);'), 'f(valueOf, constructor, isPrototypeOf);');
+  assert.equal(run('var o = {toString};'), 'var o = {toString};', 'not even the shorthand rule may claim it');
+  assert.equal(run('x(__proto__);'), 'x(__proto__);');
+  // The control: the guard is about the table, not about which names are safe to rewrite.
+  assert.equal(run('if (hasOwnProperty.call(obj, prop)) go(parent);'),
+    'if (hasOwnProperty.call(obj, prop)) go(__vt$parent(parent));');
+  // What the pass emits has to parse, because a span that does not is a lost script, not a lost
+  // read — so the shape that broke is asserted as bytes *and* as grammar.
+  const acorn = require('./vendor/acorn.js');
+  for (const source of ['if (hasOwnProperty.call(o, k)) go();', 'var t = toString.call(e);', 'x(__proto__);'])
+    assert.doesNotThrow(() => acorn.parse(run(source), {ecmaVersion: 'latest', sourceType: 'script'}), source);
+});
+
 test('typeof and delete keep the name bare, and so does a label', () => {
   assert.equal(run('if (typeof top === "undefined") go();'), 'if (typeof top === "undefined") go();',
     'a dedicated worker has no `top`; typeof is the only safe read of it');
