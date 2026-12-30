@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_706 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_707 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -729,6 +729,7 @@ _706 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A style property the browser resolves dynamically has no descriptor to stand in front of](#a-style-property-the-browser-resolves-dynamically-has-no-descriptor-to-stand-in-front-of)
 - [Two workers on the engine's side of the seam are not two workers on the site's side](#two-workers-on-the-engines-side-of-the-seam-are-not-two-workers-on-the-sites-side)
 - [A destination with no origin has no realm of its own](#a-destination-with-no-origin-has-no-realm-of-its-own)
+- [A frame relation the page reads through a property is still the page's own](#a-frame-relation-the-page-reads-through-a-property-is-still-the-pages-own)
 
 <!-- END TOC -->
 
@@ -26909,3 +26910,48 @@ does not exist. But a blank frame does not want a served page — the browser ma
 old engine's client makes none either — so serving it would trade the browser's own blank document, and its
 same-origin-ness, for a round trip. Left alone, the hole is unreachable from a document: only a
 hand-written URL walks into it.
+
+## A frame relation the page reads through a property is still the page's own
+
+(2026-12-30, native engine.)
+
+**Symptom.** A PDF opened in the pdf.js viewer through the native engine kept the tab's name as `PDF.js
+viewer`, where the engine being replaced and a plain browser both read `compressed.tracemonkey-pldi-09.pdf`.
+Everything upstream of the name was already right, and had been measured: the document's bytes were
+byte-identical to a plain browser's (1 016 315 bytes, SHA-256 prefix `3662ff519e485810`, `%PDF-1.4` up front
+and `%%EOF` at the back, the viewer's range requests answered `206` with a correct `Content-Range`), and
+`document.title` was unpatched with assignments sticking to it. The whole difference was one boolean the
+viewer computes before it names anything: `isViewerEmbedded: window.parent !== window`, on which `setTitle`
+returns early. Native answered `true` — which is the *truth*, this document really is framed — and the old
+engine answered `false`.
+
+**Cause.** `rewrite-js.cjs` sends a bare `parent` or `top` read to `__vt$parent`/`__vt$top`, and those helpers
+answer correctly (`__vt$parent(window.parent) === window` measures true on a realm page). The *member*
+spelling was never a candidate: the file's own rule list wrapped `.location` and left every other member
+access to "the realm shim answers those properties at runtime" — which for this family is not true, and the
+reason differs between the two names. Measured in WebKit on a realm window: `top` and `location` are own,
+**non-configurable** accessors — `Object.defineProperty(window,'top',{get…})` throws `Attempting to change
+configurable attribute of unconfigurable property`, and defining `top` on `Window.prototype` changes nothing
+because the own one wins — so there is no accessor for a shim to install and the read itself has to be
+edited. `parent` is own but *configurable*, so a shim could redefine it; none does, and the engine being
+replaced does not need one because its page is a Proxy, where `parent` is an ordinary property the sandbox
+defines as itself at the tab root.
+
+**Fix.** `.top` and `.parent` joined `.location` as wrapped member reads, with the same guards the `.location`
+rule carries (`typeof`/`delete` ask about the property; an assignment target is a store, not a read; a node
+already inside a helper call is not wrapped twice) and the same identity rule underneath, so the wrap is
+honest below the tab root: a document the page framed itself has a `parent` that is not the root's and is
+handed back untouched. Measured after: the viewer's `isViewerEmbedded` is `false` and the tab reads
+`compressed.tracemonkey-pldi-09.pdf`, the value the other engine and a plain browser give. The nine-site
+sweep is unchanged either side of it (Hacker News, Python docs, pdf.js, CodeMirror, GitHub, YouTube 0 page
+errors / 0 worker errors; the try-it editor's 2 and GeoGebra's 1 are the ad stack's and the site's own
+`sworker.js`, in both engines).
+
+**Rejected.** Redefining `window.parent` at runtime instead of editing the read — it works in WebKit for that
+one name only, and it lies to the *window*, so it fires for every reader including a document genuinely
+framed inside the realm, which is the case the helper is careful to hand back. Also: leaving it, on the
+grounds that a tab title is cosmetic — the same expression is how a page decides whether it may touch its
+parent's DOM, post a message to it, or show a chrome UI at all. This entry is the second half of *A
+`Location` you cannot patch: the read is edited, under whatever name the window has*: whatever the browser
+refuses to make patchable, the rewrite is the only surface there is, and the next such property found on a
+real page belongs in the same rule rather than in a new mechanism.

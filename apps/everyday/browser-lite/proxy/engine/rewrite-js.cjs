@@ -93,10 +93,12 @@
 //
 // WHAT IS DELIBERATELY NOT HERE
 //
-// Member access, except a `.location` read: `a.top`, `a.parent`, `a.href` — the realm shim answers
-// those properties at runtime. A `.location` read of something that is not this window is wrapped
-// as well and handed straight back by the helper, which is cheaper than proving which names are
-// the window. **Bare**
+// Member access, except a `.location`, `.top` or `.parent` read: `a.href`, `a.action` — the realm shim
+// answers those properties at runtime. The three that are not answered that way are own accessors on a
+// window, and for `location` and `top` that is the end of it: they are non-configurable, so a rewrite is
+// the only surface there is (`parent` is own but configurable, and stays with the family it rewrites).
+// Each is wrapped whatever its receiver is, and the helper hands back anything that is not this window's
+// own, which is cheaper than proving which names are the window. **Bare**
 // module specifiers (`import {x} from 'chalk'`) —
 // an import map is the browser's to apply, and rewriting the name would take that
 // decision away; `module-specifier.cjs`, which the old engine's module patches run,
@@ -277,6 +279,32 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
       return {start: node.start, end: node.end, prefix: '__vt$loc(', suffix: ').href'};
     }
     return {start: node.start, end: node.end, prefix: '__vt$loc(', suffix: ')'};
+  }
+
+  // A `.top` or `.parent` read belongs with `.location` rather than with `href`, for a reason only
+  // visible from the browser: on a realm window `top` is an own, **non-configurable** accessor —
+  // `Object.defineProperty(window,'top',{get…})` throws "Attempting to change configurable attribute of
+  // unconfigurable property" (measured in WebKit) — so there is no accessor for the realm shim to install
+  // and the read itself has to be edited, exactly as with the `location` above it. `parent` is own but
+  // configurable, so a shim *could* get in front of it; none does, and the rewrite is where this family
+  // already lives. The measured cost of leaving the member spelling out is pdf.js: `isViewerEmbedded:
+  // window.parent !== window` is how the viewer decides whether it may rename the document, so a PDF kept
+  // the viewer's own title here where the engine being replaced and a plain browser both show the file's
+  // name (measured 2026-12-30, on the same page). The bare rule already answered that correctly
+  // (`__vt$parent(window.parent) === window` measures true on a realm page); the member spelling simply
+  // never reached it. And the wrap stays as honest as the bare one, because the helper decides by
+  // identity: a document below the tab root has a `parent` that is not the root's, and is handed back.
+  if (node.type === 'MemberExpression' && !node.computed && node.property
+    && (node.property.name === 'top' || node.property.name === 'parent') && node.object) {
+    // Asking about the property rather than reading the frame (`typeof window.parent`, and a page
+    // *storing* a window into `node.parent = w`) is not a read of where this document sits.
+    if (parent && ((parent.type === 'UnaryExpression' && /^(?:typeof|delete)$/.test(parent.operator))
+      || parent.type === 'UpdateExpression')) return null;
+    if (isHelperArgument(node, parent)) return null;   // `__vt$parent(window.parent)`, one pass ago
+    if (parent && (parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression')
+      && parent.left === node) return null;
+    return {start: node.start, end: node.end,
+      prefix: node.property.name === 'top' ? '__vt$top(' : '__vt$parent(', suffix: ')'};
   }
 
   // `import.meta.url` is the module's own address, and the page must read the

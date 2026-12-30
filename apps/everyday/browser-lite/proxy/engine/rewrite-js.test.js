@@ -34,7 +34,8 @@ test('top and parent are wrapped reads, and the weather.com loop is the fixture'
   // The LiveIntent loop that grew an array until the tab ran out of memory
   // (top-level-patch.cjs): only the bare `top` is a free identifier here.
   assert.equal(run('for (o = window; o !== top; o = o.parent) a.push(o);'),
-    'for (o = window; o !== __vt$top(top); o = o.parent) a.push(o);');
+    'for (o = window; o !== __vt$top(top); o = __vt$parent(o.parent)) a.push(o);',
+    'the member spelling is wrapped too, so the walk upward stops at the tab root either way');
   assert.equal(run('parent.postMessage(m, "*");'), '__vt$parent(parent).postMessage(m, "*");');
   assert.equal(run('var t = top, p = parent;'), 'var t = __vt$top(top), p = __vt$parent(parent);');
 });
@@ -61,10 +62,34 @@ test('a string "location" and a key location: are neither reads', () => {
 });
 
 test('member access is not a bare read', () => {
-  assert.equal(run('a.top; a?.top; a["top"];'), 'a.top; a?.top; a["top"];',
-    'a property name is not a read of the name — that is what this test is about, and `.location` is the exception with its own rule below');
+  assert.equal(run('a.href; a["href"]; a?.href;'), 'a.href; a["href"]; a?.href;',
+    'a property name is not a read of the name — that is what this test is about, and the three window'
+      + 'properties with their own rules (`.location`, `.top`, `.parent`) are the exceptions');
   assert.equal(run('obj[location];'), 'obj[__vt$loc(location)];',
     'computed, the property really is a read of the name');
+});
+
+test('a .top or .parent read is the same family as .location, because a window cannot be patched', () => {
+  // `top` and `parent` on a window are own, non-configurable accessors, so — exactly as with a
+  // `Location`'s attributes — there is no accessor for the realm shim to install and the read itself
+  // has to be edited. What that costs when it is not: pdf.js decides whether it may rename the
+  // document with `isViewerEmbedded: window.parent !== window`, so a PDF kept the viewer's own title
+  // while the engine being replaced and a plain browser both showed the file's name (2026-12-30).
+  assert.equal(run('window.parent === window;'), '__vt$parent(window.parent) === window;');
+  assert.equal(run('if (window.top !== window.self) embed();'),
+    'if (__vt$top(window.top) !== window.self) embed();', 'only the frame read is a candidate');
+  assert.equal(run('var p = v.parent, t = v.top;'), 'var p = __vt$parent(v.parent), t = __vt$top(v.top);',
+    'under an alias, as the `.location` rule insists');
+  assert.equal(run('frame.top.focus();'), '__vt$top(frame.top).focus();');
+  assert.equal(run('a?.parent; o["top"];'), '__vt$parent(a?.parent); o["top"];',
+    'an optional chain is still a read of the frame; a computed one is a property name');
+  assert.equal(run('node.parent = w;'), 'node.parent = w;',
+    'storing a window into a property is not a read of where this document sits');
+  assert.equal(run('typeof window.parent; delete node.parent;'), 'typeof window.parent; delete node.parent;',
+    'the same guard the bare rule carries: `delete` needs a reference to delete, and a wrapped read is '
+      + 'not one — and neither page is asking where this document sits');
+  assert.equal(run('window.parent.parent;'), '__vt$parent(__vt$parent(window.parent).parent);',
+    'walking up twice wraps twice, and the helper answers by identity each time');
 });
 
 test('a .location read is virtualised under whatever name the window has', () => {
