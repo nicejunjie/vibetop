@@ -32,7 +32,10 @@ const PROFILE='a'.repeat(32);
 const SITE='http://shop.example';
 const UPSTREAM={
   '/':{status:200,headers:{'content-type':'text/html; charset=utf-8','x-frame-options':'DENY','set-cookie':'sid=1; Path=/','cache-control':'public, max-age=120'},
-    body:'<!doctype html><title>Shop</title><script src="/app.js"></script><img src="/i.png"><a href="/next">next</a>'},
+    body:'<!doctype html><title>Shop</title><script src="/app.js"></script><img src="/i.png"><a href="/next">next</a>'
+      // An inline module: a document's own script body is not a request the door can rewrite on
+      // its way out, and this is the shape the fixture's `#module` came to on.
+      +'<script type="module">import {m} from "http://cdn.example/lib.js";const here=location.href;</script>'},
   '/app.js':{status:200,headers:{'content-type':'application/javascript','cache-control':'public, max-age=600'},body:'import("/chunk.js")'},
   // A module, whose *static* specifiers the browser fetches itself before any of its code runs.
   // The door never sees those requests — it only has to hand back names the browser can request.
@@ -186,6 +189,27 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.deepEqual([...new Set(parsed.map(entry=>entry.sessionId))],['stableTestEngine'],'one session, the door\'s own');
     assert.deepEqual([...new Set(rewritten.map(url=>new URL(url).host))],[host],'and one realm host, the page\'s own');
     door.scriptUrl=rewritten[0];
+  });
+
+  test('a document\'s own inline script is rewritten, in the document',async()=>{
+    // The fixture's `#module` came to this: an inline `<script type="module">` is not a request, so
+    // nothing but the document pass can turn what it names into proxy URLs — and the browser asked
+    // an HTTPS realm for a bare `http://…` and was refused it as mixed content.
+    const {page,host}=door.opened;
+    const inline=/import \{m\} from "([^"]+)"/.exec(page.text);
+    assert.ok(inline,'the inline module came through with its specifier rewritten: '+page.text.slice(-300));
+    assert.equal(codec.parseProxyUrl(inline[1]).destUrl,'http://cdn.example/lib.js',
+      'the specifier is an address the browser can request: '+inline[1]);
+    assert.match(new URL(inline[1]).hostname,/^bl-u1000-[0-9a-f]{32}\.realms\.proxy\.example\.com$/,
+      'and it names a realm rather than the site — this one the stranger\'s own, since the module is '
+      + 'from a second origin: '+inline[1]);
+    assert.match(page.text,/const here=__vt\$loc\(location\)\.href;/,
+      'a bare `location` read in an inline script is the realm\'s, not the tab\'s: '+page.text.slice(-220));
+    // And the runtime has to exist before the page's own script runs, or the helper above is a
+    // ReferenceError: the splice goes before the first script the document has.
+    assert.ok(page.text.indexOf('/__vt/engine/client.js')<page.text.indexOf('import {m} from'),
+      'the bundle is spliced before the page\'s own inline module: '+page.text.slice(0,300));
+    assert.ok(host,'the realm the page is on: '+host);
   });
 
   test('the header policy is the door\'s, whichever engine answered',()=>{

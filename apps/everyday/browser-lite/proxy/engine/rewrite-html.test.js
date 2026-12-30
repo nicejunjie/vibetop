@@ -77,6 +77,49 @@ test('raw text is not markup', () => {
   assert.equal(run('<script>/* </scr' + 'ipt> is a string */</script>'), '<script>/* </scr' + 'ipt> is a string */</script>');
 });
 
+test('an inline <script> body goes to the JS pass, and only a body that is JavaScript', () => {
+  const DOC = 'https://site.example/app/index.html';
+  const page = html => rewriteHtml(html, {url: mark, baseUrl: DOC});
+  assert.equal(page('<script type="module">import {m} from "./m.js";</script>'),
+    '<script type="module">import {m} from "./m.js{script}";</script>',
+    'the browser fetches a static specifier itself, so the document pass has to have written it');
+  assert.equal(page('<script>var here = location;</script>'),
+    '<script>var here = __vt$loc(location);</script>',
+    'an inline script reading `location` reads the realm host unless the server edits the read');
+  assert.equal(page('<script type="module">self.u = import.meta.url;</script>'),
+    `<script type="module">self.u = "${DOC}";</script>`,
+    'an inline module\'s own address is the document\'s, which is what `baseUrl` is for');
+  assert.equal(page('<script>const m = await import("./dyn.js");</script>'),
+    '<script>const m = await import("./dyn.js{script}");</script>',
+    'top-level await parses: the pass asks for module grammar when the tag says module');
+  // A body the browser does not run. Each of these is a *data* block the page reads back as text,
+  // and the one that would have bitten silently is the importmap: `{"imports": …}` parses as
+  // JavaScript — a block with a labeled statement — so a wrong answer here is not a thrown error,
+  // it is an edited string the page then compares against something else.
+  assert.equal(page('<script type="application/json">{"imports": {"a": "./b.js"}}</script>'),
+    '<script type="application/json">{"imports": {"a": "./b.js"}}</script>');
+  assert.equal(page('<script type="importmap">{"imports": {"a": "./b.js"}}</script>'),
+    '<script type="importmap">{"imports": {"a": "./b.js"}}</script>',
+    'an importmap\'s values are URLs, but JSON ones — a named gap, not a silent one');
+  assert.equal(page('<script type="text/template"><a href="/x"></script>'),
+    '<script type="text/template"><a href="/x"></script>',
+    'markup in a template body is text here, wherever it would have been rewritten');
+  assert.equal(page('<script src="a.js">import x from "./b.js";</script>'),
+    '<script src="a.js{src}">import x from "./b.js";</script>',
+    'a browser ignores the body of a script with a src, so this pass does too');
+  // Which half of the tag carried the decision must not depend on the order the author wrote them
+  // in — the same reason `contextAttributes` exists for `link` — nor on their case.
+  assert.equal(page('<script defer type=module>import x from "./b.js";</script>'),
+    '<script defer type=module>import x from "./b.js{script}";</script>');
+  assert.equal(page('<SCRIPT TYPE="MODULE">import x from "./b.js";</SCRIPT>'),
+    '<SCRIPT TYPE="MODULE">import x from "./b.js{script}";</SCRIPT>');
+  // What the JS pass costs a body it must not touch: nothing. A classic script may open with the
+  // HTML-like comment the browser also accepts, and a body the parser cannot place comes back as
+  // written rather than as a broken page.
+  assert.equal(page('<script><!-- var a = 1;</script>'), '<script><!-- var a = 1;</script>');
+  assert.equal(page('<script type="module">function (</script>'), '<script type="module">function (</script>');
+});
+
 test('a template is rewritten, which is the one thing a scanner gets for free that the parser had to be patched for', () => {
   assert.equal(run('<template><img src="/t.png"><a href="/t">x</a></template>'),
     '<template><img src="/t.png{src}"><a href="/t{href}">x</a></template>',

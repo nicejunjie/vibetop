@@ -100,14 +100,20 @@ function createResolver({baseUrl, url}) {
 function rewrite({kind, text, baseUrl, url, style}) {
   if (!isTextual(kind) || text === null || text === undefined) return text;
   const resolve = createResolver({baseUrl, url});
-  if (kind === 'page') return rewriteHtml(text, {url: resolve, style});
+  // One extra rule for a script body, external or inline: it can name a proxy URL it read back at
+  // runtime, and wrapping that again would build a realm inside a realm. `rewrite-js.cjs`
+  // documents "the resolver declines its own output" as the contract, and this is where it is
+  // honoured — as one function handed to both bodies, so an inline module and the same module
+  // served as a file cannot disagree about it.
+  const scriptResolve = value => alreadyProxied(value) ? value : resolve(value);
+  if (kind === 'page')
+    // The document's own inline scripts resolve against the *document*, which is what `baseUrl`
+    // is here, and are told which grammar they are (`type="module"`) by `rewrite-html.cjs`, which
+    // is the only thing that has read the tag.
+    return rewriteHtml(text, {url: resolve, style, baseUrl,
+      script: (js, where) => rewriteJs(js, {baseUrl, sourceType: where.sourceType, resolve: scriptResolve})});
   if (kind === 'css') return rewriteCss(text, resolve);
-  if (kind === 'script')
-    // A specifier is a URL like any other, with one extra rule: a script body can name a
-    // proxy URL it read back at runtime, and wrapping that again would build a realm inside
-    // a realm. `rewrite-js.cjs` documents "the resolver declines its own output" as the
-    // contract, and this is where it is honoured.
-    return rewriteJs(text, {baseUrl, resolve: value => alreadyProxied(value) ? value : resolve(value)});
+  if (kind === 'script') return rewriteJs(text, {baseUrl, resolve: scriptResolve});
   // text and manifest are not URL-bearing formats.
   return text;
 }

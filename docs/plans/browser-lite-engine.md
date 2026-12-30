@@ -202,7 +202,10 @@ No build step.
   dictionary and otherwise only mentioned in two comments), so a rewritten rule may
   simply never match.
 - `rewrite-html.cjs` — the URL attributes of a document, the CSS inside `style`
-  attributes and `<style>` bodies. **In.** A scanner over the author's bytes rather
+  attributes and `<style>` bodies, and the JavaScript inside a `<script>` body
+  (handed to `rewrite-js` through the same injected-callback seam, so the document's
+  own inline module gets the same resolver an external script body gets). **In.**
+  A scanner over the author's bytes rather
   than a parser: it does not re-serialise, so a page keeps its unquoted attributes,
   its case and its whitespace. Three decisions it settles, each pinned by
   `proxy/rewrite-html-parity.test.cjs`:
@@ -473,6 +476,30 @@ origins** and the **`WebSocket` construction shim**, plus the worker gap above (
 gets no context key, and a blob worker's banner no config) — none of them a regression, and none of
 them needing the two decisions this section just changed.
 
+**A module's specifiers, and the body that had nowhere to be rewritten.** That last blocker was two
+gaps wearing one error message, and fixing only the first proved it. `rewrite-js.cjs` now resolves
+the `source` of `import … from "…"`, `import "…"` and `export … from "…"` — the three declarations
+the old engine's `static-import` transformer matches, which is the parity statement — because the
+browser fetches those modules **itself**, before a line of the importer runs, so unlike a dynamic
+`import(expr)` there is no call site a shim can wrap. A *bare* specifier stays bare
+(`module-specifier.cjs`, the rule three of the old engine's patches already run, is the one answer to
+"is `chalk` a URL?"). Served bytes proved that half worked — a module's two URL specifiers came back
+as proxy URLs on **two different realm hosts**, one per origin, `chalk` untouched, each site URL
+mentioned once and neither specifier dialled — and the column did not move. The reason was the second
+gap, in the document pass: `rewrite-html.cjs` handed `<style>` bodies to the CSS pass and passed
+`<script>` bodies straight through, so the fixture's *inline* module never reached the JS pass at all
+and Chromium still asked for the bare `http://` URL. It now hands a script body to `rewrite-js`
+through the same injected-callback seam as `style`, skipping a script with a `src` (the browser
+ignores its body) and one whose `type` is not JavaScript (an `application/json` or `importmap` block
+is data, and `{"imports": …}` parses as JavaScript *silently* — a wrong answer there is an edited
+string, not a thrown error), with `type="module"` deciding the grammar and the document's own
+destination deciding `baseUrl`. Measured in the browser, both halves together: the column reads
+`module loaded` and `one,two` and moves on to `#message`, the `postMessage` step, which is where it
+now stops — so what is left before a page runs unaided is **`postMessage` origins** and the
+**`WebSocket` construction shim**, plus the worker gap above. The hammerhead column is unchanged
+(PASS) and the inline body costs it nothing: these are engine files, and the old path never loads
+them.
+
 ## What the native engine cannot do yet (the known-gaps list)
 
 Explicit, so that a failure is a gap and not a surprise. Each is pinned by a test that
@@ -490,9 +517,11 @@ says which it is.
   `CLIENT_BUNDLE`, so a page cannot be handed a rewritten script without them, and only then
   did `engine/adapter.cjs`'s `rewrite()` start answering kind `script` from the pass. A body
   naming none of the constructs is returned by a regex before any parse, so an unrelated script
-  costs nothing. What the pass does not reach is named in that file's own header: member access
-  (`window.location`), static `import`/`export` specifiers, binding positions, `typeof`/`delete`,
-  and `import.meta` besides `.url`.
+  costs nothing. Static `import`/`export` specifiers have since joined the list — the browser
+  fetches those modules itself, so there is no call site for a shim to wrap — with bare names left
+  bare because an import map is the browser's to apply. What the pass does not reach is named in
+  that file's own header: member access (`window.location`), bare specifiers, binding positions,
+  `typeof`/`delete`, and `import.meta` besides `.url`.
 - **`engine/client/`** — the realm's `location`, the DOM URL properties, the
   `fetch`/`XMLHttpRequest` shim and `document.cookie` exist (all as shims to be installed,
   the first two with their tables pinned against the old engine's), and now so do the
@@ -664,8 +693,10 @@ says which it is.
   which a native-mode process cannot start.
 - **`viewer.cjs` and `worker-module-runtime.cjs`** still call the old engine's page and
   script processors by name, which is job 2 rather than the door's problem.
-- **`srcdoc` and `<template>`** are deferred in `rewrite-html.cjs`, and a `<link>`
-  stylesheet's `:hover` handling is still unmeasured.
+- **`srcdoc` and an importmap's values** are deferred in `rewrite-html.cjs` (a
+  `<template>` is *not* — a scanner reads its children as the markup they are in the
+  bytes, which is the one place this design beats the one it replaces; see its header),
+  and a `<link>` stylesheet's `:hover` handling is still unmeasured.
 
 ## Verification and parity
 

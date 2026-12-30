@@ -2,7 +2,7 @@
 // HTML rewriting for the native engine: the URL-bearing attributes of a document,
 // the URLs inside `style` attributes and `<style>` bodies, and nothing else.
 //
-// `rewriteHtml(html, {url, style})`
+// `rewriteHtml(html, {url, style, script, baseUrl})`
 //   url(value, where)   — returns the value to write. `where` is
 //                         {tag, attribute} for an attribute, plus `candidate: true`
 //                         for one entry of a srcset list, or `{css: true}` for a
@@ -11,6 +11,16 @@
 //   style(css, where)   — optional; defaults to this directory's CSS pass with the
 //                         same `url`. A caller with a different stylesheet story
 //                         (an inline `<style>` is a stylesheet of its own) passes one.
+//   script(js, where)   — optional; defaults to this directory's JS pass with the same
+//                         `url` and `baseUrl`. `where` carries `sourceType` ('module'
+//                         for `type="module"`, else 'script'). A caller whose resolver
+//                         declines its own output — a proxy URL is already requestable —
+//                         passes one, which is what `adapter.cjs` does for both an
+//                         external and an inline body so the two cannot disagree.
+//   baseUrl             — the document's own destination: what an inline script's
+//                         `import.meta.url` becomes and what its specifiers resolve
+//                         against. An *external* script resolves against itself, and its
+//                         own pass has that; here it is the document.
 //
 // WHAT THIS IS NOT
 //
@@ -26,9 +36,19 @@
 // settled now, not pending: `engine/client/dom-urls.js` virtualises the pair, and its
 // not-a-request guard is why a `javascript:` href stays as written.
 //
-// Deferred on purpose, and named so the next reader is not surprised: `<script>` bodies
-// (rewrite-js) and `srcdoc` (a nested document, so a nested pass — unescape, rewrite against
-// the parent's base, re-escape without double-escaping). `<template>` is *not* on that list,
+// A `<script>` **body** is this pass's, and hands it to `rewrite-js` rather than reading it as
+// markup: a document's inline module is not a request the door could rewrite on its own way out,
+// and an inline `import "…"` is fetched by the browser exactly as written (which is how a fixture
+// module came to ask an HTTPS realm for a bare `http://…` URL and be refused it as mixed content).
+// Only two shapes are skipped, both by what the author wrote rather than by what this pass
+// would like: a script with a `src` (the browser ignores its body), and a script whose `type` is
+// not JavaScript — a `application/json` or `importmap` block is data the page reads back as text,
+// and rewriting it would parse JSON as JavaScript and edit a string the page compares against.
+//
+// Still deferred, and named so the next reader is not surprised: `srcdoc` (a nested document, so
+// a nested pass — unescape, rewrite against the parent's base, re-escape without
+// double-escaping), and an importmap's *values*, which are URLs but not JavaScript.
+// `<template>` is *not* on that list,
 // which is the one place this design beats the one it replaces: parse5 keeps a template's
 // children in `content` rather than `childNodes`, so the old engine had to be patched to walk
 // them at all (`template-patch.cjs`, whose reason for existing was ad markup cloned in with
@@ -44,6 +64,7 @@
 // `ping` is deliberately absent: it is a beacon, and the deployed engine drops it.
 
 const {rewriteCss} = require('./rewrite-css.cjs');
+const {rewriteJs} = require('./rewrite-js.cjs');
 const {splitCandidates} = require('./srcset.cjs');   // the candidate-list rule, shared with the old engine's patch
 
 // Tag -> the attributes whose value is a URL. Case-insensitive, as HTML is.
@@ -145,11 +166,30 @@ function rewriteAttributeValue(value, where, url) {
   return url(decodeEntities(value), where);
 }
 
+// A `<script>` body is JavaScript only when the author says so, and the two ways of saying it are
+// a `type` and the absence of one. Everything else is a **data** block the page reads with
+// `JSON.parse` or `textContent`: rewriting it would parse JSON as JavaScript — `{"imports": …}`
+// *does* parse, as a block with a labeled statement, which is how a silent wrong answer gets in —
+// and would edit strings the page later compares against. `importmap` is deliberately absent: its
+// values are URLs, but they are JSON URLs, and an import map is the browser's to apply (see the
+// header). Unknown types are data, because the browser that runs the page agrees.
+const JAVASCRIPT_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript',
+  'application/x-javascript', 'text/ecmascript', 'application/ecmascript', 'text/jscript', 'text/livescript']);
+
+// An attribute value, in the form a comparison wants: HTML is case-insensitive and an author may
+// write `TYPE="MODULE"`, and a value that is absent compares as the empty string (which is how a
+// `<script>` with no `type` at all lands in `JAVASCRIPT_TYPES`).
+const lower = value => String(value === undefined || value === null ? '' : value).toLowerCase();
+
 // The attributes a rewrite has to know but that may sit *after* the one being rewritten:
-// `<link href="/a" rel="import">` names an import whichever order the author wrote the two
-// in. Only `link` needs them today, so only `link` pays for walking the tag twice.
+// `<link href="/a" rel="import">` names an import whichever order the author wrote the two in,
+// and `<script type="module">import …</script>` says whether its body is a module whichever
+// order the two sit in. Only these tags need them today, so only they pay for walking twice.
+const CONTEXT_ATTRIBUTES = {link: new Set(['rel', 'as']), script: new Set(['src', 'type'])};
+
 function contextAttributes(html, from, tag) {
-  if (tag !== 'link') return {};
+  const wanted = CONTEXT_ATTRIBUTES[tag];
+  if (!wanted) return {};
   const found = {};
   let scan = from;
   while (scan < html.length) {
@@ -159,13 +199,17 @@ function contextAttributes(html, from, tag) {
     if (html[k] === '/') { scan = k + 1; continue; }                     // a stray slash
     const attribute = readAttribute(html, k);
     const name = attribute.name && attribute.name.toLowerCase();
-    if ((name === 'rel' || name === 'as') && attribute.value !== null) found[name] = attribute.value;
+    if (name && wanted.has(name) && attribute.value !== null) found[name] = attribute.value;
     scan = Math.max(attribute.end, k + 1);
   }
   return found;
 }
 
-function rewriteHtml(html, {url, style = (css, where) => rewriteCss(css, value => url(value, {...where, css: true}))}) {
+function rewriteHtml(html, {url, baseUrl = null,
+  style = (css, where) => rewriteCss(css, value => url(value, {...where, css: true})),
+  script = (js, where) => rewriteJs(js, {
+    baseUrl, sourceType: where.sourceType, resolve: value => url(value, where),
+  })} = {}) {
   if (!html || typeof html !== 'string') return html;
   let out = '';
   let i = 0;
@@ -226,14 +270,21 @@ function rewriteHtml(html, {url, style = (css, where) => rewriteCss(css, value =
     i = end;
 
     if (RAW_TEXT_ELEMENTS.has(tag)) {
-      // The content runs to the matching close tag, and only a stylesheet is read
-      // as anything. A `<script>` body is rewrite-js's; `textarea`/`title` are text.
+      // The content runs to the matching close tag, and two kinds of content are read as
+      // something: a stylesheet for its URLs, a script body for its constructs.
+      // `textarea`/`title` are text, whatever a `<script>` inside a `<title>` looks like.
       const close = new RegExp(`</${tag}\\s*>`, 'i');
       const rest = html.slice(i);
       const found = close.exec(rest);
       const end = i + (found ? found.index : rest.length);
       const content = html.slice(i, end);
-      out += tag === 'style' ? style(content, {tag, attribute: null}) : content;
+      if (tag === 'style') out += style(content, {tag, attribute: null});
+      else if (tag === 'script' && !('src' in context) && JAVASCRIPT_TYPES.has(lower(context.type)))
+        // `where` says what the body *is*, because the pass it is handed to cannot read the tag:
+        // `type="module"` is the only way to know `import` is grammar here rather than a syntax
+        // error, and the same `tag` is what makes a URL it writes carry the script's own type.
+        out += script(content, {tag, attribute: null, sourceType: lower(context.type) === 'module' ? 'module' : 'script'});
+      else out += content;
       i = end;
     }
   }

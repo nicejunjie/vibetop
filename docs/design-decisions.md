@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_676 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_677 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -699,6 +699,7 @@ _676 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a native WebSocket is dialled from a URL whose destination says `http`](#browser-lite-a-native-websocket-is-dialled-from-a-url-whose-destination-says-http)
 - [Browser Lite: a site is told the requester's own origin, for a request and for a socket alike](#browser-lite-a-site-is-told-the-requesters-own-origin-for-a-request-and-for-a-socket-alike)
 - [Browser Lite: a page names a stranger's realm itself, and its config is a script a worker can run](#browser-lite-a-page-names-a-strangers-realm-itself-and-its-config-is-a-script-a-worker-can-run)
+- [Browser Lite: a module's static specifier is fetched by the browser, and the inline body that never reached a JS pass](#browser-lite-a-modules-static-specifier-is-fetched-by-the-browser-and-the-inline-body-that-never-reached-a-js-pass)
 
 <!-- END TOC -->
 
@@ -25716,3 +25717,54 @@ served bytes in a context that has `self` and no `window` rather than by reading
 same sharing bit once more in the bundle list: `realm-host.js` lives in `proxy/`, beside the registry
 it must agree with, so its entry is `../../realm-host.js` from `engine/client/` — one `../` too few
 is a door that refuses to boot, since `native-client.cjs` reads the bundle at startup on purpose.
+
+## Browser Lite: a module's static specifier is fetched by the browser, and the inline body that never reached a JS pass
+
+**Symptom.** The native-engine fixture column stopped at `#module`, and the log said why in
+Chromium's own words: `Mixed Content: The page at 'https://ui…:18992/' was loaded over HTTPS, but
+requested an insecure script 'http://c.source-three.test/module.js'`. A bare site URL where a proxy
+URL belonged — while the *relative* specifiers in the very same script had been loading all along,
+which is what made this look like a scheme problem rather than a rewriting one.
+
+**Cause.** Two gaps wearing one error message. **(1)** `engine/rewrite-js.cjs` rewrote dynamic
+`import(expr)` and not static `import … from "…"`. The difference is *who does the fetching*: a
+dynamic import is a call the page makes, so a runtime helper can wrap it, whereas a static specifier
+is resolved and fetched by the browser before a line of the importer runs — no shim is installed
+yet, so the specifier has to leave the server as an address the browser can request. Relative
+specifiers hid the gap by accident: a module's own address is a proxy URL whose last path segment is
+the site's URL, so `./x.js` happens to resolve into the right directory. Absolute specifiers are
+fetched exactly as written, and reached an HTTPS realm as a bare `http://`. **(2)** Fixing that did
+not move the column at all. The fixture's module is *inline*, and `engine/rewrite-html.cjs` — which
+hands a `<style>` body to the CSS pass — passed a `<script>` body straight through, a deferral named
+in its own header. The JS pass was correct and unreachable.
+
+**Fix.** `rewrite-js.cjs` resolves the `source` of `import … from "…"`, side-effect `import "…"`
+and `export … from "…"` — the same three declarations the old engine's `static-import` transformer
+matches, which is the parity statement — as a span edit like every other edit it makes, and hands
+bare names to `module-specifier.cjs`, which says keep bare names bare. `rewrite-html.cjs` gained a
+`script(source, where)` callback beside `style(css, where)`, plus `baseUrl`: it skips a script with a
+`src` (the browser ignores its body) and one whose `type` is not JavaScript, decides the grammar from
+`type="module"`, and hands the rest to the JS pass. `engine/adapter.cjs` passes the *same* declining
+resolver to both an inline body and an external one — a script body can name a proxy URL it read back
+at runtime, and wrapping that again builds a realm inside a realm. Measured, in order: a served
+module's two URL specifiers came back as proxy URLs on **two different realm hosts** (one per origin,
+so a stranger's bytes never sit on the page's own origin), `chalk` untouched, each site URL mentioned
+once, and neither specifier dialled — the door resolves the name, the browser does the fetching; then
+the column read `module loaded` and `one,two` and moved on to the `postMessage` step, with the
+hammerhead column unchanged (PASS).
+
+**Rejected.** A runtime shim for static specifiers, which is not a trade-off but an impossibility —
+nothing of ours runs first. Rewriting bare specifiers as well, which takes the import map away from
+the browser that is about to apply it. Rewriting every raw-text body, which bites on the data blocks:
+`application/json` and `importmap` are text the page reads back, and `{"imports": …}` *does* parse as
+JavaScript (a block with a labeled statement), so the wrong answer there is a silently edited string
+rather than a thrown error — the one failure mode a proxy pass should never offer. And letting
+`rewrite-html.cjs` own the resolver instead of receiving one, which would have put the "declines its
+own output" rule in a second place, where it could quietly disagree with the first.
+
+**Trap worth naming.** An inline body is now the only place `__vt$loc(location)` can appear *before*
+the bundle's own script tag, because a document's inline script is not a request the door can rewrite
+on its way out. So the splice order is load-bearing in a new way: `engine/inject.cjs` puts the bundle
+before the first script inside `<head>` and at the front of the document otherwise, and
+`gateway-native.test.cjs` asserts that ordering against a page with an inline module rather than
+trusting the comment that promises it.
