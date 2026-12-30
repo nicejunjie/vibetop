@@ -1,0 +1,287 @@
+'use strict';
+// JavaScript rewriting for the native engine: span edits over a parsed script,
+// for a deliberately short named list. Everything that is not on the list
+// travels exactly as the author wrote it and is answered at runtime instead —
+// by the realm shim, or by the browser itself. Half a JavaScript rewrite is
+// worse than none, so the list is a list and not a vibe.
+//
+// `rewriteJs(source, {sourceType, baseUrl, resolve})` returns the script with
+// its edits applied, or the script unchanged:
+//
+//   sourceType — 'script' (default) or 'module'; a source that will not parse
+//                as the one asked for is retried as the other before it is
+//                given up on.
+//   baseUrl    — the script's own destination URL as the site wrote it. It is
+//                what `import.meta.url` becomes and what a dynamic specifier
+//                is resolved against; without it those two are left alone.
+//   resolve    — takes a dynamic-import specifier as written and returns the
+//                URL to write, resolving it against the script's own URL: the
+//                exact contract `rewrite-css.cjs` gives, carried by the same
+//                kind of bound function. It must answer its own output
+//                unchanged — a proxy URL is already an address the browser can
+//                request — which is what makes a rewritten literal survive a
+//                second pass. Without it even a literal specifier goes
+//                through the helper.
+//
+// Every rewrite is a byte-range replacement — the AST is consulted for where a
+// construct starts and what it is, never reprinted — so comments, strings,
+// formatting and everything not on the list survive byte for byte, and
+// rewriting an already-rewritten script returns the same bytes (the guards are
+// in `decide`, and `rewrite-js.test.js` runs the whole corpus twice).
+//
+// THE NAMED LIST, AND WHAT EACH SITE BECOMES
+//
+//   location       → __vt$loc(location)     assignment: __vt$loc(location).href = …
+//   top / parent   → __vt$top(top) / __vt$parent(parent)
+//   import(expr)   → import("<resolved>") for a literal specifier, else
+//                    import(__vt$moduleUrl(expr, "<baseUrl>"))
+//   import.meta.url → "<baseUrl>"           (a literal, not a helper call)
+//   eval(code)     → eval(__vt$code(code)), and likewise the last argument of
+//                    new Function(…) — the body is the only URL-bearing part.
+//
+// `location` is on the list because the native accessor leaks the realm host:
+// a SPA router that reads `bl-u1000-…` out of `location.hostname` writes it
+// into links and next-turn URLs, and the site then redirects to an address
+// that does not exist. `top` and `parent` are here because a bare read of
+// them reaches past the realm into Lite's own UI frame — the LiveIntent loop
+// `for (o = window; o !== top; o = o.parent)` compared a native `top` with an
+// instrumented `parent`, never matched, and grew an array until the tab ran
+// out of memory (weather.com; `top-level-patch.cjs` has the full story).
+// Dynamic `import(expr)` and `import.meta.url` are the Vite/webpack chunk
+// loaders and the WASM worker bootstrap; `eval`/`new Function` are the sinks
+// where a string built from a realm URL can still be rewritten.
+//
+// A rewritten read takes its own value as an argument on purpose, because
+// that is how a shadowed binding survives without scope analysis: inside
+// `function f(location) { … }` the argument still evaluates to the parameter,
+// and `__vt$loc` swaps the realm's location in only when the value it is
+// handed *is* the native one. `top-level-patch.cjs` set this pattern for
+// `top`; the helpers are the ones that know what a realm value looks like.
+//
+// THE HELPER VOCABULARY
+//
+// The replacement text names five globals, exported as `JS_HELPERS`, that the
+// client bundle must define before a rewritten script runs — the same
+// dependency the old engine's `__get$Loc`/`__vt$top` helpers had on
+// hammerhead.js. Defining them in `engine/client/` is the wiring step this
+// module deliberately does not make.
+//
+// WHY A VENDORED PARSER AND NOT A SCANNER
+//
+// Every trap on this file's own test list — `/=location/` is a regex, `a /
+// location / 2` is division, `"location"` is a string, `{location: 1}` is a
+// key, `import.meta.url` inside a template is text — is a *lexer* fact, and a
+// scanner has to re-derive each one and still cannot separate `}`-then-`/`
+// after a block from `}`-then-`/` after an object literal on minified code.
+// The plan's external review rejected a parser-free pass for exactly this;
+// acorn settles all of it once. It is *vendored* rather than required from
+// `node_modules` because `independence.test.js` forbids the engine any bare
+// require, and a native-only host may not have the old engine's dependency
+// tree installed at all: the parser has to be a file in the release. And it is
+// *current* rather than frozen because the frozen acorn 8.7.0 copy is a known
+// correctness tax (pdf.js's `v`-flag regex worker was a 500); this parser
+// cannot repeat that, because a source it cannot parse is returned untouched
+// — new syntax is a missed rewrite here, never a broken page. Upgrading is
+// replacing `vendor/acorn.js` and bumping the version pinned in the test.
+//
+// WHAT IS DELIBERATELY NOT HERE
+//
+// Member access (`window.location`, `a.top`) — the realm shim answers those
+// properties at runtime. Static `import`/`export` specifiers — the browser
+// resolves them against the module's own proxy URL, and specifier
+// normalisation is `module-specifier.cjs`'s problem to match, not this pass's.
+// `import.meta` besides `.url`. Destructuring targets (`{location} = o`) and
+// every other binding position. `typeof`/`delete` of a name — `typeof top` in
+// a dedicated worker must stay `typeof` to be safe at all. And a parse failure
+// of any kind, which is the whole script unchanged.
+
+const acorn = require('./vendor/acorn.js');
+
+// The globals the rewritten text names; the client bundle owes all five.
+const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$moduleUrl', '__vt$code'];
+
+// Bare reads of these become calls of their helper, with the value passed
+// through so a shadowed binding survives (see the header).
+const NAMES = {location: '__vt$loc', top: '__vt$top', parent: '__vt$parent'};
+
+const FUNCTION_TYPES = /^(?:Function|Class)(?:Declaration|Expression)$/;
+
+function isNode(value) {
+  return value !== null && typeof value === 'object' && typeof value.type === 'string';
+}
+
+function parseScript(source, sourceType) {
+  // The flags are the ones the deployed engine runs with (`allowAwaitOutsideFunction`
+  // is a Browser Lite patch of its own), plus the classic-script tolerations that
+  // cost nothing when deciding spans: this pass never rejects a page for grammar a
+  // browser accepted.
+  try {
+    return acorn.parse(source, {
+      ecmaVersion: 'latest', sourceType,
+      allowAwaitOutsideFunction: true, allowReturnOutsideFunction: true,
+      allowImportExportEverywhere: true, allowHashbang: true,
+    });
+  } catch { return null; }
+}
+
+// True when `node` is the sole argument of one of our own helper calls — the
+// guard that makes `__vt$top(top)` survive a second pass instead of becoming
+// `__vt$top(__vt$top(top))`. `top-level-patch.cjs` needed the same guard.
+function isHelperArgument(node, parent) {
+  return parent && parent.type === 'CallExpression' && parent.arguments.length === 1
+    && parent.arguments[0] === node && parent.callee && parent.callee.type === 'Identifier'
+    && JS_HELPERS.includes(parent.callee.name);
+}
+
+function isCodeCall(node) {
+  return node.type === 'CallExpression' && node.callee && node.callee.type === 'Identifier'
+    && node.callee.name === '__vt$code';
+}
+
+// The body of a `Function(...)` sink: wrap the last argument, which is the
+// only part that can carry a URL. Zero arguments, or a spread tail, or a body
+// already wrapped — no edit.
+function functionSink(node) {
+  if (node.arguments.length === 0) return null;
+  const last = node.arguments[node.arguments.length - 1];
+  if (last.type === 'SpreadElement' || isCodeCall(last)) return null;
+  return {start: last.start, end: last.end, prefix: '__vt$code(', suffix: ')'};
+}
+
+// One node, one answer: null (leave it), a replacement (`text`), or a wrap
+// (`prefix`/`suffix` around the same span, so edits nested inside survive).
+function decide(node, parent, grand, {baseUrl, resolve}) {
+  if (node.type === 'Identifier') {
+    const helper = NAMES[node.name];
+    if (!helper || !parent) return null;
+    // `a.location` / `a?.location`: a property name is not a read of the name.
+    if (parent.type === 'MemberExpression' && parent.property === node && !parent.computed) return null;
+    // `{location: 1}`, `location() {}`, `class { location = 1 }`: keys, ditto.
+    if ((parent.type === 'Property' || parent.type === 'MethodDefinition' || parent.type === 'PropertyDefinition')
+      && parent.key === node && !parent.computed) return null;
+    // `{location}` in a literal is a read wearing a key; in a pattern it binds.
+    if (parent.type === 'Property' && parent.shorthand && parent.value === node) {
+      if (grand && grand.type === 'ObjectPattern') return null;
+      return {start: node.start, end: node.end, text: node.name + ': ' + helper + '(' + node.name + ')'};
+    }
+    // Binding positions: the name is being introduced, not read.
+    if (parent.type === 'VariableDeclarator' && parent.id === node) return null;
+    if (parent.type === 'CatchClause' && parent.param === node) return null;
+    if (parent.type === 'RestElement' || parent.type === 'ArrayPattern' || parent.type === 'ObjectPattern') return null;
+    if (parent.type === 'AssignmentPattern' && parent.left === node) return null;
+    if (FUNCTION_TYPES.test(parent.type) && (parent.id === node || parent.params.includes(node))) return null;
+    if ((parent.type === 'ForInStatement' || parent.type === 'ForOfStatement') && parent.left === node) return null;
+    if (/^Import.*Specifier$/.test(parent.type) || parent.type === 'ExportSpecifier') return null;
+    if (parent.type === 'LabeledStatement' || parent.type === 'BreakStatement' || parent.type === 'ContinueStatement') return null;
+    // `typeof top` must stay safe where `top` does not exist (a worker);
+    // `delete location` is a property question, not a read.
+    if (parent.type === 'UnaryExpression' && (parent.operator === 'typeof' || parent.operator === 'delete')) return null;
+    if (parent.type === 'UpdateExpression') return null;   // `top++` is nobody's location write
+    if (isHelperArgument(node, parent)) return null;
+    // An assignment target: `location = v` means `location.href = v`, and the
+    // `.href` form carries compound and logical assignment with it
+    // (`location += '/x'`). `top = x` is not this pass's to interpret.
+    if ((parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression') && parent.left === node) {
+      if (node.name !== 'location') return null;
+      return {start: node.start, end: node.end, text: helper + '(' + node.name + ').href'};
+    }
+    return {start: node.start, end: node.end, text: helper + '(' + node.name + ')'};
+  }
+
+  // `import.meta.url` is the module's own address, and the page must read the
+  // site's address; the server knows it, so this one edit needs no helper.
+  // `import.meta` alone, or `import.meta["url"]`, are runtime questions.
+  if (node.type === 'MetaProperty' && baseUrl && node.meta && node.meta.name === 'import'
+    && parent && parent.type === 'MemberExpression' && !parent.computed && parent.object === node
+    && parent.property && parent.property.name === 'url')
+    return {start: parent.start, end: parent.end, text: JSON.stringify(baseUrl)};
+
+  if (node.type === 'ImportExpression' && node.source) {
+    const arg = node.source;
+    if (arg.type === 'CallExpression' && arg.callee && arg.callee.type === 'Identifier'
+      && arg.callee.name === '__vt$moduleUrl') return null;   // already wrapped
+    if (arg.type === 'Literal' && typeof arg.value === 'string' && typeof resolve === 'function') {
+      const resolved = resolve(arg.value);
+      // Declined, or already an answer this builder gave: leave the literal be.
+      if (!resolved || resolved === arg.value) return null;
+      return {start: arg.start, end: arg.end, text: JSON.stringify(resolved)};
+    }
+    // Not a literal the server could resolve: the helper resolves it at run
+    // time, against the same base — embedded, because a chunk loader inside a
+    // worker has no document to fall back to.
+    return {start: arg.start, end: arg.end, prefix: '__vt$moduleUrl(', suffix: ', ' + JSON.stringify(baseUrl || '') + ')'};
+  }
+
+  // The sinks. `eval(x)` keeps its callee, so it stays a *direct* eval —
+  // only the string is handed to the helper, which rewrites realm URLs inside
+  // it or returns it as written. `window.eval(x)` is a member call and stays.
+  if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+    const callee = node.callee;
+    if (!callee || callee.type !== 'Identifier') return null;
+    if (callee.name === 'Function') return functionSink(node);
+    if (node.type === 'CallExpression' && callee.name === 'eval') {
+      if (node.arguments.length !== 1) return null;
+      const arg = node.arguments[0];
+      if (arg.type === 'SpreadElement' || isCodeCall(arg)) return null;
+      return {start: arg.start, end: arg.end, prefix: '__vt$code(', suffix: ')'};
+    }
+  }
+  return null;
+}
+
+function collect(ast, source, options) {
+  const edits = [];
+  (function visit(node, parent, grand) {
+    const edit = decide(node, parent, grand, options);
+    if (edit) edits.push(edit);
+    for (const key of Object.keys(node)) {
+      if (key === 'type') continue;
+      const value = node[key];
+      if (Array.isArray(value)) {
+        for (const item of value) if (isNode(item)) visit(item, node, parent);
+      } else if (isNode(value)) visit(value, node, parent);
+    }
+  })(ast, null, null);
+  return edits;
+}
+
+// Edits are disjoint or nested (a wrap around the argument it wraps), never
+// partially overlapping, so a recursive render applies them outermost-first
+// with the nested text spliced into the wrap.
+function applyEdits(source, edits) {
+  if (!edits.length) return source;
+  // Outer before inner at equal starts; a wrap before a replacement that
+  // shares its span (`import(import.meta.url)`), so the replacement lands
+  // inside the wrap instead of swallowing it.
+  edits.sort((a, b) => a.start - b.start || b.end - a.end
+    || (a.text === undefined ? 0 : 1) - (b.text === undefined ? 0 : 1));
+  return render(source, edits, 0, source.length);
+}
+
+function render(source, edits, lo, hi) {
+  let out = '', pos = lo, i = 0;
+  while (i < edits.length) {
+    const edit = edits[i];
+    let j = i + 1;
+    while (j < edits.length && edits[j].start < edit.end) j++;
+    out += source.slice(pos, edit.start);
+    out += edit.text !== undefined ? edit.text
+      : edit.prefix + render(source, edits.slice(i + 1, j), edit.start, edit.end) + edit.suffix;
+    pos = edit.end;
+    i = j;
+  }
+  return out + source.slice(pos, hi);
+}
+
+function rewriteJs(source, {sourceType = 'script', baseUrl = null, resolve = null} = {}) {
+  if (!source || typeof source !== 'string') return source;
+  // A script that never mentions one of the named constructs needs no parse:
+  // this test is cheap and the parse is not.
+  if (!/\b(?:location|top|parent|eval|Function|import)\b/.test(source)) return source;
+  let ast = parseScript(source, sourceType);
+  if (!ast && sourceType !== 'module') ast = parseScript(source, 'module');
+  if (!ast) return source;   // grammar the vendored parser predates: untouched, not a 500
+  return applyEdits(source, collect(ast, source, {baseUrl, resolve}));
+}
+
+module.exports = {rewriteJs, JS_HELPERS};

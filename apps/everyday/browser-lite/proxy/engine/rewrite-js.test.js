@@ -1,0 +1,231 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { rewriteJs, JS_HELPERS } = require('./rewrite-js.cjs');
+
+// The resolver marks what it was asked about and how the answer comes back —
+// the `rewrite-css.test.js` trick — with one extra duty: it must answer its
+// own output unchanged, because that is the resolver contract a real proxy-URL
+// builder keeps (a proxy URL is already an address the browser can request),
+// and the double-pass tests below depend on it. Like the real one it resolves
+// against the script's own URL and proxies the answer.
+const BASE = 'https://site.example/app/main.js';
+const PROXY = spec => (/^P<.*>$/.test(spec) ? spec : 'P<' + new URL(spec, BASE).href + '>');
+const run = (source, options) => rewriteJs(source, {baseUrl: BASE, resolve: PROXY, ...options});
+
+test('the vendored parser is the file the header names', () => {
+  // The provenance recorded in vendor/acorn.js: an upgrade replaces the file
+  // and bumps this line, so a silent swap of parser copies is a test failure.
+  assert.equal(require('./vendor/acorn.js').version, '8.19.2');
+});
+
+test('a bare location read becomes the realm location, and an assignment its href', () => {
+  assert.equal(run('var here = location;'), 'var here = __vt$loc(location);');
+  assert.equal(run('if (location.href) x();'), 'if (__vt$loc(location).href) x();');
+  assert.equal(run('location = "/next";'), '__vt$loc(location).href = "/next";',
+    'assigning a location means assigning its href, so the edit says that');
+  assert.equal(run('location.href = "/next";'), '__vt$loc(location).href = "/next";');
+  assert.equal(run('location += "/x";'), '__vt$loc(location).href += "/x";',
+    'compound assignment carries the same meaning on the href form');
+  assert.equal(run('f(location, location.hash);'), 'f(__vt$loc(location), __vt$loc(location).hash);');
+});
+
+test('top and parent are wrapped reads, and the weather.com loop is the fixture', () => {
+  // The LiveIntent loop that grew an array until the tab ran out of memory
+  // (top-level-patch.cjs): only the bare `top` is a free identifier here.
+  assert.equal(run('for (o = window; o !== top; o = o.parent) a.push(o);'),
+    'for (o = window; o !== __vt$top(top); o = o.parent) a.push(o);');
+  assert.equal(run('parent.postMessage(m, "*");'), '__vt$parent(parent).postMessage(m, "*");');
+  assert.equal(run('var t = top, p = parent;'), 'var t = __vt$top(top), p = __vt$parent(parent);');
+});
+
+test('a regex literal containing location is text', () => {
+  assert.equal(run('var re = /=location/;'), 'var re = /=location/;');
+  assert.equal(run('var re = /a\\/location/.test(s);'), 'var re = /a\\/location/.test(s);');
+});
+
+test('division that looks like a regex start is division', () => {
+  // A scanner that reads `/ location /` as a regex skips the read; a parser
+  // already knows the `/` after an operand divides.
+  assert.equal(run('var r = a / location / 2;'), 'var r = a / __vt$loc(location) / 2;');
+  assert.equal(run('var r = a / b / 2, here = location.href;'),
+    'var r = a / b / 2, here = __vt$loc(location).href;');
+});
+
+test('a string "location" and a key location: are neither reads', () => {
+  assert.equal(run('var s = "location";'), 'var s = "location";');
+  assert.equal(run("var s = 'top' in window;"), "var s = 'top' in window;");
+  assert.equal(run('var o = {location: 1, top: 2};'), 'var o = {location: 1, top: 2};');
+  assert.equal(run('var o = {location() { return 1 }};'), 'var o = {location() { return 1 }};',
+    'a method named location is a key too');
+});
+
+test('member access is not a bare read', () => {
+  assert.equal(run('a.location; a?.location; a["location"]; a.top;'), 'a.location; a?.location; a["location"]; a.top;');
+  assert.equal(run('window.location.href;'), 'window.location.href;',
+    'the realm shim answers the property at runtime; this pass leaves it written');
+  assert.equal(run('obj[location];'), 'obj[__vt$loc(location)];',
+    'computed, the property really is a read of the name');
+});
+
+test('bindings are not reads, and a shadowed read still passes its value', () => {
+  assert.equal(run('const location = {href: "x"};'), 'const location = {href: "x"};');
+  assert.equal(run('function f(location) {}'), 'function f(location) {}');
+  // The read inside is rewritten, but as `__vt$loc(location)` — the argument
+  // is the parameter, and the helper only swaps in the realm location when it
+  // is handed the native one. No scope analysis needed to be right.
+  assert.equal(run('function f(location) { return location.href }'),
+    'function f(location) { return __vt$loc(location).href }');
+  assert.equal(run('const {location} = o; const {parent: p} = o;'),
+    'const {location} = o; const {parent: p} = o;', 'destructuring binds');
+  assert.equal(run('try { x() } catch (top) {}'), 'try { x() } catch (top) {}');
+  assert.equal(run('class A { location = 1 }'), 'class A { location = 1 }');
+});
+
+test('a shorthand property is a read wearing a key', () => {
+  assert.equal(run('var o = {top};'), 'var o = {top: __vt$top(top)};');
+  assert.equal(run('var o = {location};'), 'var o = {location: __vt$loc(location)};');
+});
+
+test('typeof and delete keep the name bare, and so does a label', () => {
+  assert.equal(run('if (typeof top === "undefined") go();'), 'if (typeof top === "undefined") go();',
+    'a dedicated worker has no `top`; typeof is the only safe read of it');
+  assert.equal(run('delete location;'), 'delete location;');
+  assert.equal(run('top: for (;;) { break top; }'), 'top: for (;;) { break top; }');
+});
+
+test('a comment mentioning location is a comment', () => {
+  assert.equal(run('// location is the realm host\nvar a = 1;'), '// location is the realm host\nvar a = 1;');
+  assert.equal(run('/* top */ var a = location;'), '/* top */ var a = __vt$loc(location);');
+});
+
+test('a template literal is text up to its substitutions', () => {
+  assert.equal(run('var t = `import.meta.url is not rewritten`;'), 'var t = `import.meta.url is not rewritten`;');
+  assert.equal(run('var t = `${location.href}`;'), 'var t = `${__vt$loc(location).href}`;');
+  assert.equal(run('var t = `${`nested ${parent}`}`;'), 'var t = `${`nested ${__vt$parent(parent)}`}`;',
+    'nested templates still find the read');
+});
+
+test('a literal dynamic import is resolved by the server, an expression by the helper', () => {
+  assert.equal(run('await import("./chunk.js");'), 'await import("P<https://site.example/app/chunk.js>");');
+  assert.equal(run("await import('/deep/x.js');"), 'await import("P<https://site.example/deep/x.js>");',
+    'an absolute-path specifier is exactly the one the browser cannot resolve against a proxy URL');
+  assert.equal(run('import(name).then(go);'),
+    'import(__vt$moduleUrl(name, "https://site.example/app/main.js")).then(go);');
+  assert.equal(run('import(chunkMap[id]).then(go);'),
+    'import(__vt$moduleUrl(chunkMap[id], "https://site.example/app/main.js")).then(go);');
+  assert.equal(run('import(`./dyn.js`).then(go);'),
+    'import(__vt$moduleUrl(`./dyn.js`, "https://site.example/app/main.js")).then(go);',
+    'a no-substitution template is still an expression to this pass');
+});
+
+test('without the server pieces, imports go through the helper rather than being skipped', () => {
+  assert.equal(rewriteJs('import("./chunk.js");', {baseUrl: BASE}),
+    'import(__vt$moduleUrl("./chunk.js", "https://site.example/app/main.js"));');
+  assert.equal(rewriteJs('import(name);', {resolve: PROXY}),
+    'import(__vt$moduleUrl(name, ""));',
+    'no base to embed: the helper falls back to the document, which is all anyone has');
+  assert.equal(rewriteJs('import(name);'), 'import(__vt$moduleUrl(name, ""));');
+});
+
+test('import.meta.url becomes the script destination', () => {
+  assert.equal(run('const u = import.meta.url;'), 'const u = "https://site.example/app/main.js";');
+  assert.equal(rewriteJs('const u = import.meta.url;', {baseUrl: BASE}),
+    'const u = "https://site.example/app/main.js";');
+  assert.equal(rewriteJs('const u = import.meta.url;'), 'const u = import.meta.url;',
+    'without the script own address there is nothing honest to write');
+  assert.equal(run('const m = import.meta;'), 'const m = import.meta;', 'only .url is on the list');
+  assert.equal(run('const u = import.meta["url"];'), 'const u = import.meta["url"];');
+  assert.equal(run('import(import.meta.url);'),
+    'import(__vt$moduleUrl("https://site.example/app/main.js", "https://site.example/app/main.js"));',
+    'the WASM-worker idiom: the replacement lands inside the wrap, not instead of it');
+});
+
+test('static import and export specifiers travel untouched', () => {
+  assert.equal(run('import def from "./other.js"; export {def};'),
+    'import def from "./other.js"; export {def};',
+    'the browser resolves a static specifier against the module proxy URL; that is runtime, not this list');
+});
+
+test('eval keeps its callee and the string goes to the helper', () => {
+  assert.equal(run('eval(code);'), 'eval(__vt$code(code));',
+    'the callee stays the identifier eval, so it is still a direct eval');
+  assert.equal(run('eval("x" + location.href);'), 'eval(__vt$code("x" + __vt$loc(location).href));',
+    'a nested read renders inside the wrap');
+  assert.equal(run('window.eval(code);'), 'window.eval(code);');
+  assert.equal(run('const e = eval;'), 'const e = eval;', 'a bare sink reference is not a call');
+});
+
+test('Function takes its body at the sink, and nothing else', () => {
+  assert.equal(run('var f = new Function("a", "b", "return a+b");'),
+    'var f = new Function("a", "b", __vt$code("return a+b"));', 'only the last argument is the body');
+  assert.equal(run('var f = new Function("return 1");'), 'var f = new Function(__vt$code("return 1"));');
+  assert.equal(run('var f = Function("return 1");'), 'var f = Function(__vt$code("return 1"));',
+    'the call form builds a function too');
+  assert.equal(run('new Function(...parts);'), 'new Function(...parts);', 'a spread body is not inspectable');
+  assert.equal(run('new Function();'), 'new Function();');
+});
+
+test('the new-syntax tax is paid as a miss, not a break', () => {
+  // The frozen-parser failure the plan names: pdf.js shipped a v-flag regex
+  // worker and the old engine 500ed. Here it is a script that parses and an
+  // edit that lands.
+  assert.equal(run('var re = /\\p{L}+/v; var h = location.href;'),
+    'var re = /\\p{L}+/v; var h = __vt$loc(location).href;');
+});
+
+const CORPUS = [
+  'var here = location; location = "/next";',
+  'for (o = window; o !== top; o = o.parent) a.push(o);',
+  'var re = /=location/; var r = a / location / 2;',
+  'const location = {href: "x"}; function f(loc) { return loc.location; }',
+  'var o = {location: 1, top: 2, parent};',
+  'await import("./chunk.js"); import(name).then(go);',
+  'const u = import.meta.url; import(import.meta.url);',
+  'eval("x" + location.href); new Function("a", "return a");',
+  'if (typeof top === "undefined" || delete parent) go();',
+  'top: for (;;) { break top; }',
+  '// location\nvar t = `${location.href}`;',
+];
+
+test('rewriting an already-rewritten script returns the same bytes', () => {
+  for (const source of CORPUS) {
+    const once = run(source);
+    assert.equal(run(once), once, JSON.stringify(source));
+  }
+});
+
+test('a script keeps everything that is not on the list, byte for byte', () => {
+  const source = [
+    '#!/usr/bin/env node',
+    '/* realm note */',
+    'const /*keep*/ a = 1 / 2, s = "location", t = `top ${parent} bottom`;',
+    'if (a) for (const x of [location]) console.log(x, a?.location);',
+  ].join('\n');
+  const out = run(source);
+  assert.equal(out.replace(/__vt\$(?:loc|top|parent)\((location|top|parent)\)/g, '$1'), source,
+    'the edits only ever inserted around a name; the rest is the author\'s bytes');
+});
+
+test('a source the parser cannot place travels untouched and nothing throws', () => {
+  for (const source of ['function (', 'const = ;', 'a b c c c', '}', ''])
+    assert.doesNotThrow(() => run(source), JSON.stringify(source));
+  assert.equal(run('function ('), 'function (');
+  assert.equal(rewriteJs('export default location;', {sourceType: 'module'}),
+    'export default __vt$loc(location);', 'module grammar parses when it is asked for');
+});
+
+test('a script with nothing on the list is returned as the same string', () => {
+  const source = 'var allocation = 1; // no constructs here\n';
+  assert.equal(rewriteJs(source), source);
+  assert.equal(rewriteJs(undefined), undefined);
+  assert.equal(rewriteJs(null), null);
+  assert.equal(rewriteJs(''), '');
+});
+
+test('the helper vocabulary is five names and the page code names all of them', () => {
+  assert.deepEqual([...JS_HELPERS].sort(),
+    ['__vt$code', '__vt$loc', '__vt$moduleUrl', '__vt$parent', '__vt$top']);
+  const kitchen = run('location; top; parent; import(name); eval(code); import.meta.url;');
+  for (const name of JS_HELPERS) assert.ok(kitchen.includes(name), kitchen);
+});

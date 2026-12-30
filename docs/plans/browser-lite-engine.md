@@ -391,9 +391,20 @@ needs the old engine, the seam is in the wrong place and we learn it for free.
 Explicit, so that a failure is a gap and not a surprise. Each is pinned by a test that
 says which it is.
 
-- **`rewrite-js.cjs`** — a script body travels untouched. `location`, bare `top`/`parent`,
-  dynamic `import()` and `import.meta.url` are therefore not virtualised yet. Half a
-  JavaScript rewrite is worse than none, so nothing is done rather than something.
+- **`rewrite-js.cjs`** — the rewriter exists and is **not wired**, so a script body still
+  travels untouched and `location`, bare `top`/`parent`, dynamic `import()` and
+  `import.meta.url` are not yet virtualised in a page. It is vendored acorn 8.19.2
+  (`engine/vendor/acorn.js`, one file with its licence and provenance inside, because
+  `independence.test.js` forbids a bare require and a native-only host may have no
+  `node_modules` at all) and **span edits only** — no AST reprint — for the named list, with
+  reads taking their value as an argument (`__vt$top(top)`) so a shadowed binding survives
+  without scope analysis, which is the pattern `top-level-patch.cjs` already set. A parse
+  failure returns the script untouched rather than a 500: the frozen-parser tax this whole
+  effort exists to pay becomes a missed rewrite. Wiring it is two steps in order: define the
+  five `JS_HELPERS` on the realm window in `engine/client/bootstrap.js`, *then* let
+  `engine/adapter.cjs`'s `rewrite()` call it for kind `script` — three tests
+  (`adapter.test.js`, `native-serve.test.cjs`, `gateway-native.test.cjs`) pin "untouched"
+  until then, and half a JavaScript rewrite is worse than none.
 - **`engine/client/`** — the realm's `location`, the DOM URL properties, the
   `fetch`/`XMLHttpRequest` shim and `document.cookie` exist (all as shims to be installed,
   the first two with their tables pinned against the old engine's); `getAttribute`/

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_662 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_663 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -685,6 +685,7 @@ _662 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: loading the door without the old engine installed, and what booting still wants](#browser-lite-loading-the-door-without-the-old-engine-installed-and-what-booting-still-wants)
 - [Browser Lite: the native path had no cookies, and the tab's `Cookie` header was the wrong thing to send](#browser-lite-the-native-path-had-no-cookies-and-the-tabs-cookie-header-was-the-wrong-thing-to-send)
 - [Browser Lite: a realm page's `document.cookie` is decoded out of a mirror, and the mirror's name is the contract](#browser-lite-a-realm-pages-documentcookie-is-decoded-out-of-a-mirror-and-the-mirrors-name-is-the-contract)
+- [Browser Lite: the native JS rewrite vendors its parser, and edits spans rather than reprinting an AST](#browser-lite-the-native-js-rewrite-vendors-its-parser-and-edits-spans-rather-than-reprinting-an-ast)
 
 <!-- END TOC -->
 
@@ -25161,3 +25162,42 @@ does not drop, which is the eviction `sync-cookie-policy.cjs` exists to stop.
 names, never expired them, so a shim that consumed its `s` copy by writing a past `expires`
 looked like a shim that had failed to delete anything. A test double for a browser cookie jar has
 to implement deletion, not just assignment.
+
+
+## Browser Lite: the native JS rewrite vendors its parser, and edits spans rather than reprinting an AST
+
+**Symptom.** The native engine passed every script body through untouched, so a page's bare
+`location`, `top` and `parent` still saw the `bl-…` realm host — and fixing that meant parsing
+JavaScript, which is the exact dependency this whole effort exists to get away from: the engine
+being replaced is frozen at acorn 8.7.0, and that freeze is what turned pdf.js's ES2024
+`v`-flag worker into a 500.
+
+**Cause.** Not a bug, a fork. A literal scanner cannot settle the `}`-then-`/` ambiguity on
+minified code — regex or division — and every trap on the list is a lexer fact rather than a
+grammar fact: `/=location/`, `"location"`, `{location: 1}`, `a?.location`, template text, a
+`//` comment that mentions location. So a parser it is, and the parser cannot be *required*:
+`engine/independence.test.js` forbids a bare `require` inside `engine/`, and the claim the
+milestone is built on is a host with no `node_modules` at all.
+
+**Fix.** `engine/vendor/acorn.js` — acorn 8.19.2's own `dist/acorn.js`, zero `require(` calls in
+it, with the MIT licence and the provenance **inside the `.js`**, because `build-release.py`
+stages `engine/**` by extension (`.cjs/.js/.css/.html`) and a `LICENSE` file beside it would not
+ship. Rewrites are **span edits only**: each construct is found in the AST and replaced by byte
+range in the original text, so everything the named list does not mention survives byte for byte
+— comments, formatting, and the minifier's decisions. Reads take their value as an argument
+(`__vt$top(top)`, `__vt$loc(location)`), which is how a shadowed `function f(location)` survives
+with no scope analysis at all — the pattern `top-level-patch.cjs` already set for the old engine.
+And a parse failure returns the script **untouched** rather than throwing: the frozen-parser tax
+becomes a missed rewrite instead of a dead page, which is the difference the version bump is for.
+
+**Rejected.** A maintained token scanner (the ambiguity above, on the minified code real sites
+ship); requiring acorn from `node_modules` (one `require` and `engine/` is no longer
+dependency-free, and the native-only host cannot boot); and reprinting the AST (every script on
+the site gets reformatted, so a rewrite diff becomes a whitespace diff and comments go with it).
+
+**Traps the plan's list missed, now each a test.** `typeof top` and `delete location` (a
+`typeof` on a possibly-undeclared name is the one read that must *not* be wrapped); the shorthand
+`{top}`, which is a read wearing a key's clothes; a label called `top:`; `import(import.meta.url)`,
+which puts two edits on one span and therefore needs an outer-first rule; and idempotency of a
+resolved literal, which only holds if the injected `resolve` declines its own output — now stated
+in the option's documentation, because a resolver that rewrites its own answer loops.
