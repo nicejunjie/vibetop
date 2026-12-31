@@ -336,10 +336,22 @@ test('a body that is not read keeps its bytes, its encoding and its 206 over HTT
 
 test('the HTTP/2 header block is the one the version allows',()=>{
   assert.deepEqual(http2Headers('GET','/a?b=1','site.example',{Host:'site.example',Connection:'keep-alive','Accept-Encoding':'gzip, br','X-Custom-Case':'1'}),
-    {':method':'GET',':path':'/a?b=1',':authority':'site.example','accept-encoding':'gzip, br','x-custom-case':'1'},
+    {':method':'GET',':authority':'site.example',':scheme':'https',':path':'/a?b=1','accept-encoding':'gzip, br','x-custom-case':'1'},
     'Host becomes the authority, the connection-specific pair is dropped, and names are lower-cased');
   assert.deepEqual(http2Headers('HEAD','/','site.example',{'http2-settings':'AAEAAQAAAAAA','keep-alive':'timeout=5','transfer-encoding':'chunked','upgrade':'websocket'}),
-    {':method':'HEAD',':path':'/',':authority':'site.example'},'every header the version forbids on a request');
+    {':method':'HEAD',':authority':'site.example',':scheme':'https',':path':'/'},'every header the version forbids on a request');
+});
+
+// The order is a second, separate fact about the same object: `deepEqual` cannot see it, and it
+// is the fact Cloudflare reads. Node's own order (`:method, :path, :authority`, with `:scheme`
+// appended) is what made Lite's requests say Node under Chrome's ClientHello.
+test('the pseudo-headers are written in Chrome\'s order, because the order is on the wire',()=>{
+  const keys=Object.keys(http2Headers('GET','/a','site.example',{'user-agent':'x'}));
+  assert.deepEqual(keys.slice(0,4),[':method',':authority',':scheme',':path'],
+    'Chrome sends method, authority, scheme, path; the Akamai fingerprint names it m,a,s,p');
+  assert.deepEqual(keys.slice(4),['user-agent'],'ordinary headers follow the pseudo-headers, in the order given');
+  assert.equal(http2Headers('GET','/','site.example',{})[':scheme'],'https','the egress only opens h2 over TLS, so that is the scheme by default');
+  assert.equal(http2Headers('GET','/','site.example',{},'http')[':scheme'],'http','and a caller that knows otherwise can say so');
 });
 
 test('only a stream that died before its answer can be sent again',()=>{

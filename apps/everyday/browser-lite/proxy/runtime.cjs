@@ -30,18 +30,21 @@ const {RealmOrigins} = require('./realm-origins.cjs');
 const {Capabilities} = require('./capability.cjs');
 const {createEgressRelay} = require('./egress-relay.cjs');
 const {controlError}=require('./control-errors.cjs');
-// Cloudflare binds cf_clearance to the TLS fingerprint of the session that
-// earned it. When the egress's ClientHello changes (Node -> Chrome through
-// vt-chrometls), every clearance stored from the old era mismatches, and CF
-// answers each navigation with a challenge Lite cannot solve — the wall
-// survives the fix until the stale cookie is gone (measured: same request,
-// 403 cf-mitigated with it, 200 without). Drop them once per profile when
-// the splice is on; anything CF issues from here on matches the new hello.
+// Cloudflare binds cf_clearance to the fingerprint of the session that earned it —
+// the TLS hello *and* the HTTP/2 one. When the egress's ClientHello changed (Node ->
+// Chrome through vt-chrometls), every clearance stored from the old era mismatched,
+// and CF answered each navigation with a challenge Lite cannot solve — the wall
+// survives the fix until the stale cookie is gone (measured: same request, 403
+// cf-mitigated with it, 200 without). Drop them once per profile when the splice is
+// on; anything CF issues from here on matches the new hello.
+// Bump the marker whenever the connection's fingerprint moves again, for the same
+// reason: the clearance was granted *to* a fingerprint, so changing SETTINGS or the
+// window (the h2 half, `tunnel-pool-patch.cjs`) strands every clearance on disk.
 function dropStaleClearances(config) {
   if (!config.egressMitm || !config.cookieFile) return 0;
   let dropped = 0;
   try {
-    const marker = path.join(path.dirname(config.cookieFile), 'chrometls-clearance-v1');
+    const marker = path.join(path.dirname(config.cookieFile), 'chrometls-clearance-v2');
     if (fs.existsSync(marker)) return 0;
     if (fs.existsSync(config.cookieFile)) {
       const jar = JSON.parse(fs.readFileSync(config.cookieFile, 'utf8'));

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_739 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_740 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -762,6 +762,7 @@ _739 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a stand-in must be idempotent, because one `MessageEvent` is dispatched to every listener and the second listener re-wrapped the first's stand-in](#browser-lite-a-stand-in-must-be-idempotent-because-one-messageevent-is-dispatched-to-every-listener-and-the-second-listener-re-wrapped-the-firsts-stand-in)
 - [Browser Lite: a socket's `error` listener goes on before the dial, because the dial costs a round trip and one unhandled `error` ends the whole door](#browser-lite-a-sockets-error-listener-goes-on-before-the-dial-because-the-dial-costs-a-round-trip-and-one-unhandled-error-ends-the-whole-door)
 - [Browser Lite: a redirect is rewritten where the headers are, not where the body is, because the `raw` return skips everything below it](#browser-lite-a-redirect-is-rewritten-where-the-headers-are-not-where-the-body-is-because-the-raw-return-skips-everything-below-it)
+- [Browser Lite: the HTTP/2 fingerprint is Chrome's too, because a Chrome hello over Node's frames reads as a spoof — and matching it did not move the wall](#browser-lite-the-http2-fingerprint-is-chromes-too-because-a-chrome-hello-over-nodes-frames-reads-as-a-spoof-and-matching-it-did-not-move-the-wall)
 
 <!-- END TOC -->
 
@@ -28098,3 +28099,44 @@ redirect's type and credential mode come from the request descriptor, which this
 letting raw redirects through because "the browser will just re-issue it" (it will — to the
 origin, which is the leak); and buffering raw bodies so every kind takes one path (a 40 MB video
 is the entire reason `raw` exists).
+
+## Browser Lite: the HTTP/2 fingerprint is Chrome's too, because a Chrome hello over Node's frames reads as a spoof — and matching it did not move the wall
+
+**Symptom.** claude.ai answers Lite with `403` and `cf-mitigated: challenge` at the document,
+while the same Chrome on the same host behind the same egress IP is let straight in. (X's shell
+loads with the user's own handle; a timeline card says *Something went wrong* — a different
+problem, and X's 403s turned out to be its push-permission endpoint answering from its own origin,
+with `x-served-by` and `x-powered-by` on them.)
+
+**Cause (only partly).** Cloudflare scores the HTTP/2 fingerprint — `SETTINGS`, the stream-0
+`WINDOW_UPDATE` increment, and the pseudo-header order — next to the TLS hello. Lite splices
+Chrome's ClientHello (`vt-chrometls`) and then opens the session with Node's defaults, so the two
+halves of one connection disagreed: measured through the door, Lite sent
+`2:0;4:4194304|33488897|0|m,p,a,s` where the browser that gets in sends
+`1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p`. A hello that says Chrome over frames that say
+Node is the shape a bot score is built to notice.
+
+**Fix.** Chrome's `SETTINGS` and Chrome's connection window in the pool (`tunnel-pool-patch.cjs`),
+and the four pseudo-headers written in Chrome's order — `:method :authority :scheme :path`, with
+`:scheme` written out rather than left for Node to append, because the key order of that object
+*is* the wire order. Measured through the same probe, Lite now reports Chrome's string byte for
+byte. `tunnel-pool.test.cjs` pins it at the frame level — a local TLS relay records the decrypted
+client bytes and the test parses the `SETTINGS` and the `WINDOW_UPDATE` — because a fingerprint
+claimed from a third-party echo endpoint is a claim about that endpoint's cache. The clearance
+marker moved to `v2`: a clearance is granted *to* a fingerprint, so changing the h2 half strands
+every one on disk.
+
+**What it did not fix, and what is now ruled out.** The Claude wall stayed. Measured and closed,
+so nobody re-tries them: Lite's own commit (the previous release refuses identically), the engine
+(`VT_BROWSER_ENGINE=hammerhead` refuses identically), the egress IP (a real Chrome behind the same
+IP gets in), and a stale `cf_clearance` (dropping it changes nothing; CF issues a fresh one and
+refuses it). What is left is the challenge itself: the widget starts inside Lite and then reports
+*Unable to connect to the website* — it fails to **complete** rather than being denied, which is
+the handoff path's problem, not the connection's. **Do not re-open the fingerprint as the
+explanation for a Cloudflare wall**: it is Chrome's now, and the remaining walls are elsewhere.
+
+**Rejected.** Chasing the wall through the fingerprint any further (parity is reached and the wall
+did not move); leaving `SETTINGS` at Node's because the parity is "not proven to help" (the two
+halves of one connection disagreeing is itself the anomaly, and Chrome's values are what servers
+see on most of the web); and clearing stored clearances by hand on each host when a fingerprint
+moves (the one-shot per-profile marker exists for exactly this — bump it, don't edit jars).

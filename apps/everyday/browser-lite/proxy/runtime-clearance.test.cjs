@@ -26,7 +26,7 @@ test('the Chrome-TLS era drops stored cf_clearance once',{timeout:10000},()=>{
     assert.equal(dropStaleClearances(config),0,'the marker makes it one-time');
     fs.writeFileSync(file,JSON.stringify({jars:[['main',JSON.stringify({cookies:[{key:'cf_clearance',value:'earned after the upgrade'}]})]]}));
     assert.equal(dropStaleClearances(config),0,'a later clearance is left alone');
-    assert.equal(fs.readFileSync(path.join(dir,'chrometls-clearance-v1'),'utf8').trim(),'2');
+    assert.equal(fs.readFileSync(path.join(dir,'chrometls-clearance-v2'),'utf8').trim(),'2');
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
 test('without the splice the jar is not touched',{timeout:10000},()=>{
@@ -35,6 +35,6 @@ test('without the splice the jar is not touched',{timeout:10000},()=>{
     const file=jar(dir);
     assert.equal(dropStaleClearances({cookieFile:file}),0);
     assert.ok(fs.readFileSync(file,'utf8').includes('cf_clearance'));
-    assert.ok(!fs.existsSync(path.join(dir,'chrometls-clearance-v1')));
+    assert.ok(!fs.existsSync(path.join(dir,'chrometls-clearance-v2')));
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });

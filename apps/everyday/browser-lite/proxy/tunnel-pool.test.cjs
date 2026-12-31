@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),https=require('node:https'),net=require('node:net');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),https=require('node:https'),net=require('node:net'),tls=require('node:tls');
 const {execFileSync}=require('node:child_process');
 const {hammerhead}=require('./engine.cjs');
 function certificate(name='localhost'){
@@ -184,6 +184,78 @@ test('a POST on its own lane is not queued behind a GET storm on the shared sess
     await Promise.all([new Promise(r=>server.close(r)),new Promise(r=>proxy.close(r))]);
   } finally { delete process.env.VT_EGRESS_MITM; }
 });
+// The other half of the fingerprint the site actually reads. Chrome's ClientHello was already
+// here; these frames were still Node's, and a hello that says Chrome over frames that say Node
+// is what Cloudflare refuses (measured on prod: claude.ai 403 at the document, while the same
+// browser from the same IP is let through). Asserted off the wire rather than off the options,
+// because what matters is the bytes the peer sees.
+test('an h2 session opens with Chrome\'s SETTINGS and Chrome\'s connection window',{timeout:30000},async()=>{
+  const {createHttp2Pool,BROWSER_TLS}=require('./tunnel-pool-patch.cjs');
+  const {http2Headers}=require('./native-upstream.cjs');
+  const {key,cert}=certificate('fp.example');
+  process.env.VT_EGRESS_MITM='1'; // the local h2 server is self-signed
+  try {
+    // A local TLS relay, because a server-side tap sees nothing: `http2` takes the socket out of
+    // flowing mode the moment the session opens, so an extra `data` listener never fires. Here the
+    // frames are decrypted once and copied on their way through, which is what the peer reads.
+    const seen=[],tapped=[];
+    const site=require('node:http2').createSecureServer({key,cert});
+    site.on('stream',stream=>{stream.on('error',()=>{});stream.respond({':status':200});stream.end('ok');});
+    const sitePort=await listen(site);
+    // ALPN on both hops, or the pool sees no `h2` and falls back to HTTP/1.1 by design. One
+    // listener does both jobs — record and forward — because a second `data` listener puts the
+    // socket in flowing mode and the client preface is gone before the upstream hop exists
+    // ("Received bad client magic byte string", measured).
+    const relay=tls.createServer({key,cert,ALPNProtocols:['h2','http/1.1']},plain=>{
+      const chunks=[];plain.pause();
+      const up=tls.connect({host:'127.0.0.1',port:sitePort,rejectUnauthorized:false,ALPNProtocols:['h2']},()=>{
+        plain.on('data',chunk=>{chunks.push(chunk);if(!up.write(chunk))plain.pause();});
+        up.on('drain',()=>plain.resume());up.pipe(plain);plain.resume();
+      });
+      up.on('error',()=>plain.destroy());plain.on('error',()=>up.destroy());
+      tapped.push([plain,up]);
+      let grabbed=false;const grab=()=>{if(!grabbed){grabbed=true;seen.push(Buffer.concat(chunks));}};
+      up.once('close',grab);plain.once('close',grab);
+    });
+    const tapPort=await listen(relay);
+    const proxy=http.createServer();
+    proxy.on('connect',(req,client)=>{
+      const [host,port]=req.url.split(':');
+      const remote=net.connect(Number(port),host,()=>{client.write('HTTP/1.1 200 Connection Established\r\n\r\n');remote.pipe(client);client.pipe(remote);});
+      remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
+    });
+    const proxyPort=await listen(proxy);
+    const settings={hostname:'127.0.0.1',port:String(proxyPort),authHeader:''};
+    const session=await new Promise((res,rej)=>createHttp2Pool(BROWSER_TLS)(settings,'127.0.0.1',tapPort).then(s=>s?res(s):rej(new Error('no h2 session'))));
+    await new Promise((res,rej)=>{const st=session.request(http2Headers('GET','/','127.0.0.1',{}));st.on('error',rej);st.on('end',res);st.resume();});
+    // The pool keeps a closed session until the peer answers its GOAWAY, so the tap is ended
+    // here rather than waited for: everything worth reading has been read by now.
+    session.close();
+    for(const [plain,up] of tapped){plain.destroy();up.destroy();}
+    await new Promise(r=>setTimeout(r,200));
+    const [bytes]=seen;
+    assert.ok(bytes&&bytes.length>24,'the relay captured no client bytes');
+    const preface='PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n';
+    assert.equal(bytes.slice(0,24).toString(),preface,'the connection opens with the HTTP/2 client preface');
+    const frames=[];for(let at=24;at+9<=bytes.length;){
+      const length=bytes.readUIntBE(at,3),type=bytes[at+3],flags=bytes[at+4],id=bytes.readUInt32BE(at+5)&0x7fffffff;
+      if(at+9+length>bytes.length)break;
+      frames.push({type,flags,id,payload:bytes.slice(at+9,at+9+length)});at+=9+length;
+    }
+    const settingsFrame=frames.find(frame=>frame.type===4);
+    assert.ok(settingsFrame,'the client sent no SETTINGS frame');
+    const sent={};for(let at=0;at+6<=settingsFrame.payload.length;at+=6)sent[settingsFrame.payload.readUInt16BE(at)]=settingsFrame.payload.readUInt32BE(at+2);
+    assert.deepEqual(sent,{1:65536,2:0,4:6291456,6:262144},
+      "SETTINGS_HEADER_TABLE_SIZE, ENABLE_PUSH, INITIAL_WINDOW_SIZE and MAX_HEADER_LIST_SIZE, at Chrome's values");
+    const update=frames.find(frame=>frame.type===8&&frame.id===0);
+    assert.ok(update,'the client sent no connection WINDOW_UPDATE');
+    assert.equal(update.payload.readUInt32BE(0)&0x7fffffff,15663105,
+      'Chrome raises stream 0 from 65535 to a 15 MB connection window with exactly this increment');
+    proxy.closeAllConnections();relay.close();site.close();
+    await Promise.all([new Promise(r=>site.close(r)),new Promise(r=>relay.close(r)),new Promise(r=>proxy.close(r))]);
+  } finally { delete process.env.VT_EGRESS_MITM; }
+});
+
 // Yahoo Finance's data API refused Node's default ClientHello with 429.
 function cipherSuites(hello) {
   let at=5+4+2+32;at+=1+hello[at];

@@ -135,8 +135,14 @@ function forwardHeaders(headers, overrides) {
 // as never having been on this particular wire.
 const H2_FORBIDDEN = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'http2-settings', 'host']);
 
-function http2Headers(method, path, authority, headers) {
-  const out = {':method': method, ':path': path, ':authority': authority};
+// The four pseudo-headers in Chrome's order, with `:scheme` written out rather than left to
+// Node: the key order here is the order they go on the wire, and Cloudflare reads that order
+// straight off the header block (it is the last field of the Akamai HTTP/2 fingerprint). Node's
+// order is `:method, :path, :authority` + an appended `:scheme` — `m,p,a,s` — where Chrome sends
+// `m,a,s,p`, and that difference alone is enough for a site to tell Lite from the browser whose
+// ClientHello Lite just sent. See `tunnel-pool-patch.cjs` for the frame half of the same story.
+function http2Headers(method, path, authority, headers, scheme = 'https') {
+  const out = {':method': method, ':authority': authority, ':scheme': scheme, ':path': path};
   for (const [name, value] of Object.entries(headers)) {
     const lower = name.toLowerCase();
     if (H2_FORBIDDEN.has(lower)) continue;

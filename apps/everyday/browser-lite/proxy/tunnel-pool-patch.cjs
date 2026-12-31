@@ -97,7 +97,17 @@ function createHttp2Pool(browserTls) {
   var http = require('http'), http2 = require('http2'), tls = require('tls'), net = require('net');
   var sessions = new Map(), pending = new Map(), h1Only = new Map();
   var H1_RETRY_MS = 10 * 60 * 1000, CONNECT_MS = 10000, IDLE_MS = 60000, MAX_SESSIONS = 256;
-  var STREAM_WINDOW = 4 * 1024 * 1024, SESSION_WINDOW = 32 * 1024 * 1024, SESSION_MEMORY_MB = 96;
+  // Chrome's SETTINGS and Chrome's connection window, not Node's, because the session opens
+  // behind Chrome's ClientHello and Cloudflare reads both. Its bot score is built from the
+  // HTTP/2 fingerprint — SETTINGS, the stream-0 `WINDOW_UPDATE`, and the pseudo-header order —
+  // and a hello that says Chrome over frames that say Node reads as a spoof rather than as a
+  // browser. Measured through this pool against the same site: Lite `2:0;4:4194304|33488897|0`
+  // where the browser that gets through sends `1:65536;2:0;4:6291456;6:262144|15663105|0`, and
+  // claude.ai answers Lite 403 at the document while the same browser from the same IP is let
+  // in. Node reaches 32 MB on stream 0 and so sends a different increment; Chrome sits at
+  // 15 MB (`65535 + 15663105`), which is still room for ChatGPT's 5 MB chunks.
+  var SETTINGS = {headerTableSize: 65536, enablePush: false, initialWindowSize: 6291456, maxHeaderListSize: 262144};
+  var SESSION_WINDOW = 15 * 1024 * 1024, SESSION_MEMORY_MB = 96;
   function open(proxy, host, port, done) {
     var settled = false, timer = setTimeout(function () { finish(null); }, CONNECT_MS);
     function finish(session) { if (settled) return; settled = true; clearTimeout(timer); done(session); }
@@ -111,12 +121,13 @@ function createHttp2Pool(browserTls) {
       secure.once('error', function () { secure.destroy(); finish(null); });
       secure.once('secureConnect', function () {
         if (secure.alpnProtocol !== 'h2') { h1Only.set(host + ':' + port, Date.now()); secure.destroy(); return finish(null); }
-        // Node's default 64 KB receive window caps the whole shared session at
+        // Node's default 64 KB stream window caps the whole shared session at
         // 64 KB per round trip: ChatGPT's 5 MB of chunks took 1.8 s, not 0.3 s.
+        // Chrome's own window is wider still, so opening it up costs nothing.
         // Node refuses new streams (ENHANCE_YOUR_CALM) once a session buffers
         // more than maxSessionMemory (10 MB by default): room for the windows.
         var session = http2.connect('https://' + host + ':' + port, {createConnection: function () { return secure; },
-          maxSessionMemory: SESSION_MEMORY_MB, settings: {enablePush: false, initialWindowSize: STREAM_WINDOW}});
+          maxSessionMemory: SESSION_MEMORY_MB, settings: SETTINGS});
         // Never rethrow from a session event: one bad upstream must not end the process.
         session.on('error', function () { session.destroy(); });
         session.once('connect', function () {
