@@ -138,6 +138,12 @@ async function relayUpgrade({upstream, req, socket, head = null, destination, co
   // The tab's bytes are part of the conversation from the first frame, and a socket in flowing
   // mode loses whatever nobody has taken yet — so it waits, and the pipe resumes it.
   socket.pause();
+  // Hang the error listener up before the dial, not after it. The dial below needs a full
+  // CONNECT+TLS round trip, and a tab closed during it — the ordinary way a WebSocket upgrade
+  // dies, not the exotic way — emits `error` on this socket. A `close` listener does not
+  // swallow an `error`: Node rethrows it as an unhandled `error` event, and that ends the
+  // whole per-user door, taking every other tab the user has open with it.
+  socket.on('error', () => {});
   const controller = new AbortController();
   const hungUp = () => controller.abort();
   socket.once('close', hungUp);
@@ -160,6 +166,9 @@ async function relayUpgrade({upstream, req, socket, head = null, destination, co
     socket.end(answerHead({statusCode: answer.statusCode, copies}));
     return 'answered';
   }
+  // The site's end gets the same treatment the moment this process holds it: it may already
+  // have been reset by the time the write below reaches it.
+  answer.socket.on('error', () => {});
   if (socket.destroyed) { answer.socket.destroy(); return 'abandoned'; }
   socket.write(answerHead({statusCode: answer.statusCode, headers: answer.headers, upgraded: true, copies}));
   // Bytes the site sent inside the same read as its switch are already frames.
@@ -170,9 +179,8 @@ async function relayUpgrade({upstream, req, socket, head = null, destination, co
   answer.socket.once('close', finish);
   socket.once('close', finish);
   // An aborted socket mid-frame is how both a tab closing and a site dropping the line
-  // arrive; the teardown above has already run by the time either would be reported.
-  answer.socket.on('error', () => {});
-  socket.on('error', () => {});
+  // arrive; the teardown above has already run by the time either would be reported, and
+  // neither socket can throw any more — both listeners went on at the top of this function.
   log('upgraded', answer);
   return 'upgraded';
 }

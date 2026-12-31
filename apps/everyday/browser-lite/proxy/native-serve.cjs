@@ -164,6 +164,23 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
       rewritten: false,
     };
 
+    // A redirect is the browser's to follow, so the address it is handed has to be a proxy
+    // URL — resolved against the destination that produced it, which is what a relative
+    // `Location: /moved` means. It is settled here, before the type is acted on, because the
+    // rewrite needs only the headers: an absolute `Location` left as the site wrote it sends
+    // the browser to the origin on its own, past this door and with the tab's real address
+    // visible to a host the page never named — and an image or a JSON body is exactly the
+    // kind that is never read, which is where a rewrite tied to the body would miss it.
+    const redirects = REDIRECT.test(String(upstream.statusCode)) && !!upstream.headers.location;
+    if (redirects) {
+      let target;
+      try { target = new URL(upstream.headers.location, destination).href; } catch { target = null; }
+      if (target) {
+        result.headers.location = engine.url(target, {where: {redirect: true}, ...(redirectContext || {})});
+        result.redirectTo = target;
+      }
+    }
+
     // A body the pipeline does not read keeps everything it had — its bytes, its
     // `Content-Encoding`, its `Content-Range`, a video's `206` — and is never buffered:
     // `res` is still live, for the gateway to pipe and to destroy if the tab hangs up.
@@ -206,18 +223,11 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
     // this door's decision for the header half of the same policy.
     if (kind === 'page') text = dropMetaPolicy(text);
 
-    if (REDIRECT.test(String(upstream.statusCode)) && upstream.headers.location) {
-      // A redirect is the browser's to follow, so the address it is handed has to be a
-      // proxy URL — resolved against the destination that produced it, which is what a
-      // relative `Location: /moved` means.
-      let target;
-      try { target = new URL(upstream.headers.location, destination).href; } catch { target = null; }
-      if (target) {
-        result.headers.location = engine.url(target, {where: {redirect: true}, ...(redirectContext || {})});
-        result.redirectTo = target;
-      }
-      // A 3xx may still carry the entity a browser shows when it ignores the redirect,
-      // and the response has been read by now either way — so hand it back, not nothing.
+    if (redirects) {
+      // The address became a proxy URL above, wherever the type led; what is left here is
+      // the body. A 3xx may still carry the entity a browser shows when it ignores the
+      // redirect, and the response has been read by now either way — so hand it back, not
+      // nothing.
       result.body = Buffer.from(text, 'utf8');
       result.headers['content-length'] = String(result.body.length);
       return result;

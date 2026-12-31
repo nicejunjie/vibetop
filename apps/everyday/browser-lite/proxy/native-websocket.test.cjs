@@ -165,6 +165,24 @@ test('a tab that hangs up is not waited for, and leaves no site socket behind',a
   after.close();siteAfter.close();
 });
 
+test('a tab that resets mid-dial is survived, because the dial costs a round trip',async()=>{
+  // The ordinary death of an upgrade, not the exotic one: the tab is gone while the
+  // CONNECT+TLS dial is still out. A `close` listener does not swallow an `error` — with no
+  // `error` listener on yet, Node rethrows it as an unhandled `error` event, and that ends
+  // the whole per-user door: every other tab the user has, for one closed tab.
+  const tab=await tunnel(),site=await tunnel();
+  let release;
+  const pending={upgrade:()=>new Promise(resolve=>{release=()=>resolve({statusCode:101,headers:{},socket:site.socket,head:null});})};
+  const relaying=relayUpgrade({upstream:pending,req:{headers:{}},socket:tab.socket,destination:'ws://shop.example/socket'});
+  await settled();
+  assert.ok(tab.socket.listenerCount('error')>0,'the listener goes on before the dial, not after it');
+  tab.socket.emit('error',new Error('read ECONNRESET'));   // what an RST from the tab arrives as
+  await settled();
+  release();
+  assert.equal(await relaying,'upgraded','a reset the door cannot undo is still answered, not left hanging');
+  tab.close();site.close();
+});
+
 test('the relay insists on the two things only the door can supply',async()=>{
   await assert.rejects(()=>relayUpgrade({req:{headers:{}},socket:{pause(){}},destination:'ws://a/'}),/way out/);
   await assert.rejects(()=>relayUpgrade({upstream:{upgrade(){}},req:{headers:{}},socket:{pause(){}},destination:''}),/destination/);

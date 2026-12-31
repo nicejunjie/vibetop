@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_737 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_739 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -760,6 +760,8 @@ _737 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the door answers CORS preflights itself, because a preflight arrives with the cookie jar closed and a 401 on it kills the POST behind it before that POST is sent](#browser-lite-the-door-answers-cors-preflights-itself-because-a-preflight-arrives-with-the-cookie-jar-closed-and-a-401-on-it-kills-the-post-behind-it-before-that-post-is-sent)
 - [Browser Lite: a cross-origin link carries the document's own tab, because the config's `self` can arrive with its tab trimmed away](#browser-lite-a-cross-origin-link-carries-the-documents-own-tab-because-the-configs-self-can-arrive-with-its-tab-trimmed-away)
 - [Browser Lite: a stand-in must be idempotent, because one `MessageEvent` is dispatched to every listener and the second listener re-wrapped the first's stand-in](#browser-lite-a-stand-in-must-be-idempotent-because-one-messageevent-is-dispatched-to-every-listener-and-the-second-listener-re-wrapped-the-firsts-stand-in)
+- [Browser Lite: a socket's `error` listener goes on before the dial, because the dial costs a round trip and one unhandled `error` ends the whole door](#browser-lite-a-sockets-error-listener-goes-on-before-the-dial-because-the-dial-costs-a-round-trip-and-one-unhandled-error-ends-the-whole-door)
+- [Browser Lite: a redirect is rewritten where the headers are, not where the body is, because the `raw` return skips everything below it](#browser-lite-a-redirect-is-rewritten-where-the-headers-are-not-where-the-body-is-because-the-raw-return-skips-everything-below-it)
 
 <!-- END TOC -->
 
@@ -28040,3 +28042,59 @@ or compares identity across listeners would see a different object each time, an
 Google's code, not ours to change — and the general rule is that a stand-in must be transparent);
 and skipping the stand-ins on Chromium since it "works without them" (Chromium keeps `postMessage`
 own-on-window too, so the stand-ins are active there and the idempotency is what saves it).
+
+## Browser Lite: a socket's `error` listener goes on before the dial, because the dial costs a round trip and one unhandled `error` ends the whole door
+
+**Symptom.** Found by an independent read-only review of the native engine, then reproduced with a
+two-socket probe: a tab that dies while its WebSocket upgrade is still being dialled takes the
+**whole per-user door** down with it — every other tab the user has open goes grey at once. The
+door exits 1 with `Unhandled 'error' event` and an `ECONNRESET`, and nothing in the log names the
+tab that caused it.
+
+**Cause.** `relayUpgrade` (`native-websocket.cjs`) awaits `upstream.upgrade()` — a CONNECT, TLS and
+handshake round trip — and attached `socket.on('error')` only *after* that await (and the site's
+socket only after the `101` was written). During the dial the tab's socket had a `close` listener
+and no `error` listener, and a `close` listener does not swallow an `error`: Node treats an
+`error` emission with no listener as an unhandled exception, which is fatal to the process.
+Closing a tab mid-handshake is the *ordinary* way an upgrade dies — a reload drops the page's
+sockets while the door is still dialling — not an exotic one.
+
+**Fix.** Both listeners go on before anything can throw: the tab's immediately after
+`socket.pause()`, the site's the moment `answer.socket` is held. The late pair is deleted rather
+than duplicated. The test pins the *ordering* (`listenerCount('error') > 0` while the dial is
+still in flight), because "the process survived" is only meaningful inside a run that would
+otherwise have died.
+
+**Rejected.** A `process.on('uncaughtException')` guard in the door (it keeps the process alive
+with every in-flight request on it half-finished, and swallows the errors worth dying for);
+wrapping the await in `try/catch` (an `error` event is not a rejection — the throw comes from the
+EventEmitter, not from the promise); and destroying the socket on error (the `close` handler
+already aborts the dial — the only thing missing was the listener that keeps the emission fatal).
+
+## Browser Lite: a redirect is rewritten where the headers are, not where the body is, because the `raw` return skips everything below it
+
+**Symptom.** Same review, confirmed by reading. A `302` whose body the pipeline does not read — an
+image, a JSON answer to a `fetch` — went out with the site's own `Location` in it. A relative
+`Location: /moved` resolved against the realm host and answered 403; an absolute one sent the tab
+to that host **on its own**, past the door, showing a host the page never named the tab's real
+address. CDN image redirects are exactly this shape, so it is not a corner.
+
+**Cause.** In `native-serve.cjs` the `Location` rewrite sat *below* `if (kind === 'raw') return
+result;`. Every header the pipeline corrects is corrected per kind, so the rewrite inherited that
+position — but a `Location` is not part of the body, it is the request again, and rewriting it
+needs no bytes at all. Tying it to the body's kind made the one class of redirect that is never
+read also the one class never rewritten. The old engine has no such hole: its `location` response
+transform runs on every response whatever the body.
+
+**Fix.** The rewrite moved above the kind dispatch, resolved against the destination that produced
+it exactly as before; the raw path now returns with a proxied `Location` and its body still unread
+and unbuffered — the rewrite must not cost a read. What stays below is the part that genuinely
+needs the body: handing back the entity a 3xx carries for a browser that ignores the redirect.
+`native-serve.test.cjs` pins the raw case (a `302 image/png` must come back `kind:'raw'`,
+`body:null`, and a realm URL in `location`).
+
+**Rejected.** Rewriting `Location` in the gateway instead (there it has no `redirectContext` — a
+redirect's type and credential mode come from the request descriptor, which this layer owns);
+letting raw redirects through because "the browser will just re-issue it" (it will — to the
+origin, which is the leak); and buffering raw bodies so every kind takes one path (a 40 MB video
+is the entire reason `raw` exists).

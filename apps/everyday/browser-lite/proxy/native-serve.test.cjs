@@ -151,6 +151,21 @@ test('a redirect is handed to the browser as a proxy URL, and is not followed',a
   } finally {await site.close();}
 });
 
+test('a redirect on a body the pipeline never reads still points at the proxy',async()=>{
+  // The rewrite used to live below the `raw` return, so this response — the common shape of a
+  // CDN moving an image — went out with the site's own address in it. The browser then walks
+  // to that host by itself, past the door, and shows the tab the host Lite exists to hide.
+  const site=await up((req,res)=>{res.writeHead(302,{location:'https://cdn.example/x.png','content-type':'image/png'});res.end('');});
+  try {
+    const moved=await site.serve({url:'http://site.example/pic'});
+    assert.equal(moved.kind,'raw','an image is a body this pipeline does not read: '+moved.kind);
+    assert.equal(moved.headers.location,'https://realm.test/sess1/https://cdn.example/x.png',
+      'a raw redirect is followed on the browser\'s own, so it must not name the origin: '+moved.headers.location);
+    assert.equal(moved.redirectTo,'https://cdn.example/x.png');
+    assert.equal(moved.body,null,'and it is still streamed rather than buffered: the rewrite must not cost a read');
+  } finally {await site.close();}
+});
+
 test('bytes the pipeline does not read keep everything they had',async()=>{
   const site=await up((req,res)=>{res.writeHead(206,{'content-type':'image/png','content-encoding':'gzip','content-range':'bytes 0-3/4','content-length':'4'});res.end(Buffer.from([1,2,3,4]));});
   try {
