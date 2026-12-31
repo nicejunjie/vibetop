@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_752 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_753 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -775,6 +775,7 @@ _752 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: an XHR opened a second time gets its headers a second time](#browser-lite-an-xhr-opened-a-second-time-gets-its-headers-a-second-time)
 - [Browser Lite: an expression handed to a helper keeps its own parentheses, and rewritten code is tested by running it](#browser-lite-an-expression-handed-to-a-helper-keeps-its-own-parentheses-and-rewritten-code-is-tested-by-running-it)
 - [Browser Lite: the native engine keeps rewritten scripts by content, rather than preparing popular sites ahead](#browser-lite-the-native-engine-keeps-rewritten-scripts-by-content-rather-than-preparing-popular-sites-ahead)
+- [Browser Lite: a cookie change is saved within half a second, not at once](#browser-lite-a-cookie-change-is-saved-within-half-a-second-not-at-once)
 
 <!-- END TOC -->
 
@@ -28423,3 +28424,20 @@ off the thread the first time, 8 ms after.
 signed-in user; only its scripts repeat, and keeping those covers exactly the sites that are visited. Crawling the
 rest would spend the host's reputation on sites nobody opens. Also rejected: keying by URL, which needs the site's
 cache headers to be right.
+
+## Browser Lite: a cookie change is saved within half a second, not at once
+
+**Symptom.** With scripts already cached, the first message in signed-in ChatGPT still took about 25 s to be
+answered, while the second took 2 s. Requests stood still for ~4.5 s at a time and then all came back together. The
+door's main thread was busy the whole time; ChatGPT was not slow.
+
+**Cause.** `CookieStore` wrote the whole profile, with two `fsync`s, on every `_set`. A page's request folds in each
+cookie the page holds, one `_set` at a time. With a lived-in profile (1 MB, 76 partitions, 3000 cookies) a save is
+17 ms, so one request cost about half a second, and ChatGPT makes over 40 when it opens. Every test bed starts
+with an empty jar, where a save costs nothing, which is why no test showed it.
+
+**Fix.** The first change starts a 500 ms timer and everything until then is one save. `gateway.close()` writes what is
+waiting before anything else, so a restart or an update loses nothing; a crash can lose the last half second.
+
+**Rejected.** Skipping the save when the value is the same: a page with one changing cookie would still pay for
+every request. A file per partition: a format migration, and the largest partition is the one that changes.

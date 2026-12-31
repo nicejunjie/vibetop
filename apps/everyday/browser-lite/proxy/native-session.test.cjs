@@ -163,8 +163,9 @@ test('CookieStore saves the native jar on the change serveNative makes, and eith
   const jar=new NativeCookieJar();
   store.get('main',jar);
   jar._set('https://shop.example/',['sid=1; Path=/'],false); // the store wraps `_set` to save on change
+  store.close();
   const profile=JSON.parse(fs.readFileSync(file,'utf8'));
-  assert.equal(profile.jars.length,1,'one partition, written without anyone calling save(): '+JSON.stringify(profile.jars.map(entry=>entry[0])));
+  assert.equal(profile.jars.length,1,'one partition, written because the jar changed: '+JSON.stringify(profile.jars.map(entry=>entry[0])));
   assert.match(profile.jars[0][1],/^\{"version":"tough-cookie@/,'the profile names the cookie format the old engine wrote: '+profile.jars[0][1].slice(0,48));
   const fromEngine=new CookieStore({file}).get('main',new (hammerhead('session/cookies'))());
   assert.equal(fromEngine.getHeader({url:'https://shop.example/app.js',hostname:'shop.example'}),'sid=1',

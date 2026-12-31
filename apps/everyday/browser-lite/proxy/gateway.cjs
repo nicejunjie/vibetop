@@ -1478,6 +1478,8 @@ class BrowserGateway {
   async close() {
     this.leases.close();
     clearInterval(this.collectionTimer);
+    // First, because what follows waits on sockets and the unit may be killed meanwhile.
+    try { this.cookieStore.close(); } catch (error) { console.error('Cookie profile was not saved: '+error.message); }
     this.server.closeAllConnections();
     await new Promise(resolve => this.server.close(resolve));
     // The native path's own sockets are keep-alive tunnels to the egress: nothing else

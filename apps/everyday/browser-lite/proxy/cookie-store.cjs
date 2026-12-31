@@ -15,8 +15,8 @@ const {hammerhead}=require('./engine.cjs');
 let Jar=null;
 const cookieJar=()=>Jar||(Jar=hammerhead('session/cookies'));
 class CookieStore {
- constructor({file,maxJars=1024,maxCookies=3000,jarFor=null}={}) {
-  Object.assign(this,{file,maxJars,maxCookies,jarFor});this.jars=new Map();this.saved=new Map();
+ constructor({file,maxJars=1024,maxCookies=3000,jarFor=null,saveDelay=500}={}) {
+  Object.assign(this,{file,maxJars,maxCookies,jarFor,saveDelay,timer:null});this.jars=new Map();this.saved=new Map();
   if(file && fs.existsSync(file)) {
    const fd=fs.openSync(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
    try {
@@ -38,10 +38,20 @@ class CookieStore {
   const jar=existing||(this.jarFor?this.jarFor():new (cookieJar())());
   if(this.saved.has(key)){jar.setJar(this.saved.get(key));this.saved.delete(key);}
   const set=jar._set,store=this;
-  jar._set=function(...args){const result=set.apply(this,args);if(result.length)store.save();return result;};
+  jar._set=function(...args){const result=set.apply(this,args);if(result.length)store.saveSoon();return result;};
   this.jars.set(key,jar);return jar;
  }
+ // A save is the whole profile (17 ms at 3000 cookies), and a page's request folds in each cookie the page
+ // holds, one `_set` at a time: saving on each cost ChatGPT's requests half a second apiece, all on
+ // the door's one thread. So the changes of the next moment are one save. `close()` writes what is waiting.
+ saveSoon() {
+  this.timer??=setTimeout(()=>{
+   try{this.save();}catch(error){console.error('Cookie profile was not saved: '+error.message);}
+  },this.saveDelay);
+ }
+ close() {if(this.timer)this.save();}
  save() {
+  clearTimeout(this.timer);this.timer=null;
   // Load saved partitions before enforcing a profile-wide limit, so inactive
   // partitions cannot grow an unbounded on-disk profile across restarts.
   for(const key of [...this.saved.keys()])this.get(key);
