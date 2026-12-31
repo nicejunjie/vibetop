@@ -28243,6 +28243,14 @@ Also: the engine (hammerhead refuses identically — so this is not a native-rew
 egress IP (a real Chrome behind it gets in), a stale `cf_clearance` (none exists to carry: the full
 Browser is never challenged, so there is nothing to hand over), and the UA/hint pair.
 
+**And it is the whole host, not the signed-in app.** Measured the same evening, in one Lite
+session: `/pricing`, `/login` and `/` all answer `403` + `cf-mitigated: challenge`. Lite carries
+the full Browser's claude.ai cookies on every address-bar open (`wrapper.js` sends `loginSync`,
+`browser_login_sync.py` reads the profile, and the jar holds `sessionKey`, `sessionKeyV3`,
+`__ssid` — 35 cookies), so the tempting explanation — *"the carried session is what the protected
+path checks"* — was tested and is wrong: dropping the claude cookies changes nothing, and the
+anonymous marketing page is refused too. Do not re-open the credential carry as the cause.
+
 **Why it cannot be A/B'd from inside Lite.** Loading the realm URL as a top-level document is
 refused by the door's own gate (`403`, "Browser request unavailable") — a realm address is only
 loadable as Lite's frame. So "would this challenge complete top-level?" has no in-Lite control, and
