@@ -95,6 +95,7 @@ const clientConfigPath = '/__vt/engine/config.js';
 // either way until gateway.cjs stops needing it at all.
 const {createNativeEngine, clientBundle} = require('./engine/adapter.cjs');
 const {createNativeServe} = require('./native-serve.cjs');
+const {createRewriteCache} = require('./rewrite-cache.cjs');
 const {createNativeUpstream} = require('./native-upstream.cjs');
 const {upstreamHeaders, responseHeaders, requestDescriptor} = require('./native-request.cjs');
 // Both directions of the cookie mirror for the native path: the `__Host-s|…` copies the jar's
@@ -501,6 +502,7 @@ class BrowserGateway {
       // site. Production leaves it null and `serveNative` builds the real one per request,
       // because the engine it wraps is bound to the request's window.
       this.nativeServe = nativeServe;
+      this.rewriteCache = createRewriteCache({dir: cookieFile ? path.join(path.dirname(cookieFile), 'rewritten') : null});
     }
   }
   // One door, for a request and for a protocol upgrade alike. The header policy
@@ -638,7 +640,7 @@ class BrowserGateway {
       : (req.vtNavigation?.sourceOrigin ? req.vtNavigation.sourceOrigin + '/' : null);
     const pipeline = this.nativeServe || (options => createNativeServe({
       engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
-      inject:this.nativeInject,
+      inject:this.nativeInject,cache:this.rewriteCache,
     }).serve(options));
     const result = await pipeline({
       url:parsed.destUrl,
@@ -1480,6 +1482,7 @@ class BrowserGateway {
     await new Promise(resolve => this.server.close(resolve));
     // The native path's own sockets are keep-alive tunnels to the egress: nothing else
     // destroys them, and a process that is trying to exit should not wait for an idle one.
+    await this.rewriteCache?.close();
     if (this.nativeUpstream) await this.nativeUpstream.close();
   }
 }

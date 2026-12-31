@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_751 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_752 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -774,6 +774,7 @@ _751 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native engine hands on a `text/plain` body untouched](#browser-lite-the-native-engine-hands-on-a-textplain-body-untouched)
 - [Browser Lite: an XHR opened a second time gets its headers a second time](#browser-lite-an-xhr-opened-a-second-time-gets-its-headers-a-second-time)
 - [Browser Lite: an expression handed to a helper keeps its own parentheses, and rewritten code is tested by running it](#browser-lite-an-expression-handed-to-a-helper-keeps-its-own-parentheses-and-rewritten-code-is-tested-by-running-it)
+- [Browser Lite: the native engine keeps rewritten scripts by content, rather than preparing popular sites ahead](#browser-lite-the-native-engine-keeps-rewritten-scripts-by-content-rather-than-preparing-popular-sites-ahead)
 
 <!-- END TOC -->
 
@@ -28405,3 +28406,20 @@ compares text only knows the shapes its author thought of.
 
 **Rejected.** "One module loaded twice" was the first diagnosis, because a missing React context looks the same.
 The stack and the served source at that column settled it.
+
+## Browser Lite: the native engine keeps rewritten scripts by content, rather than preparing popular sites ahead
+
+**Symptom.** Signed-in ChatGPT took about 19 s before its Send button worked, and a message typed earlier was
+ignored, which reads as "it cannot send". Every load rewrote ~14 MB of scripts (~200 ms a megabyte) on the door's
+one thread, and nothing was kept.
+
+**Fix.** `rewrite-cache.cjs` rewrites a script or stylesheet on a worker thread and keeps the result with its
+proxy addresses left out, so one entry serves every tab. The key is the file's bytes, its address and the engine's own
+source, so nothing is ever invalidated. Entries are on disk beside the profile's cookies (384 MB, longest unused
+goes first) and survive restarts and updates that leave the engine alone. 5.5 MB: 1.1 s blocking before, 0.6 s
+off the thread the first time, 8 ms after.
+
+**Rejected.** Preparing the top 100 sites in advance. A page's HTML is different on each visit and belongs to the
+signed-in user; only its scripts repeat, and keeping those covers exactly the sites that are visited. Crawling the
+rest would spend the host's reputation on sites nobody opens. Also rejected: keying by URL, which needs the site's
+cache headers to be right.

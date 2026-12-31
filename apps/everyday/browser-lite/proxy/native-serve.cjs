@@ -139,8 +139,10 @@ function asUtf8(contentType) {
  * body). It exists because the door knows something the pipeline cannot: whether the bytes it is
  * about to hand over are a document that has Lite's own page code to run, or a script that has
  * none. The worker banner is always the pipeline's own list.
+ *
+ * `cache` is `rewrite-cache.cjs`'s: scripts and stylesheets rewritten once and kept, off this thread.
  */
-function createNativeServe({engine, inject = [], fetch} = {}) {
+function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
   if (!engine || typeof engine.rewrite !== 'function') throw new Error('the native pipeline needs an engine');
   const send = fetch ?? engine.fetch;
   if (typeof send !== 'function') throw new Error('the native pipeline needs a way out (proxy/native-upstream.cjs)');
@@ -246,7 +248,7 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
     const rewritten = kind === 'hls'
       // A playlist is line-based, and Lite already owns that scanner.
       ? rewritePlaylist(text, value => engine.url(new URL(value, destination).href, {where: {kind: 'hls'}}))
-      : engine.rewrite({kind, text, baseUrl: destination});
+      : await cache?.rewrite({kind, text, baseUrl: destination, url: engine.url}) ?? engine.rewrite({kind, text, baseUrl: destination});
     result.body = Buffer.from(rewritten, 'utf8');
     result.headers['content-type'] = asUtf8(contentType);
     result.headers['content-length'] = String(result.body.length);
