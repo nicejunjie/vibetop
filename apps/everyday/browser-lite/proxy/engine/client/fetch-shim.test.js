@@ -32,6 +32,23 @@ test('a request composed out of the realm host asks the door for the site it sta
     "a path is still this document's, untouched by the rule");
 });
 
+test('an address the browser reads by itself is asked as the page wrote it', () => {
+  const { shim } = harness();
+  const globals = fakeGlobals();
+  shim.patch(globals);
+  const own = ['blob:' + HOST + '/7f47364c-685a-4ba4-a58f-e96d660ff2b8', 'blob:https://site.example/x', 'data:text/plain,a%20b'];
+  for (const address of own) {
+    globals.calls.length = 0;
+    globals.fetch(address, { method: 'GET' });
+    globals.fetch({ url: address, clone() {} });
+    const xhr = new globals.XMLHttpRequest();
+    xhr.open('GET', address); xhr.withCredentials = true; xhr.send();
+    assert.equal(globals.calls[0].input, address);
+    assert.equal(globals.calls[1].input.url, address);
+    assert.deepEqual(globals.calls.filter(call => call.via === 'open').map(call => call.address), [address], 'and is opened once');
+  }
+});
+
 function fakeGlobals() {
   const calls = [];
   const globals = {

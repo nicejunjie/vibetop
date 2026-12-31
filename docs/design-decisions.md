@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_753 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_754 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -776,6 +776,7 @@ _753 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: an expression handed to a helper keeps its own parentheses, and rewritten code is tested by running it](#browser-lite-an-expression-handed-to-a-helper-keeps-its-own-parentheses-and-rewritten-code-is-tested-by-running-it)
 - [Browser Lite: the native engine keeps rewritten scripts by content, rather than preparing popular sites ahead](#browser-lite-the-native-engine-keeps-rewritten-scripts-by-content-rather-than-preparing-popular-sites-ahead)
 - [Browser Lite: a cookie change is saved within half a second, not at once](#browser-lite-a-cookie-change-is-saved-within-half-a-second-not-at-once)
+- [Browser Lite: `fetch("blob:…")` is the browser's own business, and so is `location = "mailto:…"`](#browser-lite-fetchblob-is-the-browsers-own-business-and-so-is-location-mailto)
 
 <!-- END TOC -->
 
@@ -28441,3 +28442,18 @@ waiting before anything else, so a restart or an update loses nothing; a crash c
 
 **Rejected.** Skipping the save when the value is the same: a page with one changing cookie would still pay for
 every request. A file per partition: a format migration, and the largest partition is the one that changes.
+
+## Browser Lite: `fetch("blob:…")` is the browser's own business, and so is `location = "mailto:…"`
+
+**Symptom.** On the native engine a page reading back its own bytes got an error: `fetch` and `XMLHttpRequest` on
+a `blob:` or `data:` address asked the door for `…/https://bl-u…/<uuid>` and heard 403. Image paste and upload previews,
+canvas export and many wasm loaders do this. X asks for a failed video's `blob:` address and reads a
+403 as "this video is forbidden".
+
+**Cause.** The fetch shim and the realm's `move()` proxied every address. The codec drops a scheme it does not know
+and proxies the rest. The other sinks (attributes, workers, `importScripts`) already asked first.
+
+**Fix.** Anything that does not resolve to http(s) goes to the browser as the page wrote it. The gateway suite now
+reads a blob and a data address by `fetch`, by `Request` and by XHR in both browsers.
+
+**Rejected.** Making the codec refuse other schemes: the door's own `about:` pages go through it.

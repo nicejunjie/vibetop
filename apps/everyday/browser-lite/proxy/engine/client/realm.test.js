@@ -231,3 +231,13 @@ test('a fragment change is the browser\'s to make, and a navigation is not', () 
   location.href = '/c#five';
   assert.deepEqual([moved.length, sent.length], [3, 1]);
 });
+
+test('an address that is not the web\'s goes to the browser as written, and the document stays where it is', () => {
+  const went = [];
+  const realm = createRealm({ physical: 'https://bl-u1-aa.example', destination: 'https://site.example/a',
+    proxy: destination => 'https://bl-u1-aa.example/p/' + destination, navigate: address => went.push(address) });
+  for (const address of ['mailto:a@b.example', 'blob:https://bl-u1-aa.example/7f47364c']) realm.assign(address);
+  realm.location.href = 'tel:123';
+  assert.deepEqual(went, ['mailto:a@b.example', 'blob:https://bl-u1-aa.example/7f47364c', 'tel:123']);
+  assert.equal(realm.destination, 'https://site.example/a');
+});

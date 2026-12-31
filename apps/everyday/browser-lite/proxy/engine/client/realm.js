@@ -112,6 +112,11 @@
     // hash-routing SPA is on every link click.
     function move(next,info={}) {
       const before=state;
+      // `mailto:`, `blob:`, `javascript:`: the browser's to handle, and the page may well stay where it is.
+      if(go&&!/^(https?|about):$/.test(next.protocol)) {
+        go(next.href,Object.assign({destination:next.href,sameDocument:false},info));
+        return{navigated:true,sameDocument:false,from:before.href,to:next.href,physical};
+      }
       const sameDocument=next.href.split('#')[0]===before.href.split('#')[0]&&!!(next.hash||before.hash);
       state=next;
       // The browser has to move too: it is what scrolls to the element, matches `:target`, adds the

@@ -136,6 +136,15 @@ async def main():
                 result.push(bytes.byteLength);return result;
             }''')
             assert clone_checks == ['DataCloneError','DataCloneError','DataCloneError',0], clone_checks
+            own_bytes = await frame.locator('body').evaluate('''async()=>{
+                const text=async answer=>(await answer).text(),result=[];
+                const address=URL.createObjectURL(new Blob(['blob bytes']));
+                result.push(await text(fetch(address)),await text(fetch(new Request(address))),await text(fetch('data:text/plain,data%20bytes')));
+                result.push(await new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();xhr.open('GET',address);
+                    xhr.withCredentials=true;xhr.onload=()=>resolve(xhr.responseText);xhr.onerror=()=>reject(new Error('blob xhr'));xhr.send();}));
+                return result;
+            }''')
+            assert own_bytes == ['blob bytes','blob bytes','data bytes','blob bytes'], own_bytes
             port_reply = await frame.locator('body').evaluate('''()=>new Promise((resolve,reject)=>{
                 const channel=new MessageChannel(),timer=setTimeout(()=>reject(new Error('port transfer missing')),5000);
                 channel.port1.onmessage=event=>{clearTimeout(timer);channel.port1.close();resolve(event.data);};
