@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_740 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_741 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -763,6 +763,7 @@ _740 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a socket's `error` listener goes on before the dial, because the dial costs a round trip and one unhandled `error` ends the whole door](#browser-lite-a-sockets-error-listener-goes-on-before-the-dial-because-the-dial-costs-a-round-trip-and-one-unhandled-error-ends-the-whole-door)
 - [Browser Lite: a redirect is rewritten where the headers are, not where the body is, because the `raw` return skips everything below it](#browser-lite-a-redirect-is-rewritten-where-the-headers-are-not-where-the-body-is-because-the-raw-return-skips-everything-below-it)
 - [Browser Lite: the HTTP/2 fingerprint is Chrome's too, because a Chrome hello over Node's frames reads as a spoof — and matching it did not move the wall](#browser-lite-the-http2-fingerprint-is-chromes-too-because-a-chrome-hello-over-nodes-frames-reads-as-a-spoof-and-matching-it-did-not-move-the-wall)
+- [Browser Lite: every Lite navigation told the site it was an iframe asked for by Lite's own domain, because the two Fetch-Metadata rules lived only in the engine being replaced](#browser-lite-every-lite-navigation-told-the-site-it-was-an-iframe-asked-for-by-lites-own-domain-because-the-two-fetch-metadata-rules-lived-only-in-the-engine-being-replaced)
 
 <!-- END TOC -->
 
@@ -28143,7 +28144,9 @@ refuses it). Added 2026-12-30, all measured on the deployed parity build:
 - **It is not Lite dropping request headers.** `native-request.cjs`'s `DROPPED` is three headers
   (`x-frame-options`, `set-cookie`, CSP-report-only); `accept-language`, `accept-encoding` and
   `sec-fetch-*` travel as the tab sent them. (Playwright does not report them on
-  `request.headers` — do not read their absence there as evidence.)
+  `request.headers` — do not read their absence there as evidence.) *Written before the last of
+  those was understood as a problem: "as the tab sent them" is exactly what the next entry is
+  about, because the tab's `sec-fetch-*` describe the realm, not the site.*
 - **And it is definitely Lite, not the host.** Same Chromium build, same UA, same IP: direct
   `claude.ai/` → `302 → /login → 200`, no challenge; through the door → `403 challenge`.
 
@@ -28161,3 +28164,48 @@ did not move); leaving `SETTINGS` at Node's because the parity is "not proven to
 halves of one connection disagreeing is itself the anomaly, and Chrome's values are what servers
 see on most of the web); and clearing stored clearances by hand on each host when a fingerprint
 moves (the one-shot per-profile marker exists for exactly this — bump it, don't edit jars).
+
+
+## Browser Lite: every Lite navigation told the site it was an iframe asked for by Lite's own domain, because the two Fetch-Metadata rules lived only in the engine being replaced
+
+**Symptom.** One browser, two paths, one header echo (`httpbin.org/get`): loaded directly it
+answers `sec-fetch-dest: document`, `sec-fetch-site: <absent>`; through Lite it answers
+`iframe` and `same-site`. Same build, same UA, same host. It surfaced while looking for what
+claude.ai's wall could still be reacting to after the HTTP/2 parity work.
+
+**Cause.** The old engine rewrote both headers on the way out (`gateway.cjs`'s `installCors`:
+`forcedRequestTransforms['sec-fetch-site']`, `requestTransforms['sec-fetch-dest']`, calling
+`redirect-policy.cjs`'s two rules). The native path ports `Origin`, `Referer`, `Cookie` and
+`Range` — and forwarded these two as the tab wrote them. The tab's values are true of the
+**realm** and false of the site: Lite shows the site inside a frame of its own page, so every
+document of every site says `iframe`; and the realm host shares a registrable site with Lite's
+page, so every navigation says `same-site` — a claim of relation to a domain the destination has
+never seen. A document that says *embedded, from a stranger* is the shape a bot score reads as a
+proxy, and every Lite navigation has been saying it since the native door shipped.
+
+**Fix.** Both rules, called from the one place the native path decides request headers, through
+the same two shared functions the old engine calls — one rule per question, read by whichever
+engine a host runs on. `iframe`-ness is the request URL's own type token (`requestDescriptor`),
+never the header (the header says `iframe` for everything this door serves), which is also the
+read the door already uses to decide what page code to serve. And a top-level navigation with no
+source the door can name — the address bar, a bookmark, the redirect chain of a page opened that
+way — is `none`: `navigationFetchSite` already answered that for a navigation *recorded* as
+sourceless, and the unrecorded case is the same event seen from the other side. The gate admits
+the request before either rule runs, so translating what it forwarded cannot loosen the
+admission it was judged on.
+
+**Also measured, and not ours to fix.** The origin's copy of `Accept-Encoding` is Cloudflare's,
+not the browser's: through the tunnel the same echo says `gzip, br` where the tab, direct, says
+`gzip, deflate, br, zstd`. Nothing in Lite writes that value — the door forwards the tab's list
+verbatim (pinned in `native-upstream.test.cjs`; a probe through the fixture: no header in ⇒ none
+out, the full list in ⇒ the same list out) — and the `proxy_set_header Accept-Encoding ""` that
+would explain it is on the xpra locations, not on the Lite door's. So do not chase it: the edge
+replaces that header for every visitor of every Cloudflare-fronted origin, and a door cannot
+restore what the edge overwrote.
+
+**Rejected.** Translating `sec-fetch-*` on the tab's side of the door (the gate reads those very
+headers to admit a request); claiming `none` for a *subresource* the door cannot place (only a
+navigation has a "no page behind it" reading, and inventing one for an image would be the same
+invention in the other direction); and teaching the door to re-add `deflate`/`zstd` to
+`Accept-Encoding` (a streamed body it does not decode would then reach a tab that never offered
+the encoding it arrives in).

@@ -35,8 +35,11 @@ const {HOP_BY_HOP, header} = require('./native-upstream.cjs');
 const {framePolicies} = require('./frame-policy.cjs');
 const {realmCacheControl} = require('./cache-policy.cjs');
 const {playlistRange} = require('./hls-patch.cjs');
-const {site} = require('./realm-policy.cjs');
 const {parseResourceType} = require('./engine/url-codec.cjs');
+// The two Fetch-metadata rules the engine being replaced also calls (`gateway.cjs`'s
+// `forcedRequestTransforms['sec-fetch-site']` and `requestTransforms['sec-fetch-dest']`). One
+// rule per question, read by whichever engine a host runs on.
+const {navigationFetchSite, mainFrameFetchDest} = require('./redirect-policy.cjs');
 
 // A response header the door decides for itself, whatever the site sent.
 //   x-frame-options — a realm tab is framed by Lite, not by the site, and the old
@@ -95,6 +98,12 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * `'null'` for a tainted navigation), and the fixture asserts it at the site: a form submit
  * arrives with `Origin: http://b.source-two.test`, not with a realm host.
  *
+ * `iframe` is the door's answer to "is this request a frame inside the page, or the page itself"
+ * — and it comes from the request URL's own type token (`requestDescriptor`), never from
+ * `Sec-Fetch-Dest`, because that header says `iframe` for every document this door serves: Lite
+ * runs the whole site inside a frame of its own page. The header is what the site is told; the
+ * token is what decides it. Same reason `requestDescriptor` gives for ignoring the header.
+ *
  * What is *not* rewritten is a request the tab gave no `Origin` for: an unpatched browser
  * sends none with a same-origin `GET`, and inventing one would tell the site about a
  * conversation the tab never had.
@@ -111,7 +120,7 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * this module a policy that holds no state between requests.
  */
 function upstreamHeaders({headers = {}, cookie = null, referer = null, destination = '', reqOrigin = null,
-  navigation = null, method = 'GET'} = {}) {
+  navigation = null, method = 'GET', iframe = false} = {}) {
   const out = {};
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined || value === null) continue;
@@ -148,14 +157,34 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   // tripped the check: its tabs were same-origin with the proxy, and it forwarded the
   // `same-origin` the tab wrote. The value a real browser at the requester's origin would
   // write is computable from the two addresses the door already holds, so the door writes it.
-  // Where the door cannot place the requester (`null` — the rule above's other answer), a
-  // relationship is not computable and the tab's own header stands.
-  if (out['sec-fetch-site'] && reqOrigin && reqOrigin !== 'null') {
-    try {
-      const where = new URL(destination);
-      out['sec-fetch-site'] = where.origin === reqOrigin ? 'same-origin'
-        : site(where.href) === site(reqOrigin) ? 'same-site' : 'cross-site';
-    } catch {}
+  // A navigation the door recorded as sourceless (a typed address, a bookmark) has no page to
+  // be related to, which is exactly what `none` means. And a top-level navigation the door holds
+  // no requester for *at all* — no recorded source, no referer to place — is the same event seen
+  // from the other side, and gets the same answer. What Lite sent in that case was the tab's own
+  // `same-site`, because the realm host the tab stands on shares a site with Lite's page: a
+  // relation to a domain the destination has never heard of, which is the shape of embedded
+  // content. Measured against a header echo the same day: `same-site` through the door where the
+  // same browser, going direct, sends nothing at all.
+  if (out['sec-fetch-site']) {
+    if (navigation && navigation.sourceOrigin === null) out['sec-fetch-site'] = 'none';
+    else if (reqOrigin && reqOrigin !== 'null') {
+      try {
+        out['sec-fetch-site'] = navigationFetchSite(navigation, reqOrigin, new URL(destination).origin);
+      } catch {}
+    }
+    else if (!iframe && header(headers, 'sec-fetch-mode') === 'navigate') out['sec-fetch-site'] = 'none';
+  }
+  // `Sec-Fetch-Dest` is the other half of the same lie, and the gate reads it too — so the value
+  // the TAB wrote stays on the tab's side of the door and only the SITE's copy is translated. A
+  // top-level page is a `document` to the site even though Lite renders it in a frame of its
+  // own; a frame the page embedded keeps `iframe`, decided by the URL's own type token (see
+  // `iframe` above) — the same read the door uses to decide what page code to serve. Left alone,
+  // every Lite navigation arrives as embedded content: the header echo above answered
+  // `sec-fetch-dest: iframe` where the browser, direct, says `document`. The gate admitted this
+  // request before either rule ran, so translating what it forwarded cannot loosen the admission
+  // it was judged on.
+  if (out['sec-fetch-dest']) {
+    out['sec-fetch-dest'] = mainFrameFetchDest(out['sec-fetch-dest'], header(headers, 'sec-fetch-mode'), iframe);
   }
   if (cookie) out.cookie = cookie;
   // A playlist asked for with a byte range is a playlist read as text, and Lite already

@@ -94,6 +94,39 @@ test('the site is told how the requester relates to it, as a browser would tell 
     'a requester the door cannot place supports no claim, so the tab\'s own header stands');
   assert.equal(asked({reqOrigin:'https://shop.example',headers:{'sec-fetch-site':undefined}})['sec-fetch-site'],undefined,
     'and a request that wrote no Fetch Metadata does not acquire one');
+  // The other requester a tab can be: one the door holds nothing for, because the toolbar opened
+  // it. The tab's own answer is then `same-site` — true of the realm host it stands on, which is
+  // same-site with Lite's page, and a relation to a domain the site has never seen.
+  const at=(headers={},over={})=>upstreamHeaders({destination:SITE,headers:{'sec-fetch-site':'same-site',...headers},...over});
+  assert.equal(at({'sec-fetch-mode':'navigate'})['sec-fetch-site'],'none',
+    'a page the toolbar opened has no source page to be related to, which is what `none` says');
+  assert.equal(at({'sec-fetch-mode':'navigate'},{navigation:{sourceOrigin:null}})['sec-fetch-site'],'none',
+    'a navigation the door recorded as sourceless needs no requester to compute it');
+  assert.equal(at({'sec-fetch-mode':'navigate'},{iframe:true})['sec-fetch-site'],'same-site',
+    'only the tab\'s own page is sourceless: a frame the page embedded with no placeable source keeps the tab\'s claim');
+  assert.equal(at({'sec-fetch-mode':'cors'})['sec-fetch-site'],'same-site',
+    'and a subresource the door cannot place is not a navigation, so nothing is claimed for it');
+});
+
+test('the site is told what kind of thing it is being asked for',()=>{
+  // The tab really does live in a frame of Lite's own page, so the browser writes `iframe` for
+  // every document of the site's, and the gate on the tab's side reads that value to admit the
+  // request. What the SITE is told is what a browser at the address would have written: the
+  // tab's own page is a top-level `document`, and only a frame the page embedded stays an
+  // `iframe`. Measured against a header echo on the deployed door 2026-12-30: `iframe` through
+  // Lite where the same browser, going direct, answers `document`.
+  const at=(headers={},over={})=>upstreamHeaders({destination:SITE,
+    headers:{'sec-fetch-dest':'iframe','sec-fetch-mode':'navigate','sec-fetch-site':'same-site',...headers},...over});
+  assert.equal(at()['sec-fetch-dest'],'document','the tab\'s own page is the page, not an embed');
+  assert.equal(at({},{iframe:true})['sec-fetch-dest'],'iframe',
+    'a frame the page embedded is still one — decided by the URL\'s own type token, never by this header');
+  assert.equal(at({'sec-fetch-dest':'empty','sec-fetch-mode':'cors'})['sec-fetch-dest'],'empty',
+    'a fetch is not a document and is not rewritten into one');
+  assert.equal(at({'sec-fetch-dest':'script','sec-fetch-mode':'no-cors'})['sec-fetch-dest'],'script');
+  assert.equal(at({'sec-fetch-dest':'image','sec-fetch-mode':'no-cors'})['sec-fetch-dest'],'image',
+    'only the navigate-to-an-iframe shape is a page in the making');
+  assert.equal(at({'sec-fetch-mode':'navigate','sec-fetch-dest':undefined})['sec-fetch-dest'],undefined,
+    'and a request that wrote no Fetch Metadata does not acquire one');
 });
 
 test('the jar\'s cookie is the only one the site sees, when there is one',()=>{

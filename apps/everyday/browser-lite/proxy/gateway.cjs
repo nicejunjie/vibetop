@@ -641,8 +641,11 @@ class BrowserGateway {
     const result = await pipeline({
       url:parsed.destUrl,
       method:req.method,
+      // `iframe` is the descriptor's word, the same one `nativeDocumentInject` below is handed:
+      // one read of the URL's type token for "frame or page", so the header the site is told and
+      // the page code the tab is served cannot disagree about which the tab is.
       headers:upstreamHeaders({headers:req.headers,cookie,referer,destination:parsed.destUrl,
-        reqOrigin,navigation:req.vtNavigation||null,method:req.method}),
+        reqOrigin,navigation:req.vtNavigation||null,method:req.method,iframe:descriptor.iframe}),
       ajax:descriptor.ajax,
       body,
       requested:descriptor.requested,

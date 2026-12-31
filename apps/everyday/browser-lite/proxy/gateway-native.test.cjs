@@ -612,6 +612,27 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(far.status,403,'and the strict site says no to it, as it would to a real cross-site caller');
   });
 
+  test('a page the toolbar opened arrives at the site as a page, asked for by nobody',async()=>{
+    // The pair a top-level navigation carries, read where the site reads it. Lite shows the site
+    // in a frame of its own page, so the browser writes `Sec-Fetch-Dest: iframe` for it — and,
+    // because the realm host the tab stands on shares a site with Lite's page, `Sec-Fetch-Site:
+    // same-site`. Both are true of the realm and nonsense at the destination: a document claiming
+    // to be an embed, asked for by a domain the destination has never heard of. That is the shape
+    // a bot score reads as a proxy, and it is what every Lite navigation said while the door
+    // forwarded the tab's own answers. (Measured against a header echo on the deployed door,
+    // 2026-12-30: `iframe`/`same-site` through Lite, `document`/nothing from the same browser
+    // going direct.)
+    const opened=await door.open('/');
+    assert.equal(opened.page.status,200,opened.page.text.slice(0,120));
+    const atSite=seen.filter(entry=>entry.url==='/').pop();
+    assert.equal(atSite.headers['sec-fetch-dest'],'document',
+      'the tab\'s own page is the top-level document of its site, whatever frame Lite renders it in: '
+      +atSite.headers['sec-fetch-dest']);
+    assert.equal(atSite.headers['sec-fetch-site'],'none',
+      'and it was asked for out of the address bar, so there is no page behind it to name: '
+      +atSite.headers['sec-fetch-site']);
+  });
+
   test('the lookup routes answer a cross-realm caller with the header it needs',async()=>{
     // A child frame lives on its own realm host and calls `/__vt/origin` and `/__vt/map`
     // across realms; an answer without `Access-Control-Allow-Origin` is a browser error
