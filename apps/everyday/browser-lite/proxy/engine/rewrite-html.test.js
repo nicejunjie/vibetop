@@ -131,20 +131,20 @@ test('an inline <script> body goes to the JS pass, and only a body that is JavaS
 // An import map is the one data block whose contents the browser *fetches*. Left as the site
 // wrote it, every module the map names walks past the door: GitHub's page arrived complete, its
 // HTML rewritten, and then asked githubassets.com for seven React chunks directly.
-test('an import map\'s values are addresses, its keys are not', () => {
+test('an import map\'s addresses are proxied on both sides, its bare names are not', () => {
   const DOC = 'https://site.example/app/index.html';
   const page = html => rewriteHtml(html, {url: mark, baseUrl: DOC});
   assert.equal(page('<script type="importmap">{"imports":{"react":"https://cdn.example/react.js"}}</script>'),
     '<script type="importmap">{"imports":{"react":"https://cdn.example/react.js{src}"}}</script>',
     'the value is what the browser will request, so the door has to be in it');
   assert.equal(page('<script type="importmap">{"imports":{"./local.js":"./vendor/local.js"}}</script>'),
-    '<script type="importmap">{"imports":{"./local.js":"./vendor/local.js{src}"}}</script>',
-    'a relative value is an address too — the browser resolves it, against the document');
+    '<script type="importmap">{"imports":{"./local.js{src}":"./vendor/local.js{src}"}}</script>',
+    'the key is what an import in a served module asks for; a relative value is an address too — the browser resolves it, against the document');
   assert.equal(page('<script type="importmap">{"imports":{"react":"preact/compat"}}</script>'),
     '<script type="importmap">{"imports":{"react":"preact/compat"}}</script>',
-    'a bare value is a remapping to another specifier, not an address; and the keys never move');
+    'a bare value is a remapping to another specifier, not an address');
   assert.equal(page('<script type="importmap">{"scopes":{"/admin/":{"react":"https://cdn.example/r.js"}}}</script>'),
-    '<script type="importmap">{"scopes":{"/admin/":{"react":"https://cdn.example/r.js{src}"}}}</script>',
+    '<script type="importmap">{"scopes":{"/admin/{src}":{"react":"https://cdn.example/r.js{src}"}}}</script>',
     'scopes hold the same shape one level deeper');
   assert.equal(page('<script type="importmap">{"imports":{"a":"./a.js"}</script>'),
     '<script type="importmap">{"imports":{"a":"./a.js"}</script>',

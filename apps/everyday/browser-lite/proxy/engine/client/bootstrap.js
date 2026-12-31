@@ -298,6 +298,7 @@
     const domUrls = createDomUrls({realm, url: (destination, options) => url(destination, options),
       parse: codec.parseProxyUrl, iframeType: codec.resourceTypeString({isIframe: true}),
       eventsourceType: codec.resourceTypeString({isEventSource: true}),
+      scriptType: codec.resourceTypeString({isScript: true}),
       srcset: globals.vibetopSrcset, code: (text, how) => jsHelpers.code(text, how),
       selector: globals.vibetopRewriteCss && globals.vibetopRewriteCss.rewriteSelector});
     const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials});
@@ -343,7 +344,8 @@
     // rewrite is a server-side decision the page cannot see: if this document's script was
     // rewritten, `__vt$top(top)` is already in it, and a missing helper is a ReferenceError on
     // the page's first statement rather than a graceful nothing.
-    const jsHelpers = createJsHelpers({realm, url, globals, parse: codec.parseProxyUrl, frameType, loadRewriter: rewriterLoader(globals, physical)});
+    const jsHelpers = createJsHelpers({realm, url, globals, parse: codec.parseProxyUrl, frameType,
+      scriptType: codec.resourceTypeString({isScript: true}), loadRewriter: rewriterLoader(globals, physical)});
 
     // The router's address book. It gets the bundle's plain builder — the same one a
     // clicked link uses, so a pushed address reloads through the same door — and the
@@ -379,7 +381,8 @@
     });
 
     // Script text the page puts into a `<script>` element itself (`engine/client/code-sink.js`).
-    const codeSink = createCodeSink({code: jsHelpers.code});
+    const codeSink = createCodeSink({code: jsHelpers.code,
+      importMap: text => globals.vibetopRewriteHtml.rewriteImportMap(text, value => jsHelpers.moduleUrl(value))});
 
     // CSS the page hands the browser *after* the door served the stylesheets
     // (`new FontFace(name, src)`, `sheet.replaceSync(css)`, `el.style.background = …`, a

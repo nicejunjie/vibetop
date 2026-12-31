@@ -76,7 +76,7 @@
    * - `realmHost`— optional override of the realm-host shape, for a test or a deploy whose
    *                realm domain is not the default one.
    */
-  function createJsHelpers({realm,url,globals,realmHost=realmHostPattern,loadRewriter=null,parse=null,frameType=null}={}) {
+  function createJsHelpers({realm,url,globals,realmHost=realmHostPattern,loadRewriter=null,parse=null,frameType=null,scriptType=null}={}) {
     if(!realm||!realm.location)throw new Error('the JS helpers need a realm');
     if(!globals)throw new Error('the JS helpers need a window');
     if(typeof url!=='function')throw new Error('the JS helpers need the bundle URL builder');
@@ -286,7 +286,15 @@
       },
       /** A dynamic `import(specifier)`: the specifier becomes a proxy URL, or stays as it was. */
       moduleUrl(specifier,baseUrl) {
+        if(typeof specifier==='function') {   // `import.meta.resolve`
+          return name=>{
+            const found=specifier(helpers.moduleUrl(String(name),baseUrl)),ours=parse&&parse(String(found));
+            return ours&&ours.destUrl?ours.destUrl:found;
+          };
+        }
         if(typeof specifier!=='string'||!specifier)return specifier;
+        // A bare name is a key of the import map, which only the browser can look up.
+        if(!/^(?:\/|\.\.?\/|[a-z][a-z\d+.-]*:)/i.test(specifier.trim()))return specifier;
         try {
           const absolute=new URL(specifier,String(baseUrl||realm.destination));
           // Already a proxy address — a chunk loader that resolved once and cached the answer.
@@ -297,7 +305,7 @@
           // ChatGPT's import map and only the browser can look it up; `blob:` and `data:` are
           // modules the browser already has.
           if(!/^https?:$/.test(absolute.protocol))return specifier;
-          return url(absolute.href);
+          return url(absolute.href,scriptType?{resourceType:scriptType}:undefined);   // spelled as the door spells an import
         } catch { return specifier; }
       },
       /** Script text the page is about to run: `eval`, `new Function`, an inline script it built. */

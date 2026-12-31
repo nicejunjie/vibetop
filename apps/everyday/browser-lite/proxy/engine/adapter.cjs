@@ -125,7 +125,10 @@ function rewrite({kind, text, baseUrl, url, style}) {
   // documents "the resolver declines its own output" as the contract, and this is where it is
   // honoured — as one function handed to both bodies, so an inline module and the same module
   // served as a file cannot disagree about it.
-  const scriptResolve = value => alreadyProxied(value) ? value : resolve(value);
+  // A module is one module however it is reached, and the browser tells modules apart by address:
+  // `import './a.js'` has to be spelled exactly as `<script type="module" src="a.js">`, a
+  // `modulepreload` and an import map spell it, or the page runs the file twice.
+  const scriptResolve = value => alreadyProxied(value) ? value : resolve(value, {tag: 'script', attribute: 'src'});
   if (kind === 'page') {
     // A `<base href>` moves where every relative in the document lands: a browser resolves them
     // against the base URL, and the engine being replaced resolves a served page the same way

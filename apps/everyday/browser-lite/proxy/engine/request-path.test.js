@@ -13,8 +13,9 @@ test('a response is classified by what it says it is', () => {
   assert.equal(resourceKind({contentType: 'text/cache-manifest'}), 'manifest');
   assert.equal(resourceKind({contentType: 'application/vnd.apple.mpegurl'}), 'hls');
   assert.equal(resourceKind({contentType: 'audio/x-mpegurl'}), 'hls');
-  assert.equal(resourceKind({contentType: 'text/plain'}), 'text');
-  assert.equal(resourceKind({}), 'text', 'no Content-Type at all is text, not bytes');
+  assert.equal(resourceKind({contentType: 'text/plain'}), 'raw', 'nothing in it is rewritten, and it may not be text at all');
+  assert.equal(resourceKind({}), 'raw', 'an image a server forgot to label is still an image');
+  assert.equal(resourceKind({accept: 'text/html,*/*;q=0.8'}), 'text', 'but a navigation is not handed bytes to sniff markup in');
   assert.equal(resourceKind({contentType: 'image/png'}), 'raw');
   assert.equal(resourceKind({contentType: 'font/woff2'}), 'raw');
   assert.equal(resourceKind({contentType: 'application/json'}), 'raw', 'JSON is data the page reads, not a resource to rewrite');

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_747 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_750 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -770,6 +770,9 @@ _747 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: only a window's own operations are bound on a stand-in, because a bound constructor has no statics](#browser-lite-only-a-windows-own-operations-are-bound-on-a-stand-in-because-a-bound-constructor-has-no-statics)
 - [Browser Lite: a rewritten attribute keeps what the author wrote beside it, because a page compares what it reads with what it wrote](#browser-lite-a-rewritten-attribute-keeps-what-the-author-wrote-beside-it-because-a-page-compares-what-it-reads-with-what-it-wrote)
 - [Browser Lite: a read of `location`, `top` or `parent` is decided by the value and a write by the object, because the name can be computed](#browser-lite-a-read-of-location-top-or-parent-is-decided-by-the-value-and-a-write-by-the-object-because-the-name-can-be-computed)
+- [Browser Lite: a module has one address on the native engine, because a browser runs it once per address](#browser-lite-a-module-has-one-address-on-the-native-engine-because-a-browser-runs-it-once-per-address)
+- [Browser Lite: the native engine hands on a `text/plain` body untouched](#browser-lite-the-native-engine-hands-on-a-textplain-body-untouched)
+- [Browser Lite: an XHR opened a second time gets its headers a second time](#browser-lite-an-xhr-opened-a-second-time-gets-its-headers-a-second-time)
 
 <!-- END TOC -->
 
@@ -28343,3 +28346,44 @@ is exchanged, anything else returned (6.7 ns a read). A store has no value to as
 **And one gate rule for both engines.** WebKit sends no Fetch Metadata on a synchronous XHR. A realm
 request without it is taken as same-origin CORS only when it is authenticated, its URL says XHR, its
 Referer is this very realm and its Accept does not ask for a document.
+
+## Browser Lite: a module has one address on the native engine, because a browser runs it once per address
+
+**Symptom.** X was a blank page. ChatGPT, signed in, showed "ChatGPT hit a snag" or could not send:
+`Cannot read properties of undefined (reading 'shouldDisableConversation')`, a React context read from a
+second copy of the module that defines it.
+
+**Cause.** The door typed `<script src>` as a script (`!s`) and left `import "x"`, `import(x)` and every
+address written from the page's own code untyped, so one module had two addresses and ran twice. X's import
+map is also keyed by full addresses (last release's file name to this one's), and its keys were left as
+written, so no import matched and the old names answered 404.
+
+**Fix.** Every spelling is `!s`: imports in served and page-built code, `script.src`, a `link` that preloads a
+script (re-typed when `rel` or `as` is set after `href`), and both sides of an import map, scopes included.
+`import.meta.resolve` translates its argument and its answer. Bare names stay the map's own.
+
+**Rejected.** Dropping the type instead. The door needs it: a script served under a wrong MIME type is
+still a script.
+
+## Browser Lite: the native engine hands on a `text/plain` body untouched
+
+**Symptom.** X's sign-in form said "Something went wrong": `Offset is outside the bounds of the DataView`.
+
+**Cause.** The form is binary data labelled `text/plain`. The pipeline decoded it as ISO-8859-1 and encoded it as
+UTF-8 (7,247 bytes became 8,839) although nothing in a text body is ever rewritten.
+
+**Fix.** `text/plain`, and an answer with no type at all, stream through. The one exception is a navigation
+with no type: a browser would sniff markup in it and run it here unrewritten.
+
+## Browser Lite: an XHR opened a second time gets its headers a second time
+
+**Symptom.** X's API answered 400 "Bad Authentication data" to requests its page had signed.
+
+**Cause.** The credentials mode is part of the proxy address and is known only at `send`, where a changed one means
+calling `open` again, and `open` empties the header list. Any page that sets headers before
+`withCredentials` lost them, `Authorization` included.
+
+**Fix.** The headers are recorded and set again. In the same shim, `fetch(request, init)` ignored `init`.
+
+**Also found there.** The CSS scanner took an escaped quote (Tailwind's `.\[url\(\'x\'\)\]`) for the start of
+a string and missed 38 of the 40 addresses in X's stylesheet.

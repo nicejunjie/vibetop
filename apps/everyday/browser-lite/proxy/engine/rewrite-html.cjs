@@ -231,8 +231,11 @@
     return url(decodeEntities(value), where);
   }
 
-  // An import map is data the browser reads, but the data is addresses. Its keys are specifiers
-  // and stay exactly as written; its values are URLs the browser then asks for, and left as the
+  // An import map is data the browser reads, but the data is addresses. Its keys are what
+  // an `import` asks for, and every import in a served module asks by proxy address — so a key that
+  // is an address gets that spelling (x.com maps last week's file names to this week's, and with
+  // the keys left alone the browser asked for last week's: 404, blank page). A bare name stays a
+  // name. Its values are URLs the browser then asks for, and left as the
   // site wrote them they walk straight past the door — measured as GitHub's seven React chunks
   // fetched from `githubassets.com` by a page whose every other request came through. A value
   // that is itself a bare specifier is a remapping rather than an address
@@ -245,17 +248,16 @@
     let map;
     try { map = JSON.parse(text); } catch { return text; }
     if (!map || typeof map !== 'object') return text;
-    const tables = [];
-    if (map.imports && typeof map.imports === 'object') tables.push(map.imports);
-    if (map.scopes && typeof map.scopes === 'object')
-      for (const scope of Object.values(map.scopes)) if (scope && typeof scope === 'object') tables.push(scope);
-    let rewritten = 0;
-    for (const table of tables)
-      for (const [specifier, target] of Object.entries(table)) {
-        if (typeof target !== 'string' || !isAddress(target)) continue;
-        table[specifier] = url(target, where); rewritten++;
-      }
-    return rewritten ? JSON.stringify(map) : text;
+    const isTable = value => value && typeof value === 'object' && !Array.isArray(value);
+    const address = value => isAddress(value) ? url(value, where) : value;
+    const each = (table, change) => Object.fromEntries(Object.entries(table).map(([key, value]) => [address(key), change(value)]));
+    const table = values => each(values, target => typeof target === 'string' ? address(target) : target);
+    if (isTable(map.imports)) map.imports = table(map.imports);
+    if (isTable(map.scopes)) map.scopes = each(map.scopes, values => isTable(values) ? table(values) : values);
+    // The hashes are of the site's bytes, and a served module is not those bytes any more.
+    delete map.integrity;
+    const written = JSON.stringify(map);
+    return written === JSON.stringify(JSON.parse(text)) ? text : written;
   }
 
   // A `<script>` body is JavaScript only when the author says so, and the two ways of saying it are// a `type` and the absence of one. Everything else is a **data** block the page reads with
@@ -551,5 +553,5 @@
     return out;
   }
 
-  return {rewriteHtml, firstBaseHref, splitCandidates, decodeEntities, encodeAttributeValue, writtenName, URL_ATTRIBUTES};
+  return {rewriteHtml, rewriteImportMap, firstBaseHref, splitCandidates, decodeEntities, encodeAttributeValue, writtenName, URL_ATTRIBUTES};
 });

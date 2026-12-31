@@ -561,3 +561,40 @@ test('a handler written as an attribute is script, and an SVG icon has two spell
   assert.equal(a.getAttributeNS('http://www.w3.org/1999/xlink', 'href'), '/i.svg#k');
   assert.equal(a.querySelector('[href="/x"]'), 'S([href="/x"])', 'and a selector is asked in the written currency');
 });
+
+test('a script the page adds, and a link that preloads one, are spelled as an import of it is', () => {
+  const script = codec.resourceTypeString({ isScript: true });
+  const realm = createRealm({ physical: HOST, destination: 'https://site.example/a/', proxy: url });
+  const attributes = names => {
+    const proto = {};
+    for (const name of names) Object.defineProperty(proto, name, { configurable: true, enumerable: true,
+      get() { return this.held[name] || ''; }, set(value) { this.held[name] = String(value); } });
+    return proto;
+  };
+  const element = { setAttribute(name, value) { this.held[name] = String(value); },
+    getAttribute(name) { return name in this.held ? this.held[name] : null; }, removeAttribute(name) { delete this.held[name]; } };
+  const kinds = { SCRIPT: ['src'], LINK: ['href', 'rel', 'as'] };
+  const globals = { Element: { prototype: element } };
+  for (const [tag, names] of Object.entries(kinds))
+    globals[tag === 'LINK' ? 'HTMLLinkElement' : 'HTMLScriptElement'] = { prototype: Object.setPrototypeOf(attributes(names), element) };
+  const shim = createDomUrls({ realm, url, parse, srcset: SRCSET, scriptType: script });
+  shim.patchAttributes(globals); shim.patchAll(globals);
+  const make = tag => Object.assign(Object.create(globals[tag === 'LINK' ? 'HTMLLinkElement' : 'HTMLScriptElement'].prototype), { held: {}, tagName: tag });
+  const imported = url('https://site.example/a/m.js', { resourceType: script });
+
+  const written = make('SCRIPT'); written.src = 'm.js';
+  assert.equal(written.held.src, imported);
+  const set = make('SCRIPT'); set.setAttribute('src', 'm.js');
+  assert.equal(set.held.src, imported);
+
+  const last = make('LINK'); last.href = 'm.js';
+  assert.equal(kindOf(last.held.href), '', 'nothing yet says what it is for');
+  last.rel = 'modulepreload';
+  assert.equal(last.held.href, imported, 'and the address follows when something does');
+  const attribute = make('LINK'); attribute.setAttribute('href', 'm.js'); attribute.setAttribute('rel', 'preload');
+  assert.equal(kindOf(attribute.held.href), '');
+  attribute.setAttribute('as', 'script');
+  assert.equal(attribute.held.href, imported);
+  const sheet = make('LINK'); sheet.rel = 'stylesheet'; sheet.href = 'm.css';
+  assert.equal(kindOf(sheet.held.href), '');
+});

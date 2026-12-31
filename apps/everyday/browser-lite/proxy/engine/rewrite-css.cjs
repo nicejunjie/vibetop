@@ -118,6 +118,7 @@
     if (typeof selector !== 'string' || !/\[[^\]]*=/.test(selector)) return selector;
     let out = '';
     for (let i = 0; i < selector.length;) {
+      if (selector[i] === '\\') { out += selector.slice(i, i + 2); i += 2; continue; }
       const quoted = selector[i] === '"' || selector[i] === "'" ? readQuoted(selector, i) : null;
       const found = selector[i] === '[' ? selectorAt(selector, i, false) : null;
       const end = found ? found[1] : quoted && quoted[0] !== null ? quoted[1] : i + 1;
@@ -133,6 +134,9 @@
     let i = 0;
     while (i < css.length) {
       const character = css[i];
+
+      // An escaped character is part of a name: Tailwind's `.\[url\(\'x\'\)\]` opens no string.
+      if (character === '\\') { out += css.slice(i, i + 2); i += 2; continue; }
 
       if (character === '/' && css[i + 1] === '*') {   // a comment is text, URLs and all
         const stop = css.indexOf('*/', i + 2);

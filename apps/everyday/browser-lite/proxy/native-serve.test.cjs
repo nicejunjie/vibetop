@@ -140,7 +140,7 @@ test('a header charset outranks the meta, so there is nothing to re-read',async(
 const page_of=async result=>({...result,text:Buffer.isBuffer(result.body)?result.body.toString('utf8'):String(result.body)});
 
 test('a redirect is handed to the browser as a proxy URL, and is not followed',async()=>{
-  const site=await up((req,res)=>{res.writeHead(302,{location:'/moved'});res.end('');});
+  const site=await up((req,res)=>{res.writeHead(302,{location:'/moved','content-type':'text/html'});res.end('');});
   try {
     const moved=await site.serve({url:'http://site.example/start'});
     assert.equal(moved.statusCode,302);
@@ -345,4 +345,17 @@ test('a page whose body breaks off is asked for once more over HTTP/1.1, and a w
   asked.length=0;
   await assert.rejects(serve({url:'https://site.example/',method:'POST',body:Buffer.from('x')}));
   assert.deepEqual(asked,[['POST',false]]);
+});
+
+test('bytes served as text/plain, or as nothing at all, arrive as the bytes they were',async()=>{
+  const bytes=Buffer.from([0x44,0x1c,0,0xe0,2,0x99,0xf2,0xff,0x80]);
+  for(const headers of [{'content-type':'text/plain'},{}]){
+    const site=await up((req,res)=>{res.writeHead(200,headers);res.end(bytes);});
+    try {
+      const answer=await site.serve({url:'http://site.example/landing',ajax:true});
+      const chunks=[];for await(const chunk of answer.res)chunks.push(chunk);
+      assert.deepEqual(Buffer.concat(chunks),bytes);
+      assert.equal(answer.headers['content-type'],headers['content-type'],'and are described as they were');
+    } finally {await site.close();}
+  }
 });

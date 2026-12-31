@@ -33,7 +33,7 @@
    * `createCodeSink({code})` — `code(text)` is `js-helpers.js`'s: script text in, the same text
    * with its window reads rewritten out.
    */
-  function createCodeSink({code}={}) {
+  function createCodeSink({code,importMap=text=>text}={}) {
     if(typeof code!=='function')throw new Error('the code sink needs the JavaScript pass');
     // What the page wrote, for the page that reads it back: element → [held text, written text].
     const written=new WeakMap();
@@ -56,6 +56,7 @@
       function pass(element,value) {
         let type='';
         try { type=String(element.type||'').trim(); } catch { /* an element with no type is a script */ }
+        if(/^importmap$/i.test(type))return importMap(String(value));   // data, but addresses
         return EXECUTED.test(type)?code(value,{module:/^module$/i.test(type)}):value;
       }
       function get() {

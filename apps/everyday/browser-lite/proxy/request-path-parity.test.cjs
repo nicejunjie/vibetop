@@ -50,7 +50,9 @@ for(const requested of ['script','worker','worker-module','style'])
 
 for(const options of CASES){
   test(`both engines classify ${options.contentType} | ${options.accept??''} | ${options.requested??'-'}${options.isAjax?' | xhr':''}`,()=>{
-    assert.equal(kinds.resourceKind(options),impliedKind(options));
+    // `text/plain` is decoded and encoded again there, which breaks a binary body served under it.
+    const expected=impliedKind(options);
+    assert.equal(kinds.resourceKind(options),expected==='text'?'raw':expected);
   });
 }
 

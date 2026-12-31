@@ -129,3 +129,16 @@ test('rewrite does not invent a body', () => {
   for (const text of ['', undefined, null])
     assert.equal(engine.rewrite({kind: 'page', text, baseUrl: PAGE}), text);
 });
+
+test('a module has one address, whichever way the page names it', () => {
+  const {createNativeEngine} = require('./adapter.cjs');
+  const engine = createNativeEngine({url: (destination, {resourceType}) => 'P!' + (resourceType || '') + '/' + destination});
+  const baseUrl = 'https://site.example/a/';
+  const page = engine.rewrite({kind: 'page', baseUrl, text: '<link rel="modulepreload" href="m.js"><script type="importmap">'
+    + '{"imports":{"https://site.example/a/m.js":"https://site.example/a/n.js"}}</script><script type="module" src="m.js"></script>'
+    + '<script type="module">import "./m.js"</script>'});
+  const script = engine.rewrite({kind: 'script', baseUrl, text: 'import "./m.js";import("./m.js")'});
+  const spelled = [...(page + script).matchAll(/P![^"\s>]*m\.js/g)].map(found => found[0]);
+  assert.ok(spelled.length >= 5);
+  assert.deepEqual([...new Set(spelled)], ['P!s/https://site.example/a/m.js']);
+});

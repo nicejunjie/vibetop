@@ -45,8 +45,9 @@ function fakeGlobals() {
   nav.sendBeacon = function (address, data) { calls.push({via: 'beacon', address, data}); return true; };
   const proto = globals.XMLHttpRequest.prototype;
   proto.withCredentials = false;
+  proto.setRequestHeader = function (name, value) { this.sent.push([name, value]); };
   proto.open = function (method, address, async, user, password) {
-    this.method = method; this.address = address; this.async = async; this.opens = (this.opens || 0) + 1;
+    this.method = method; this.address = address; this.async = async; this.opens = (this.opens || 0) + 1; this.sent = [];
     calls.push({ via: 'open', method, address, async, user, password });
   };
   proto.send = function (body) { calls.push({ via: 'send', body }); };
@@ -298,4 +299,27 @@ test('a stream that errors never becomes a half-read request', async () => {
     { method: 'POST', body: streamOf(['a'], { failAfter: new Error('stream went wrong') }) });
   await assert.rejects(() => answered, /stream went wrong/);
   assert.equal(globals.calls.length, 0, 'nothing was dialed with a body that did not finish');
+});
+
+test('headers set before the credentials survive the second open', () => {
+  const { shim } = harness();
+  const globals = fakeGlobals();
+  shim.patch(globals);
+  const xhr = new globals.XMLHttpRequest();
+  xhr.open('POST', '/api/x');
+  xhr.setRequestHeader('Authorization', 'Bearer t');
+  xhr.withCredentials = true;
+  xhr.setRequestHeader('X-Two', '2');
+  xhr.send('body');
+  assert.equal(xhr.opens, 2);
+  assert.deepEqual(xhr.sent, [['Authorization', 'Bearer t'], ['X-Two', '2']], '`open` empties the list, so it is filled again');
+});
+
+test('what a page says beside a Request overrides it', () => {
+  const { shim } = harness();
+  const globals = fakeGlobals();
+  shim.patch(globals);
+  const init = { method: 'POST', headers: { a: 'b' } };
+  globals.fetch(new globals.Request('/api/x'), init);
+  assert.equal(globals.calls[0].init, init);
 });

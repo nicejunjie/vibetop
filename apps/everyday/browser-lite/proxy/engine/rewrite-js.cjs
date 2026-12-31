@@ -458,6 +458,12 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
     && parent && parent.type === 'MemberExpression' && !parent.computed && parent.object === node
     && parent.property && parent.property.name === 'url')
     return {start: parent.start, end: parent.end, text: JSON.stringify(baseUrl)};
+  // `import.meta.resolve(x)` looks `x` up in the import map and answers an address: the map is
+  // written in proxy addresses and the page reads site ones, so both ends are translated.
+  if (node.type === 'MetaProperty' && node.meta && node.meta.name === 'import'
+    && parent && parent.type === 'MemberExpression' && !parent.computed && parent.object === node
+    && parent.property && parent.property.name === 'resolve')
+    return {start: parent.start, end: parent.end, prefix: '__vt$moduleUrl(', suffix: ',' + JSON.stringify(baseUrl || '') + ')'};
 
   // A static `import … from "…"`, `export … from "…"` or side-effect `import "…"` names a module
   // the browser fetches **itself**, before one line of the page's code runs — so this one is not a

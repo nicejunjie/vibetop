@@ -65,7 +65,7 @@
   // because the copy has to be a plain dictionary: `request.body` hands back a *stream* whatever the
   // request was built from, so re-wrapping a request would put the unreadable body straight back again.
   const REQUEST_FIELDS = ['method', 'headers', 'mode', 'credentials', 'cache', 'redirect', 'referrer',
-    'integrity', 'keepalive', 'signal'];
+    'referrerPolicy', 'integrity', 'keepalive', 'signal'];
 
   /** The request's body, when it is a stream the browser cannot send and this shim can read. */
   function streamBody(request, init) {
@@ -197,14 +197,16 @@
           const asRequest = isRequest && typeof globals.Request === 'function';
           const streaming = streamBody(asRequest ? input : null, init);
           if (!streaming) {
-            if (asRequest) return nativeFetch.call(this, new globals.Request(request.url, input));
+            // `init` overrides the request, as it does in the browser's own `fetch(request, init)`.
+            if (asRequest) return nativeFetch.call(this, new globals.Request(request.url, input), init);
             return nativeFetch.call(this, request.url, init);
           }
           // Reading the body makes the call asynchronous by one step, which is what the engine being
           // replaced does too; a stream that errors is the page's own error to receive, unchanged.
           const self = this;
           return readStream(streaming).then((bytes) => (asRequest
-            ? nativeFetch.call(self, new globals.Request(request.url, requestFields(input, bytes)))
+            ? nativeFetch.call(self, new globals.Request(request.url, requestFields(input, bytes)),
+              init && Object.assign({}, init, {body: bytes}))
             : nativeFetch.call(self, request.url, Object.assign({}, init, {body: bytes}))));
         };
         patched.push('fetch');
@@ -225,7 +227,7 @@
 
       const xhr = globals.XMLHttpRequest && globals.XMLHttpRequest.prototype;
       if (xhr && typeof xhr.open === 'function' && typeof xhr.send === 'function') {
-        const nativeOpen = xhr.open, nativeSend = xhr.send;
+        const nativeOpen = xhr.open, nativeSend = xhr.send, nativeHeader = xhr.setRequestHeader;
         // What a page asked for, and what the browser was told. `withCredentials` is
         // set *after* `open` by most code, so the credentials slot is not knowable
         // there — `send` corrects it, and re-opens only when the correction actually
@@ -238,7 +240,7 @@
             // The *effective* mode, not the argument: `open('GET', url)` means async,
             // and a corrected re-open that passed `undefined` would silently change it.
             const mode = async === undefined ? true : async;
-            asked.set(this, {address, proxied: request.url, method, async: mode, user, password});
+            asked.set(this, {address, proxied: request.url, method, async: mode, user, password, headers: []});
             return nativeOpen.call(this, method, request.url, mode, user, password);
           },
         });
@@ -248,9 +250,21 @@
             const record = asked.get(this);
             if (record) {
               const corrected = translate(record.address, {credentials: this.withCredentials}).url;
-              if (corrected !== record.proxied) nativeOpen.call(this, record.method, corrected, record.async, record.user, record.password);
+              if (corrected !== record.proxied) {
+                nativeOpen.call(this, record.method, corrected, record.async, record.user, record.password);
+                // `open` empties the header list, and the page has already filled it.
+                for (const [name, value] of record.headers) nativeHeader.call(this, name, value);
+              }
             }
             return nativeSend.call(this, body);
+          },
+        });
+        if (typeof nativeHeader === 'function') Object.defineProperty(xhr, 'setRequestHeader', {
+          configurable: true, enumerable: xhr.propertyIsEnumerable('setRequestHeader'),
+          value: function (name, value) {
+            nativeHeader.call(this, name, value);   // first: a refused header throws, and is not one to repeat
+            const record = asked.get(this);
+            if (record) record.headers.push([name, value]);
           },
         });
         patched.push('XMLHttpRequest.open', 'XMLHttpRequest.send');

@@ -85,7 +85,12 @@ function resourceKind({contentType = '', accept = '', requested = null, isAjax =
   // happens to answer HTML is data, and re-parsing it would answer a different
   // question than the page asked.
   if (!isAjax && PAGE_MIMES.some(mime => includes(type, mime))) return 'page';
-  if (!type || includes(type, 'text/plain')) return 'text';
+  // A navigation whose answer names no type is shown as text: the browser would sniff it, and markup
+  // it found would run here without having been rewritten.
+  if (!type && !isAjax && includes(wanted, 'text/html')) return 'text';
+  // Everything else is the site's own bytes. `text/plain` too: nothing in it is rewritten, and it is
+  // what a server says when it says nothing — X answers its sign-in form's binary data under it, and
+  // decoding that to encode it again is what broke the form.
   return 'raw';
 }
 

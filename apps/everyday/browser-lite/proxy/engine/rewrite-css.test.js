@@ -107,3 +107,10 @@ test('a selector on a URL attribute asks what the author wrote, and weighs what 
   assert.equal(rewriteSelector('a[href="/x"], [title="[href=y]"]'),
     'a[href]:where([vt-href="/x"],[href="/x"]:not([vt-href])), [title="[href=y]"]', 'a quoted value is not a selector');
 });
+
+test('an escaped quote is part of a name, and hides no address after it', () => {
+  const sheet = String.raw`.\[mask\:url\(\"data\:x\"\)\]{a:b}.it\'s{b:url(/a.png)}@font-face{src:url(https://c.example/f.woff2)}`;
+  assert.equal(rewriteCss(sheet, value => 'P/' + value), sheet.replace('url(/a', 'url(P//a').replace('url(https', 'url(P/https'));
+  assert.equal(rewriteSelector(String.raw`.it\'s a[href="/x"]`),
+    String.raw`.it\'s a[href]:where([vt-href="/x"],[href="/x"]:not([vt-href]))`);
+});

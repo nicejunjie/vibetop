@@ -127,9 +127,9 @@
     ['HTMLAnchorElement', ['href']],
     ['HTMLAreaElement', ['href']],
     ['HTMLBaseElement', ['href']],
-    ['HTMLLinkElement', ['href']],
+    ['HTMLLinkElement', ['href'], {tag: 'link'}],
     ['HTMLImageElement', ['src']],
-    ['HTMLScriptElement', ['src']],
+    ['HTMLScriptElement', ['src'], {tag: 'script'}],
     ['HTMLStyleElement', ['href']],
     ['HTMLIFrameElement', ['src'], {iframe: true}],
     ['HTMLFrameElement', ['src'], {iframe: true}],
@@ -210,6 +210,9 @@
    *               nothing is typed, which is the old behaviour rather than a wrong one.
    * - `eventsourceType` — the codec's type string for a stream (`'e'`), used only by the
    *               `EventSource` constructor in `patchConstructors`. Optional, same shape.
+   * - `scriptType` — the codec's type string for a script (`'s'`). A browser knows a module by its
+   *               address, so an address written here has to be the one the door writes for the
+   *               same module in an `import`, or the module runs twice.
    * - `code`    — script text → the same text with its window reads rewritten, for a handler
    *               written as an attribute (`setAttribute('onclick', …)`).
    * - `selector` — the door's `rewriteSelector`, so `a[href^="/"]` asks the written value.
@@ -217,7 +220,7 @@
    *               Optional: without it the `srcset`/`imagesrcset` entries skip, because
    *               wrapping a whole list as one URL would be worse than wrapping nothing.
    */
-  function createDomUrls({realm, url, parse, iframeType, eventsourceType, srcset, code = text => text,
+  function createDomUrls({realm, url, parse, iframeType, eventsourceType, scriptType, srcset, code = text => text,
     selector = text => text} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the DOM URL shim needs a realm');
     if (typeof url !== 'function') throw new Error('the DOM URL shim needs a proxy-URL builder');
@@ -227,7 +230,16 @@
     // the codec serialises as no type segment at all, the document's own kind.
     const frameType = iframeType || null;
     const streamType = eventsourceType || null;
-    const typeOptions = where => {
+    // The door's own rule (`engine/resource-type.cjs`): a script, and a link that preloads one.
+    const scriptConstruct = (where, element) => {
+      const tag = String(where && where.tag || '').toLowerCase();
+      if (tag !== 'link') return tag === 'script';
+      const says = name => String(natives && element && natives.get.call(element, name) || '').toLowerCase();
+      const rel = says('rel').split(/\s+/);
+      return rel.includes('modulepreload') || (rel.includes('preload') && says('as') === 'script');
+    };
+    const typeOptions = (where, element) => {
+      if (scriptType && scriptConstruct(where, element)) return {resourceType: scriptType};
       if (where && where.eventsource && streamType) return {resourceType: streamType};
       return frameType && frameConstruct(where) ? {resourceType: frameType} : undefined;
     };
@@ -281,14 +293,14 @@
     // only the URL's *type segment*, never its address: a frame's `src` has to say that a
     // frame is coming. Read-back is unaffected either way — `read()` strips the segment, so
     // `getAttribute('src')` and `frame.src` both answer the site address the page wrote.
-    function attributeFor(raw, where) {
+    function attributeFor(raw, where, element) {
       if (raw === null || raw === undefined) return '';
       const value = String(raw);
       if (value === '') return value;
       const ours = read(value);
       if (ours && ours.destUrl) return value;
       if (!isProxiable(value)) return value;
-      return url(realm.resolve(value), typeOptions(where));
+      return url(realm.resolve(value), typeOptions(where, element));
     }
 
     // What `getAttribute` should answer. The property getter *resolves*, because a
@@ -380,7 +392,7 @@
           return raw === '' ? raw : destinationOf(raw);
         },
         set(value) {
-          const held = attributeFor(value, where);
+          const held = attributeFor(value, where, this);
           if (typeof value !== 'object') keepWritten(this, name, String(value), held);
           else if (value !== null) keepWritten(this, name, held === '' ? held : String(value), held);
           native.set.call(this, held);
@@ -499,7 +511,7 @@
         if (attr === 'xlink:href') return attributeFor(value, {tag: element.tagName});
         if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element)
           return splitLists ? splitLists(attributeFor, value == null ? '' : String(value)) : value;
-        return reflects(element, attr) ? attributeFor(value, {tag: element.tagName}) : value;
+        return reflects(element, attr) ? attributeFor(value, {tag: element.tagName}, element) : value;
       };
       const tracked = attr => URL_ATTRIBUTE_NAMES.has(attr) || URL_LIST_ATTRIBUTE_NAMES.has(attr)
         || attr === 'xlink:href' || HANDLER_NAME.test(attr);
@@ -522,7 +534,11 @@
           // word the server's pass reads, so `iframe.setAttribute('src', x)` and a
           // `<iframe src=x>` in served markup reach the door saying the same thing.
           const attr = String(name).toLowerCase();
-          if (arguments.length < 2 || !tracked(attr)) return nativeSet.apply(this, arguments);
+          if (arguments.length < 2 || !tracked(attr)) {
+            const set = nativeSet.apply(this, arguments);
+            if (attr === 'rel' || attr === 'as') retypeLink(this);
+            return set;
+          }
           const held = heldFor(this, attr, value);
           keepWritten(this, attr, String(value), held === value ? String(value) : held);
           return nativeSet.call(this, name, held);
@@ -538,6 +554,20 @@
         },
       });
       const patched = ['Element.setAttribute', 'Element.getAttribute'], skipped = [];
+      // `link.href = x; link.rel = 'modulepreload'`: what the address is for is known last.
+      function retypeLink(element) {
+        if (String(element.tagName).toLowerCase() !== 'link') return;
+        const raw = nativeGet.call(element, 'href'), ours = raw && read(raw);
+        if (!ours || !ours.destUrl) return;
+        const held = url(ours.destUrl, typeOptions({tag: 'link'}, element));
+        if (held !== raw) nativeSet.call(element, 'href', held);
+      }
+      const link = globals.HTMLLinkElement && globals.HTMLLinkElement.prototype;
+      for (const name of ['rel', 'as']) {
+        const native = link && nativeAccessor(link, name);
+        if (native) Object.defineProperty(link, name, Object.assign({}, native, {
+          set(value) { native.set.call(this, value); retypeLink(this); }}));
+      }
       const replace = (owner, label, name, build) => {
         const found = owner && Object.getOwnPropertyDescriptor(owner, name);
         const native = found && (typeof found.value === 'function' ? found.value : found.get);

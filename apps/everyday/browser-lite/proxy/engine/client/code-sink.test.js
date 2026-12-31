@@ -59,3 +59,12 @@ test('other elements keep the accessors they had', () => {
   assert.ok(report.patched.includes('HTMLScriptElement.text'));
   assert.deepEqual(createCodeSink({code: text => text}).patch({}).patched, [], 'a worker has no script elements');
 });
+
+test('an import map the page writes is a map of proxy addresses, as a served one is', () => {
+  const made = dom();
+  createCodeSink({code: text => text, importMap: text => 'M(' + text + ')'}).patch({HTMLScriptElement: made.HTMLScriptElement});
+  const script = new made.HTMLScriptElement();
+  script.type = 'importmap';
+  script.textContent = '{}';
+  assert.equal(script.held, 'M({})');
+});

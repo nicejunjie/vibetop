@@ -129,7 +129,7 @@ test('a dynamic import specifier becomes a proxy URL, or stays as it was', () =>
   assert.equal(helpers.moduleUrl(null), null, 'nor is a non-string');
   assert.equal(helpers.moduleUrl('http://'), 'http://',
     'and one the URL parser refuses reaches the browser to fail in, rather than being rewritten to nothing');
-  assert.equal(helpers.moduleUrl('chunk.js', 'https://site.example/a/b?x=1'), 'PROXY(https://site.example/a/chunk.js)',
+  assert.equal(helpers.moduleUrl('./chunk.js', 'https://site.example/a/b?x=1'), 'PROXY(https://site.example/a/chunk.js)',
     'a query on the base does not leak into the resolved specifier');
   assert.equal(helpers.moduleUrl('web-mobile:entry'), 'web-mobile:entry',
     'a scheme the door does not serve is an import-map key: ChatGPT\'s entry module was refused with a 403');
@@ -306,4 +306,15 @@ test('a window read out of `frames` is handed over like any other', () => {
   assert.equal(typeof win.__vt$loc, 'function');
   for (const other of [{ window: 1 }, [], Object.create(null), new Map()]) assert.equal(helpers.get(other), other);
   assert.equal(seen.length, 1);
+});
+
+test('import.meta.resolve looks the proxied name up and answers with the site address', () => {
+  const { leaf, realm } = harness();
+  const helpers = createJsHelpers({ realm, globals: leaf, url: d => 'https://' + REALM_HOST + '/s/' + d,
+    parse: value => value.startsWith('https://' + REALM_HOST) ? { destUrl: value.slice(('https://' + REALM_HOST + '/s/').length) } : null });
+  const asked = [];
+  const resolve = helpers.moduleUrl(name => { asked.push(name); return name.replace('old.js', 'new.js'); }, 'https://site.example/a/b.js');
+  assert.equal(resolve('./old.js'), 'https://site.example/a/new.js');
+  assert.deepEqual(asked, ['https://' + REALM_HOST + '/s/https://site.example/a/old.js'], 'the map is keyed by proxy addresses');
+  assert.equal(helpers.moduleUrl('react', 'https://site.example/'), 'react', 'a bare name stays the map\'s key');
 });
