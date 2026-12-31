@@ -129,6 +129,28 @@ test('the site is told what kind of thing it is being asked for',()=>{
     'and a request that wrote no Fetch Metadata does not acquire one');
 });
 
+test('a page is asked for in the encodings a browser would offer',()=>{
+  // The tab reaches its own door through Cloudflare's edge, and the edge rewrites
+  // `Accept-Encoding` into the list *it* sends to origins (`gzip, br` with Brotli on). So what
+  // arrives here is not what the browser offered, and the site is addressed in an encoding list
+  // no browser uses — measured against a header echo 2026-12-30: all four direct, `gzip, br`
+  // through Lite, same browser, same tab.
+  const page=(headers={},over={})=>upstreamHeaders({destination:SITE,headers:{
+    'sec-fetch-dest':'iframe','sec-fetch-mode':'navigate',
+    accept:'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'accept-encoding':'gzip, br',...headers},...over});
+  assert.equal(page()['accept-encoding'],'gzip, deflate, br, zstd',
+    'a document is asked for the way Chrome asks for it');
+  assert.equal(page({},{iframe:true})['accept-encoding'],'gzip, br',
+    'a frame inside the page keeps the tab\'s list — a body streamed through is not decoded here');
+  assert.equal(page({'sec-fetch-mode':'cors','sec-fetch-dest':'empty'})['accept-encoding'],'gzip, br',
+    'and so does a fetch, whatever it fetches');
+  assert.equal(page({accept:'*/*'})['accept-encoding'],'gzip, br',
+    'a navigation that names no html may answer with bytes the door will not read');
+  assert.equal(page({'accept-encoding':undefined})['accept-encoding'],'gzip, deflate, br, zstd',
+    'and a client that named no encoding is still asked in the browser\'s list');
+});
+
 test('the jar\'s cookie is the only one the site sees, when there is one',()=>{
   assert.equal(upstreamHeaders({headers:{cookie:'realm=mine'},destination:SITE}).cookie,undefined);
   assert.equal(upstreamHeaders({headers:{cookie:'realm=mine'},cookie:'session=abc',destination:SITE}).cookie,'session=abc');

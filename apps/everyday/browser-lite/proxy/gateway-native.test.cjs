@@ -631,6 +631,14 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(atSite.headers['sec-fetch-site'],'none',
       'and it was asked for out of the address bar, so there is no page behind it to name: '
       +atSite.headers['sec-fetch-site']);
+    // And it is asked for in the browser's own encoding list, not in the one the ingress's edge
+    // rewrote it into (`gzip, br`, which is what Cloudflare sends to origins). The fixture's tab
+    // writes no `Accept-Encoding` at all, which is the harder case for the rule and the same one
+    // a real tab arrives in.
+    assert.equal(atSite.headers['accept-encoding'],
+      'gzip, deflate, br'+(require('./zstd-patch.cjs').zstdSupported()?', zstd':''),
+      'a page is offered the encodings a browser would offer (less zstd on a Node that cannot undo '
+      +'it), so the site answers in one the door always decodes: '+atSite.headers['accept-encoding']);
   });
 
   test('the lookup routes answer a cross-realm caller with the header it needs',async()=>{

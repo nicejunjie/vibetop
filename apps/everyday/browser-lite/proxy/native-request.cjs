@@ -63,6 +63,10 @@ const {navigationFetchSite, mainFrameFetchDest} = require('./redirect-policy.cjs
 //     enforcement, one header later: the realm's policy is the door's to decide.
 const DROPPED = new Set(['x-frame-options', 'set-cookie', 'content-security-policy-report-only']);
 
+// What a Chrome document request offers to decode, in Chrome's order. Read at the rule that
+// writes it, which explains why only a document is asked in these terms.
+const DOCUMENT_ENCODINGS = 'gzip, deflate, br, zstd';
+
 // The sandbox the embed policy is enforced with, even when a site finds a URL the
 // rewrite did not reach (gateway.cjs's forced `content-security-policy`).
 const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-pointer-lock';
@@ -185,6 +189,26 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   // it was judged on.
   if (out['sec-fetch-dest']) {
     out['sec-fetch-dest'] = mainFrameFetchDest(out['sec-fetch-dest'], header(headers, 'sec-fetch-mode'), iframe);
+  }
+  // What the site is offered to encode the page with. Chrome's document request offers
+  // `gzip, deflate, br, zstd`, and Lite's tab cannot say that to its own door: the tab reaches
+  // Lite through Cloudflare's edge, and the edge replaces `Accept-Encoding` with the list *it*
+  // sends to origins — `gzip, br` with Brotli on — before the request ever arrives here. Measured
+  // against a header echo 2026-12-30: the same browser, direct, offers all four; through Lite the
+  // site is offered `gzip, br`. So every Lite page asks a site in an encoding list no browser
+  // uses, on a connection whose every other field says Chrome.
+  //
+  // Only a document navigation is widened, because the door has to be able to undo whatever the
+  // site answers with: a document is always decoded and rewritten here, while a body streamed
+  // through untouched (a video, a range read of a file) would otherwise reach its own tab in an
+  // encoding that tab never offered. The test is the browser's own shape — a navigation whose
+  // `Accept` names html — rather than a guess from the URL, and what is left outside it is what
+  // Chrome itself would send for those requests: the tab's list. `native-upstream.cjs`'s
+  // `acceptEncoding` still trims zstd on the way out on a Node that cannot undo it, so widening
+  // the offer can never ask a site for bytes this process cannot read.
+  if (!iframe && header(headers, 'sec-fetch-mode') === 'navigate'
+    && /text\/html/i.test(String(header(headers, 'accept') || ''))) {
+    out['accept-encoding'] = DOCUMENT_ENCODINGS;
   }
   if (cookie) out.cookie = cookie;
   // A playlist asked for with a byte range is a playlist read as text, and Lite already
