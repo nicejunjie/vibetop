@@ -28130,10 +28130,31 @@ every one on disk.
 so nobody re-tries them: Lite's own commit (the previous release refuses identically), the engine
 (`VT_BROWSER_ENGINE=hammerhead` refuses identically), the egress IP (a real Chrome behind the same
 IP gets in), and a stale `cf_clearance` (dropping it changes nothing; CF issues a fresh one and
-refuses it). What is left is the challenge itself: the widget starts inside Lite and then reports
-*Unable to connect to the website* — it fails to **complete** rather than being denied, which is
-the handoff path's problem, not the connection's. **Do not re-open the fingerprint as the
-explanation for a Cloudflare wall**: it is Chrome's now, and the remaining walls are elsewhere.
+refuses it). Added 2026-12-30, all measured on the deployed parity build:
+
+- **It is not the credential carry.** The full Browser's cookie store holds **no `cf_clearance` and
+  no `__cf_bm` for claude.ai at all** — CF never challenges it, so there is nothing to hand over.
+  (`_ANTI_BOT` in `browser_login_sync.py` strips those names anyway, and correctly: a clearance is
+  granted to a fingerprint, and the browser that has one never needed Lite to carry it.)
+- **It is not the UA or its client hints.** A harness UA of `Chrome/159` over `sec-ch-ua` v149 is a
+  mismatch worth avoiding regardless — and the default harness UA is `HeadlessChrome`, which is a
+  bot signal on its own. With a UA that matches the hints and says nothing headless, claude.ai
+  still answers `403 cf-mitigated: challenge`.
+- **It is not Lite dropping request headers.** `native-request.cjs`'s `DROPPED` is three headers
+  (`x-frame-options`, `set-cookie`, CSP-report-only); `accept-language`, `accept-encoding` and
+  `sec-fetch-*` travel as the tab sent them. (Playwright does not report them on
+  `request.headers` — do not read their absence there as evidence.)
+- **And it is definitely Lite, not the host.** Same Chromium build, same UA, same IP: direct
+  `claude.ai/` → `302 → /login → 200`, no challenge; through the door → `403 challenge`.
+
+What is left is the challenge itself: it starts inside Lite and then reports *Unable to connect to
+the website* — CF's orchestrate script loads (297 KB, `server: cloudflare`), sets `_cf_chl_opt`
+naming `challenges.cloudflare.com`, and then **stops**: no iframe is created, no request to its own
+host is ever attempted, and the console logs nothing. It declines to proceed rather than being
+denied, which is the handoff path's problem, not the connection's. **Do not re-open the fingerprint
+as the explanation for a Cloudflare wall**: it is Chrome's now, and the remaining walls are
+elsewhere.
+
 
 **Rejected.** Chasing the wall through the fingerprint any further (parity is reached and the wall
 did not move); leaving `SETTINGS` at Node's because the parity is "not proven to help" (the two
