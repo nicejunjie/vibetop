@@ -267,12 +267,20 @@ function wrapRead(node, parent, helper, source) {
   return {start: node.start, end: node.end, prefix: helper + '(', suffix};
 }
 
+// Hand an expression to a helper. The parentheses of `(a, b)` are not part of its node, so the call's
+// own would turn it into two arguments and the helper would answer with the first: ChatGPT's composer
+// read its state out of `{moderation: m} = (t = id, …, state)`, got the id, and crashed.
+function wrapWhole(node, helper, suffix = ')') {
+  const several = node.type === 'SequenceExpression';
+  return {start: node.start, end: node.end, prefix: helper + (several ? '((' : '('), suffix: (several ? ')' : '') + suffix};
+}
+
 // Store *through* the object: `__vt$win(v).location = url`. The helper answers `v` itself for
 // anything that is not this window or its document, so `state.location = next` still replaces a
 // property on the page's own object, and an aliased window still navigates.
 function wrapReceiver(object) {
   if (object.type === 'Super' || isHelperCall(object, '__vt$win')) return null;
-  return {start: object.start, end: object.end, prefix: '__vt$win(', suffix: ')'};
+  return wrapWhole(object, '__vt$win');
 }
 
 // `window[0]` and `frames.preview` are a child's window, reached without `contentWindow`. A frame the
@@ -331,7 +339,7 @@ function functionSink(node) {
   if (node.arguments.length === 0) return null;
   const last = node.arguments[node.arguments.length - 1];
   if (last.type === 'SpreadElement' || isCodeCall(last)) return null;
-  return {start: last.start, end: last.end, prefix: '__vt$code(', suffix: ')'};
+  return wrapWhole(last, '__vt$code');
 }
 
 // One node, one answer: null (leave it), a replacement (`text`), or a wrap
@@ -448,7 +456,7 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
       : node.type === 'AssignmentPattern' || (node.type === 'AssignmentExpression' && node.operator === '=')
         ? [node.left, node.right] : [null, null];
     if (pattern && from && patternTakesName(pattern) && !isHelperCall(from, '__vt$win'))
-      return {start: from.start, end: from.end, prefix: '__vt$win(', suffix: ')'};
+      return wrapWhole(from, '__vt$win');
   }
 
   // `import.meta.url` is the module's own address, and the page must read the
@@ -498,7 +506,7 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
     // Not a literal the server could resolve: the helper resolves it at run
     // time, against the same base — embedded, because a chunk loader inside a
     // worker has no document to fall back to.
-    return {start: arg.start, end: arg.end, prefix: '__vt$moduleUrl(', suffix: ', ' + JSON.stringify(baseUrl || '') + ')'};
+    return wrapWhole(arg, '__vt$moduleUrl', ', ' + JSON.stringify(baseUrl || '') + ')');
   }
 
   // The sinks. `eval(x)` keeps its callee, so it stays a *direct* eval — only the string is handed
@@ -511,7 +519,7 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
       if (node.arguments.length !== 1) return null;
       const arg = node.arguments[0];
       if (arg.type === 'SpreadElement' || isCodeCall(arg)) return null;
-      return {start: arg.start, end: arg.end, prefix: '__vt$code(', suffix: ')'};
+      return wrapWhole(arg, '__vt$code');
     }
   }
   return null;

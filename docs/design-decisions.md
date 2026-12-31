@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_750 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_751 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -773,6 +773,7 @@ _750 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a module has one address on the native engine, because a browser runs it once per address](#browser-lite-a-module-has-one-address-on-the-native-engine-because-a-browser-runs-it-once-per-address)
 - [Browser Lite: the native engine hands on a `text/plain` body untouched](#browser-lite-the-native-engine-hands-on-a-textplain-body-untouched)
 - [Browser Lite: an XHR opened a second time gets its headers a second time](#browser-lite-an-xhr-opened-a-second-time-gets-its-headers-a-second-time)
+- [Browser Lite: an expression handed to a helper keeps its own parentheses, and rewritten code is tested by running it](#browser-lite-an-expression-handed-to-a-helper-keeps-its-own-parentheses-and-rewritten-code-is-tested-by-running-it)
 
 <!-- END TOC -->
 
@@ -28349,9 +28350,7 @@ Referer is this very realm and its Accept does not ask for a document.
 
 ## Browser Lite: a module has one address on the native engine, because a browser runs it once per address
 
-**Symptom.** X was a blank page. ChatGPT, signed in, showed "ChatGPT hit a snag" or could not send:
-`Cannot read properties of undefined (reading 'shouldDisableConversation')`, a React context read from a
-second copy of the module that defines it.
+**Symptom.** X was a blank page, and ChatGPT downloaded many of its scripts twice.
 
 **Cause.** The door typed `<script src>` as a script (`!s`) and left `import "x"`, `import(x)` and every
 address written from the page's own code untyped, so one module had two addresses and ran twice. X's import
@@ -28387,3 +28386,22 @@ calling `open` again, and `open` empties the header list. Any page that sets hea
 
 **Also found there.** The CSS scanner took an escaped quote (Tailwind's `.\[url\(\'x\'\)\]`) for the start of
 a string and missed 38 of the 40 addresses in X's stylesheet.
+
+## Browser Lite: an expression handed to a helper keeps its own parentheses, and rewritten code is tested by running it
+
+**Symptom.** Signed-in ChatGPT on native: "ChatGPT hit a snag",
+`Cannot read properties of undefined (reading 'shouldDisableConversation')`.
+
+**Cause.** `{moderation: m} = (t = id, …, state)` became `__vt$win(t = id, …, state)`. The parentheses of a
+sequence are not part of its syntax node, so the call's own turned it into an argument list and the helper
+answered with the first value instead of the last. The same held for a store through `(a, b).location`, and for
+`eval`, `import()` and `new Function` given a sequence.
+
+**Fix.** `wrapWhole()` is the only way an expression reaches a helper, and it parenthesises a sequence.
+
+**How it is held.** `rewrite-js-behaviour.test.js` puts each expression shape into each place the pass writes to,
+runs both versions with helpers that change nothing, and compares answers, throws and side effects. A test that
+compares text only knows the shapes its author thought of.
+
+**Rejected.** "One module loaded twice" was the first diagnosis, because a missing React context looks the same.
+The stack and the served source at that column settled it.
