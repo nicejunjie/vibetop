@@ -67,6 +67,25 @@
   // missed an interface should show up as a line in that report rather than as a site
   // that behaves oddly on one browser.
 
+  // The door's JavaScript pass, for text the page is about to run (`js-helpers.js`, `code`). The
+  // page is blocked inside its own `eval` when it is asked for, so the request is synchronous —
+  // once per document at most, and cached by the browser after the first. The natives are taken now, before
+  // the network shim patches them: this address is Lite's own and has no site behind it.
+  function rewriterLoader(globals, physical) {
+    const Request = globals.XMLHttpRequest, compile = globals.Function;
+    if (typeof Request !== 'function' || typeof compile !== 'function') return null;
+    // A sandboxed frame is an origin of its own: the door's cookie does not travel with what it asks.
+    // Read now, because the bridge answers `origin` with the site's.
+    if (globals.origin === 'null') return null;
+    const {open, send} = Request.prototype;
+    return () => {
+      const request = new Request();
+      open.call(request, 'GET', new URL('/__vt/engine/rewriter.js', physical).href, false);
+      send.call(request);
+      return request.status === 200 ? compile(request.responseText)() : null;
+    };
+  }
+
   function createClientBundle({globals, codec, sessionId, windowId} = {}) {
     if (!globals || !globals.location) throw new Error('the client bundle needs a window with a location');
     if (!codec || typeof codec.proxyUrl !== 'function' || typeof codec.parseProxyUrl !== 'function')
@@ -84,7 +103,7 @@
       ['vibetopRewriteHtml', 'rewriteHtml'], ['vibetopHtmlSink', 'createHtmlSink'],
       ['vibetopRewriteCss', 'rewriteCss'], ['vibetopCssSink', 'createCssSink'],
       ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim'],
-      ['vibetopDocumentUri', 'createDocumentUri'], ['vibetopPerformance', 'createPerformanceShim'],
+      ['vibetopCodeSink', 'createCodeSink'], ['vibetopDocumentUri', 'createDocumentUri'], ['vibetopPerformance', 'createPerformanceShim'],
       ['vibetopSocketShim', 'createSocketShim'], ['vibetopSri', 'createSriShim']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
@@ -104,6 +123,7 @@
     const createPerformanceShim = globals.vibetopPerformance.createPerformanceShim;
     const createSocketShim = globals.vibetopSocketShim.createSocketShim;
     const createSriShim = globals.vibetopSri.createSriShim;
+    const createCodeSink = globals.vibetopCodeSink.createCodeSink;
     const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
     const rewriteCss = globals.vibetopRewriteCss.rewriteCss;
 
@@ -257,7 +277,19 @@
       physical,
       destination: parsed.destUrl,
       proxy: destination => url(destination, {resourceType: null}),
-      navigate: address => { globals.location.href = address; },
+      // `replace` keeps the entry it stands on and `reload` fetches even an address that carries a
+      // fragment, neither of which assigning `href` does.
+      navigate: (address, how = {}) => {
+        if (how.reload) globals.location.reload();
+        else if (how.replace) globals.location.replace(address);
+        else globals.location.href = address;
+      },
+      // The physical address keeps everything but its fragment, so the browser stays put.
+      fragment: (hash, how = {}) => {
+        const here = globals.location;
+        if (how.replace) here.replace(String(here.href).split('#')[0] + hash);
+        else here.hash = hash;
+      },
       base: documentBaseHref,
     });
 
@@ -266,7 +298,8 @@
     const domUrls = createDomUrls({realm, url: (destination, options) => url(destination, options),
       parse: codec.parseProxyUrl, iframeType: codec.resourceTypeString({isIframe: true}),
       eventsourceType: codec.resourceTypeString({isEventSource: true}),
-      srcset: globals.vibetopSrcset});
+      srcset: globals.vibetopSrcset, code: (text, how) => jsHelpers.code(text, how),
+      selector: globals.vibetopRewriteCss && globals.vibetopRewriteCss.rewriteSelector});
     const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials});
     // Cookies need a `document`, which a worker does not have: the shim reads the native
     // accessor in order to shadow it, so it is constructed only where there is one to read.
@@ -310,7 +343,7 @@
     // rewrite is a server-side decision the page cannot see: if this document's script was
     // rewritten, `__vt$top(top)` is already in it, and a missing helper is a ReferenceError on
     // the page's first statement rather than a graceful nothing.
-    const jsHelpers = createJsHelpers({realm, url, globals});
+    const jsHelpers = createJsHelpers({realm, url, globals, parse: codec.parseProxyUrl, frameType, loadRewriter: rewriterLoader(globals, physical)});
 
     // The router's address book. It gets the bundle's plain builder — the same one a
     // clicked link uses, so a pushed address reloads through the same door — and the
@@ -327,7 +360,9 @@
       realm, url, parse: codec.parseProxyUrl, isProxiable: domUrls.isProxiable,
       moduleType: codec.resourceTypeString({isScript: true, isWorkerModule: true}),
       scriptType: codec.resourceTypeString({isScript: true}),
-      bundleUrl: (globals.document && globals.document.currentScript && globals.document.currentScript.src) || null,
+      bundleUrl: (globals.document && globals.document.currentScript && globals.document.currentScript.src)
+        || (globals.__vtWorker && globals.__vtWorker.bundle) || null,
+      config, code: (text, how) => jsHelpers.code(text, how),
     });
 
     // Markup the page hands the parser *after* the door served the document
@@ -338,9 +373,13 @@
     // The scanner's `where` travels with it, so an `<iframe src>` written into a fragment says
     // it is a frame, exactly as the same tag in served markup does.
     const htmlSink = createHtmlSink({
-      globals, rewriteHtml, encodeAttributeValue: globals.vibetopRewriteHtml.encodeAttributeValue,
+      globals, rewriteHtml, rewriteCss, encodeAttributeValue: globals.vibetopRewriteHtml.encodeAttributeValue,
       url: (value, where) => domUrls.attributeFor(value, where), parse: codec.parseProxyUrl,
+      code: jsHelpers.code,
     });
+
+    // Script text the page puts into a `<script>` element itself (`engine/client/code-sink.js`).
+    const codeSink = createCodeSink({code: jsHelpers.code});
 
     // CSS the page hands the browser *after* the door served the stylesheets
     // (`new FontFace(name, src)`, `sheet.replaceSync(css)`, `el.style.background = …`, a
@@ -394,11 +433,9 @@
      * right: a blank frame inherits its base URL from the document that made it, so a relative
      * reference in it means the same page a relative reference here means.
      *
-     * What is deliberately not handed over: the CSS sink, `innerHTML` and the DOM URL properties.
-     * A frame a page makes for itself is measured to hold *requests* (Sentry's) and *scripts*
-     * (GeoGebra's, which is what the adoption was written for); a page that renders a UI into its
-     * own frame would need those three as well, and each is one more `patch(win)` here the day a
-     * site is measured needing it.
+     * The markup, style and attribute sinks go with it: an editor writes its whole document into
+     * such a frame (`contentDocument.write(html)`), and unpatched every link in it named the
+     * realm's bare host and every script in it read the realm's `location`.
      */
     const foreign = {patched: [], skipped: []};
     const adoptSinks = win => {
@@ -406,10 +443,22 @@
       // its bundle will wrap this `fetch` again, which is harmless: `translate` answers a URL that
       // is already ours unchanged, so a wrapped wrapper changes nothing.
       if (!win || win.__vtClient) return;
-      const report = fetchShim.patch(win);
+      const reports = [fetchShim, htmlSink, cssSink, codeSink].map(sink => sink.patch(win));
+      reports.push(domUrls.patchAll(win), domUrls.patchAttributes(win));
+      const report = {patched: [].concat(...reports.map(r => r.patched)), skipped: [].concat(...reports.map(r => r.skipped))};
       foreign.patched = foreign.patched.concat(report.patched);
       foreign.skipped = foreign.skipped.concat(report.skipped);
     };
+
+    // `hashchange` names both addresses, and the browser knows the realm's.
+    const hashEvent = globals.HashChangeEvent && globals.HashChangeEvent.prototype;
+    for (const name of ['oldURL', 'newURL']) {
+      const found = hashEvent && Object.getOwnPropertyDescriptor(hashEvent, name);
+      if (found && typeof found.get === 'function') Object.defineProperty(hashEvent, name, {
+        configurable: true, enumerable: found.enumerable,
+        get() { return readAsDestination(found.get.call(this)); },
+      });
+    }
 
     const dom = domUrls.patchAll(globals);
     const attrs = domUrls.patchAttributes(globals);
@@ -423,7 +472,9 @@
     const sockets = socketShim.patch(globals);
     const markup = htmlSink.patch(globals);
     const styles = cssSink.patch(globals);
+    const code = codeSink.patch(globals);   // after both: its accessors shadow theirs on a script element
     const messages = messageShim.patch(globals);
+    jsHelpers.handWindowsOut(messageShim.window, messageShim.managed);
     const refs = referrer ? referrer.patch(globals) : {patched: [], skipped: ['document.referrer']};
     const uris = documentUri.patch(globals);
     const timings = performanceShim.patch(globals);
@@ -463,9 +514,9 @@
       destination: parsed.destUrl,
       session, window,
       installed: dom.patched.concat(attrs.patched, ctors.patched, integrity.patched, net.patched, jar.patched, names.patched, hist.patched,
-        workers.patched, sockets.patched, markup.patched, styles.patched, messages.patched, refs.patched, uris.patched, timings.patched),
+        workers.patched, sockets.patched, markup.patched, styles.patched, code.patched, messages.patched, refs.patched, uris.patched, timings.patched),
       skipped: dom.skipped.concat(attrs.skipped, ctors.skipped, integrity.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
-        workers.skipped, sockets.skipped, markup.skipped, styles.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped),
+        workers.skipped, sockets.skipped, markup.skipped, styles.skipped, code.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped),
       // Not a snapshot: frames are adopted as the page reaches them, so this object's two arrays
       // grow after the report is built, and a diagnostics read of `__vtClient.frames.patched`
       // answers what the page's own frames have been given *so far*. (`names.frames` is the

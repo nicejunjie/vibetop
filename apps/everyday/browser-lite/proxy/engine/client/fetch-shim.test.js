@@ -123,7 +123,7 @@ test('an interface that is not there is reported rather than faked', () => {
   const { shim } = harness();
   const result = shim.patch({});
   assert.deepEqual(result.patched, []);
-  assert.deepEqual(result.skipped, ['fetch', 'XMLHttpRequest.open', 'XMLHttpRequest.send', 'Navigator.sendBeacon']);
+  assert.deepEqual(result.skipped, ['fetch', 'Response.url', 'Request.url', 'XMLHttpRequest.responseURL', 'XMLHttpRequest.open', 'XMLHttpRequest.send', 'Navigator.sendBeacon']);
 });
 
 test('a beacon built from a <meta> the door never rewrote goes through the door', () => {

@@ -92,7 +92,42 @@
     return {url, tokenStart, tokenEnd, end: close + 1};
   }
 
-  function rewriteCss(css, resolve) {
+  // A selector that asks what a URL attribute says asks what the author wrote, and the attribute
+  // holds a proxy address: `a[href^="http"]` — the external-link icon — would match every link on
+  // the page, and `link[href="/app.css"]` none. The written value sits beside it
+  // (`rewrite-html.cjs`, WHAT THE AUTHOR WROTE), or nowhere when the value was never changed.
+  // `:where` adds no specificity, so the rule weighs what it did.
+  const URL_SELECTOR = /\[\s*(href|srcset|src|action|formaction|poster)\s*([~|^$*]?=)\s*("[^"\n]*"|'[^'\n]*'|[^\s\]"'=]+)(\s+[is])?\s*\]/iy;
+  const KEPT_SELECTOR = /\[(\w+)\]:where\(\[vt-\1([^\]"']*(?:"[^"]*"|'[^']*')?[^\]"']*)\],\[\1\2\]:not\(\[vt-\1\]\)\)/iy;
+
+  /** The selector at `i`, in either direction: `[text to write, end]`, or null when there is none. */
+  function selectorAt(css, i, restore) {
+    KEPT_SELECTOR.lastIndex = i;
+    const kept = KEPT_SELECTOR.exec(css);
+    if (kept) return [restore ? '[' + kept[1] + kept[2] + ']' : kept[0], i + kept[0].length];
+    if (restore) return null;
+    URL_SELECTOR.lastIndex = i;
+    const found = URL_SELECTOR.exec(css);
+    if (!found) return null;
+    const name = found[1], test = found[2] + found[3] + (found[4] ? ' ' + found[4].trim() : '');
+    return ['[' + name + ']:where([vt-' + name + test + '],[' + name + test + ']:not([vt-' + name + ']))', i + found[0].length];
+  }
+
+  /** The same for a selector on its own, which is what `querySelector` is handed. */
+  function rewriteSelector(selector) {
+    if (typeof selector !== 'string' || !/\[[^\]]*=/.test(selector)) return selector;
+    let out = '';
+    for (let i = 0; i < selector.length;) {
+      const quoted = selector[i] === '"' || selector[i] === "'" ? readQuoted(selector, i) : null;
+      const found = selector[i] === '[' ? selectorAt(selector, i, false) : null;
+      const end = found ? found[1] : quoted && quoted[0] !== null ? quoted[1] : i + 1;
+      out += found ? found[0] : selector.slice(i, end);
+      i = end;
+    }
+    return out;
+  }
+
+  function rewriteCss(css, resolve, {restore = false} = {}) {
     if (!css || typeof css !== 'string') return css;
     let out = '';
     let i = 0;
@@ -109,6 +144,11 @@
         const [text, end] = readQuoted(css, i);
         if (text === null) { out += character; i++; continue; }
         out += css.slice(i, end); i = end; continue;
+      }
+
+      if (character === '[') {
+        const found = selectorAt(css, i, restore);
+        if (found) { out += found[0]; i = found[1]; continue; }
       }
 
       const isImport = character === '@' && /^@import$/i.test(css.slice(i, i + 7))
@@ -148,5 +188,5 @@
     return out;
   }
 
-  return {rewriteCss};
+  return {rewriteCss, rewriteSelector};
 });

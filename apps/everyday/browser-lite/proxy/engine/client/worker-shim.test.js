@@ -14,7 +14,7 @@ const HOST = 'https://bl-u1000-3f.vt-proxy.example:443';
 const url = (destination, options = {}) => codec.proxyUrl(destination, { sessionId: 'sess1', ...REALM, ...options });
 const parse = value => codec.parseProxyUrl(value);
 
-function harness({ destination = 'https://site.example/a/b', bundleUrl = null } = {}) {
+function harness({ destination = 'https://site.example/a/b', bundleUrl = null, config, code } = {}) {
   const physical = url(destination);
   const realm = createRealm({ physical, destination, proxy: d => url(d) });
   const domUrls = createDomUrls({ realm, url, parse });
@@ -22,7 +22,7 @@ function harness({ destination = 'https://site.example/a/b', bundleUrl = null } 
     realm, url, parse, isProxiable: domUrls.isProxiable,
     moduleType: codec.resourceTypeString({ isScript: true, isWorkerModule: true }),
     scriptType: codec.resourceTypeString({ isScript: true }),
-    bundleUrl,
+    bundleUrl, config, code,
   });
   return { realm, shim, physical };
 }
@@ -106,11 +106,9 @@ test('the blob read is synchronous, and a failed read passes the URL through', (
   assert.equal(strict.blobs.length, 1, 'and the read produced the wrapped blob');
 });
 
-test('a blob the read refuses, a module blob, and a shim without a bundle URL all pass through', () => {
+test('a blob the read refuses and a shim without a bundle URL all pass through', () => {
   const { shim } = harness({ bundleUrl: HOST + '/__vt/engine/client.js' });
   assert.equal(shim.workerScriptURL('blob:x', undefined, blobGlobals({ status: 404 })), 'blob:x');
-  assert.equal(shim.workerScriptURL('blob:x', { type: 'module' }, blobGlobals()), 'blob:x',
-    'importScripts is a ReferenceError in a module worker, so no banner rides there');
   const bare = harness();
   assert.equal(bare.shim.workerScriptURL('blob:x', undefined, blobGlobals()), 'blob:x',
     'without a bundle URL the blob worker is exactly what an unpatched page would build');
@@ -204,4 +202,20 @@ test('importScripts translates every argument and keeps the native call one', ()
     'a relative dependency resolves against the document, not the realm');
   assert.equal(calls[0][1], 'data:text/javascript,x');
   assert.equal(calls[0][2], url('https://site.example/b.js'));
+});
+
+test('a blob module gets its state and its runtime as imports, and its own specifiers rewritten', () => {
+  const { shim } = harness({ bundleUrl: HOST + '/client.js', config: { sites: 1 },
+    code: (text, how) => { assert.deepEqual(how, { module: true }); return text.replace('http://a/', 'PROXY/'); } });
+  const globals = blobGlobals({ text: 'import "http://a/x.js"' });
+  shim.workerScriptURL('blob:x', { type: 'module' }, globals);
+  assert.equal(globals.blobs.length, 2);
+  assert.match(globals.blobs[0].parts[0], /^self\.__vtWorker=.*self\.__vtClientConfig=\{"sites":1\};$/);
+  assert.equal(globals.blobs[1].parts.join('|'),
+    'import "blob:made/1";import "' + HOST + '/client.js";|import "PROXY/x.js"');
+});
+
+test('a classic blob worker carries the document\'s config, or every other site is asked for at this realm', () => {
+  const { shim } = harness({ bundleUrl: HOST + '/client.js', config: { sites: 1 } });
+  assert.match(shim.banner(), /self\.__vtClientConfig=\{"sites":1\};importScripts\(/);
 });

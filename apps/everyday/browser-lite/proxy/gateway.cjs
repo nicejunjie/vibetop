@@ -83,7 +83,7 @@ const {redirectTaint,navigationFetchSite,mainFrameFetchDest} = require('./redire
 const {ControlLedger} = require('./control-ledger.cjs');
 const {realmCacheControl} = require('./cache-policy.cjs');
 const {renderPageError} = require('./page-error.cjs');
-const {clientBundleSource, clientBundlePath} = require('./native-client.cjs');
+const {clientBundleSource, clientBundlePath, rewriterSource, rewriterPath} = require('./native-client.cjs');
 const nativeClientSource = clientBundleSource();
 // The realm-derived config a native page reads before its bundle installs: the door's answer
 // to "which host do *this* origin's bytes live on", as a key and a pair of affixes rather than
@@ -350,6 +350,7 @@ class BrowserGateway {
     // The native engine's client bundle, concatenated from `engine/client/` at boot. It
     // is served whether or not this process chose that engine: four files, no behaviour,
     // and a route the door answers before an engine is asked either way.
+    this.routes.GET(rewriterPath,{content:Buffer.from(rewriterSource()),contentType:'application/javascript; charset=utf-8'});
     this.routes.GET(clientBundlePath,{content:Buffer.from(nativeClientSource),contentType:'application/javascript; charset=utf-8'});
     // What a native page needs in order to name a *third party's* realm host without asking:
     // the context key and the host affixes, which is what `realm-host.js` digests. The bridge
@@ -602,7 +603,7 @@ class BrowserGateway {
     const parsed = urls.parseProxyUrl(physical+req.url);
     if (!parsed?.destUrl) return deny(res,400);
     const windowId = req.vtWindowId;
-    const descriptor = requestDescriptor(parsed,{dest:req.headers['sec-fetch-dest']});
+    const descriptor = requestDescriptor(parsed,{dest:req.headers['sec-fetch-dest'],mode:req.headers['sec-fetch-mode']});
     // Bound for a rewriting pass, which has no business deriving any of this: this session,
     // this window. No `proxy*` options, because that is how the door builds its own URLs
     // (`open()`, `bindChildFrame`) — the realm's address and port come from the codec's
@@ -615,9 +616,10 @@ class BrowserGateway {
     // The jar is the door's, and on this path it is fed and read here. One rule with the
     // socket path (`nativeCookie`); `jar` and `jarHost` are read again below, for the response
     // side of the same mirror.
-    const jar = this.session.cookies;
+    const jar = this.registry.isRealm ? this.jar(req.vtRealm) : this.session.cookies;
     let jarHost = ''; try { jarHost = new URL(parsed.destUrl).hostname; } catch {}
-    const cookie = this.nativeCookie(req,parsed.destUrl);
+    const cookies = this.nativeCookies(req,parsed);
+    const cookie = this.nativeCookie(req,parsed,cookies);
     // Who is asking, in both currencies. The site gets the **site** origin (the same reader the
     // old engine's `dest.reqOrigin` uses — a navigation transaction's own source origin when it
     // has one, else the tab's `Origin`/`Referer` mapped back through the registry), because the
@@ -654,6 +656,9 @@ class BrowserGateway {
       // `kind === 'page'` bodies only, so a worker or a script never sees it.
       inject: this.nativeDocumentInject(req, parsed.destUrl, {iframe: descriptor.iframe}),
     });
+    const challenge = !descriptor.iframe && result.redirectTo && this.redirectChallenge(req,{
+      windowId,status:result.statusCode,location:result.redirectTo,from:parsed.destUrl,body:body||Buffer.alloc(0)});
+    if (challenge) { result.statusCode = 303; result.headers.location = challenge; }
     // A rewritten body goes back to the tab compressed as well as it arrived at the door.
     //
     // The pipeline undoes the site's `Content-Encoding` to read the text and answers plain
@@ -692,7 +697,7 @@ class BrowserGateway {
     let syncCookies = [];
     if (jar && jarHost) {
       const stored = result.headers && result.headers['set-cookie']
-        ? jar._set(parsed.destUrl,[].concat(result.headers['set-cookie']),false) : [];
+        ? jar._set(parsed.destUrl,cookies.acceptable(result.headers['set-cookie']),false) : [];
       // A **document** gets the jar's whole answer rather than this response's lines, because the
       // tab's copy of a cookie is a cache of this store and this response is the one moment the
       // door can refill it. A site sends `Set-Cookie` for what it wants *changed*, not for what the
@@ -706,7 +711,7 @@ class BrowserGateway {
       // plain browser sees three, and where the engine being replaced sees three. A subresource keeps
       // the narrow answer — it is the same document asking again, and a page's hundred images are
       // not each owed a copy of the jar.
-      syncCookies = serverSyncCookies(result.kind === 'page' ? jar.getCookiesSync(parsed.destUrl,{hostname:jarHost}) : stored,
+      syncCookies = serverSyncCookies(result.kind === 'page' ? cookies.readable(parsed.destUrl,{hostname:jarHost}) : stored,
         {sid:this.session.id});
     }
     syncCookies = realmSyncCookies(syncCookies,this.registry.isRealm?req.vtRealm:null,req.headers.cookie);
@@ -765,8 +770,9 @@ class BrowserGateway {
   // context sends only SameSite=None. A page and a socket share this because a site must not be
   // able to tell a WebSocket's cookie from the same page's `fetch` cookie.
   // The store saves the jar itself: `CookieStore.get` wraps `_set` to do that on a change.
-  nativeCookie(req,destination) {
-    const jar = this.session.cookies;
+  nativeCookie(req,parsed,view = this.nativeCookies(req,parsed)) {
+    const destination = parsed.destUrl;
+    const jar = this.registry.isRealm ? this.jar(req.vtRealm) : this.session.cookies;
     let jarHost = ''; try { jarHost = new URL(destination).hostname; } catch {}
     if (jar && jarHost && req.vtRole === 'auth') {
       const Cookie = toughCookieFor(this.engine).Cookie;
@@ -778,10 +784,21 @@ class BrowserGateway {
         if (thirdParty && copy.sameSite !== 'none') continue;
         jar._set(destination,new Cookie({key:copy.name,value:copy.value,path:copy.path,
           domain:copy.hostOnly?undefined:copy.domain,
-          expires:copy.expires===null?'Infinity':new Date(copy.expires),secure:copy.secure}),true);
+          expires:copy.expires===null?'Infinity':new Date(copy.expires),secure:copy.secure,
+          sameSite:copy.sameSite||undefined}),true);
       }
     }
-    return jar && jarHost ? jar.getHeader({url:destination,hostname:jarHost}) : null;
+    return jar && jarHost ? view.getHeader({url:destination,hostname:jarHost}) : null;
+  }
+  // This request's view of the jar: the same `cookieView` the old engine's `dispatch` hook builds,
+  // so an embedded frame, a cross-site request and `credentials:'omit'` are sent, may set and may
+  // read exactly what a browser would allow them. Without it every frame on a page carried the
+  // user's first-party session cookies.
+  nativeCookies(req,parsed) {
+    return cookieView(this.registry.isRealm ? this.jar(req.vtRealm) : this.session.cookies,{role:req.vtRole,
+      credentials:parsed.credentials,sourceOrigin:req.vtNavigation?.sourceOrigin||requestOrigin(req.headers,this.registry),
+      targetOrigin:webUrl(new URL(parsed.destUrl).origin),method:req.method,sameSiteContext:req.vtCookieContext,
+      navigation:this.registry.isRealm ? !!req.vtNavigation : req.headers['sec-fetch-mode'] === 'navigate'});
   }
   // One admitted upgrade, answered without the old engine's pipeline. `gate()` has already
   // proved this socket belongs to a context that may talk to this site — `realm-gate.cjs`'s
@@ -794,16 +811,17 @@ class BrowserGateway {
     const parsed = urls.parseProxyUrl(physical+req.url);
     if (!parsed?.destUrl) return deny(socket,400);
     const destination = parsed.destUrl;
-    const jar = this.session.cookies;
+    const jar = this.registry.isRealm ? this.jar(req.vtRealm) : this.session.cookies;
+    const cookies = this.nativeCookies(req,parsed);
     let jarHost = ''; try { jarHost = new URL(destination).hostname; } catch {}
     return relayUpgrade({
       upstream:this.nativeUpstream,req,socket,head,destination,
-      cookie:this.nativeCookie(req,destination),
+      cookie:this.nativeCookie(req,parsed,cookies),
       // A handshake may set a cookie, and the jar is the only place it can go: the tab's realm
       // cannot hold the site's raw line (`Domain=.example.com` against a `bl-…` host), so what
       // comes back to the tab is the mirror copy `engine/client/cookie.js` reads.
       mirror:setCookies => jar && jarHost ? realmSyncCookies(
-        serverSyncCookies(jar._set(destination,setCookies,false),{sid:this.session.id}),
+        serverSyncCookies(jar._set(destination,cookies.acceptable(setCookies),false),{sid:this.session.id}),
         this.registry.isRealm?req.vtRealm:null,req.headers.cookie) : [],
       log:(state,detail) => { if(process.env.VT_BROWSER_DIAGNOSTICS==='1')console.error('WS',state,destination,String(detail&&detail.message||'').slice(0,120)); },
     });
@@ -966,6 +984,30 @@ class BrowserGateway {
     const ticket=this.navigations.approve(challenge,owner);
     return this.open(record.url,{sourceOrigin:record.initiatorOrigin,crossSiteRedirect:record.crossSiteRedirect,redirectCount:record.redirectCount,originTaint:record.originTaint,tabId,epoch:epoch+1,execution:{ticket,owner}});
   }
+  // A redirect that takes a tab's own document to another origin: the address the browser is sent
+  // to instead, or null when it may follow the redirect itself. One within the tab's origin (login
+  // POST -> 302 -> /home, locale and trailing-slash redirects) stays an ordinary redirect on the
+  // same realm; only a cross-origin one needs the toolbar's approval, a new epoch and cookie
+  // provenance — and its method and body carried across, which a 307 promises the site.
+  redirectChallenge(req,{windowId,status,location,from,body}) {
+    if(!this.registry.isRealm || req.vtRole!=='auth' || req.headers['sec-fetch-mode']!=='navigate'
+      || ![301,302,303,307,308].includes(status) || !location)return null;
+    const tab=this.tabTokens.get(String(windowId||'').split('~')[1]);
+    if(!tab || tab.physical!==req.vtRealm?.physical)return null;
+    let destination;
+    try {destination=new URL(location,from).href;if(new URL(destination).origin===tab.origin)return null;}catch{}
+    try {
+      const method=(status===303 && req.method!=='HEAD')||([301,302].includes(status)&&req.method==='POST')?'GET':req.method;
+      const bodiless=['GET','HEAD'].includes(method),source=req.vtNavigation?req.vtNavigation.sourceOrigin:tab.origin;
+      const challenge=this.navigations.capture({url:destination,method,body:bodiless?Buffer.alloc(0):body,
+        contentType:bodiless?'':req.headers['content-type']||'',
+        sourceOrigin:tab.origin,tabId:tab.tabId,epoch:tab.epoch,initiatorOrigin:source,
+        crossSiteRedirect:!!req.vtNavigation?.crossSiteRedirect||!sameSite(from,destination),
+        redirectCount:(req.vtNavigation?.redirectCount||0)+1,
+        originTaint:redirectTaint(req.vtNavigation?.originTaint||'same-origin',source,from,destination)});
+      return tab.physical+'/__vt/navigation?id='+challenge;
+    } catch {return tab.physical+'/__vt/navigation-error';}
+  }
   closeTab({tabId,epoch}) {
     const tab=this.tabs.get(tabId);if(!tab || tab.epoch!==epoch)throw new Error('Stale tab');
     this.navigations.invalidateTab(tabId,-1);this.tabs.delete(tabId);this.tabTokens.delete(tab.token);
@@ -1022,32 +1064,9 @@ class BrowserGateway {
     Context.prototype.buildContentInfo=function() {
       const result=contentInfo.call(this);
       if(this.contentInfo.isCSS)this.contentInfo.isScript=false;
-      if(registry.isRealm && this.req.vtRole==='auth' && this.req.headers['sec-fetch-mode']==='navigate'
-        && !this.dest.isIframe && [301,302,303,307,308].includes(this.destRes.statusCode) && this.destRes.headers.location) {
-        const tab=gateway.tabTokens.get(String(this.windowId||'').split('~')[1]);
-        let sameOriginTarget=false;
-        try{sameOriginTarget=new URL(this.destRes.headers.location,this.dest.url).origin===tab?.origin;}catch{}
-        // A redirect within the tab's own origin (login POST -> 302 -> /home,
-        // locale and trailing-slash redirects) stays an ordinary redirect the
-        // browser follows on the same realm; only a cross-origin one needs the
-        // toolbar's approval, a new epoch and cookie provenance.
-        if(tab?.physical===this.req.vtRealm?.physical && !sameOriginTarget) {
-          try {
-            const destination=new URL(this.destRes.headers.location,this.dest.url).href;
-            const status=this.destRes.statusCode;
-            const method=(status===303 && this.req.method!=='HEAD')||([301,302].includes(status)&&this.req.method==='POST')?'GET':this.req.method;
-            const challenge=gateway.navigations.capture({url:destination,method,body:['GET','HEAD'].includes(method)?Buffer.alloc(0):this.reqBody,
-              contentType:['GET','HEAD'].includes(method)?'':this.req.headers['content-type']||'',
-              sourceOrigin:tab.origin,tabId:tab.tabId,epoch:tab.epoch,
-              initiatorOrigin:this.req.vtNavigation?this.req.vtNavigation.sourceOrigin:tab.origin,
-              crossSiteRedirect:!!this.req.vtNavigation?.crossSiteRedirect||!sameSite(this.dest.url,destination),
-              redirectCount:(this.req.vtNavigation?.redirectCount||0)+1,
-              originTaint:redirectTaint(this.req.vtNavigation?.originTaint||'same-origin',this.req.vtNavigation?this.req.vtNavigation.sourceOrigin:tab.origin,this.dest.url,destination)});
-            this.vtRedirectChallenge=tab.physical+'/__vt/navigation?id='+challenge;
-          } catch {this.vtRedirectChallenge=tab.physical+'/__vt/navigation-error';}
-          this.destRes.statusCode=303;
-        }
-      }
+      const challenge=!this.dest.isIframe && this.destRes.headers.location && gateway.redirectChallenge(this.req,{
+        windowId:this.windowId,status:this.destRes.statusCode,location:this.destRes.headers.location,from:this.dest.url,body:this.reqBody});
+      if(challenge) {this.vtRedirectChallenge=challenge;this.destRes.statusCode=303;}
       return result;
     };
     Context.prototype.getProxyOrigin = function() {
@@ -1302,6 +1321,14 @@ class BrowserGateway {
         resourceType:parsed.resourceType,charset:parsed.charset,destination:parsed.destUrl,
         relay:req.vtRelayCapability||this.relayCapability});
       req.vtCacheTab=cacheTab(parsed.windowId);
+      // WebKit sends no Fetch Metadata with a synchronous XHR, and the Referer it does send is the
+      // browser's own word that this realm's document asked. Not for a navigation, which a browser
+      // too old for the headers would also send bare: that one asks for `text/html`.
+      if(this.registry.isRealm && !upgrade && auth && urls.parseResourceType(parsed.resourceType).isAjax
+        && !Object.keys(req.headers).some(name=>name.startsWith('sec-fetch-')) && !/text\/html/i.test(req.headers.accept||'')) {
+        let own=false;try{own=new URL(req.headers.referer).origin===physical;}catch{}
+        if(own)Object.assign(req.headers,{'sec-fetch-mode':'cors','sec-fetch-dest':'empty','sec-fetch-site':'same-origin'});
+      }
       if(this.registry.isRealm) {
         let parent=false;try{parent=new URL(req.headers.referer).origin===this.parentOrigin;}catch{}
         const key=new URL(physical+req.url).href,items=this.admissions.get(key)||[];
@@ -1411,7 +1438,7 @@ class BrowserGateway {
     const staticPaths = [nativeDoor?null:workerModule().runtimePath,'/__vt/bridge.js','/hammerhead.js','/rammerhead.js','/worker-hammerhead.js','/transport-worker.js',
       // The client bundle and its config travel together: neither is per-document state the
       // caller has to prove, both are read from the realm the request arrived on.
-      clientBundlePath,clientConfigPath];
+      clientBundlePath,clientConfigPath,rewriterPath];
     if (staticPaths.includes(location.pathname)) return false;
     if (!auth) return deny(res);
     if(this.registry.isRealm && req.vtRealm.resourceOnly)return deny(res);

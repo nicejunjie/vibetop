@@ -132,12 +132,12 @@ function refererSite(headers, registry, destination = '', urls = codec()) {
   if (!source) return null;
   let page = null;
   try { page = parsed && parsed.destUrl ? new URL(webUrl(parsed.destUrl)) : null; } catch { page = null; }
-  if (!page) return source;
+  if (!page) return source + '/';   // an origin-only referer, spelled as a browser spells one
   // The page address only when the realm host really is that page's realm — otherwise the referer
   // is a copied URL, and a copied URL is not proof of a page (see `realm-gate.cjs`).
-  if (!registry.verify(new URL(referer).host, webUrl(parsed.destUrl))) return source;
+  if (!registry.verify(new URL(referer).host, webUrl(parsed.destUrl))) return source + '/';
   let asked = null;
-  try { asked = new URL(webUrl(destination)).origin; } catch { return source; }
+  try { asked = new URL(webUrl(destination)).origin; } catch { return source + '/'; }
   return page.origin === asked ? page.href : page.origin + '/';
 }
 module.exports = {OriginRegistry, upstreamUrl, useCookieJar, uniqueCookie, requestOrigin, refererSite};

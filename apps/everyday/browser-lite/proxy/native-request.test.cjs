@@ -290,3 +290,8 @@ test('the hop-by-hop pair that must not be relayed is gone in both directions',(
   assert.deepEqual(Object.keys(out).filter(name => !['content-type','content-security-policy','cache-control'].includes(name)),[],
     'what is left is what the tab needs: '+JSON.stringify(out));
 });
+
+test('a module worker\'s import is a script, though the browser calls it a worker',()=>{
+  assert.equal(requestedKind('',{dest:'worker',mode:'same-origin'}),'worker');
+  assert.equal(requestedKind('',{dest:'worker',mode:'cors'}),'script');
+});

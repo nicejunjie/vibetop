@@ -34,6 +34,7 @@
 const {charsetFromMeta, PRIORITY} = require('./engine/request-path.cjs');
 const {injectScripts, dropMetaPolicy} = require('./engine/inject.cjs');
 const {decodeBody, DECODERS} = require('./native-upstream.cjs');
+const {WORKLET_PRELUDE} = require('./engine/rewrite-js.cjs');
 const {rewritePlaylist} = require('./hls-patch.cjs');
 
 // One turn of the event loop, as a promise.
@@ -146,11 +147,11 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
   const bundle = inject.filter(Boolean);
 
   async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null,
-    redirectContext = null, inject = null} = {}) {
+    redirectContext = null, inject = null, http1 = false} = {}) {
     const destination = typeof url === 'string' ? url : url.href;
     // Headers first, bytes second: the type is what decides whether reading the body is
     // worth doing, and a 40 MB video is not.
-    const upstream = await send({url: destination, method, headers, body, stream: true});
+    const upstream = await send({url: destination, method, headers, body, stream: true, http1});
     const contentType = String(upstream.headers['content-type'] || '');
     const kind = engine.kind({contentType, accept: headers.accept || headers.Accept || '', requested, isAjax: ajax});
     const result = {
@@ -197,7 +198,14 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
     // through with its header and its bytes, and only a body that was actually undone loses
     // them.
     const undone = DECODERS[transfer] ? transfer : '';
-    const bytes = decodeBody(await collect(upstream.res), undone);
+    let bytes;
+    try { bytes = decodeBody(await collect(upstream.res), undone); } catch (error) {
+      // The body died part-way. Nothing has been told to the tab yet, so a read is worth one more
+      // trip, over HTTP/1.1: a site whose HTTP/2 stream breaks once breaks again (measured on
+      // minecraft.net, where every client's does). A write is not repeated: the site has had it.
+      if (http1 || !['GET', 'HEAD'].includes(method)) throw error;
+      return serve({url, method, headers, body, ajax, requested, redirectContext, inject, http1: true});
+    }
     if (undone) { delete result.headers['content-encoding']; delete result.headers['content-length']; }
     result.bytes = bytes;
 
@@ -258,6 +266,10 @@ function createNativeServe({engine, inject = [], fetch} = {}) {
       // pipeline at all (the browser reads the blob from the page's memory), so its banner
       // is the construction shim's job (`engine/client/worker-shim.js`).
       result.body = Buffer.from(workerBanner(bundle) + rewritten, 'utf8');
+      result.headers['content-length'] = String(result.body.length);
+    } else if (requested === 'worklet' && result.rewritten) {
+      const shebang = (rewritten.match(SHEBANG) || [''])[0];
+      result.body = Buffer.from(shebang + WORKLET_PRELUDE + rewritten.slice(shebang.length), 'utf8');
       result.headers['content-length'] = String(result.body.length);
     } else if (requested === 'worker-module' && bundle.length) {
       // A module worker gets the same runtime, as an `import` — see `moduleWorkerBanner`

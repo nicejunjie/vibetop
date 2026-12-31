@@ -117,7 +117,7 @@
     // `url (x)` with a space is legal CSS and the scanner reads it, so the guard allows one;
     // `@import` is guarded on the at-keyword alone because it can be followed by a quoted
     // string, a `layer()` clause, or a `url()`.
-    const WORTH_SCANNING = /(?:url\s*\(|@import)/i;
+    const WORTH_SCANNING = /(?:url\s*\(|@import|\[\s*(?:href|src|srcset|action|formaction|poster)\s*[~|^$*]?=|:where\(\[vt-)/i;
     function worthScanning(text) {
       return typeof text === 'string' && text.length > 0 && WORTH_SCANNING.test(text);
     }
@@ -136,7 +136,7 @@
       // A proxy URL always carries a scheme, so a value without one cannot contain a URL of
       // ours — which is the whole of the guard that keeps this off the `getComputedStyle` path.
       if (typeof css !== 'string' || css.indexOf('://') < 0) return css;
-      return rewriteCss(css, toSiteAddress);
+      return rewriteCss(css, toSiteAddress, {restore: true});
     }
 
     /**

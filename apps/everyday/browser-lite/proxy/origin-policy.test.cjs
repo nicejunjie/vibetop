@@ -57,11 +57,11 @@ test('the referer the site is told is the referring page, in the addresses the s
    'same site: the whole page address, as `strict-origin-when-cross-origin` sends it');
  assert.equal(ask(page('https://a.example/cart'),'https://cdn.example/x.png'),'https://a.example/',
    'across sites: only the origin — the path is not the stranger\'s business');
- assert.equal(ask(page('https://a.example/cart'),''),'https://a.example',
+ assert.equal(ask(page('https://a.example/cart'),''),'https://a.example/',
    'and a destination this cannot read gets the safe half, not no referer');
- assert.equal(ask(page('https://b.example/invented'),'https://b.example/'),'https://a.example',
+ assert.equal(ask(page('https://b.example/invented'),'https://b.example/'),'https://a.example/',
    'a realm host that does not verify against the page it names is a copied URL: it names a site, not a page');
- assert.equal(ask(a+'/','https://a.example/'),'https://a.example',
+ assert.equal(ask(a+'/','https://a.example/'),'https://a.example/',
    'a realm address that names no page still names a site');
  assert.equal(ask('https://ui.vt-proxy.example.com/','https://a.example/'),null,
    'a referer that is not one of Lite\'s names no page the site has ever seen: no header');

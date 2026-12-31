@@ -50,8 +50,7 @@
 // `requestHookEventProvider`, `handleServiceMessage`, `disableHttp2`,
 // `setExternalProxySettings`, `handlePageError` and `pageLoadCount` stay the old engine's
 // business, and `gateway.cjs` asks for them on the hammerhead path only. No per-context cookie
-// views: `cookieView()` wraps a jar for the old engine's task script and request pipeline, and
-// the native path has no use for one yet.
+// views either: `cookie-policy.cjs`'s `cookieView()` wraps a jar for one request, on both paths.
 
 const {toughCookie: toughCookieFor} = require('./engine-choice.cjs');
 
@@ -73,7 +72,7 @@ class NativeCookieJar {
   constructor({toughCookie} = {}) {
     this.tough = toughCookie || toughCookieFor('native');
     // Named for the property hammerhead's class exposes, because `cookie-policy.cjs`'s
-    // `cookieView()` reaches through it — on the hammerhead path today, and free here tomorrow.
+    // `cookieView()` reaches through it — on both paths.
     this._cookieJar = new this.tough.CookieJar();
   }
   // hammerhead's `_syncWrap`, over the store: `MemoryCookieStore` answers synchronously, and

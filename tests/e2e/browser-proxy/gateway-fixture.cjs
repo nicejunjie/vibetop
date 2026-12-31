@@ -15,7 +15,8 @@ const {Capabilities} = require(path.join(root,'capability.cjs'));
 const {EgressProxy} = require(path.join(root,'egress.cjs'));
 const {WebSocketServer} = require(path.join(root,'engine.cjs')).engineRequire('ws');
 const sites = ['a.source-one.test','b.source-two.test','c.source-three.test'];
-const port = 18991, parentPort = 18992;
+// Two suites at once need two pairs: VT_FIXTURE_PORT moves this one.
+const port = Number(process.env.VT_FIXTURE_PORT) || 18991, parentPort = port + 1;
 const options = {uid:1000,profile:'a'.repeat(32),secret:'fixture-only',domain:'realms.vt-proxy.example.com',protocol:'https:',port};
 const registry = new (process.env.VT_REALM_TEST?RealmOrigins:OriginRegistry)(options);
 const authority = new Capabilities({...options,epoch:1});
@@ -193,7 +194,7 @@ const source = http.createServer(async (req,res) => {
       location:`postMessage({isOriginal:location.href==='http://a.source-one.test/worker-lab-location.js',protocol:location.protocol,hostMatches:location.hostname==='a.source-one.test'});`,
       modulemappingfailure:`const result=[];let promise;try{promise=import('http://mapping-failure.source.test/leaf.js');result.push('promise');}catch(e){result.push('throw:'+e.name);}if(promise){try{await promise;result.push('loaded');}catch(e){result.push('reject:'+e.name);}}postMessage(result);`,
       moduleshadow:`const self={},Reflect={};const __vtModuleDispatch='site binding';const value=({location:7}).location;const module=await import('/one/module.js');postMessage([value,module.message,__vtModuleDispatch]);`,
-      modulecontainmenttrusted:`self.__vtWorkerProxyUrl=u=>u;try{await import('https://ui.vt-proxy.example.com:18992/__test/trusted-module');postMessage('loaded');}catch(e){postMessage('blocked');}`,
+      modulecontainmenttrusted:`self.__vtWorkerProxyUrl=u=>u;try{await import('https://ui.vt-proxy.example.com:${parentPort}/__test/trusted-module');postMessage('loaded');}catch(e){postMessage('blocked');}`,
       modulecontainmentwasm:`const module=await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,7,10,1,6,97,110,115,119,101,114,0,0,10,6,1,4,0,65,42,11]));postMessage((await WebAssembly.instantiate(module)).exports.answer());`,
       modulecontainmentblobfetch:`const url=URL.createObjectURL(new Blob(['worker blob']));try{postMessage(await (await fetch(url)).text());}finally{URL.revokeObjectURL(url);}`,
       // Clears every global it does not know, then loads one more module and

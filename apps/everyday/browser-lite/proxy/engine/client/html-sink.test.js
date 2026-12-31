@@ -36,7 +36,7 @@ test('a TrustedHTML is read as markup, not skipped as an object', () => {
   // images escaped. The browser coerces the value; so does the sink.
   const page = sink();
   const out = page.rewrite(trusted('<img src="https://cdn.example/a.png">'));
-  assert.equal(destinationOf(String(out).match(/src="([^"]+)"/)[1]), 'https://cdn.example/a.png', String(out));
+  assert.equal(destinationOf(String(out).match(/ src="([^"]+)"/)[1]), 'https://cdn.example/a.png', String(out));
   const untouched = trusted('<p>no urls here</p>');
   assert.equal(page.rewrite(untouched), untouched, 'markup with nothing to change is handed back as it came');
 });
@@ -49,7 +49,7 @@ test('a rewritten TrustedHTML goes back through the site\'s own policy', () => {
   const page = sink({ globals: { trustedTypes: { defaultPolicy: policy('default'), emptyPolicy: policy('empty') } } });
   const out = String(page.rewrite(trusted('<img src="https://cdn.example/a.png">')));
   assert.deepEqual(calls, ['default'], 'the default policy is what the browser would have applied');
-  assert.match(out, /src="https:\/\/bl-u1000-3f/);
+  assert.match(out, / src="https:\/\/bl-u1000-3f/);
 
   calls.length = 0;
   const empty = sink({ globals: { trustedTypes: { emptyPolicy: policy('empty') } } });
@@ -58,7 +58,7 @@ test('a rewritten TrustedHTML goes back through the site\'s own policy', () => {
 
   calls.length = 0;
   const declining = sink({ globals: { trustedTypes: { emptyPolicy: { createHTML: () => { throw new Error('declined'); } } } } });
-  assert.match(String(declining.rewrite(trusted('<img src="https://cdn.example/a.png">'))), /src="https:\/\/bl-u1000-3f/,
+  assert.match(String(declining.rewrite(trusted('<img src="https://cdn.example/a.png">'))), / src="https:\/\/bl-u1000-3f/,
     'a policy that refuses our string costs the wrapper, not the rewrite');
 });
 
@@ -66,8 +66,8 @@ const destinationOf = value => (codec.parseProxyUrl(value) || {}).destUrl;
 
 test('markup the page assigns at runtime has its URLs asked of the door', () => {
   const html = sink().rewrite('<img src="https://cdn.example/a.png"><a href="/docs">x</a>');
-  assert.equal(destinationOf(html.match(/src="([^"]+)"/)[1]), 'https://cdn.example/a.png', html);
-  assert.equal(destinationOf(html.match(/href="([^"]+)"/)[1]), 'https://site.example/docs',
+  assert.equal(destinationOf(html.match(/ src="([^"]+)"/)[1]), 'https://cdn.example/a.png', html);
+  assert.equal(destinationOf(html.match(/ href="([^"]+)"/)[1]), 'https://site.example/docs',
     'a relative reference resolves against the document, as the parser would have: ' + html);
 });
 
@@ -81,7 +81,7 @@ test('a srcset inside a fragment keeps its descriptors, commas and all', () => {
   // client bundle: a CDN URL carrying commas in its own query is one URL, here as there. And a
   // rewritten list has to re-parse as two candidates, because the browser reads it again.
   const html = sink().rewrite('<img srcset="https://cdn.example/a.png?q=w_1,w_2 2x, b.png 1x">');
-  const value = html.match(/srcset="([^"]+)"/)[1];
+  const value = html.match(/ srcset="([^"]+)"/)[1];
   assert.deepEqual(splitCandidates(value).map(([candidate, descriptors]) =>
       [destinationOf(candidate) || candidate, descriptors]),
     [['https://cdn.example/a.png?q=w_1,w_2', '2x'], ['https://site.example/docs/b.png', '1x']], value);
@@ -99,7 +99,7 @@ test('an inline script body inside a fragment is left as written', () => {
   // inline scripts never execute anyway. Pinned so the gap is a fact rather than a surprise.
   const html = sink().rewrite('<script>import("https://cdn.example/m.js")</script><script src="/a.js"></script>');
   assert.ok(html.includes('import("https://cdn.example/m.js")'), html);
-  assert.equal(destinationOf(html.match(/src="([^"]+)"/)[1]), 'https://site.example/a.js');
+  assert.equal(destinationOf(html.match(/ src="([^"]+)"/)[1]), 'https://site.example/a.js');
 });
 
 test('the getter answers the site address, so read-modify-write wraps nothing twice', () => {
@@ -179,22 +179,22 @@ test('every sink rewrites markup and nothing else about the call', () => {
   sink().patch(globals);
   const host = Object.create(globals.Element.prototype);
   host.insertAdjacentHTML('beforeend', '<img src="/a.png">');
-  assert.equal(destinationOf(globals.calls[0].text.match(/src="([^"]+)"/)[1]), 'https://site.example/a.png');
+  assert.equal(destinationOf(globals.calls[0].text.match(/ src="([^"]+)"/)[1]), 'https://site.example/a.png');
   assert.equal(globals.calls[0].position, 'beforeend');
   globals.document = Object.create(globals.Document.prototype);
   globals.document.write('<img src="/a.png">', '<img src="/b.png">');
-  assert.deepEqual(globals.calls[1].args.map(text => destinationOf(text.match(/src="([^"]+)"/)[1])),
+  assert.deepEqual(globals.calls[1].args.map(text => destinationOf(text.match(/ src="([^"]+)"/)[1])),
     ['https://site.example/a.png', 'https://site.example/b.png'], 'every string argument, in order');
   const frame = Object.create(globals.HTMLIFrameElement.prototype);
   frame.srcdoc = '<img src="/a.png">';
-  assert.equal(destinationOf(globals.store.srcdoc.match(/src="([^"]+)"/)[1]), 'https://site.example/a.png');
+  assert.equal(destinationOf(globals.store.srcdoc.match(/ src="([^"]+)"/)[1]), 'https://site.example/a.png');
 });
 
 test('an interface this browser does not have is reported rather than faked', () => {
   const report = sink().patch({});
   assert.deepEqual(report.patched, []);
   assert.deepEqual(report.skipped, ['Element.innerHTML', 'Element.outerHTML', 'Element.insertAdjacentHTML',
-    'ShadowRoot.innerHTML', 'HTMLIFrameElement.srcdoc', 'Document.write', 'Document.writeln']);
+    'DOMParser.parseFromString', 'Range.createContextualFragment', 'XMLSerializer.serializeToString', 'ShadowRoot.innerHTML', 'HTMLIFrameElement.srcdoc', 'Document.write', 'Document.writeln']);
 });
 
 test('a destination written back into markup is markup again', () => {
@@ -204,9 +204,9 @@ test('a destination written back into markup is markup again', () => {
   // show `&amp;event=push`).
   const page = sink();
   const stored = page.rewrite('<img src="https://gh.example/badge.svg?branch=main&amp;event=push">');
-  assert.equal(destinationOf(stored.match(/src="([^"]+)"/)[1]), 'https://gh.example/badge.svg?branch=main&event=push',
+  assert.equal(destinationOf(stored.match(/ src="([^"]+)"/)[1]), 'https://gh.example/badge.svg?branch=main&event=push',
     'in: the entity is decoded before the URL is built: ' + stored);
-  assert.match(page.restore(stored), /src="https:\/\/gh\.example\/badge\.svg\?branch=main&amp;event=push"/,
+  assert.match(page.restore(stored), / src="https:\/\/gh\.example\/badge\.svg\?branch=main&amp;event=push"/,
     'out: it is encoded again: ' + page.restore(stored));
   assert.equal(page.rewrite(page.restore(stored)), stored, 'and the pair round-trips');
 });
@@ -219,4 +219,14 @@ test('the sink needs the door\'s pass and the attribute builder', () => {
   // reads its own markup sees realm hosts, and nothing throws.
   const withoutParse = createHtmlSink({ rewriteHtml, encodeAttributeValue, url: value => 'P|' + value });
   assert.equal(withoutParse.restore('<img src="P|https://cdn.example/a.png">'), '<img src="P|https://cdn.example/a.png">');
+});
+
+test('what the author wrote comes back out, relative or not', () => {
+  const page = sink();
+  for (const written of ['<a class="x" href="/docs?a=1&amp;b=2" rel="y">d</a>', '<img src="i.png" srcset="i.png 1x, /j.png 2x">',
+    '<a href="#top">t</a>', '<p title="a vt-b">no url</p>']) {
+    const stored = page.rewrite(written);
+    assert.equal(page.restore(stored), written, stored);
+    assert.equal(page.rewrite(stored), stored, 'and markup that is already ours is not wrapped again');
+  }
 });

@@ -81,7 +81,11 @@
       // A reader that throws would be a page that cannot read its own referrer; the empty string is
       // the same answer the rule already gives for a value that names no proxied page.
       try{ours=parse(raw);}catch{ours=null;}
-      return ours&&ours.destUrl?ours.destUrl:'';
+      if(ours&&ours.destUrl)return ours.destUrl;
+      // A frame of another site is told its embedder's origin and nothing else, and the door told
+      // this frame whose that is. An embed checks it before it agrees to play.
+      try{const page=shim.embedder;return page&&page.original&&new URL(raw).origin===new URL(page.physical).origin?page.original+'/':'';}
+      catch{return '';}
     }
 
     function patch(globals) {
@@ -95,7 +99,10 @@
 
     // `raw` is the browser's own answer, for a test or a diagnostics panel that wants to see what
     // this shim is standing in front of.
-    return {read,patch,raw:()=>native.get.call(document)};
+    // `embedder` is the page around a frame of another site (`{physical, original}`). The bridge
+    // fills it in from its own config, which arrives after this bundle.
+    const shim={read,patch,embedder:null,raw:()=>native.get.call(document)};
+    return shim;
   }
 
   return {createReferrerShim};

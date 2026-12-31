@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { rewriteCss } = require('./rewrite-css.cjs');
+const { rewriteCss, rewriteSelector } = require('./rewrite-css.cjs');
 
 // The scanner is given a resolver that marks what it was asked about, so a test
 // says two things at once: which token was found, and how it was written back.
@@ -94,4 +94,16 @@ test('an empty or non-string body is returned as given', () => {
   assert.equal(rewriteCss('', mark), '');
   assert.equal(rewriteCss(undefined, mark), undefined);
   assert.equal(rewriteCss(null, mark), null);
+});
+
+test('a selector on a URL attribute asks what the author wrote, and weighs what it did', () => {
+  const pass = css => rewriteCss(css, value => 'P/' + value);
+  const link = pass('a[href^="http"]::after{content:url(x.svg)}');
+  assert.equal(link, 'a[href]:where([vt-href^="http"],[href^="http"]:not([vt-href]))::after{content:url(P/x.svg)}');
+  assert.equal(pass(link.replace('P/', '')), link, 'a sheet read back and written again is not wrapped twice');
+  assert.equal(rewriteCss(link, value => value.slice(2), {restore: true}), 'a[href^="http"]::after{content:url(x.svg)}');
+  assert.equal(pass('a[href]{} [data-href="x"]{} /* [href="x"] */ .g{grid-area:a} [src$=".png" i]{}'),
+    'a[href]{} [data-href="x"]{} /* [href="x"] */ .g{grid-area:a} [src]:where([vt-src$=".png" i],[src$=".png" i]:not([vt-src])){}');
+  assert.equal(rewriteSelector('a[href="/x"], [title="[href=y]"]'),
+    'a[href]:where([vt-href="/x"],[href="/x"]:not([vt-href])), [title="[href=y]"]', 'a quoted value is not a selector');
 });

@@ -157,8 +157,11 @@ function http2Headers(method, path, authority, headers, scheme = 'https') {
 // (a session that turned out to want HTTP/1.1), and the codes that mean a session was
 // closing under the stream. Anything after a response is a truncated body, which is an
 // error and not a retry: the page has already been told the status.
-function http2Retryable(error, responded) {
+// An internal error may have come after the site acted, so only a read is repeated on one
+// (office.com's document, 2026-12-30).
+function http2Retryable(error, responded, method = 'GET') {
   const text = String(error && error.code) + ' ' + String(error && error.message);
+  if (!responded && /NGHTTP2_INTERNAL_ERROR/.test(text)) return method === 'GET' || method === 'HEAD';
   if (/ERR_HTTP2_STREAM_ERROR.*(NGHTTP2_PROTOCOL_ERROR|NGHTTP2_HTTP_1_1_REQUIRED)/.test(text)) return true;
   return !responded && /REFUSED_STREAM|ENHANCE_YOUR_CALM|GOAWAY|ERR_HTTP2_INVALID_SESSION|ERR_HTTP2_STREAM_CANCEL|ERR_HTTP2_SESSION_ERROR/.test(text);
 }
@@ -245,7 +248,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   function sendOverHttp2(session, {method, path, authority, headers, body}) {
     return new Promise((resolve, reject) => {
       let responded = false;
-      const fail = error => reject(Object.assign(error, {vtHttp2Retry: http2Retryable(error, responded)}));
+      const fail = error => reject(Object.assign(error, {vtHttp2Retry: http2Retryable(error, responded, method)}));
       let stream;
       try { stream = session.request(http2Headers(method, path, authority, headers), {endStream: body === null || body === undefined}); }
       catch (error) { return fail(error); }   // a session closed between asking and sending
@@ -276,7 +279,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
 
   // One request, sent. Returns the live response; `fetch` and `stream` decide what
   // happens to its body. `https://` asks the site over HTTP/2 first (see the header).
-  async function send({url, method = 'GET', headers = {}, body = null}) {
+  async function send({url, method = 'GET', headers = {}, body = null, http1 = false}) {
     const target = typeof url === 'string' ? new URL(url) : url;
     if (target.protocol !== 'http:' && target.protocol !== 'https:') {
       throw new Error('The egress carries http and https, not ' + target.protocol);
@@ -305,7 +308,8 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
       // POST — ChatGPT's `conversation/init`, a form submit, a `fetch` mutation — must not queue
       // behind the ~300 bundle GETs that fill the shared session's stream slots on a heavy load.
       const lane = method === 'GET' || method === 'HEAD' ? undefined : 'api';
-      const session = await sessionFor(settings, target.hostname, port, lane).catch(() => null);
+      // `http1`: the caller saw this site break off an HTTP/2 body and wants the other protocol.
+      const session = http1 ? null : await sessionFor(settings, target.hostname, port, lane).catch(() => null);
       if (session && !session.closed && !session.destroyed) {
         sessions.add(session);
         try {

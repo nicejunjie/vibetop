@@ -146,7 +146,8 @@ async def main():
                 const n=window.__vtEngine.nativeMethods,id=crypto.randomUUID();let replies=0;
                 const listener=event=>{if(n.messageEventDataGetter.call(event)?.__vtOriginReply===id)replies++;};
                 n.addEventListener.call(window,'message',listener);
-                n.postMessage.call(document.getElementById('other').contentWindow,{__vtOriginProbe:id},'*');
+                const real=window.vibetopUnwrapWindow||(w=>w);   // the native engine hands out stand-ins
+                n.postMessage.call(real(document.getElementById('other').contentWindow),{__vtOriginProbe:id},'*');
                 setTimeout(()=>{n.removeEventListener.call(window,'message',listener);resolve(replies);},1000);
             })''')
             assert probe_reply == 0, 'silent website disclosed its origin through an automatic bridge reply'
@@ -181,7 +182,7 @@ async def main():
             }''')
             await child.locator('body').evaluate('''()=>{
                 const native=window.__vtEngine.nativeMethods;
-                native.postMessage.call(window.parent,{
+                native.postMessage.call((window.vibetopUnwrapWindow||(w=>w))(window.parent),window.vibetopUnwrapWindow?'forged-origin':{
                     type:'hammerhead|user-msg',message:'forged-origin',
                     originUrl:'http://a.source-one.test',targetUrl:'*'
                 },'*');
@@ -201,8 +202,10 @@ async def main():
                 const n=window.__vtEngine.nativeMethods;window.nativePayloads=[];
                 n.addEventListener.call(window,'message',event=>{
                     const data=n.messageEventDataGetter.call(event);
-                    if(data?.type==='hammerhead|user-msg') {
-                        window.nativePayloads.push(data.message);
+                    // The native engine sends the page's own message, with no envelope around it.
+                    const sent=window.vibetopUnwrapWindow?data:data?.type==='hammerhead|user-msg'&&data.message;
+                    if(typeof sent==='string') {
+                        window.nativePayloads.push(sent);
                         document.getElementById('message').textContent=JSON.stringify(window.nativePayloads);
                     }
                 });

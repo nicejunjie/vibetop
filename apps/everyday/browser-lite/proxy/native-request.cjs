@@ -224,11 +224,17 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
 // classic worker is the one kind the URL does not mark, so the browser's own
 // `Sec-Fetch-Dest` says it — which is how the door already spots a worker
 // (gateway.cjs's `gate()` sets `vtWorkerCsp` from that header and nothing else).
-function requestedKind(type = '', {dest = ''} = {}) {
+//
+// A module worker's *imports* say `Sec-Fetch-Dest: worker` as well, and one handed the classic
+// banner dies on `importScripts`. The mode tells them apart: a worker's own script is a
+// same-origin fetch, a module import is a CORS one.
+function requestedKind(type = '', {dest = '', mode = ''} = {}) {
   const flags = String(type || '');
+  if (/worklet$/.test(dest)) return 'worklet';   // no window and no bundle, whatever the URL says
   if (flags.includes('m')) return 'worker-module';   // checked first: a module worker's URL says `sm`
   if (flags.includes('s')) return 'script';
-  return dest === 'worker' ? 'worker' : null;
+  if (dest !== 'worker') return null;
+  return mode === 'cors' ? 'script' : 'worker';
 }
 
 /**
@@ -267,12 +273,12 @@ function redirectContext(parsed = {}) {
  * page asked for — and because a pipeline that was handed the type and derived
  * `ajax`/`iframe` from it somewhere else is two places that can disagree about one URL.
  */
-function requestDescriptor(parsed = {}, {dest = ''} = {}) {
+function requestDescriptor(parsed = {}, {dest = '', mode = ''} = {}) {
   const type = parsed.resourceType || '';
   const kind = parseResourceType(type);
   return {
     type,
-    requested: requestedKind(type, {dest}),
+    requested: requestedKind(type, {dest, mode}),
     ajax: !!kind.isAjax,
     // The URL's own word, and nothing else — including nothing from `Sec-Fetch-Dest`. That
     // header says `iframe` for **every** document this door serves, because Lite runs the whole

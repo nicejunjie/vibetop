@@ -85,10 +85,6 @@
   // paths, and `dom-attribute-parity.test.cjs` is where a table that has drifted from
   // the server's rule starts failing.
   //
-  // The namespaced attribute calls (`setAttributeNS`, `getAttributeNS`): an SVG page
-  // writing `xlink:href` writes a *name* this table does not carry, and legacy XLink
-  // is not a reason to translate a name that is not a URL attribute here.
-  //
   // THE ATTRIBUTE *METHODS* RIDE THE SAME TRANSLATION
   //
   // `patchAttributes` puts the translation on `Element.prototype.setAttribute`/
@@ -140,10 +136,13 @@
     ['HTMLEmbedElement', ['src']],
     ['HTMLSourceElement', ['src']],
     ['HTMLTrackElement', ['src']],
-    ['HTMLVideoElement', ['src','poster']],
-    ['HTMLAudioElement', ['src']],
-    ['HTMLInputElement', ['src','formaction']],
-    ['HTMLButtonElement', ['formaction']],
+    // `src` is the media interface's, not `HTMLVideoElement`'s, and a property is spelled the way
+    // the browser spells it (`formAction`): an entry that names something no prototype has patches
+    // nothing. Amazon's video tiles went straight to `m.media-amazon.com` that way (2026-12-31).
+    ['HTMLMediaElement', ['src']],
+    ['HTMLVideoElement', ['poster']],
+    ['HTMLInputElement', ['src','formAction']],
+    ['HTMLButtonElement', ['formAction']],
     ['HTMLFormElement', ['action']],
     ['HTMLObjectElement', ['data']],
     // Candidate lists, not URLs: patched only when the shim was built with the door's
@@ -151,18 +150,24 @@
     // attribute pair run the list through it instead of wrapping the whole value as one URL.
     ['HTMLImageElement', ['srcset'], {srcset: true}],
     ['HTMLSourceElement', ['srcset'], {srcset: true}],
-    ['HTMLLinkElement', ['imagesrcset'], {srcset: true}],
+    ['HTMLLinkElement', ['imageSrcset'], {srcset: true}],
   ];
 
-  // The attribute names the table reflects: every property name in it, which are all
-  // already lower-case, because `setAttribute`/`getAttribute` speak attribute names
+  // The attribute names the table reflects: every property name in it, lower-cased, because `setAttribute`/`getAttribute` speak attribute names
   // and HTML spells those case-insensitively. `dom-urls.test.js` pins the case. The
   // candidate-list names are kept in their own set — the generic path would wrap a whole
   // list as one URL.
   const URL_LIST_ATTRIBUTE_NAMES = new Set(PROTOTYPE_URL_PROPERTIES
-    .flatMap(([, names, where]) => (where && where.srcset ? names : [])));
+    .flatMap(([, names, where]) => (where && where.srcset ? names.map(name => name.toLowerCase()) : [])));
   const URL_ATTRIBUTE_NAMES = new Set(PROTOTYPE_URL_PROPERTIES
-    .flatMap(([, names, where]) => (where && where.srcset ? [] : names)));
+    .flatMap(([, names, where]) => (where && where.srcset ? [] : names.map(name => name.toLowerCase()))));
+  // Attribute → the property an element that reflects it has: `formaction` is `formAction`.
+  const PROPERTY = new Map(PROTOTYPE_URL_PROPERTIES.flatMap(([, names]) => names.map(name => [name.toLowerCase(), name])));
+
+  const HANDLER_NAME = /^on[a-z]/;
+  const XLINK = 'http://www.w3.org/1999/xlink';
+  // `rewrite-html.cjs`'s `writtenName`, copied because the scanner loads after this file.
+  const writtenName = name => 'vt-' + name.toLowerCase().replace(':', '-');
 
   // The tags whose URL is a *frame*, in the server's own vocabulary
   // (`engine/resource-type.cjs`'s `resourceFlags`). Three paths write an attribute — the
@@ -205,11 +210,15 @@
    *               nothing is typed, which is the old behaviour rather than a wrong one.
    * - `eventsourceType` — the codec's type string for a stream (`'e'`), used only by the
    *               `EventSource` constructor in `patchConstructors`. Optional, same shape.
+   * - `code`    — script text → the same text with its window reads rewritten, for a handler
+   *               written as an attribute (`setAttribute('onclick', …)`).
+   * - `selector` — the door's `rewriteSelector`, so `a[href^="/"]` asks the written value.
    * - `srcset`  — the door's candidate-list scanner (`engine/srcset.cjs`'s namespace).
    *               Optional: without it the `srcset`/`imagesrcset` entries skip, because
    *               wrapping a whole list as one URL would be worse than wrapping nothing.
    */
-  function createDomUrls({realm, url, parse, iframeType, eventsourceType, srcset} = {}) {
+  function createDomUrls({realm, url, parse, iframeType, eventsourceType, srcset, code = text => text,
+    selector = text => text} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the DOM URL shim needs a realm');
     if (typeof url !== 'function') throw new Error('the DOM URL shim needs a proxy-URL builder');
     const read = typeof parse === 'function' ? parse : () => null;
@@ -236,7 +245,29 @@
       if (value === '') return realm.location.href;
       const ours = read(value);
       if (ours && ours.destUrl) return ours.destUrl;
-      return realm.resolve(value);
+      // Markup nobody rewrote (an XML document, a frame the page wrote into) resolves against
+      // this realm's host, which stands for the site's.
+      const resolved = realm.resolve(value);
+      return typeof realm.siteAddress === 'function' ? realm.siteAddress(resolved) : resolved;
+    }
+
+    // WHAT THE PAGE WROTE
+    //
+    // A value that became a proxy address keeps its original beside it, under the name the door
+    // uses for the ones it rewrote (`rewrite-html.cjs`, WHAT THE AUTHOR WROTE). The natives are
+    // taken once, before `patchAttributes` puts its own methods in their place.
+    let natives = null;
+    function takeNatives(globals) {
+      const proto = globals && globals.Element && globals.Element.prototype;
+      if (!natives && proto && typeof proto.setAttribute === 'function' && typeof proto.getAttribute === 'function'
+        && typeof proto.removeAttribute === 'function')
+        natives = {get: proto.getAttribute, set: proto.setAttribute, remove: proto.removeAttribute};
+    }
+    function keepWritten(element, attribute, value, held) {
+      if (!natives) return;
+      const name = writtenName(attribute);
+      if (held !== value) natives.set.call(element, name, value);
+      else if (natives.get.call(element, name) !== null) natives.remove.call(element, name);
     }
 
     // What the attribute should hold. Already-proxied stays as it is, so that a page
@@ -331,7 +362,11 @@
             const raw = native.get.call(this);
             return raw ? splitLists(value => destinationOf(value), raw) : raw;
           },
-          set(value) { native.set.call(this, splitLists(v => attributeFor(v, where), value == null ? '' : String(value))); },
+          set(value) {
+            const text = value == null ? '' : String(value), held = splitLists(v => attributeFor(v, where), text);
+            keepWritten(this, name, text, held);
+            native.set.call(this, held);
+          },
         };
       }
       return {
@@ -339,8 +374,17 @@
         // what `Object.keys` or a `for...in` over an element says.
         configurable: native.configurable !== false,
         enumerable: native.enumerable !== false,
-        get() { return destinationOf(native.get.call(this)); },
-        set(value) { native.set.call(this, attributeFor(value, where)); },
+        get() {
+          // Already resolved by the browser, so an empty answer is its own: `new Image().src`.
+          const raw = native.get.call(this);
+          return raw === '' ? raw : destinationOf(raw);
+        },
+        set(value) {
+          const held = attributeFor(value, where);
+          if (typeof value !== 'object') keepWritten(this, name, String(value), held);
+          else if (value !== null) keepWritten(this, name, held === '' ? held : String(value), held);
+          native.set.call(this, held);
+        },
       };
     }
 
@@ -357,8 +401,9 @@
         configurable: native.configurable !== false,
         enumerable: native.enumerable !== false,
         get() {
-          const parsed = urlOf(native.get.call(this));
-          return parsed ? parsed[part] : '';
+          const raw = native.get.call(this);
+          const parsed = raw === '' ? null : urlOf(raw);
+          return parsed ? parsed[part] : part === 'protocol' ? ':' : '';
         },
       };
       // A part written onto an element with no attribute yet starts from the document,
@@ -368,7 +413,9 @@
         const parsed = urlOf(native.get.call(this)) || urlOf('');
         if (!parsed) return;
         parsed[part] = value;
-        native.set.call(this, attributeFor(parsed.href));
+        const held = attributeFor(parsed.href);
+        keepWritten(this, name, parsed.href, held);
+        native.set.call(this, held);
       };
       return descriptor;
     }
@@ -389,12 +436,38 @@
      */
     function patchAll(globals, table = PROTOTYPE_URL_PROPERTIES) {
       const patched = [], skipped = [];
+      takeNatives(globals);
       for (const [interfaceName, names, where] of table) {
         const target = globals[interfaceName] && globals[interfaceName].prototype;
         for (const name of names) {
           if (target && patch(target, name, where)) patched.push(interfaceName + '.' + name);
           else skipped.push(interfaceName + '.' + name);
         }
+      }
+      if (table !== PROTOTYPE_URL_PROPERTIES) return {patched, skipped};
+      // A link is also its own URL object: a router reads `a.pathname`, and `'' + a` is its `href`.
+      for (const interfaceName of ['HTMLAnchorElement', 'HTMLAreaElement']) {
+        const target = globals[interfaceName] && globals[interfaceName].prototype;
+        for (const part of [...URL_PARTS, ...READ_ONLY_URL_PARTS]) {
+          const label = interfaceName + '.' + part;
+          const descriptor = target && Object.getOwnPropertyDescriptor(target, part)
+            && partDescriptorFor(target, 'href', part, {readOnly: READ_ONLY_URL_PARTS.includes(part)});
+          if (!descriptor) { skipped.push(label); continue; }
+          Object.defineProperty(target, part, descriptor);
+          patched.push(label);
+        }
+        if (target && Object.getOwnPropertyDescriptor(target, 'toString'))
+          Object.defineProperty(target, 'toString', {configurable: true, enumerable: true, writable: true,
+            value: function toString() { return this.href; }});
+      }
+      // Addresses the browser reports and nobody sets.
+      for (const [interfaceName, name] of [['HTMLImageElement', 'currentSrc'], ['HTMLMediaElement', 'currentSrc'], ['StyleSheet', 'href']]) {
+        const target = globals[interfaceName] && globals[interfaceName].prototype;
+        const found = target && Object.getOwnPropertyDescriptor(target, name);
+        if (!found || typeof found.get !== 'function') { skipped.push(interfaceName + '.' + name); continue; }
+        Object.defineProperty(target, name, {configurable: true, enumerable: found.enumerable,
+          get() { const raw = found.get.call(this); return raw ? destinationOf(raw) : raw; }});
+        patched.push(interfaceName + '.' + name);
       }
       return {patched, skipped};
     }
@@ -418,10 +491,29 @@
       const proto = globals && globals.Element && globals.Element.prototype;
       if (!proto || typeof proto.setAttribute !== 'function' || typeof proto.getAttribute !== 'function')
         return {patched: [], skipped: ['Element.setAttribute', 'Element.getAttribute']};
+      takeNatives(globals);
       const nativeSet = proto.setAttribute, nativeGet = proto.getAttribute;
+      // What the attribute will hold for a value the page wrote, or the value itself.
+      const heldFor = (element, attr, value) => {
+        if (HANDLER_NAME.test(attr)) return code(String(value));
+        if (attr === 'xlink:href') return attributeFor(value, {tag: element.tagName});
+        if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element)
+          return splitLists ? splitLists(attributeFor, value == null ? '' : String(value)) : value;
+        return reflects(element, attr) ? attributeFor(value, {tag: element.tagName}) : value;
+      };
+      const tracked = attr => URL_ATTRIBUTE_NAMES.has(attr) || URL_LIST_ATTRIBUTE_NAMES.has(attr)
+        || attr === 'xlink:href' || HANDLER_NAME.test(attr);
+      // What the page wrote for `attr`, given what the attribute holds.
+      const writtenFor = (element, attr, raw) => {
+        const kept = nativeGet.call(element, writtenName(attr));
+        if (kept !== null) return kept;
+        if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element)
+          return splitLists ? splitLists(attributeDestination, raw) : raw;
+        return attr === 'xlink:href' || reflects(element, attr) ? attributeDestination(raw) : raw;
+      };
       const reflects = (element, name) => {
         const attr = String(name).toLowerCase();
-        return URL_ATTRIBUTE_NAMES.has(attr) && attr in element;
+        return URL_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element;
       };
       Object.defineProperty(proto, 'setAttribute', {
         configurable: true, writable: true, enumerable: proto.propertyIsEnumerable('setAttribute'),
@@ -430,12 +522,10 @@
           // word the server's pass reads, so `iframe.setAttribute('src', x)` and a
           // `<iframe src=x>` in served markup reach the door saying the same thing.
           const attr = String(name).toLowerCase();
-          if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && attr in this)
-            // No tag is handed to `attributeFor` here: a candidate list is only ever a picture,
-            // and no element that takes one is a frame.
-            return nativeSet.call(this, name,
-              splitLists ? splitLists(attributeFor, value == null ? '' : String(value)) : value);
-          return nativeSet.call(this, name, reflects(this, name) ? attributeFor(value, {tag: this.tagName}) : value);
+          if (arguments.length < 2 || !tracked(attr)) return nativeSet.apply(this, arguments);
+          const held = heldFor(this, attr, value);
+          keepWritten(this, attr, String(value), held === value ? String(value) : held);
+          return nativeSet.call(this, name, held);
         },
       });
       Object.defineProperty(proto, 'getAttribute', {
@@ -444,12 +534,100 @@
           const raw = nativeGet.call(this, name);
           if (raw === null) return raw;
           const attr = String(name).toLowerCase();
-          if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && attr in this)
-            return splitLists ? splitLists(attributeDestination, raw) : raw;
-          return reflects(this, name) ? attributeDestination(raw) : raw;
+          return tracked(attr) ? writtenFor(this, attr, raw) : raw;
         },
       });
-      return {patched: ['Element.setAttribute', 'Element.getAttribute'], skipped: []};
+      const patched = ['Element.setAttribute', 'Element.getAttribute'], skipped = [];
+      const replace = (owner, label, name, build) => {
+        const found = owner && Object.getOwnPropertyDescriptor(owner, name);
+        const native = found && (typeof found.value === 'function' ? found.value : found.get);
+        if (typeof native !== 'function') return skipped.push(label + '.' + name);
+        const made = build(native, found);
+        Object.defineProperty(owner, name, Object.assign({configurable: true, enumerable: found.enumerable},
+          typeof found.value === 'function' ? {writable: true, value: made} : made));
+        patched.push(label + '.' + name);
+      };
+      const dropKept = (element, attr) => {
+        if (natives && tracked(attr) && nativeGet.call(element, writtenName(attr)) !== null)
+          natives.remove.call(element, writtenName(attr));
+      };
+      replace(proto, 'Element', 'removeAttribute', native => function removeAttribute(name) {
+        dropKept(this, String(name).toLowerCase());
+        return native.apply(this, arguments);
+      });
+      // The namespaced calls, for the two spellings an SVG icon has: `href`, and React's `xlink:href`.
+      const spelled = (namespace, name) => {
+        const attr = String(name).toLowerCase();
+        return namespace === XLINK && /^(?:xlink:)?href$/.test(attr) ? 'xlink:href' : namespace ? null : attr;
+      };
+      replace(proto, 'Element', 'setAttributeNS', native => function setAttributeNS(namespace, name, value) {
+        const attr = spelled(namespace, name);
+        if (arguments.length < 3 || attr === null || !tracked(attr)) return native.apply(this, arguments);
+        const held = heldFor(this, attr, value);
+        keepWritten(this, attr, String(value), held === value ? String(value) : held);
+        return native.call(this, namespace, name, held);
+      });
+      replace(proto, 'Element', 'getAttributeNS', native => function getAttributeNS(namespace, name) {
+        const raw = native.apply(this, arguments), attr = raw === null ? null : spelled(namespace, name);
+        return attr !== null && tracked(attr) ? writtenFor(this, attr, raw) : raw;
+      });
+      replace(proto, 'Element', 'removeAttributeNS', native => function removeAttributeNS(namespace, name) {
+        const attr = spelled(namespace, name);
+        if (attr !== null) dropKept(this, attr);
+        return native.apply(this, arguments);
+      });
+
+      // The lists. The kept values are Lite's, and a page that copies or strips every attribute
+      // it finds (a hydrating framework, a sanitiser) has no business with them.
+      const isKept = name => name.startsWith('vt-');
+      replace(proto, 'Element', 'getAttributeNames', native => function getAttributeNames() {
+        return native.call(this).filter(name => !isKept(name));
+      });
+      replace(proto, 'Element', 'attributes', native => ({get() {
+        const list = native.call(this);
+        for (let i = 0; list && i < list.length; i++) if (isKept(list[i].name)) return visible(list);
+        return list;
+      }}));
+      const views = new WeakMap();
+      function visible(list) {
+        let view = views.get(list);
+        if (view) return view;
+        const shown = () => Array.prototype.filter.call(list, attribute => !isKept(attribute.name));
+        const own = {item: index => shown()[index >>> 0] || null, [Symbol.iterator]: () => shown()[Symbol.iterator]()};
+        view = new Proxy(list, {
+          get(target, name) {
+            if (name === 'length') return shown().length;
+            if (typeof name === 'string' && /^\d+$/.test(name)) return shown()[name];
+            if (Object.prototype.hasOwnProperty.call(own, name)) return own[name];
+            const value = Reflect.get(target, name, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+          has: (target, name) => typeof name === 'string' && /^\d+$/.test(name) ? +name < shown().length : Reflect.has(target, name),
+        });
+        views.set(list, view);
+        return view;
+      }
+      const attr = globals.Attr && globals.Attr.prototype;
+      replace(attr, 'Attr', 'value', (native, found) => ({
+        get() {
+          const raw = native.call(this), element = this.ownerElement, name = String(this.name).toLowerCase();
+          return element && tracked(name) ? writtenFor(element, name, raw) : raw;
+        },
+        set(value) {
+          const element = this.ownerElement;
+          if (element && tracked(String(this.name).toLowerCase())) element.setAttribute(this.name, value);
+          else found.set.call(this, value);
+        },
+      }));
+
+      for (const [label, names] of [['Element', ['querySelector', 'querySelectorAll', 'matches', 'closest', 'webkitMatchesSelector']],
+        ['Document', ['querySelector', 'querySelectorAll']], ['DocumentFragment', ['querySelector', 'querySelectorAll']]])
+        for (const name of names)
+          replace(globals[label] && globals[label].prototype, label, name, native => ({[name](...args) {
+            if (typeof args[0] === 'string') args[0] = selector(args[0]);
+            return native.apply(this, args);
+          }})[name]);
+      return {patched, skipped};
     }
 
     /**

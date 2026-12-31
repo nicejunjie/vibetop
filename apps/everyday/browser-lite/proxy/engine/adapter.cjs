@@ -144,7 +144,7 @@ function rewrite({kind, text, baseUrl, url, style}) {
     // The document's own inline scripts resolve against the *document*, which is what `baseUrl`
     // is here, and are told which grammar they are (`type="module"`) by `rewrite-html.cjs`, which
     // is the only thing that has read the tag.
-    return rewriteHtml(text, {url: pageResolve, style, baseUrl,
+    return rewriteHtml(text, {url: pageResolve, style, baseUrl, keep: true,
       script: (js, where) => rewriteJs(js, {baseUrl, sourceType: where.sourceType, resolve: scriptResolve})});
   }
   if (kind === 'css') return rewriteCss(text, resolve);
@@ -171,13 +171,13 @@ function rewrite({kind, text, baseUrl, url, style}) {
 // Node test would notice.
 //
 // The three that arrive for the HTML sink sit next to each other, dependencies first, because
-// concatenation order *is* load order. `rewrite-js` is deliberately not among them: the JS pass
-// keeps its parser on the door, and a fragment's inline script bodies are left as written rather
-// than half-parsed in the page (`engine/rewrite-html.cjs`, WHY IT IS A UMD FACTORY).
+// concatenation order *is* load order. `rewrite-js` is deliberately not among them: it carries a
+// parser, so a page fetches it only when it is about to run a string (`native-client.cjs`,
+// `rewriterSource`).
 const CLIENT_BUNDLE = ['../url-codec.cjs', '../../realm-host.js', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
   'referrer-shim.js', 'document-uri.js',
   'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js',
-  '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'css-sink.js', 'message-shim.js',
+  '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'css-sink.js', 'code-sink.js', 'message-shim.js',
   'performance-shim.js', 'socket-shim.js', 'sri-shim.js', 'engine-api.js', 'bootstrap.js'];
 
 /**

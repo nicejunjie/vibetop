@@ -90,3 +90,13 @@ test('assigning the referrer still drops, as it does in a browser', () => {
   assert.equal(document.referrer, 'https://en.wikipedia.org/wiki/Ada_Lovelace',
     'a write that the browser would drop does not become a value only this page can see');
 });
+
+test('an embed of another site is told its embedder\'s origin', () => {
+  const physical = 'https://bl-u1000-3f.vt-proxy.example';
+  const shim = createReferrerShim({ document: fakeDocument(physical + '/').document, parse: codec.parseProxyUrl });
+  assert.equal(shim.read(), '', 'nothing, until the bridge says whose realm that is');
+  shim.embedder = { physical, original: 'https://blog.example' };
+  assert.equal(shim.read(), 'https://blog.example/');
+  shim.embedder = { physical: 'https://bl-u1000-77.vt-proxy.example', original: 'https://other.example' };
+  assert.equal(shim.read(), '', 'and never another site');
+});

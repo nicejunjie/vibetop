@@ -55,10 +55,9 @@
   //
   // WHAT IS DELIBERATELY NOT HERE
   //
-  // A `<script>` **body** inside the string keeps its URLs as written, because the JS pass is
-  // a parser this engine keeps on the door and out of the page (see `rewrite-html.cjs`), and a
-  // fragment's inline scripts never execute anyway. `document.write` is the case that pays
-  // for it, and only for a module script written inline.
+  // A `<script>` **body** in a fragment stays as written: the parser marks it "already started",
+  // so it never executes. `document.write` is the exception — those scripts run — and its strings
+  // get the JavaScript pass (`code`), as an inline handler does wherever it is written.
   //
   // `srcdoc` is rewritten as a fragment, which is right for its attributes and its styles and
   // leaves its inline scripts alone — a nested document with the parent's base, not a new
@@ -87,7 +86,7 @@
    *                   `&amp;`, exactly as the browser's own serialisation and as the engine
    *                   being replaced answer it.
    */
-  function createHtmlSink({globals, rewriteHtml, encodeAttributeValue, url, parse} = {}) {
+  function createHtmlSink({globals, rewriteHtml, encodeAttributeValue, rewriteCss, url, parse, code = text => text} = {}) {
     if (typeof rewriteHtml !== 'function') throw new Error('the HTML sink needs the door\'s HTML pass');
     if (typeof encodeAttributeValue !== 'function') throw new Error('the HTML sink needs the door\'s entity encoder');
     if (typeof url !== 'function') throw new Error('the HTML sink needs the attribute builder');
@@ -139,10 +138,10 @@
       return rewritten;
     }
 
-    function rewrite(html) {
+    function rewrite(html, runsScripts = false) {
       const text = textOf(html);
       if (text === null || !worthScanning(text)) return html;
-      return forSetter(html, rewriteHtml(text, {url, script: leaveScripts}), text);
+      return forSetter(html, rewriteHtml(text, {url, keep: true, script: runsScripts ? code : leaveScripts, handler: code}), text);
     }
 
     function toSiteAddress(value) {
@@ -153,7 +152,8 @@
     function restore(html) {
       const text = textOf(html);
       return text !== null && worthScanning(text)
-        ? rewriteHtml(text, {url: toSiteAddress, script: leaveScripts}) : html;
+        ? rewriteHtml(text, {url: toSiteAddress, script: leaveScripts, restore: true,
+          style: (css, where) => rewriteCss ? rewriteCss(css, toSiteAddress, {restore: true}) : css}) : html;
     }
 
     /**
@@ -199,6 +199,22 @@
       if (element && element.setHTMLUnsafe)
         method(element, 'setHTMLUnsafe', 'Element.setHTMLUnsafe', args => [rewrite(args[0])]);
 
+      // Markup parsed on the side and moved into the page afterwards: Turbo swaps whole bodies
+      // that way, and jQuery builds fragments. The nodes arrive already parsed, so this is the
+      // last moment their addresses are text. The other types are data, read and not rendered.
+      const parser = globals.DOMParser && globals.DOMParser.prototype;
+      method(parser, 'parseFromString', 'DOMParser.parseFromString',
+        args => /^text\/html$/i.test(String(args[1])) ? [rewrite(args[0]), args[1]] : args);
+      method(globals.Range && globals.Range.prototype, 'createContextualFragment', 'Range.createContextualFragment',
+        args => args.length ? [rewrite(args[0], true)] : args);
+      const serializer = globals.XMLSerializer && globals.XMLSerializer.prototype;
+      const serialize = serializer && Object.getOwnPropertyDescriptor(serializer, 'serializeToString');
+      if (serialize && typeof serialize.value === 'function') {
+        Object.defineProperty(serializer, 'serializeToString', Object.assign({}, serialize,
+          {value: function () { return restore(serialize.value.apply(this, arguments)); }}));
+        patched.push('XMLSerializer.serializeToString');
+      } else skipped.push('XMLSerializer.serializeToString');
+
       const shadow = globals.ShadowRoot && globals.ShadowRoot.prototype;
       pair(shadow, 'innerHTML', 'ShadowRoot.innerHTML');
 
@@ -209,7 +225,7 @@
       // `document.write` takes any number of strings, and a page may call it that way;
       // `writeln` is the same with a newline appended, which changes nothing about a URL.
       const document_ = globals.Document && globals.Document.prototype;
-      const written = args => args.map(value => rewrite(value));
+      const written = args => args.map(value => rewrite(value, true));
       method(document_, 'write', 'Document.write', written);
       method(document_, 'writeln', 'Document.writeln', written);
 

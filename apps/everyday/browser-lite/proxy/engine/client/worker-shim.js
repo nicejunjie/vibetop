@@ -53,13 +53,6 @@
   //
   // WHAT IS DELIBERATELY NOT HERE
   //
-  // **Module workers.** Their runtime is a module, `importScripts` is illegal inside
-  // one, and the door already carries a per-request coupling for `!sm` URLs
-  // (`worker-module-runtime.cjs`, `POST /__vt/worker`) that belongs to the old engine on
-  // a native-only host — the plan's named gap. This shim still builds the right address
-  // for one (`{isScript:true,isWorkerModule:true}`), it just does not promise the
-  // runtime inside.
-  //
   // **`data:` workers.** ChatGPT's answer worker is one, and the old engine reads and
   // uploads its source; on this path a `data:` worker runs without the runtime until a
   // fixture asks for more. The guard that leaves it alone is `dom-urls.js`'s — passed in
@@ -88,8 +81,13 @@
    * - `bundleUrl`  — absolute URL of the client bundle, for the blob banner. Without it
    *                  (a bare VM, a worker without `document.currentScript`) a blob worker
    *                  is constructed exactly as an unpatched page would: no runtime.
+   * - `config`     — this document's `__vtClientConfig`. A blob worker cannot ask the door for one
+   *                  (its address is a blob), and without it every other site is addressed at this
+   *                  document's realm and refused.
+   * - `code`       — `js-helpers.js`'s, for a blob *module*, whose specifiers nobody else sees.
    */
-  function createWorkerShim({realm, url, parse, isProxiable, moduleType = 'sm', scriptType = 's', bundleUrl = null} = {}) {
+  function createWorkerShim({realm, url, parse, isProxiable, moduleType = 'sm', scriptType = 's', bundleUrl = null,
+    config = null, code = text => text} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the worker shim needs a realm');
     if (typeof url !== 'function') throw new Error('the worker shim needs a proxy-URL builder');
     if (typeof isProxiable !== 'function') throw new Error('the worker shim needs the not-a-request guard from dom-urls.js');
@@ -100,10 +98,11 @@
     // `location` is the blob URL, which the codec cannot read back), and the runtime it
     // needs. Absolute URLs here, not the door's relative ones — a relative reference
     // against a `blob:` base resolves into the blob scheme, not onto the realm host.
-    function banner() {
+    function state() {
       return 'self.__vtWorker=' + JSON.stringify({physical: realm.physical || null, bundle: bundleUrl})
-        + ';importScripts(' + JSON.stringify(bundleUrl) + ');';
+        + ';' + (config ? 'self.__vtClientConfig=' + JSON.stringify(config) + ';' : '');
     }
+    function banner() { return state() + 'importScripts(' + JSON.stringify(bundleUrl) + ');'; }
 
     // Read a blob's source the way `client-bridge.js` does: synchronously, because the
     // page may revoke the URL the moment `new Worker` returns, and the blob is local
@@ -114,7 +113,7 @@
     // `native.xhrOpen` for its own upload. Anything the read refuses (a revoked URL, a
     // cross-origin blob) is passed through un-wrapped: a worker without the runtime is
     // the unpatched behaviour, not a new failure.
-    function wrapBlob(globals, raw) {
+    function wrapBlob(globals, raw, module) {
       try {
         const native = (globals.__vtEngine && globals.__vtEngine.nativeMethods) || {};
         const read0 = new (native.XMLHttpRequest || globals.XMLHttpRequest)();
@@ -123,9 +122,12 @@
         if (mimeType) mimeType.call(read0, 'text/javascript; charset=utf-8');
         (native.xhrSend || read0.send).call(read0, null);
         if (read0.status !== 200) return raw;
-        const bannerText = banner();
         const type = read0.getResponseHeader('content-type') || 'text/javascript';
-        return globals.URL.createObjectURL(new globals.Blob([bannerText, read0.responseText], {type}));
+        const blob = (...parts) => globals.URL.createObjectURL(new globals.Blob(parts, {type}));
+        // Imports run in order and before the module's own first line: the state, then the runtime.
+        if (module) return blob('import ' + JSON.stringify(blob(state())) + ';import ' + JSON.stringify(bundleUrl) + ';',
+          code(read0.responseText, {module: true}));
+        return blob(banner(), read0.responseText);
       } catch { return raw; }
     }
 
@@ -144,8 +146,8 @@
       if (ours && ours.destUrl) return raw;           // never wrap a realm inside a realm
       const module = !!(options && options.type === 'module');
       if (BLOB_SCHEME.test(raw))
-        return !module && bundleUrl && globals && globals.XMLHttpRequest && globals.Blob && globals.URL
-          ? wrapBlob(globals, raw) : raw;
+        return bundleUrl && globals && globals.XMLHttpRequest && globals.Blob && globals.URL
+          ? wrapBlob(globals, raw, module) : raw;
       if (!isProxiable(raw)) return raw;              // data:, javascript:, `#frag`, ''
       return url(realm.resolve(raw), module ? {resourceType: moduleType} : undefined);
     }

@@ -19,14 +19,14 @@ test('the vendored parser is the file the header names', () => {
   assert.equal(require('./vendor/acorn.js').version, '8.19.2');
 });
 
-test('a bare location read becomes the realm location, and an assignment its href', () => {
+test('a bare location read becomes the realm location, and an assignment asks whose it is', () => {
   assert.equal(run('var here = location;'), 'var here = __vt$loc(location);');
   assert.equal(run('if (location.href) x();'), 'if (__vt$loc(location).href) x();');
-  assert.equal(run('location = "/next";'), '__vt$loc(location).href = "/next";',
-    'assigning a location means assigning its href, so the edit says that');
+  assert.equal(run('location = "/next";'), '__vt$ref(()=>location,$=>location=$).v = "/next";',
+    'the binding decides: the window\'s location navigates, a page\'s own `let location` is stored');
   assert.equal(run('location.href = "/next";'), '__vt$loc(location).href = "/next";');
-  assert.equal(run('location += "/x";'), '__vt$loc(location).href += "/x";',
-    'compound assignment carries the same meaning on the href form');
+  assert.equal(run('location += "/x";'), '__vt$ref(()=>location,$=>location=$).v += "/x";',
+    'compound assignment reads and writes through the same pair');
   assert.equal(run('f(location, location.hash);'), 'f(__vt$loc(location), __vt$loc(location).hash);');
 });
 
@@ -65,7 +65,7 @@ test('member access is not a bare read', () => {
   assert.equal(run('a.href; a["href"]; a?.href;'), 'a.href; a["href"]; a?.href;',
     'a property name is not a read of the name — that is what this test is about, and the three window'
       + 'properties with their own rules (`.location`, `.top`, `.parent`) are the exceptions');
-  assert.equal(run('obj[location];'), 'obj[__vt$loc(location)];',
+  assert.equal(run('obj[location];'), '__vt$get(obj[__vt$loc(location)]);',
     'computed, the property really is a read of the name');
 });
 
@@ -81,8 +81,8 @@ test('a .top or .parent read is the same family as .location, because a window c
   assert.equal(run('var p = v.parent, t = v.top;'), 'var p = __vt$parent(v.parent), t = __vt$top(v.top);',
     'under an alias, as the `.location` rule insists');
   assert.equal(run('frame.top.focus();'), '__vt$top(frame.top).focus();');
-  assert.equal(run('a?.parent; o["top"];'), '__vt$parent(a?.parent); o["top"];',
-    'an optional chain is still a read of the frame; a computed one is a property name');
+  assert.equal(run('a?.parent; o["top"];'), '__vt$parent(a?.parent); __vt$top(o["top"]);',
+    'an optional chain is still a read of the frame, and so is the same name in brackets');
   assert.equal(run('node.parent = w;'), 'node.parent = w;',
     'storing a window into a property is not a read of where this document sits');
   assert.equal(run('typeof window.parent; delete node.parent;'), 'typeof window.parent; delete node.parent;',
@@ -96,10 +96,9 @@ test('a .top or .parent read is the same family as .location, because a window c
       + '`this.length`)` for exactly that (2026-12-30, the same page passing on the engine being replaced)');
   assert.equal(run('o.parent?.(); o?.top();'), 'o.parent?.(); o?.top();',
     'an optional call is a call; `o?.top()` never read a frame in the first place');
-  assert.equal(run('a?.parent.frames; window?.top.x;'), 'a?.parent.frames; __vt$top(window?.top).x;',
-    'a chain that continues past an optional frame read is left as written — wrapping it makes '
-      + '`.frames` read the call\'s `undefined` where the page wrote a short circuit — unless the '
-      + 'receiver is a name the browser always defines, which cannot short-circuit');
+  assert.equal(run('a?.parent.frames; window?.top.x;'), '__vt$parent(a?.parent)?.frames; __vt$top(window?.top).x;',
+    'a chain that continues past an optional frame read keeps its short circuit on the next link, '
+      + 'and needs none when the receiver is a name the browser always defines');
   assert.equal(run('window.parent.postMessage(m, "*");'), '__vt$parent(window.parent).postMessage(m, "*");',
     'a call *on* the parent window is still a read *of* it — only the member being called is left alone');
   assert.equal(run('view.location();'), 'view.location();',
@@ -125,13 +124,13 @@ test('a .location read is virtualised under whatever name the window has', () =>
   assert.equal(run('window?.location.hash;'), '__vt$loc(window?.location).hash;',
     'a name the browser always defines cannot be the nullish one, so this `?.` cannot short-circuit '
       + 'and the read is still virtualised');
-  assert.equal(run('x()?.location.locationAccuracy;'), 'x()?.location.locationAccuracy;',
+  assert.equal(run('x()?.location.locationAccuracy;'), '__vt$loc(x()?.location)?.locationAccuracy;',
     'the chain\'s short circuit is the page\'s: ChatGPT\'s geolocation module reads this with `x()` '
-      + 'nullish on every page without the `oai-ll` cookie, and the wrapped chain read '
+      + 'nullish on every page without the `oai-ll` cookie, and a wrap without the `?.` read '
       + '`.locationAccuracy` off the helper\'s `undefined` — the TypeError that unmounted the React '
       + 'root so the composer never mounted (2026-12-30)');
-  assert.equal(run('cfg?.location.href;'), 'cfg?.location.href;',
-    'a page variable can be the nullish one too, and a continued chain is left as written whatever it is');
+  assert.equal(run('cfg?.a.location.href.b;'), '__vt$loc(cfg?.a.location)?.href.b;',
+    'the link that can end the chain need not be the one before the read');
   assert.equal(run('x()?.location?.y;'), '__vt$loc(x()?.location)?.y;',
     'an optional continuation travels in the text after the wrap, so the wrapped value is only ever '
       + 'read optionally and cannot throw');
@@ -142,20 +141,16 @@ test('a .location read is virtualised under whatever name the window has', () =>
   // Assigning to the location navigates, and a call is not a left-hand side: the edit has to say
   // `.href` here for the same reason the bare-name rule does. But only where a location write
   // *means* a navigation.
-  assert.equal(run('window.location = "/next";'), '__vt$loc(window.location).href = "/next";');
-  assert.equal(run('window.location ||= "/next";'), '__vt$loc(window.location).href ||= "/next";');
+  assert.equal(run('window.location = "/next";'), '__vt$win(window).location = "/next";');
+  assert.equal(run('window.location ||= "/next";'), '__vt$win(window).location ||= "/next";');
   assert.equal(run('window.location.href = "/next";'), '__vt$loc(window.location).href = "/next";',
     'a member of the location, not the location itself, is the target');
-  assert.equal(run('state.location = next;'), 'state.location = next;',
-    'on the page\'s own object this replaces a property, and `.href` would mean something else');
-  assert.equal(run('top.location = "/x";'), '__vt$top(top).location = "/x";',
-    'another frame\'s location belongs to that frame\'s realm, which this page cannot answer');
+  assert.equal(run('state.location = next;'), '__vt$win(state).location = next;',
+    'the helper answers the object itself when it is the page\'s own, so this still replaces a property');
+  assert.equal(run('top.location = "/x";'), '__vt$win(__vt$top(top)).location = "/x";',
+    'at the tab root `top` is this window, and assigning its location navigates it');
   assert.equal(run('top.location.href;'), '__vt$loc(__vt$top(top).location).href;',
     'the two rules nest rather than fight, and the helper still answers by identity');
-  assert.equal(run('a.window.location = "/x";'), 'a.window.location = "/x";',
-    'a qualified `window` is not the global one');
-  assert.equal(run('window["location"].href;'), 'window["location"].href;',
-    'computed, the property name is a string the browser looks up at run time');
   assert.equal(run('typeof window.location; delete window.location; window.location++;'),
     'typeof window.location; delete window.location; window.location++;',
     'property questions and a nonsense increment, neither a read of the address');
@@ -174,7 +169,8 @@ test('bindings are not reads, and a shadowed read still passes its value', () =>
   assert.equal(run('function f(location) { return location.href }'),
     'function f(location) { return __vt$loc(location).href }');
   assert.equal(run('const {location} = o; const {parent: p} = o;'),
-    'const {location} = o; const {parent: p} = o;', 'destructuring binds');
+    'const {location} = __vt$win(o); const {parent: p} = __vt$win(o);',
+    'destructuring binds, and the source is asked whether it is the window');
   assert.equal(run('try { x() } catch (top) {}'), 'try { x() } catch (top) {}');
   assert.equal(run('class A { location = 1 }'), 'class A { location = 1 }');
 });
@@ -216,7 +212,7 @@ test('a destructuring target binds on its value side, renamed or not', () => {
   assert.equal(run('({index, _parent: parent} = tree);'), '({index, _parent: parent} = tree);');
   assert.equal(run('({a: location} = o);'), '({a: location} = o);');
   assert.equal(run('({a: {b: top}} = o);'), '({a: {b: top}} = o);');
-  assert.equal(run('for (;top;({index, parent} = y)) {}'), 'for (;__vt$top(top);({index, parent} = y)) {}');
+  assert.equal(run('for (;top;({index, parent} = y)) {}'), 'for (;__vt$top(top);({index, parent} = __vt$win(y))) {}');
   // The other side of the same node type: in a literal, the value *is* a read.
   assert.equal(run('f({a: parent});'), 'f({a: __vt$parent(parent)});');
 });
@@ -269,7 +265,7 @@ test('a literal dynamic import is resolved by the server, an expression by the h
   assert.equal(run('import(name).then(go);'),
     'import(__vt$moduleUrl(name, "https://site.example/app/main.js")).then(go);');
   assert.equal(run('import(chunkMap[id]).then(go);'),
-    'import(__vt$moduleUrl(chunkMap[id], "https://site.example/app/main.js")).then(go);');
+    'import(__vt$moduleUrl(__vt$get(chunkMap[id]), "https://site.example/app/main.js")).then(go);');
   assert.equal(run('import(`./dyn.js`).then(go);'),
     'import(__vt$moduleUrl(`./dyn.js`, "https://site.example/app/main.js")).then(go);',
     'a no-substitution template is still an expression to this pass');
@@ -337,7 +333,9 @@ test('eval keeps its callee and the string goes to the helper', () => {
     'the callee stays the identifier eval, so it is still a direct eval');
   assert.equal(run('eval("x" + location.href);'), 'eval(__vt$code("x" + __vt$loc(location).href));',
     'a nested read renders inside the wrap');
-  assert.equal(run('window.eval(code);'), 'window.eval(code);');
+  assert.equal(run('window.eval(code); (0, eval)(code);'), 'window.eval(__vt$code(code)); (0, eval)(__vt$code(code));',
+    'both spellings of an indirect eval run the same kind of string');
+  assert.equal(run('sandbox.eval(code);'), 'sandbox.eval(code);', 'somebody\'s own method is not the sink');
   assert.equal(run('const e = eval;'), 'const e = eval;', 'a bare sink reference is not a call');
 });
 
@@ -373,7 +371,63 @@ const CORPUS = [
   'if (typeof top === "undefined" || delete parent) go();',
   'top: for (;;) { break top; }',
   '// location\nvar t = `${location.href}`;',
+  'var h = window[f(1)][g(2)]; w[f(3)] = u; const {location: l} = window; x?.y.location.href.z;',
+  'location = u; location += "#a"; [w.location, b.parent] = pair; new top.Foo(); new a[k].B();',
 ];
+
+// What the text above *means*, run. A page's window and its aliases on one side, the realm's
+// answers on the other, and every script goes through the pass before it runs.
+function page(source) {
+  const vm = require('node:vm');
+  const { createJsHelpers } = require('./client/js-helpers.js');
+  const native = {host: 'bl-u1-0123456789abcdef0123456789abcdef.lite.example'};
+  const went = [];
+  const realm = {destination: 'https://site.example/a', location: {pathname: '/a', get href() { return 'https://site.example/a'; },
+    set href(value) { went.push(value); }, toString() { return this.href; }}};
+  const window = {location: native, name: 'w'};
+  window.window = window.top = window.parent = window;
+  const helpers = createJsHelpers({realm, url: value => value, globals: window, loadRewriter: () => rewriteJs});
+  const context = vm.createContext({window, location: native, top: window, out: {}, ...helpers.named});
+  vm.runInContext(rewriteJs(source), context);
+  return {out: context.out, went, window};
+}
+
+test('a location used as a condition is still a location', () => {
+  assert.equal(page('var l = window.location || {}; out.path = l.pathname;').out.path, '/a');
+  assert.equal(page('var l = location && location; out.path = l.pathname;').out.path, '/a');
+});
+
+test('an obfuscated or aliased window answers and navigates like the plain one', () => {
+  assert.equal(page('var k = ["loc" + "ation", "pathname"], g = i => k[i]; out.path = window[g(0)][g(1)];').out.path, '/a',
+    'the AWS WAF shape: no name in the source at all');
+  assert.deepEqual(page('var e = window; e.location = "/n";').went, ['/n']);
+  assert.deepEqual(page('var g = () => "location"; window[g()] = "/n";').went, ['/n']);
+  assert.deepEqual(page('location = "/n";').went, ['/n']);
+  assert.deepEqual(page('location += "?q";').went, ['https://site.example/a?q']);
+  assert.equal(page('const {location: l, name} = window; out.path = l.pathname + name;').out.path, '/aw');
+  assert.equal(page('eval("out.path = location.pathname");').out.path, '/a', 'and a string it evaluates goes through the same pass');
+});
+
+test('a page\'s own variable or property called location is only that', () => {
+  const local = page('(function () { var location; location = {pathname: "/mine"}; out.path = location.pathname; })();');
+  assert.equal(local.out.path, '/mine', 'the old `.href` form threw here before the variable held anything');
+  assert.deepEqual(local.went, []);
+  const state = page('var s = {}; s.location = "/kept"; s["loc" + "ation"] += "!"; out.kept = s.location;');
+  assert.deepEqual([state.out.kept, state.went], ['/kept!', []]);
+});
+
+test('no edit lands where only a target or a constructor may stand', () => {
+  assert.equal(page('var a = {}, b; [a.parent, b] = [1, 2]; ({x: a.top} = {x: 3}); out.v = [a.parent, b, a.top].join();').out.v, '1,2,3');
+  assert.equal(page('var a = {}; for (a.parent of [1, 2]) ; for (a.location of ["z"]) ; out.v = a.parent + a.location;').out.v, '2z');
+  assert.equal(page('var n = {parent: {F: function () { this.ok = 1; }}}, k = "parent"; out.v = new n.parent.F().ok + new n[k].F().ok;').out.v, 2);
+  assert.equal(page('var u; out.v = String(u?.a.location.href.x);').out.v, 'undefined');
+});
+
+test('an array walk is not taxed', () => {
+  const loop = 'for (var i = 0; i < n; i++) s += a[i] * b[i + 1] + h[i >> 2]; while (n--) c[n] = d[n];';
+  assert.equal(run(loop), loop);
+  assert.equal(run('for (;;i++) f(() => a[i]);'), 'for (;;i++) f(() => __vt$get(a[i]));', 'an inner function may be handed any i');
+});
 
 test('rewriting an already-rewritten script returns the same bytes', () => {
   for (const source of CORPUS) {
@@ -410,9 +464,15 @@ test('a script with nothing on the list is returned as the same string', () => {
   assert.equal(rewriteJs(''), '');
 });
 
-test('the helper vocabulary is five names and the page code names all of them', () => {
+test('the helper vocabulary is a closed list and the page code names all of them', () => {
   assert.deepEqual([...JS_HELPERS].sort(),
-    ['__vt$code', '__vt$loc', '__vt$moduleUrl', '__vt$parent', '__vt$top']);
-  const kitchen = run('location; top; parent; import(name); eval(code); import.meta.url;');
+    ['__vt$code', '__vt$get', '__vt$loc', '__vt$moduleUrl', '__vt$parent', '__vt$ref', '__vt$top', '__vt$win']);
+  const kitchen = run('location; top; parent; w[k]; w.location = location = u; import(name); eval(code); import.meta.url;');
   for (const name of JS_HELPERS) assert.ok(kitchen.includes(name), kitchen);
+});
+
+test('a frame reached without contentWindow is recognised too', () => {
+  assert.equal(run('window[0].fetch(u); frames.preview.go(); w.frames[name].fetch;'),
+    '__vt$get(window[0]).fetch(u); __vt$get(frames.preview).go(); __vt$get(w.frames[name]).fetch;');
+  assert.equal(run('frames.length; frames[0] = x; list[0];'), 'frames.length; frames[0] = x; list[0];');
 });

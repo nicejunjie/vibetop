@@ -1,6 +1,28 @@
 # Browser Lite: a self-developed rewrite engine
 
-Status: **approved and in progress** (started 2026-12-29). Milestone 0 has landed
+Status, 2026-12-31: **the native engine is usable end to end; hammerhead is still the default.**
+`check-gateway.py`, `check-popups.py`, `check-history.py` and `check-ui.py` pass on native in WebKit
+and Chromium — cookie isolation, CORS, cross-site messages, workers, uploads, downloads, 307 chains
+and popup sign-in — and hammerhead passes the first two on the same tree. Twenty real sites load in
+both browsers with no request going past the door. Against a plain browser on 112 small probes
+native differs in 19-22 places and hammerhead in 25-26. A person chooses with the `engine` key in the
+profile's `prefs.json`, a host with `VT_BROWSER_ENGINE`.
+
+What native still does not do, on purpose or not yet:
+
+- **A `sandbox` frame without `allow-same-origin` does not run in Chromium** (codemirror.net/try). Its
+  origin is opaque, so the browser leaves Lite's cookie off and the door answers 401; WebKit sends it.
+  Hammerhead makes these work by adding `allow-same-origin`, which takes the site's own isolation
+  away, so it was not copied. The clean answer is to serve such a frame on a realm of its own.
+- **`Function.prototype.toString`** shows Lite's functions, and `document.cookie`-style getters likewise:
+  native does not disguise itself.
+- **`SharedWorker`** is refused at the gate, as on hammerhead.
+- `check-workers.py` is about hammerhead's worker upload protocol and does not apply. `check-handoff.py`,
+  `check-history-retry.py` (WebKit) and `check-history-boundaries.py` fail on *both* engines.
+
+Everything below is the log of how it got here; where it disagrees with this list, this list is right.
+
+Started 2026-12-29. Milestone 0 has landed
 and shipped; five engine modules are in — `url-codec.cjs`, pinned to the old
 engine's wire format, plus `rewrite-css.cjs`, `rewrite-html.cjs` and
 `request-path.cjs`, each pinned to the old engine's *answers* by a differential
@@ -781,10 +803,7 @@ says which it is.
   engine's private name, admits the native bundle in the engine-script assertion beside
   `hammerhead.js`, launches the fixture in realm mode itself, and prints the collected page
   errors when a run fails — so `VT_BROWSER_ENGINE=native … check-gateway.py chromium` is a real
-  second column rather than an intention. It is not yet a *fair* one: the realm block still
-  reaches for `nativeMethods.getAttribute`/`messageEventDataGetter`, which the native seam does
-  not answer in the same shape, and the fixture has no partitioned context and no cross-realm
-  `postMessage` case, which is where the two engines are most likely to disagree.
+  second column rather than an intention, and since 2026-12-31 a passing one.
 - Real sites: three named-interaction smoke tests (one content site, one heavy
   SPA, one worker/WASM app) through `public-harness.cjs`, booted once per engine,
   printing a two-column verdict table; extend `check-public.py`, which already

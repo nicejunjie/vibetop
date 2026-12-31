@@ -62,7 +62,7 @@ function harness(options = {}) {
 test('the client answers exactly the names the rewriter emits', () => {
   assert.deepEqual(JS_HELPERS, SERVER_NAMES,
     'rewrite-js.cjs emits calls that name these globals; a name changed on one side is a page that throws on load');
-  assert.deepEqual(JS_HELPERS, ['__vt$loc', '__vt$top', '__vt$parent', '__vt$moduleUrl', '__vt$code']);
+  assert.deepEqual(JS_HELPERS, ['__vt$loc', '__vt$top', '__vt$parent', '__vt$get', '__vt$win', '__vt$ref', '__vt$moduleUrl', '__vt$code']);
 });
 
 test('a bare `location` read becomes the realm location, and nothing else does', () => {
@@ -131,27 +131,27 @@ test('a dynamic import specifier becomes a proxy URL, or stays as it was', () =>
     'and one the URL parser refuses reaches the browser to fail in, rather than being rewritten to nothing');
   assert.equal(helpers.moduleUrl('chunk.js', 'https://site.example/a/b?x=1'), 'PROXY(https://site.example/a/chunk.js)',
     'a query on the base does not leak into the resolved specifier');
-  assert.equal(helpers.moduleUrl('weird::path'), 'PROXY(weird::path)',
-    'a scheme-looking specifier is what `new URL` says it is — no host — and the door gets to refuse it by name');
+  assert.equal(helpers.moduleUrl('web-mobile:entry'), 'web-mobile:entry',
+    'a scheme the door does not serve is an import-map key: ChatGPT\'s entry module was refused with a 403');
 });
 
-test('`code` is the named seam, not a promise to rewrite', () => {
+test('without the pass, `code` hands the string back', () => {
   const { helpers } = harness();
   const source = 'window.location.href = "https://site.example/x"';
-  assert.equal(helpers.code(source), source, 'a page has no parser, so an eval\'d body is left as written');
+  assert.equal(helpers.code(source), source, 'an eval\'d body is left as written');
   assert.equal(helpers.code(7), 7, 'and a non-string eval argument is untouched, as eval would leave it');
 });
 
 test('patch defines the helpers without showing them to the page', () => {
   const { leaf, helpers } = harness();
   const report = helpers.patch();
-  assert.deepEqual(report.patched, JS_HELPERS, 'all five, on a real window');
+  assert.deepEqual(report.patched, JS_HELPERS, 'all of them, on a real window');
   assert.deepEqual(report.skipped, []);
   assert.equal(leaf.__vt$loc, helpers.loc, 'and they are the same functions the shim answers with');
   assert.deepEqual(Object.keys(leaf).filter(name => name.startsWith('__vt$')), [],
     'a page enumerating its own window must not find the rewrite in it');
   assert.deepEqual(helpers.patch(null), { patched: [], skipped: JS_HELPERS, shared: [], frames: 0 },
-    'no target, five skips');
+    'no target, all skipped');
 });
 
 test('a frame the page creates is handed the names before it can run a script', () => {
@@ -229,7 +229,7 @@ test('a document Lite never served still resolves the helper names', () => {
   // `__vt$loc(…)` was a ReferenceError and the file died at top level.
   const { leaf, helpers } = harness();
   const report = helpers.patch();
-  assert.deepEqual(report.shared, JS_HELPERS, 'the five names go on the window prototype as well as the window');
+  assert.deepEqual(report.shared, JS_HELPERS, 'the names go on the window prototype as well as the window');
   const blank = Object.create(Object.getPrototypeOf(leaf));   // a frame the page created, same realm
   assert.equal(blank.__vt$loc, helpers.loc, 'so a script running there finds the helper instead of throwing');
   assert.deepEqual(Object.keys(blank).filter(name => name.startsWith('__vt$')), [],
@@ -255,4 +255,55 @@ test('a rewritten script runs against the installed helpers', () => {
   assert.equal(context.out.t, root, 'the rewritten `top` is the tab root, not Lite\'s shell');
   assert.equal(context.out.here, 'https://site.example/a/b', 'and the rewritten `location.href` is the site\'s address');
   assert.equal(context.out.same, 2, 'which is a different window from either, as the page expects');
+});
+
+test('another window\'s location is answered by its realm, or by this one when it has none', () => {
+  const went = [];
+  const native = href => ({ get href() { return href; }, set href(value) { went.push(value); }, replace(value) { went.push('replace ' + value); } });
+  const leaf = { location: { host: 'bl-u1-0123456789abcdef0123456789abcdef.lite.example' }, length: 2 };
+  const make = extra => { const w = Object.assign(Object.create({}), { length: 0, parent: leaf }, extra); w.window = w.self = w;
+    Object.setPrototypeOf(w.location, { kind: 'Location' }); return w; };
+  const served = make({ location: native('https://realm.example/x'), __vtClient: { realm: { location: { href: 'https://site.example/child' } } } });
+  const blank = make({ location: native('about:blank') });
+  leaf[0] = served; leaf[1] = blank; leaf.window = leaf.self = leaf.top = leaf.parent = leaf;
+  const realm = createRealm({ physical: PHYSICAL, destination: 'https://site.example/a/b', proxy: d => 'PROXY(' + d + ')' });
+  const helpers = createJsHelpers({ realm, url: (d, how) => 'PROXY(' + d + ')' + (how ? how.resourceType : ''), globals: leaf, frameType: 'i' });
+  assert.equal(helpers.loc(served.location).href, 'https://site.example/child');
+  assert.equal(helpers.loc(blank.location).href, 'about:blank');
+  helpers.loc(blank.location).replace('/next');
+  helpers.loc(blank.location).href = 'other';
+  helpers.win(blank).location = 'https://cdn.example/f';
+  assert.deepEqual(went, ['replace PROXY(https://site.example/next)i', 'PROXY(https://site.example/a/other)i', 'PROXY(https://cdn.example/f)i'],
+    'resolved against the page that wrote it, and typed as the frame it is');
+  const mine = Object.create({ kind: 'router' });
+  assert.equal(helpers.loc(mine), mine);
+});
+
+test('a frame that got a new document behind the same window object is handed over again', () => {
+  const { helpers } = harness();
+  const seen = [];
+  let inside = {};
+  // A browser's WindowProxy: one identity, whatever document is behind it.
+  const proxy = new Proxy({}, { get: (_t, name) => inside[name], defineProperty: (_t, name, d) => Reflect.defineProperty(inside, name, { ...d, configurable: true }),
+    getOwnPropertyDescriptor: (_t, name) => Object.getOwnPropertyDescriptor(inside, name) });
+  class Frame { get contentWindow() { return proxy; } }
+  helpers.patch({ HTMLIFrameElement: Frame }, win => seen.push(win));
+  const frame = new Frame();
+  frame.contentWindow; frame.contentWindow;
+  assert.equal(seen.length, 1);
+  inside = {};
+  frame.contentWindow;
+  assert.equal(seen.length, 2, 'BBC\'s ad script found a native fetch in the second document');
+});
+
+test('a window read out of `frames` is handed over like any other', () => {
+  const { helpers } = harness();
+  const seen = [];
+  helpers.patch({}, win => seen.push(win));
+  const win = Object.create({}); win.window = win;
+  assert.equal(helpers.get(win), win);
+  assert.deepEqual(seen, [win]);
+  assert.equal(typeof win.__vt$loc, 'function');
+  for (const other of [{ window: 1 }, [], Object.create(null), new Map()]) assert.equal(helpers.get(other), other);
+  assert.equal(seen.length, 1);
 });

@@ -152,7 +152,7 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // classic worker is served.
     door.get=(url,{referer=parentOrigin+'/',method='GET',range=null,cookie='realm=mine',image=false,script=false,
       worker=false,fetch=false,origin=null,body=null,acceptEncoding=null,preflight=false,identity=true,
-      contentType='application/x-www-form-urlencoded'}={})=>new Promise((resolve,reject)=>{
+      contentType='application/x-www-form-urlencoded',bare=null}={})=>new Promise((resolve,reject)=>{
       const request=http.request({socketPath,method,path:url.pathname+url.search,
         headers:{...(identity?identityHeaders:{}),Host:url.host,...(identity?{'X-VT-Browser-Role':'auth'}:{}),Accept:'text/html,application/xhtml+xml',
           'User-Agent':'Mozilla/5.0 (test)',
@@ -160,8 +160,8 @@ describe('a request the native engine answers',{timeout:25000},()=>{
           // What the browser wrote, which for a cross-origin `fetch` is the *realm* the page is
           // standing on — the door reads it to find out who is asking, and answers in it.
           ...(origin?{Origin:origin}:{}),
-          'Sec-Fetch-Site':'same-site',
-          ...(image?{'Sec-Fetch-Dest':'image','Sec-Fetch-Mode':'no-cors'}
+          ...(bare?{Accept:bare}:{'Sec-Fetch-Site':'same-site'}),   // `bare`: no Fetch Metadata, this Accept
+          ...(bare?{}:image?{'Sec-Fetch-Dest':'image','Sec-Fetch-Mode':'no-cors'}
             :script?{'Sec-Fetch-Dest':'script','Sec-Fetch-Mode':'no-cors'}
             :worker?{'Sec-Fetch-Dest':'worker','Sec-Fetch-Mode':'same-origin'}
             // A page's `fetch` of a second origin: `empty`/`cors`/`cross-site` is what a browser
@@ -498,8 +498,24 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'the site set `hit=1` and this realm sees no copy of it: '+JSON.stringify(first.headers['set-cookie']));
     await door.get(new URL(pixel),asked);
     const upstream=seen.filter(entry=>entry.url==='/p.gif').pop();
-    assert.equal(upstream.headers.cookie,'hit=1',
-      'the jar was fed even though the mirror was not sent: '+upstream.headers.cookie);
+    assert.equal(upstream.headers.cookie,undefined,
+      'and a third party may not keep a cookie that is not SameSite=None, as in any browser: '+upstream.headers.cookie);
+  });
+
+  test('a site embedded in another is sent, shown and allowed to keep only what a browser would allow a third party',()=>{
+    const {mainContext,childContext,cookieContext}=require('./realm-policy.cjs');
+    const parsed={destUrl:SITE+'/'};
+    const ask=context=>{const vtRealm={origin:new URL(SITE).origin,context};
+      return {vtRole:'auth',vtRealm,vtCookieContext:cookieContext(vtRealm),headers:{},method:'GET'};};
+    const own=ask(mainContext(SITE)),framed=ask(childContext(mainContext('http://other.example/'),SITE));
+    gateway.jar(own.vtRealm)._set(SITE+'/',['first=1; Path=/'],false);
+    registry.scope.run({authorization},()=>{
+      assert.match(gateway.nativeCookie(own,parsed)||'',/first=1/);
+      assert.equal(gateway.nativeCookie(framed,parsed),null,'the user\'s own session does not travel in somebody\'s frame');
+      assert.deepEqual(gateway.nativeCookies(framed,parsed).readable(SITE+'/',{}),[]);
+      assert.deepEqual(gateway.nativeCookies(framed,parsed).acceptable(['a=1','b=1; Secure; SameSite=None']),['b=1; Secure; SameSite=None']);
+    });
+    assert.equal(gateway.nativeCookie({...own,vtRole:'relay'},parsed),null,'nor with a request that proved nothing');
   });
 
   test('a cross-origin ask is answered by the destination\'s realm, and the page\'s own host is not',async()=>{
@@ -641,6 +657,19 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       +'it), so the site answers in one the door always decodes: '+atSite.headers['accept-encoding']);
   });
 
+  test('a synchronous XHR, which WebKit sends without Fetch Metadata, is answered for its own document',async()=>{
+    const page=await door.open('/');
+    const mark=page.location.indexOf('/',10),end=page.location.indexOf('/',mark+1);
+    const typed=flag=>new URL(page.location.slice(0,end)+'!'+flag+page.location.slice(end));
+    const ask=(url,headers)=>door.get(url,{bare:'*/*',...headers});
+    assert.equal((await ask(typed('a'),{referer:page.location})).status,200,'the Referer is the browser\'s own word for who asked');
+    assert.equal((await ask(typed('a'),{referer:null})).status,403,'and without it nobody is known to have');
+    assert.equal((await ask(typed('a'),{referer:'https://elsewhere.example/'})).status,403);
+    assert.equal((await ask(typed('a'),{referer:page.location,bare:'text/html,*/*'})).status,403,
+      'a browser too old for the headers navigates bare as well, and a page is not data');
+    assert.equal((await ask(new URL(page.location),{referer:page.location})).status,403,'nor is an address that does not say it is');
+  });
+
   test('the lookup routes answer a cross-realm caller with the header it needs',async()=>{
     // A child frame lives on its own realm host and calls `/__vt/origin` and `/__vt/map`
     // across realms; an answer without `Access-Control-Allow-Origin` is a browser error
@@ -772,7 +801,7 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // Not merely delivered: a submit's reply is a document, and a document gets the same pass
     // a GET's document gets. A pipeline that special-cased a body-carrying request into a
     // pass-through would answer 200 with a site path the realm cannot serve.
-    const rewritten=[...posted.text.matchAll(/<img src="(https:\/\/[^"]+)"/g)].map(match=>match[1]);
+    const rewritten=[...posted.text.matchAll(/<img [^>]* src="(https:\/\/[^"]+)"/g)].map(match=>match[1]);
     assert.equal(rewritten.length,1,'the submit answer is rewritten: '+posted.text);
     assert.equal(codec.parseProxyUrl(rewritten[0]).destUrl,SITE+'/sent.png','and reads back: '+rewritten[0]);
     // A POST with nothing in it is still a POST: the door must not read "no bytes" as "no

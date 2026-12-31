@@ -1,4 +1,5 @@
 'use strict';
+const { rewriteJs } = require('./rewrite-js.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { rewriteHtml, firstBaseHref, splitCandidates, decodeEntities } = require('./rewrite-html.cjs');
@@ -247,4 +248,32 @@ test('firstBaseHref finds the document\'s base, and only a real one', () => {
   assert.equal(firstBaseHref('<base>'), null, 'a base with no href sets no base');
   assert.equal(firstBaseHref('<p>5 < 6</p><img src="x.png">'), null, 'a stray `<` in text is text');
   assert.equal(firstBaseHref(''), null);
+});
+
+test('an inline handler and a javascript: address are script', () => {
+  const pass = html => rewriteHtml(html, {url: value => value});
+  const run = source => rewriteJs(source);
+  const inAttribute = source => run(source).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  assert.equal(pass('<button onclick="location.href=\'/next\'">'),
+    '<button onclick="' + inAttribute("location.href='/next'").replace(/'/g, '&#39;') + '">');
+  assert.equal(pass('<a href=# onclick=location=1>'), '<a href=# onclick="' + inAttribute('location=1') + '">',
+    'an unquoted handler is quoted, because the edit holds a `>`');
+  assert.equal(pass('<a href="javascript:top.go()">x</a>'), '<a href="javascript:__vt$top(top).go()">x</a>');
+  assert.equal(pass('<a href="javascript:void(0)" onclick="return f()">'), '<a href="javascript:void(0)" onclick="return f()">',
+    'a handler that names no window keeps its bytes');
+  assert.equal(pass('<a href="javascript:location=%27/x%27">'), '<a href="javascript:location=%27/x%27">');
+});
+
+test('a script that is its own address is still a script', () => {
+  // Reddit ships its boot code this way, and the modules it imports went straight to the CDN.
+  const url = value => /^data:/.test(value) ? value : 'P/' + value;
+  const load = source => rewriteHtml('<script type="module" src="' + source + '"></script>', {url, keep: true});
+  const code = 'import("https://cdn.example/a.js")';
+  const running = encodeURIComponent('import("P/https://cdn.example/a.js")');
+  const plain = 'data:text/javascript,' + encodeURIComponent(code);
+  assert.equal(load(plain), `<script type="module" vt-src="${plain}" src="data:text/javascript,${running}"></script>`);
+  const packed = 'data:text/javascript;charset=utf-8;base64,' + btoa(code);
+  assert.equal(load(packed), `<script type="module" vt-src="${packed}" src="data:text/javascript;charset=utf-8,${running}"></script>`);
+  for (const same of ['data:text/javascript,go()', 'data:application/json,{}', 'data:text/javascript,%E0%A4%A'])
+    assert.equal(load(same), `<script type="module" src="${same}"></script>`);
 });

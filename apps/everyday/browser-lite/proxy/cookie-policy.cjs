@@ -24,16 +24,16 @@ function cookieView(cookies, {role, credentials, sourceOrigin, targetOrigin, nav
       .filter(cookie => context !== 'none' || cookie.sameSite === 'none')
       .map(cookie => cookie.cookieString()).join('; ') || null;
   };
-  view.setByServer = (url, values) => {
-    if (!allowed) return [];
-    // Third-party non-navigation responses may only set SameSite=None cookies.
-    const filtered = (Array.isArray(values) ? values : [values]).filter(value => {
-      const cookie = toughCookie.Cookie.parse(value);
-      return cookie && (cookie.sameSite !== 'none' || cookie.secure)
-        && (context !== 'none' || navigation || cookie.sameSite === 'none');
-    });
-    return cookies.setByServer(url, filtered);
-  };
+  // Third-party non-navigation responses may only set SameSite=None cookies.
+  view.acceptable = values => allowed ? (Array.isArray(values) ? values : [values]).filter(value => {
+    const cookie = toughCookie.Cookie.parse(value);
+    return cookie && (cookie.sameSite !== 'none' || cookie.secure)
+      && (context !== 'none' || navigation || cookie.sameSite === 'none');
+  }) : [];
+  view.setByServer = (url, values) => allowed ? cookies.setByServer(url, view.acceptable(values)) : [];
+  // What a document in this context may be shown of the jar, as cookies.
+  view.readable = (url, options) => allowed ? cookies.getCookiesSync(url, options)
+    .filter(cookie => context !== 'none' || cookie.sameSite === 'none') : [];
   view.getClientString = url => allowed ? cookies._cookieJar.getCookiesSync(url,{http:false,sameSiteContext:context})
     .filter(cookie=>context!=='none' || cookie.sameSite==='none').map(cookie=>cookie.cookieString()).join('; ') : '';
   view.takePendingSyncCookies = () => []; // Never leak another document's cookies.

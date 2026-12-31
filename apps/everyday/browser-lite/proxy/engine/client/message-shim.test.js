@@ -474,3 +474,66 @@ test('invoke is the one place a listener is called', () => {
   shim.invoke({ handleEvent(e) { seen.push('object:' + e.type); } }, null, [event]);
   assert.deepEqual(seen, ['window:message', 'object:message']);
 });
+
+test('a bare `onmessage = f` names no object, and is still the window\'s', () => {
+  // WebKit hands a strict accessor `undefined` there; the handler used to be lost to a TypeError.
+  const globals = webkitShape(), { window } = globals;
+  createMessageShim({ globals }).patch(globals);
+  const { get, set } = Object.getOwnPropertyDescriptor(window, 'onmessage');
+  const handler = () => {};
+  set.call(undefined, handler);
+  assert.equal(get.call(undefined), handler);
+  assert.equal(window.onmessage, handler, 'the same handler under either spelling');
+});
+
+test('a bare `addEventListener` is the window\'s too', () => {
+  const globals = webkitShape(), { window } = globals;
+  createMessageShim({ globals }).patch(globals);
+  const mine = () => {};
+  try { globals.EventTarget.prototype.addEventListener.call(undefined, 'message', mine); } catch { /* the fake's own native */ }
+  const added = globals.calls.find(call => call.via === 'addEventListener');
+  assert.notEqual(added.listener, mine, 'the gate stands in front of it, as it does for `window.addEventListener`');
+  assert.ok(window);
+});
+
+test('a constructor read off a frame keeps its statics, and a window method keeps its window', () => {
+  const globals = webkitShape();
+  createMessageShim({ globals }).patch(globals);
+  const inner = { location: { href: 'https://other.example/' }, Object, getSelection() { return this === inner; },
+    fetch: function () { return this === inner; }, jQuery: Object.assign(function () {}, { fn: {} }) };
+  globals.window.__parent = inner;
+  const other = globals.window.parent;
+  assert.notEqual(other, inner, 'a stand-in');
+  assert.equal(other.Object.getOwnPropertyNames, Object.getOwnPropertyNames);
+  assert.equal(other.jQuery.fn, inner.jQuery.fn);
+  assert.equal(other.getSelection(), true);
+  assert.equal(other.fetch(), true);
+});
+
+test('a window read off a stand-in is a stand-in too, so posting to a sibling is translated', () => {
+  const globals = webkitShape();
+  const shim = createMessageShim({ globals });
+  shim.patch(globals);
+  const sibling = {}; sibling.window = sibling;
+  const outer = { third: sibling }; outer.window = outer.self = outer.frames = outer;
+  globals.window.__parent = outer;
+  const parent = globals.window.parent;
+  assert.equal(parent.frames, parent);
+  assert.notEqual(parent.frames.third, sibling);
+  assert.equal(parent.frames.third, shim.window(sibling), 'one stand-in per window, however it is reached');
+  assert.equal(parent.third.window, parent.third);
+});
+
+test('a window Lite drives answers with what Lite gave for it', () => {
+  const globals = webkitShape();
+  const shim = createMessageShim({ globals });
+  shim.patch(globals);
+  const popup = { close() { throw new Error('the frame itself was closed'); } }; popup.window = popup;
+  const went = [], closed = [];
+  const held = globals.vibetopManageWindow(popup, { location: { set href(value) { went.push(value); } }, close() { closed.push(1); } });
+  held.location = 'https://a.example/'; held.location.href = 'https://b.example/'; held.close();
+  assert.deepEqual(went, ['https://a.example/', 'https://b.example/']);
+  assert.deepEqual(closed, [1]);
+  assert.equal(held, shim.window(popup), 'and it is the window `event.source` is');
+  assert.equal(shim.managed(held), true);
+});

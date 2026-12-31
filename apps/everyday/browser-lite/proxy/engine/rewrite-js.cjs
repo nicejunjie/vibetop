@@ -31,10 +31,12 @@
 //
 // THE NAMED LIST, AND WHAT EACH SITE BECOMES
 //
-//   location       → __vt$loc(location)     assignment: __vt$loc(location).href = …
-//   v.location     → __vt$loc(v.location)   any receiver for a read; the `.href` form for a write
-//                                            on `window`/`self`/`globalThis`/`document` only
+//   location       → __vt$loc(location)     assignment: __vt$ref(()=>location,$=>location=$).v = …
+//   v.location     → __vt$loc(v.location)   any receiver; assignment: __vt$win(v).location = …
 //   top / parent   → __vt$top(top) / __vt$parent(parent)
+//   v[expr]        → __vt$get(v[expr])      when the key could spell one of the three names;
+//                                            assignment through a computed key: __vt$win(v)[expr] = …
+//   {location} = v → {location} = __vt$win(v)
 //   import(expr)   → import("<resolved>") for a literal specifier, else
 //                    import(__vt$moduleUrl(expr, "<baseUrl>"))
 //   import "…"     → import "<resolved>"   (and `export … from "…"`, `export * from "…"`)
@@ -93,19 +95,23 @@
 //
 // WHAT IS DELIBERATELY NOT HERE
 //
-// Member access, except a `.location`, `.top` or `.parent` read: `a.href`, `a.action` — the realm shim
-// answers those properties at runtime. The three that are not answered that way are own accessors on a
-// window, and for `location` and `top` that is the end of it: they are non-configurable, so a rewrite is
-// the only surface there is (`parent` is own but configurable, and stays with the family it rewrites).
-// Each is wrapped whatever its receiver is, and the helper hands back anything that is not this window's
-// own, which is cheaper than proving which names are the window. **Bare**
+// Member access other than the three names — `a.href`, `a.action` — which the realm shim answers
+// at runtime. The three are own, non-configurable accessors on a window (`location` and `top`), so
+// a rewrite is the only surface there is. Every rule is decided by *value*: the read is wrapped
+// whatever its receiver is called, and the helper hands back anything that is not this window's own.
+// That is what makes minified aliases, shadowed names and obfuscated keys one case instead of three.
+//
+// A write through a computed key that is a plain name (`a[k] = v`) stays as written: it is the hot
+// half of every array loop, and a page that navigates by `w[k] = url` spells the key as a call or a
+// literal in every obfuscator measured. Values captured *before* the rewrite reaches them
+// (`Reflect.get(window, 'location')`, a property descriptor's getter) are also out of reach. **Bare**
 // module specifiers (`import {x} from 'chalk'`) —
 // an import map is the browser's to apply, and rewriting the name would take that
 // decision away; `module-specifier.cjs`, which the old engine's module patches run,
 // is what says keep bare names bare. (Absolute and relative specifiers *are* on the
 // list now: the browser fetches them itself, and an absolute one is fetched exactly
-// as written.) `import.meta` besides `.url`. Destructuring targets (`{location} = o`)
-// and every other binding position. `typeof`/`delete` of a name — `typeof top` in
+// as written.) `import.meta` besides `.url`. Binding positions, which introduce a name
+// rather than read one. `typeof`/`delete` of a name — `typeof top` in
 // a dedicated worker must stay `typeof` to be safe at all. And a parse failure
 // of any kind, which is the whole script unchanged.
 
@@ -117,8 +123,8 @@ const acorn = require('./vendor/acorn.js');
 // that put `realm-host.js` in the client bundle.
 const {normalizeModuleSpecifier} = require('../module-specifier.cjs');
 
-// The globals the rewritten text names; the client bundle owes all five.
-const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$moduleUrl', '__vt$code'];
+// The globals the rewritten text names; the client bundle owes all of them.
+const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$get', '__vt$win', '__vt$ref', '__vt$moduleUrl', '__vt$code'];
 
 // Bare reads of these become calls of their helper, with the value passed
 // through so a shadowed binding survives (see the header).
@@ -135,16 +141,6 @@ const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$moduleUrl', '__
 // `Object.prototype.hasOwnProperty.call(NAMES, …)`); `constructor` and `__proto__` are the next
 // names in line for the same accident.
 const NAMES = {location: '__vt$loc', top: '__vt$top', parent: '__vt$parent'};
-
-// The receivers a `location` *write* is a navigation on: the three spellings of the global object,
-// and `document`, whose `location` is defined to be the same object. Reads do not need this list —
-// the helper decides those by identity, which is what lets an aliased window be rewritten at all
-// (see the member rule) — but a write does, because the `.href` form is a claim about meaning:
-// `window.location = '/x'` navigates, while `state.location = next` replaces a property, and
-// rewriting the second into `__vt$loc(state.location).href = next` would quietly mean something
-// else. `top.location = url` is deliberately not here: another frame's location belongs to that
-// frame's realm, which this page's realm cannot answer.
-const LOCATION_WRITE_RECEIVERS = new Set(['window', 'self', 'globalThis', 'document']);
 
 const FUNCTION_TYPES = /^(?:Function|Class)(?:Declaration|Expression)$/;
 
@@ -171,12 +167,13 @@ function parseScript(source, sourceType) {
   } catch { return null; }
 }
 
-// True when `node` is the sole argument of one of our own helper calls — the
+// True when `node` is what one of our own helper calls was given first — the
 // guard that makes `__vt$top(top)` survive a second pass instead of becoming
 // `__vt$top(__vt$top(top))`. `top-level-patch.cjs` needed the same guard.
-function isHelperArgument(node, parent) {
-  return parent && parent.type === 'CallExpression' && parent.arguments.length === 1
-    && parent.arguments[0] === node && parent.callee && parent.callee.type === 'Identifier'
+function isHelperArgument(node, parent, grand) {
+  // `__vt$loc(a?.location)`: the optional chain puts a ChainExpression in between.
+  if (parent && parent.type === 'ChainExpression') [node, parent] = [parent, grand];
+  return !!parent && parent.type === 'CallExpression' && parent.arguments[0] === node && parent.callee && parent.callee.type === 'Identifier'
     && JS_HELPERS.includes(parent.callee.name);
 }
 
@@ -195,37 +192,136 @@ function isCallee(node, parent, grand) {
     && (grand.callee === parent || grand.tag === parent);
 }
 
-function isCodeCall(node) {
-  return node.type === 'CallExpression' && node.callee && node.callee.type === 'Identifier'
-    && node.callee.name === '__vt$code';
+function isHelperCall(node, name) {
+  return !!node && node.type === 'CallExpression' && node.callee && node.callee.type === 'Identifier'
+    && node.callee.name === name;
+}
+// The same names with nothing behind them, for a scope that has no window and never gets the
+// bundle: an audio or paint worklet runs served scripts, and a missing helper there is a
+// ReferenceError on its first statement.
+const WORKLET_PRELUDE = 'globalThis.__vt$loc||(globalThis.__vt$loc=globalThis.__vt$top=globalThis.__vt$parent='
+  + 'globalThis.__vt$get=globalThis.__vt$win=globalThis.__vt$moduleUrl=globalThis.__vt$code=v=>v,'
+  + 'globalThis.__vt$ref=(g,s)=>({get v(){return g()},set v(x){s(x)}}));';
+
+const isCodeCall = node => isHelperCall(node, '__vt$code');
+
+// True when `node` stands where a value is *stored* rather than read, in any of the shapes the
+// grammar has for that. A call cannot sit in one: wrapping `[a.parent, b] = pair` produced a file
+// that does not parse, which costs the page the whole script and not one read.
+//
+// `LogicalExpression` is deliberately absent. `window.location || {}` is a read of the location —
+// ESTree spells the assigning forms (`||=`) as an `AssignmentExpression` — and treating it as a
+// write handed the page `location.href`, a string, whose `.pathname` is undefined.
+function isStored(node, parent, grand) {
+  if (!parent) return false;
+  switch (parent.type) {
+    case 'AssignmentExpression': case 'AssignmentPattern':
+    case 'ForInStatement': case 'ForOfStatement': return parent.left === node;
+    case 'ArrayPattern': case 'RestElement': return true;
+    case 'Property': return parent.value === node && !!grand && grand.type === 'ObjectPattern';
+    default: return false;
+  }
+}
+
+// A question about the property itself, or a nonsense increment: neither reads the value. The
+// operator can stand one link up, because `delete a?.b` puts a ChainExpression in between.
+function isPropertyQuestion(parent, grand) {
+  const outer = parent && parent.type === 'ChainExpression' ? grand : parent;
+  return !!outer && (outer.type === 'UpdateExpression'
+    || (outer.type === 'UnaryExpression' && (outer.operator === 'typeof' || outer.operator === 'delete')));
 }
 
 // The receivers a browser document always defines. What stands before `?.` cannot be nullish
-// when it is one of these names, so the chain cannot short-circuit and wrapping it is just a
-// read — `window?.location.hash` stays virtualised like every other `window.location` read.
-// (An undeclared name in a worker throws its ReferenceError from the same spot either way:
-// `?.` never rescues an unbound binding, wrapped or not.)
+// when it is one of these names, so that link never short-circuits.
 const NEVER_NULLISH_RECEIVERS = new Set(['window', 'self', 'globalThis', 'document']);
 
-// True when wrapping this optional member would break the short circuit the page wrote.
-// `a?.location.b` evaluates to `undefined` when `a` is nullish — the whole chain is skipped.
-// Wrapping it makes the next link read the *call's* result: `__vt$loc(undefined)` hands back
-// `undefined` and `.b` throws where the page wrote none. That is not hypothetical: ChatGPT's
-// geolocation module reads `x()?.location.locationAccuracy`, `x()` is nullish on every page
-// without the `oai-ll` cookie, and the wrapped read was a TypeError that unmounted the React
-// root — the composer never mounted (2026-12-30, from the bytes the door served for
-// ChatGPT's own bundle against the same file fetched direct). So an
-// optional link that can short-circuit and whose next link is not optional is left as written;
-// the leak that reopens (a window reached through `?.`) is rarer than the crash it prevents,
-// and is the behavior from before the member rule existed. `a?.location?.b` stays wrapped: the
-// `?.b` travels in the source text after the wrap, so the wrapped value is only ever read
-// optionally, and the helper passes nullish through unchanged.
-function wrapBreaksShortCircuit(node, parent) {
-  if (!parent || !node.optional) return false;
-  if (node.object.type === 'Identifier' && NEVER_NULLISH_RECEIVERS.has(node.object.name)) return false;
-  // Only a member link can be reached here: a call with this member as its callee is
-  // already answered by `isCallee`, before this guard runs.
-  return parent.type === 'MemberExpression' && parent.object === node && !parent.optional;
+// True when some `?.` at or below this link can end the chain early. A parenthesised chain is a
+// ChainExpression node of its own, and what is outside the parentheses is not skipped with it.
+function canShortCircuit(node) {
+  for (let link = node; link; link = link.type === 'MemberExpression' ? link.object : link.callee) {
+    if (link.type !== 'MemberExpression' && link.type !== 'CallExpression') return false;
+    if (!link.optional) continue;
+    const receiver = link.type === 'MemberExpression' ? link.object : null;
+    if (!(receiver && receiver.type === 'Identifier' && NEVER_NULLISH_RECEIVERS.has(receiver.name))) return true;
+  }
+  return false;
+}
+
+// Wrap a member read in `helper(…)`, keeping the short circuit the page wrote.
+//
+// `a?.location.b` skips the whole chain when `a` is nullish. Wrapped, the next link reads the
+// *call's* `undefined` and throws: ChatGPT's geolocation module reads
+// `x()?.location.locationAccuracy` with `x()` nullish on every page without the `oai-ll` cookie, and
+// that one TypeError unmounted its React root (2026-12-30). So the next link is made optional too —
+// `__vt$loc(a?.location)?.b` — which answers `undefined` for exactly the chains the page would have
+// skipped. The `?.` has to be written against the link that follows, so where a comment or a line
+// break stands in between the read is left as written rather than guessed at.
+function wrapRead(node, parent, helper, source) {
+  let suffix = ')';
+  if (parent && parent.type === 'MemberExpression' && parent.object === node && !parent.optional
+    && canShortCircuit(node)) {
+    if (source[node.end] === '.') suffix = ')?';
+    else if (source[node.end] === '[') suffix = ')?.';
+    else return null;
+  }
+  return {start: node.start, end: node.end, prefix: helper + '(', suffix};
+}
+
+// Store *through* the object: `__vt$win(v).location = url`. The helper answers `v` itself for
+// anything that is not this window or its document, so `state.location = next` still replaces a
+// property on the page's own object, and an aliased window still navigates.
+function wrapReceiver(object) {
+  if (object.type === 'Super' || isHelperCall(object, '__vt$win')) return null;
+  return {start: object.start, end: object.end, prefix: '__vt$win(', suffix: ')'};
+}
+
+// `window[0]` and `frames.preview` are a child's window, reached without `contentWindow`. A frame the
+// page made has the browser's own `fetch` in it until somebody hands it Lite's (BBC's ad script goes
+// looking for exactly that, 2026-12-31), and `get` is where a value is recognised as a window.
+function isFrameRead(node, kind) {
+  const from = node.object;
+  if (from.type === 'Identifier' ? from.name === 'frames' : from.type === 'MemberExpression' && !from.computed && from.property.name === 'frames')
+    return kind !== 'length';
+  return node.computed && kind === 'number' && from.type === 'Identifier' && /^(?:window|self|top|parent)$/.test(from.name);
+}
+
+// What a computed key can be told to be without running it. `'number'` is never one of the three
+// names; `'unknown'` might be, and a string literal says so itself.
+const ARITHMETIC = new Set(['-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>', '>>>']);
+function keyKind(key, counters) {
+  if (key.type === 'Literal') return typeof key.value === 'string' ? key.value : 'number';
+  if (key.type === 'UpdateExpression') return 'number';
+  if (key.type === 'UnaryExpression') return key.operator === 'typeof' ? 'unknown' : 'number';
+  if (key.type === 'BinaryExpression') {
+    if (ARITHMETIC.has(key.operator)) return 'number';
+    // `i + 1`: whatever `i` is, no name on the list ends in a digit.
+    if (key.operator === '+' && key.right.type === 'Literal' && typeof key.right.value === 'number') return 'number';
+  }
+  if (key.type === 'Identifier' && counters.has(key.name)) return 'number';
+  return 'unknown';
+}
+
+// The names a loop counts with: `for (…; i < n; i++)`, `while (n--)`. A read indexed by one inside
+// that loop is an array walk, and it is the one place where a call per read would be felt.
+function loopCounters(node) {
+  const names = [];
+  (function find(part) {
+    if (!isNode(part) || FUNCTION_TYPES.test(part.type) || part.type === 'ArrowFunctionExpression') return;
+    if (part.type === 'UpdateExpression' && part.argument.type === 'Identifier') names.push(part.argument.name);
+    for (const key of Object.keys(part)) {
+      const value = part[key];
+      if (Array.isArray(value)) value.forEach(find); else if (isNode(value)) find(value);
+    }
+  })({type: 'Loop', test: node.test, update: node.update});
+  return names;
+}
+
+// True when a destructuring pattern takes one of the three names off its source. A rest element
+// needs the source's own keys, which the stand-in does not list, so such a pattern is left alone.
+function patternTakesName(pattern) {
+  return pattern.type === 'ObjectPattern' && !pattern.properties.some(part => part.type === 'RestElement')
+    && pattern.properties.some(part => !part.computed
+      && Object.hasOwn(NAMES, part.key.type === 'Identifier' ? part.key.name : String(part.key.value)));
 }
 
 // The body of a `Function(...)` sink: wrap the last argument, which is the
@@ -240,7 +336,7 @@ function functionSink(node) {
 
 // One node, one answer: null (leave it), a replacement (`text`), or a wrap
 // (`prefix`/`suffix` around the same span, so edits nested inside survive).
-function decide(node, parent, grand, {baseUrl, resolve}) {
+function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
   if (node.type === 'Identifier') {
     const helper = Object.hasOwn(NAMES, node.name) ? NAMES[node.name] : null;
     if (!helper || !parent) return null;
@@ -279,13 +375,15 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
     // `delete location` is a property question, not a read.
     if (parent.type === 'UnaryExpression' && (parent.operator === 'typeof' || parent.operator === 'delete')) return null;
     if (parent.type === 'UpdateExpression') return null;   // `top++` is nobody's location write
-    if (isHelperArgument(node, parent)) return null;
-    // An assignment target: `location = v` means `location.href = v`, and the
-    // `.href` form carries compound and logical assignment with it
-    // (`location += '/x'`). `top = x` is not this pass's to interpret.
-    if ((parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression') && parent.left === node) {
+    if (isHelperArgument(node, parent, grand)) return null;
+    // `location = v` navigates only when the name still means the window's own location. A
+    // page's `let location;` … `location = next` is an ordinary variable, and `__vt$loc(location).href = …`
+    // threw on it before it held anything — so the target is a pair of closures over the *binding*,
+    // and the helper asks which one it is when the store happens. Compound forms read and write
+    // through the same pair. `top = x` is not this pass's to interpret.
+    if (parent.type === 'AssignmentExpression' && parent.left === node) {
       if (node.name !== 'location') return null;
-      return {start: node.start, end: node.end, text: helper + '(' + node.name + ').href'};
+      return {start: node.start, end: node.end, text: '__vt$ref(()=>location,$=>location=$).v'};
     }
     return {start: node.start, end: node.end, text: helper + '(' + node.name + ')'};
   }
@@ -316,50 +414,41 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
   // 80 s, no error anywhere; measured 2026-12-30). The engine this replaces does not have the
   // problem, for the reason its page is a Proxy: `location` on a sandbox window is an ordinary
   // property there, and any name for the window is the same sandbox.
-  if (node.type === 'MemberExpression' && !node.computed && node.property
-    && node.property.name === 'location' && node.object) {
-    // `typeof`/`delete` ask about the property rather than read the address — `delete
-    // window.location` is a page testing whether the location can go away, and wrapping it would
-    // answer "yes" on a browser that says no — and `window.location++` is nobody's navigation.
-    if (parent && ((parent.type === 'UnaryExpression' && /^(?:typeof|delete)$/.test(parent.operator))
-      || parent.type === 'UpdateExpression')) return null;
-    if (isHelperArgument(node, parent)) return null;   // `__vt$loc(window.location)`, one pass ago
-    if (isCallee(node, parent, grand)) return null;    // `history.location()` is somebody's own method
-    if (wrapBreaksShortCircuit(node, parent)) return null;   // `a?.location.b` short-circuits; a call result cannot
-    if (parent && (parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression')
-      && parent.left === node) {
-      if (!(node.object.type === 'Identifier' && LOCATION_WRITE_RECEIVERS.has(node.object.name))) return null;
-      return {start: node.start, end: node.end, prefix: '__vt$loc(', suffix: ').href'};
+  //
+  // `top` and `parent` are the same family: `top` is non-configurable too, and pdf.js decides
+  // whether it may rename the document with `window.parent !== window` (measured 2026-12-30).
+  //
+  // A **computed** key is the same read spelled at run time, and an obfuscator spells every one that
+  // way: AWS WAF's challenge reads `window[_0x4aa7c0(0x1a3)][…]` to find the host it scopes its
+  // token to, was told the realm host, and set a cookie for `.bl-u1000-….` that no site could
+  // accept — amazon.com reloaded its challenge until it gave up, a blank page (2026-12-31).
+  if (node.type === 'MemberExpression' && node.object) {
+    const kind = node.computed ? keyKind(node.property, counters)
+      : node.property.type === 'Identifier' ? node.property.name : 'number';
+    const named = kind !== 'unknown' && Object.hasOwn(NAMES, kind);
+    const framed = !named && isFrameRead(node, kind);
+    if (!named && !framed && !(node.computed && kind === 'unknown')) return null;
+    if (isPropertyQuestion(parent, grand)) return null;
+    if (isStored(node, parent, grand)) {
+      if (framed || (named ? kind !== 'location' : node.property.type === 'Identifier')) return null;
+      return wrapReceiver(node.object);
     }
-    return {start: node.start, end: node.end, prefix: '__vt$loc(', suffix: ')'};
+    if (isHelperArgument(node, parent, grand)) return null;   // `__vt$loc(window.location)`, one pass ago
+    if (isCallee(node, parent, grand)) return null;    // `stack.parent()`: a wrapped callee has no `this`
+    // Neither can be the window, and `arguments[k]` is hot.
+    if (!named && (node.object.type === 'ArrayExpression'
+      || (node.object.type === 'Identifier' && node.object.name === 'arguments'))) return null;
+    return wrapRead(node, parent, named ? NAMES[kind] : '__vt$get', source);
   }
 
-  // A `.top` or `.parent` read belongs with `.location` rather than with `href`, for a reason only
-  // visible from the browser: on a realm window `top` is an own, **non-configurable** accessor —
-  // `Object.defineProperty(window,'top',{get…})` throws "Attempting to change configurable attribute of
-  // unconfigurable property" (measured in WebKit) — so there is no accessor for the realm shim to install
-  // and the read itself has to be edited, exactly as with the `location` above it. `parent` is own but
-  // configurable, so a shim *could* get in front of it; none does, and the rewrite is where this family
-  // already lives. The measured cost of leaving the member spelling out is pdf.js: `isViewerEmbedded:
-  // window.parent !== window` is how the viewer decides whether it may rename the document, so a PDF kept
-  // the viewer's own title here where the engine being replaced and a plain browser both show the file's
-  // name (measured 2026-12-30, on the same page). The bare rule already answered that correctly
-  // (`__vt$parent(window.parent) === window` measures true on a realm page); the member spelling simply
-  // never reached it. And the wrap stays as honest as the bare one, because the helper decides by
-  // identity: a document below the tab root has a `parent` that is not the root's, and is handed back.
-  if (node.type === 'MemberExpression' && !node.computed && node.property
-    && (node.property.name === 'top' || node.property.name === 'parent') && node.object) {
-    // Asking about the property rather than reading the frame (`typeof window.parent`, and a page
-    // *storing* a window into `node.parent = w`) is not a read of where this document sits.
-    if (parent && ((parent.type === 'UnaryExpression' && /^(?:typeof|delete)$/.test(parent.operator))
-      || parent.type === 'UpdateExpression')) return null;
-    if (isHelperArgument(node, parent)) return null;   // `__vt$parent(window.parent)`, one pass ago
-    if (isCallee(node, parent, grand)) return null;    // `stack.parent()` is a method, and a wrapped callee has no `this`
-    if (wrapBreaksShortCircuit(node, parent)) return null;   // `a?.parent.frames` short-circuits; a call result cannot
-    if (parent && (parent.type === 'AssignmentExpression' || parent.type === 'LogicalExpression')
-      && parent.left === node) return null;
-    return {start: node.start, end: node.end,
-      prefix: node.property.name === 'top' ? '__vt$top(' : '__vt$parent(', suffix: ')'};
+  // `const {location} = window`: the names are taken by the pattern, so there is no read to wrap —
+  // the *source* is handed over as something that answers them.
+  {
+    const [pattern, from] = node.type === 'VariableDeclarator' ? [node.id, node.init]
+      : node.type === 'AssignmentPattern' || (node.type === 'AssignmentExpression' && node.operator === '=')
+        ? [node.left, node.right] : [null, null];
+    if (pattern && from && patternTakesName(pattern) && !isHelperCall(from, '__vt$win'))
+      return {start: from.start, end: from.end, prefix: '__vt$win(', suffix: ')'};
   }
 
   // `import.meta.url` is the module's own address, and the page must read the
@@ -406,14 +495,13 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
     return {start: arg.start, end: arg.end, prefix: '__vt$moduleUrl(', suffix: ', ' + JSON.stringify(baseUrl || '') + ')'};
   }
 
-  // The sinks. `eval(x)` keeps its callee, so it stays a *direct* eval —
-  // only the string is handed to the helper, which rewrites realm URLs inside
-  // it or returns it as written. `window.eval(x)` is a member call and stays.
+  // The sinks. `eval(x)` keeps its callee, so it stays a *direct* eval — only the string is handed
+  // to the helper, which runs this same pass over it. `(0, eval)(x)` and `window.eval(x)` are the
+  // two spellings of an indirect one.
   if (node.type === 'CallExpression' || node.type === 'NewExpression') {
-    const callee = node.callee;
-    if (!callee || callee.type !== 'Identifier') return null;
-    if (callee.name === 'Function') return functionSink(node);
-    if (node.type === 'CallExpression' && callee.name === 'eval') {
+    const sink = sinkName(node.callee);
+    if (sink === 'Function') return functionSink(node);
+    if (node.type === 'CallExpression' && sink === 'eval') {
       if (node.arguments.length !== 1) return null;
       const arg = node.arguments[0];
       if (arg.type === 'SpreadElement' || isCodeCall(arg)) return null;
@@ -423,11 +511,37 @@ function decide(node, parent, grand, {baseUrl, resolve}) {
   return null;
 }
 
+function sinkName(callee) {
+  if (!callee) return null;
+  if (callee.type === 'Identifier') return callee.name;
+  if (callee.type === 'SequenceExpression') return sinkName(callee.expressions[callee.expressions.length - 1]);
+  if (callee.type === 'MemberExpression' && !callee.computed && callee.object.type === 'Identifier'
+    && NEVER_NULLISH_RECEIVERS.has(callee.object.name)) return callee.property.name;
+  return null;
+}
+
 function collect(ast, source, options) {
   const edits = [];
+  // The head of a `new a.b.C()` callee. `new` takes the first call it meets as its own, so a wrap
+  // there — `new __vt$top(top).Foo()` — constructs the *helper*; parentheses keep it a member read.
+  const constructed = new Set();
+  let counters = new Set();
   (function visit(node, parent, grand) {
-    const edit = decide(node, parent, grand, options);
-    if (edit) edits.push(edit);
+    // The closures inside `__vt$ref(…)` are this pass's own output and name the binding on purpose.
+    if (isHelperCall(node, '__vt$ref')) return;
+    const edit = decide(node, parent, grand, {...options, source, counters});
+    if (edit) {
+      if (constructed.has(node)) {
+        if (edit.text !== undefined) edit.text = '(' + edit.text + ')';
+        else { edit.prefix = '(' + edit.prefix; edit.suffix += ')'; }
+      }
+      edits.push(edit);
+    }
+    if (node.type === 'NewExpression')
+      for (let link = node.callee; link.type === 'MemberExpression';) constructed.add(link = link.object);
+    const outer = counters;
+    if (FUNCTION_TYPES.test(node.type) || node.type === 'ArrowFunctionExpression') counters = new Set();
+    else if (/^(?:For|While|DoWhile)Statement$/.test(node.type)) counters = new Set([...outer, ...loopCounters(node)]);
     for (const key of Object.keys(node)) {
       if (key === 'type') continue;
       const value = node[key];
@@ -435,6 +549,7 @@ function collect(ast, source, options) {
         for (const item of value) if (isNode(item)) visit(item, node, parent);
       } else if (isNode(value)) visit(value, node, parent);
     }
+    counters = outer;
   })(ast, null, null);
   return edits;
 }
@@ -472,17 +587,22 @@ function render(source, edits, lo, hi) {
   return out + source.slice(pos, hi);
 }
 
+const WORTH_PARSING = /\b(?:location|top|parent|eval|Function|import|export|frames)\b|\b(?:window|self)\s*\[|[\w$)\]]\s*\[(?!\s*[\d\]])/;
+
 function rewriteJs(source, {sourceType = 'script', baseUrl = null, resolve = null} = {}) {
   if (!source || typeof source !== 'string') return source;
-  // A script that never mentions one of the named constructs needs no parse:
-  // this test is cheap and the parse is not. `export` is on the list because a
-  // barrel file — `export * from "./a.js"` — carries a specifier and none of the
-  // other names.
-  if (!/\b(?:location|top|parent|eval|Function|import|export)\b/.test(source)) return source;
+  // A script that never mentions one of the named constructs needs no parse: this test is cheap and
+  // the parse is not. `export` is on the list because a barrel file — `export * from "./a.js"` —
+  // carries a specifier and none of the other names; the bracket is a computed read, whose key may
+  // spell any of them at run time.
+  if (!WORTH_PARSING.test(source)) return source;
   let ast = parseScript(source, sourceType);
   if (!ast && sourceType !== 'module') ast = parseScript(source, 'module');
   if (!ast) return source;   // grammar the vendored parser predates: untouched, not a 500
-  return applyEdits(source, collect(ast, source, {baseUrl, resolve}));
+  // The walk recurses, and a generated file can nest deeper than the stack: that is one missed
+  // rewrite, never a 500.
+  try { return applyEdits(source, collect(ast, source, {baseUrl, resolve})); }
+  catch (error) { if (error instanceof RangeError) return source; throw error; }
 }
 
-module.exports = {rewriteJs, JS_HELPERS, LOCATION_WRITE_RECEIVERS};
+module.exports = {rewriteJs, JS_HELPERS, WORKLET_PRELUDE};

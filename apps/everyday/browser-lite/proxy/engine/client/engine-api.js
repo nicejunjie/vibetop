@@ -79,6 +79,12 @@
     put('xhrOverrideMimeType',proto('XMLHttpRequest','overrideMimeType'));
     put('addEventListener',proto('EventTarget','addEventListener'));
     put('dispatchEvent',proto('EventTarget','dispatchEvent'));
+    // Not read by Lite itself: `tests/e2e/browser-proxy/check-gateway.py` looks under the shims with
+    // these on either engine.
+    put('removeEventListener',proto('EventTarget','removeEventListener'));
+    put('messageEventDataGetter',getter('MessageEvent','data'));
+    put('getAttribute',proto('Element','getAttribute'));
+    put('appendChild',proto('Node','appendChild'));
     // Taken here, at load, because this bundle's own installer patches both of them
     // (`history-shim.js`) and the journal later patches them again: the journal replays a
     // stored physical URL through the raw pair, which is the one call that must not be

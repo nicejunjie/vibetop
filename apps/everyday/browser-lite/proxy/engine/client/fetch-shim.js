@@ -176,7 +176,7 @@
     /** What `response.url` should answer for the address the browser used. */
     function responseUrl(value) {
       const ours = typeof parse === 'function' ? parse(String(value)) : null;
-      return ours && ours.destUrl ? ours.destUrl : realm.resolve(String(value));
+      return ours && ours.destUrl ? ours.destUrl : realm.siteAddress(realm.resolve(String(value)));
     }
 
     /**
@@ -209,6 +209,19 @@
         };
         patched.push('fetch');
       } else skipped.push('fetch');
+
+      // Where the answer came from, and what a `Request` names. A page resolves the next address
+      // against `response.url`, and compares it to the one it asked for to see a redirect.
+      for (const [name, property] of [['Response', 'url'], ['Request', 'url'], ['XMLHttpRequest', 'responseURL']]) {
+        const proto = globals[name] && globals[name].prototype;
+        const found = proto && Object.getOwnPropertyDescriptor(proto, property);
+        if (!found || typeof found.get !== 'function') { skipped.push(name + '.' + property); continue; }
+        Object.defineProperty(proto, property, {
+          configurable: true, enumerable: found.enumerable,
+          get() { const raw = found.get.call(this); return raw ? responseUrl(raw) : raw; },
+        });
+        patched.push(name + '.' + property);
+      }
 
       const xhr = globals.XMLHttpRequest && globals.XMLHttpRequest.prototype;
       if (xhr && typeof xhr.open === 'function' && typeof xhr.send === 'function') {

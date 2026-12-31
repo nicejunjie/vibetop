@@ -45,8 +45,11 @@ const CANDIDATE_LISTS=new Set(['srcset','imagesrcset']);
 const client=new Map();
 for(const [iface,names] of PROTOTYPE_URL_PROPERTIES){
   if(!client.has(iface)) client.set(iface,new Set());
-  for(const name of names) client.get(iface).add(name);
+  for(const name of names) client.get(iface).add(name.toLowerCase());
 }
+// `src` is the media interface's in a browser, and both media elements inherit it.
+for(const iface of ['HTMLVideoElement','HTMLAudioElement'])
+  client.set(iface,new Set([...(client.get(iface)||[]),...client.get('HTMLMediaElement')]));
 const server=new Map(Object.entries(URL_ATTRIBUTES).map(([tag,names])=>[tag,new Set(names)]));
 
 for(const [attribute,tags] of Object.entries(URL_ATTR_TAGS)){

@@ -24,6 +24,7 @@
 // A missing file is a broken deploy, and a broken deploy should say so once when the
 // unit starts rather than answer 404 inside every page the user opens.
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { CLIENT_BUNDLE, clientBundle } = require('./engine/adapter.cjs');
@@ -40,11 +41,27 @@ function clientBundleSource({ dir = CLIENT_DIR, files = CLIENT_BUNDLE } = {}) {
       throw new Error(`the client bundle concatenates UMD factories, and ${name} is not one`);
     return text;
   });
-  return sources.join('\n');
+  // The parser is cached for a year like every static route, so its address carries its bytes.
+  return sources.join('\n').replace(rewriterPath, rewriterPath + '?v='
+    + crypto.createHash('md5').update(rewriterSource()).digest('hex'));
 }
 
 // The URL the gateway serves the bundle at, taken from the engine so the route and the
 // `<script>` list cannot drift apart.
 const clientBundlePath = clientBundle()[0];
 
-module.exports = { clientBundleSource, clientBundlePath, CLIENT_BUNDLE, CLIENT_DIR, UMD };
+// The JavaScript pass as one function body returning `rewriteJs`, for a page that has to rewrite a
+// string it is about to run. The files are the door's own, joined by the smallest thing that
+// answers their `require`s, so what an `eval` runs and what a served script says cannot differ.
+const rewriterPath = '/__vt/engine/rewriter.js';
+function rewriterSource() {
+  const files = { './vendor/acorn.js': 'engine/vendor/acorn.js', '../module-specifier.cjs': 'module-specifier.cjs' };
+  const wrap = file => 'function(module,exports,require){' + fs.readFileSync(path.join(__dirname, file), 'utf8') + '\n}';
+  return 'var made={},files={' + Object.entries(files).map(([name, file]) => JSON.stringify(name) + ':' + wrap(file)).join(',')
+    + '};function load(name){if(made[name])return made[name].exports;var module=made[name]={exports:{}};'
+    + 'files[name](module,module.exports,load);return module.exports}'
+    + 'var module={exports:{}};(' + wrap('engine/rewrite-js.cjs') + ')(module,module.exports,load);'
+    + 'return module.exports.rewriteJs;';
+}
+
+module.exports = { clientBundleSource, rewriterSource, rewriterPath, clientBundlePath, CLIENT_BUNDLE, CLIENT_DIR, UMD };

@@ -42,7 +42,7 @@
   // object, which is what makes `window.location` a problem at all (`rewrite-js.cjs`).
   const LOCATION_METHODS=['assign','replace','reload'];
 
-  function createRealm({physical=null,destination,proxy=null,navigate=null,base=null}={}) {
+  function createRealm({physical=null,destination,proxy=null,navigate=null,fragment=null,base=null}={}) {
     if(typeof destination!=='string'||!destination)throw new Error('a realm needs the destination URL it stands for');
     let state;
     try{state=new URL(destination);}
@@ -82,6 +82,8 @@
     // A `location` is a string as far as a page is concerned: `'' + location`,
     // `String(location)` and `location + ''` all have to be the site's address.
     Object.defineProperty(location,'toString',{enumerable:false,configurable:true,value:()=>state.href});
+    // The type a page can ask about (`x instanceof Location`), when the browser has it.
+    if(typeof Location==='function')try{Object.setPrototypeOf(location,Location.prototype);}catch{/* a plain object, as before */}
 
     // A navigation, which is why it asks the navigator rather than `move`: a reload of a page
     // whose address has a fragment is still a navigation, where `move` would call it a
@@ -112,6 +114,9 @@
       const before=state;
       const sameDocument=next.href.split('#')[0]===before.href.split('#')[0]&&!!(next.hash||before.hash);
       state=next;
+      // The browser has to move too: it is what scrolls to the element, matches `:target`, adds the
+      // history entry and fires `hashchange` — which is all a hash router listens to.
+      if(sameDocument&&typeof fragment==='function')fragment(next.hash,info);
       if(sameDocument)return{navigated:false,sameDocument:true,from:before.href,to:next.href,physical};
       if(!go){state=before;throw new Error('the realm has no navigator to move to '+next.href);}
       go(proxied(next.href),Object.assign({destination:next.href,sameDocument:false},info));

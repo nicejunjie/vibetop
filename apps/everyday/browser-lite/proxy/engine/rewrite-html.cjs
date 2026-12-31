@@ -71,6 +71,16 @@
   // (captions), and `href` on the SVG elements that use it as a resource reference.
   // `ping` is deliberately absent: it is a beacon, and the deployed engine drops it.
   //
+  // WHAT THE AUTHOR WROTE
+  //
+  // `<a href="/next">` is served with a proxy address in it, and the browser has to have that one:
+  // it is what a click follows. But `getAttribute('href')`, `a[href^="/"]`, `outerHTML` and a
+  // stylesheet's external-link icon all ask what was *written*, and the address cannot answer —
+  // `/next` and `https://site.example/next` are the same address. So a changed value keeps its
+  // original beside it (`vt-href="/next"`), and the page's reads and selectors go there
+  // (`dom-urls.js`, `rewriteSelector` in `rewrite-css.cjs`, and `restore` here for markup read back).
+  // The engine being replaced keeps `href-hammerhead-stored-value` for the same reason.
+  //
   // WHY IT IS A UMD FACTORY, AND WHY ITS THREE HELPERS ARRIVE AS ARGUMENTS
   //
   // The door requires this file; a page needs the same scanner, because a document's HTML
@@ -80,13 +90,9 @@
   // means this shape, and it means the helpers cannot `require` themselves in: the page has
   // no module system, so the concatenation order hands them over as arguments instead.
   //
-  // `rewriteJs` is the one the page build does not ship, and that is deliberate rather than
-  // an oversight — the JS pass is a maintained parser (`engine/vendor/acorn.js`, ~100 KB)
-  // and the payload this engine exists to remove is exactly that kind of bundle. What it
-  // costs is named: an inline `<script>` **body** inside a fragment keeps its URLs as
-  // written. A fragment's inline scripts never execute anyway — the parser marks them
-  // "already started" — so the only case that loses anything is `document.write` of a
-  // module script, which is rare enough to live as a gap and be pinned as one.
+  // `rewriteJs` is the one the page build does not ship: the JS pass carries a parser, and the
+  // payload this engine exists to remove is exactly that kind of bundle. The page's sink hands in
+  // `js-helpers.js`'s `code` instead, which fetches the pass the first time a string needs it.
 
 
 
@@ -143,6 +149,10 @@
   // no tags); `textarea`/`title` are escapable raw text (entities, still no tags).
   // Either way the scanner must not read a `<` inside them as a tag.
   const RAW_TEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext']);
+
+  /** The name an attribute's written value is kept under. */
+  const WRITTEN = 'vt-';
+  const writtenName = name => WRITTEN + name.replace(':', '-');
 
   const NAMED_ENTITIES = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' '};
 
@@ -354,7 +364,36 @@
     return null;
   }
 
-  function rewriteHtml(html, {url, baseUrl = null,
+  const DATA_SCRIPT = /^\s*data:(?:text|application)\/(?:x-)?(?:java|ecma)script(?:;(?!base64)[^;,]*)*(;base64)?,/i;
+  /** The text of a `data:` body, or null when it is not text anybody can read. */
+  function dataText(body, base64) {
+    try {
+      const text = decodeURIComponent(body);
+      return base64 ? new TextDecoder().decode(Uint8Array.from(atob(text), c => c.charCodeAt(0))) : text;
+    } catch { return null; }
+  }
+
+  /** The kept values in the tag whose attributes start at `from`: `{'vt-href': '/next'}`, as spelled. */
+  function keptValues(html, from) {
+    const kept = {};
+    let scan = from;
+    while (scan < html.length) {
+      let k = scan;
+      while (k < html.length && isSpace(html[k])) k++;
+      if (k >= html.length || html[k] === '>') break;
+      const attribute = readAttribute(html, k);
+      if (attribute.name && attribute.name.startsWith(WRITTEN) && attribute.value !== null)
+        kept[attribute.name] = attribute.value;
+      scan = Math.max(attribute.end, k + 1);
+    }
+    return kept;
+  }
+
+  /**
+   * `keep` leaves what the author wrote beside every value this pass changes; `restore` is the
+   * way back, for markup the page reads out of its own document.
+   */
+  function rewriteHtml(html, {url, baseUrl = null, keep = false, restore = false,
     style = (css, where) => rewriteCss(css, value => url(value, {...where, css: true})),
     // The page build has no JS pass (see the header), so the default leaves a script body as
     // written there rather than throwing — and a caller that means to rewrite one says so,
@@ -363,6 +402,9 @@
     script = rewriteJs ? (js, where) => rewriteJs(js, {
       baseUrl, sourceType: where.sourceType, resolve: value => url(value, where),
     }) : (js => js),
+    // An `onclick="location.href='/next'"` is script too, and a `javascript:` address is the other
+    // place markup keeps some. Neither is a module and neither has a specifier to resolve.
+    handler = (js, where) => script(js, {...where, sourceType: 'script'}),
     // An import map's values are module addresses, so they are typed as one: the door has to
     // serve what the map names as the module the browser is about to `import`.
     importMap = (text, where) => rewriteImportMap(text, value => url(value, where))} = {}) {
@@ -402,6 +444,9 @@
       let body = html.slice(i, j), cursor = j, scan = j, end = html.length;
       const context = contextAttributes(html, j, tag);
       const urlAttributes = hasOwn(URL_ATTRIBUTES, tag) ? URL_ATTRIBUTES[tag] : [];
+      const kept = restore ? keptValues(html, j) : null;
+      const original = (from, attribute) => keep ? WRITTEN
+        + html.slice(from, attribute.end).replace(attribute.name, attribute.name.replace(':', '-')) + ' ' : '';
       while (scan < html.length) {
         let k = scan;
         while (k < html.length && isSpace(html[k])) k++;
@@ -412,7 +457,50 @@
         const attribute = readAttribute(html, k);
         const after = Math.max(attribute.end, k + 1);
         const name = attribute.name && attribute.name.toLowerCase();
+        if (kept && name) {
+          if (hasOwn(kept, name)) {                                  // the copy itself, with the space before it
+            body += html.slice(cursor, scan);
+            cursor = scan = after; continue;
+          }
+          const value = hasOwn(kept, writtenName(name)) ? kept[writtenName(name)] : null;
+          if (value !== null && attribute.value !== null) {
+            body += html.slice(cursor, attribute.valueStart) + value + html.slice(attribute.valueEnd, after);
+            cursor = scan = after; continue;
+          }
+        }
         const isStyle = name === 'style';
+        // A script that is its own address: `<script src="data:text/javascript,import(…)">`.
+        const inData = tag === 'script' && name === 'src' && attribute.value !== null && DATA_SCRIPT.exec(attribute.value);
+        if (inData) {
+          const written = dataText(decodeEntities(attribute.value.slice(inData[0].length)), !!inData[1]);
+          const running = written === null ? written : script(written,
+            {tag, attribute: null, sourceType: lower(context.type) === 'module' ? 'module' : 'script'});
+          if (running !== written) {
+            const quote = html[attribute.valueStart - 1] === "'" ? "'" : '"';
+            body += html.slice(cursor, k) + original(k, attribute) + attribute.name + '=' + quote
+              + inData[0].replace(/;base64/i, '') + encodeURIComponent(running).replace(/'/g, '%27') + quote;
+            cursor = after;
+          }
+          scan = after; continue;
+        }
+        const codeIn = attribute.value === null ? '' : /^on[a-z]/.test(name || '') ? 'handler'
+          : urlAttributes.includes(name) && /^\s*javascript:/i.test(attribute.value) ? 'address' : '';
+        if (codeIn) {
+          const text = decodeEntities(attribute.value);
+          const [scheme, js] = codeIn === 'handler' ? ['', text] : [/^\s*javascript:/i.exec(text)[0], text.replace(/^\s*javascript:/i, '')];
+          // The browser percent-decodes a `javascript:` body before running it, so an encoded one
+          // is not the program it looks like here.
+          const running = codeIn === 'address' && js.includes('%') ? js : handler(js, {tag, attribute: name});
+          if (running !== js) {
+            const quote = html[attribute.valueStart - 1];
+            const bare = quote !== '"' && quote !== "'";
+            const encoded = encodeAttributeValue(scheme + running).replace(/'/g, '&#39;');
+            body += html.slice(cursor, k) + original(k, attribute) + html.slice(k, attribute.valueStart) + (bare ? '"' + encoded + '"' : encoded)
+              + html.slice(attribute.valueEnd, after);
+            cursor = after;
+          }
+          scan = after; continue;
+        }
         // A renamed attribute keeps the author's value and quoting and replaces only the
         // name's bytes — and the inner lookup is an own-property question, because
         // `RENAME_ATTRIBUTES.script.constructor` is `Object.prototype.constructor` and a
@@ -430,7 +518,8 @@
         }
         const where = {tag, attribute: name, ...context};
         const rewritten = isStyle ? style(attribute.value, where) : rewriteAttributeValue(attribute.value, where, url);
-        body += html.slice(cursor, attribute.valueStart) + rewritten + html.slice(attribute.valueEnd, after);
+        body += html.slice(cursor, k) + (isStyle || rewritten === attribute.value ? '' : original(k, attribute))
+          + html.slice(k, attribute.valueStart) + rewritten + html.slice(attribute.valueEnd, after);
         cursor = scan = after;
       }
       out += body + html.slice(cursor, end);
@@ -462,5 +551,5 @@
     return out;
   }
 
-  return {rewriteHtml, firstBaseHref, splitCandidates, decodeEntities, encodeAttributeValue, URL_ATTRIBUTES};
+  return {rewriteHtml, firstBaseHref, splitCandidates, decodeEntities, encodeAttributeValue, writtenName, URL_ATTRIBUTES};
 });

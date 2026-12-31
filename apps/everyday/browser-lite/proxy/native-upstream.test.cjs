@@ -362,8 +362,8 @@ test('only a stream that died before its answer can be sent again',()=>{
   assert.equal(http2Retryable(refused,true),false,'once the site has answered the status is the page\'s: a truncated body is an error, not a retry');
   assert.equal(http2Retryable({code:'ERR_HTTP2_STREAM_ERROR',message:'Received RST_STREAM with code 1 (NGHTTP2_PROTOCOL_ERROR)'},true),true,
     'a session that turned out to want HTTP/1.1 is sent again even after a response, because it was never processed');
-  assert.equal(http2Retryable({code:'ERR_HTTP2_STREAM_ERROR',message:'Stream closed with error code NGHTTP2_INTERNAL_ERROR'},false),false,
-    'a stream the site refused for its own reason is the site\'s answer, not a session that was closing');
+  assert.equal(http2Retryable({code:'ERR_HTTP2_STREAM_ERROR',message:'Stream closed with error code NGHTTP2_INTERNAL_ERROR'},false,'POST'),false,
+    'the site may have acted before it failed, so a write is not repeated');
   assert.equal(http2Retryable(new Error('ECONNRESET'),false),false,'a socket reset is named by Node, and the tunnel path is where that name is produced');
 });
 
@@ -519,4 +519,11 @@ test('a page is not queued behind a dozen sockets opening at once',{timeout:3000
     await upstream.close();await egress.close();siteSockets.forEach(socket=>socket.destroy());
     await new Promise(resolve=>site.close(resolve));
   }
+});
+
+test('an internal error before the answer repeats a read, never a write',()=>{
+  const died=Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'),{code:'ERR_HTTP2_STREAM_ERROR'});
+  assert.equal(http2Retryable(died,false,'GET'),true);
+  assert.equal(http2Retryable(died,false,'POST'),false);
+  assert.equal(http2Retryable(died,true,'GET'),false);
 });

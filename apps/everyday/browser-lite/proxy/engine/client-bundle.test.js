@@ -54,7 +54,7 @@ test('each file publishes the global the next one looks for', () => {
     ['vibetopUrlCodec', 'vibetopRealmHost', 'vibetopRealm', 'vibetopDomUrls', 'vibetopFetchShim', 'vibetopCookie',
       'vibetopReferrer', 'vibetopDocumentUri',
       'vibetopJsHelpers', 'vibetopRealmMap', 'vibetopHistory', 'vibetopWorker',
-      'vibetopSrcset', 'vibetopRewriteCss', 'vibetopRewriteHtml', 'vibetopHtmlSink', 'vibetopCssSink',
+      'vibetopSrcset', 'vibetopRewriteCss', 'vibetopRewriteHtml', 'vibetopHtmlSink', 'vibetopCssSink', 'vibetopCodeSink',
       'vibetopMessageShim', 'vibetopPerformance', 'vibetopSocketShim', 'vibetopSri', 'vibetopEngineApi', 'vibetopClient'],
     'each file owns a namespace, and the bundle is the order they arrive in');
   // Four of these are not shims the installer patches over the window: `vibetopRealmHost` and
@@ -76,7 +76,7 @@ test('each file publishes the global the next one looks for', () => {
   const wanted = bootstrap.match(/const SHIMS = \[([\s\S]*?)\];/);
   assert.ok(wanted, 'bootstrap.js should name the shims it needs, so a missing script tag is a named error');
   const needs = [...wanted[1].matchAll(/\['(vibetop\w+)',\s*'(\w+)'\]/g)].map(m => [m[1], m[2]]);
-  assert.equal(needs.length, 17,
+  assert.equal(needs.length, 18,
     'realm, dom-urls, fetch-shim, cookie, the referrer, the document addresses, js-helpers, history, workers, '
       + 'the HTML and CSS passes, the two sinks, the message shim, the performance shim, the socket shim and SRI: ' + JSON.stringify(needs));
   const installerIndex = CLIENT_BUNDLE.indexOf('bootstrap.js');
@@ -456,12 +456,12 @@ test('markup the page assigns at runtime is rewritten by the door\'s own pass, i
   assert.ok(page.vibetopRewriteHtml && typeof page.vibetopRewriteHtml.rewriteHtml === 'function',
     'the door\'s HTML pass ships in the client bundle');
   assert.equal(page.vibetopRewriteJs, undefined,
-    'and the JS pass does not: its parser stays on the door, so a fragment\'s script bodies stay as written');
+    'and the JS pass does not: a page fetches its parser when it has a string to run');
   assert.ok(bundle.installed.includes('Element.innerHTML'),
     'the bundle installs the markup sink: ' + JSON.stringify(bundle.installed));
   const host = Object.create(page.Element.prototype);
   host.innerHTML = '<p><img src="https://cdn.example/a.png"><a href="#x">x</a></p>';
-  assert.equal(codec.parseProxyUrl(page.attrs.innerHTML.match(/src="([^"]+)"/)[1]).destUrl,
+  assert.equal(codec.parseProxyUrl(page.attrs.innerHTML.match(/ src="([^"]+)"/)[1]).destUrl,
     'https://cdn.example/a.png', 'the parser is handed a proxy URL: ' + page.attrs.innerHTML);
   assert.equal(host.innerHTML, '<p><img src="https://cdn.example/a.png"><a href="#x">x</a></p>',
     'and the page reads back the site\'s markup, not the realm\'s');
@@ -524,8 +524,8 @@ test('a frame the page makes for itself asks the door, in a page', () => {
     'the report says so: ' + JSON.stringify(page.__vtClient.frames));
   // `equal`, not `deepEqual`: the report's arrays were built inside the vm, so a host `[]` is a
   // different prototype and a deep comparison across realms never matches.
-  assert.equal(page.__vtClient.frames.skipped.length, 0,
-    'a frame with the three sinks skips none of them: ' + JSON.stringify(page.__vtClient.frames.skipped));
+  assert.ok(!page.__vtClient.frames.skipped.some(name => /^(?:fetch|XMLHttpRequest\.(?:open|send)|Navigator)/.test(name)),
+    'a frame with the three network sinks skips none of them: ' + JSON.stringify(page.__vtClient.frames.skipped));
   const second = Object.create(page.HTMLIFrameElement.prototype);
   assert.equal(second.contentWindow, frame, 'the same frame reached through another element');
   assert.equal(page.__vtClient.frames.patched.filter(name => name === 'fetch').length, 1,

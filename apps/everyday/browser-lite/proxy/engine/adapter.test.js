@@ -53,7 +53,7 @@ test('what needs no proxy is left exactly as written', () => {
 test('a page is rewritten with the resolver, and its inline CSS follows it', () => {
   const html = `<a href="x">l</a><img src="data:image/gif,x"><div style="background:url('bg 1.png')">`;
   assert.equal(engine.rewrite({kind: 'page', text: html, baseUrl: PAGE}),
-    '<a href="P/https://site.test/dir/x">l</a><img src="data:image/gif,x">'
+    '<a vt-href="x" href="P/https://site.test/dir/x">l</a><img src="data:image/gif,x">'
     + '<div style="background:url(\'P/https://site.test/dir/bg%201.png\')">');
 });
 
@@ -69,7 +69,7 @@ test('a page with <base href> resolves its relatives against the base, as the br
   // base says where the base sits relative to the page, and resolving it against the base it
   // produces would double it (`/dir/sub/sub/`).
   const rel = engine.rewrite({kind: 'page', text: '<base href="sub/"><img src="x.png">', baseUrl: PAGE});
-  assert.ok(rel.includes('<base href="P/https://site.test/dir/sub/">'), rel);
+  assert.ok(rel.includes('<base vt-href="sub/" href="P/https://site.test/dir/sub/">'), rel);
   assert.ok(rel.includes('P/https://site.test/dir/sub/x.png'), rel);
   // A `<base>` the scanner must not believe: inside a comment, the page has no base at all.
   const commented = engine.rewrite({kind: 'page', text: '<!-- <base href="/x/"> --><img src="x.png">', baseUrl: PAGE});

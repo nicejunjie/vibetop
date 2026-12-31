@@ -217,3 +217,17 @@ test('the ancestors a realm does not have are still the shape a page can spread'
   assert.equal(ancestors.length, 0);
   assert.deepEqual([...ancestors], [], 'truthy is not enough: the page that checked it goes on to iterate it');
 });
+
+test('a fragment change is the browser\'s to make, and a navigation is not', () => {
+  // `:target`, the scroll, the history entry and `hashchange` all come from the real address.
+  const moved = [];
+  const { location, sent } = realm({ fragment: (hash, how) => moved.push([hash, !!how.replace]) });
+  location.hash = 'two';
+  location.href = '#three';
+  location.replace('#four');
+  assert.deepEqual(moved, [['#two', false], ['#three', false], ['#four', true]]);
+  assert.equal(location.href, 'https://site.example/a/b?x=1#four');
+  assert.equal(sent.length, 0);
+  location.href = '/c#five';
+  assert.deepEqual([moved.length, sent.length], [3, 1]);
+});

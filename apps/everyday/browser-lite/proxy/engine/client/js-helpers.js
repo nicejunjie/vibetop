@@ -3,7 +3,7 @@
   else root.vibetopJsHelpers=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // The five globals a rewritten script body names.
+  // The globals a rewritten script body names.
   //
   // WHY THEY EXIST AT ALL
   //
@@ -12,8 +12,7 @@
   // lets a shadowed binding survive without scope analysis: inside `function f(location)` the
   // argument is the parameter, and the helper can see that it is not the native location and
   // hand it back untouched. So the helper is where the realm's answer lives, and the rewrite
-  // is only a pointer to it — which means the rewrite is a syntax error waiting to happen
-  // until this file has run. That is why the server does not rewrite scripts yet.
+  // is only a pointer to it — and a served script is a ReferenceError until this file has run.
   //
   // WHY THE VALUE IS CHECKED IDENTITY, NOT SHAPE
   //
@@ -49,12 +48,12 @@
   //
   // WHAT IS DELIBERATELY NOT HERE
   //
-  // `code` returns its argument untouched. A page has no parser — the whole reason
-  // `rewrite-js.cjs` vendors one is that a scanner cannot tell a regex from a division — so
-  // the client cannot rewrite an `eval`'d string, and `__vt$code(x)` is the named seam where
-  // that would hang rather than a promise this file makes. `moduleUrl` does no specifier
-  // normalisation beyond `new URL`: bare specifiers (`import('lodash')`) have no meaning
-  // without a package map, and a wrong answer there looks like a working page.
+  // The parser. `code` runs the door's own pass over a string the page is about to execute, and
+  // that pass carries acorn — so it is fetched the first time a page needs it (`loadRewriter`,
+  // `bootstrap.js`) rather than shipped to every document. Without one, `code` hands the string
+  // back. `moduleUrl` does no specifier normalisation beyond `new URL`: bare specifiers
+  // (`import('lodash')`) have no meaning without a package map, and a wrong answer there looks
+  // like a working page.
 
   const REALM_HOST=/^(bl-u\d+-)[^.]+(\..+)$/;
   // A realm host is `bl-u<uid>-<hash>.<domain>`; the prefix and suffix are what an ancestor
@@ -77,13 +76,14 @@
    * - `realmHost`— optional override of the realm-host shape, for a test or a deploy whose
    *                realm domain is not the default one.
    */
-  function createJsHelpers({realm,url,globals,realmHost=realmHostPattern}={}) {
+  function createJsHelpers({realm,url,globals,realmHost=realmHostPattern,loadRewriter=null,parse=null,frameType=null}={}) {
     if(!realm||!realm.location)throw new Error('the JS helpers need a realm');
     if(!globals)throw new Error('the JS helpers need a window');
     if(typeof url!=='function')throw new Error('the JS helpers need the bundle URL builder');
     // Bracket access, as in the twin patch: an engine that rewrites `window.top` must not
     // rewrite the read that is trying to find out what the native `window.top` was.
     const nativeLocation=globals['location'];
+    const nativeTop=globals['top'],nativeParent=globals['parent'],nativeDocument=globals['document'];
 
     function isRealmOrigin(origin,realm) {
       // A realm origin is `https://<prefix><hash><suffix>` with no path.
@@ -114,11 +114,124 @@
       return root;
     }
 
+    // Where a store or a destructuring goes when its object turns out to be this window (or its
+    // document): the three names are answered, everything else is the window's own. The target is a
+    // plain object because a proxy may not contradict a non-configurable property of its target,
+    // and `location` is exactly that.
+    function standInFor(real) {
+      return new Proxy({},{
+        get:(_target,name)=>helpers.get(Reflect.get(real,name)),
+        has:(_target,name)=>name in real,
+        set(_target,name,value) {
+          if(name==='location')realm.location.href=String(value);
+          else Reflect.set(real,name,value);
+          return true;
+        },
+      });
+    }
+    let windowStandIn=null,documentStandIn=null;
+
+    // ANOTHER WINDOW'S LOCATION
+    //
+    // `frame.contentWindow.location.pathname` and `parent.location.href = '/next'` are the same
+    // unforgeable property on a window that is not this one. A frame the door served has its own
+    // realm, and that realm answers. One it did not (`about:blank`, a frame of another site, one
+    // still on its way) has the browser's location: reads go to it, and a navigation is given the
+    // proxy address, which the browser would otherwise resolve against the realm's bare host —
+    // measured as `/child?3`, refused by the door with a 403.
+    const unwrap=window=>typeof globals.vibetopUnwrapWindow==='function'?globals.vibetopUnwrapWindow(window):window;
+    function otherWindow(object) {
+      if(!object||typeof object!=='object')return null;
+      const real=unwrap(object);
+      try { return real!==globals&&real.window===real&&real.self===real?real:null; } catch { return null; }
+    }
+    const servedRealm=window=>{
+      try { const client=window.__vtClient;return client&&client.realm&&client.realm.location?client.realm:null; } catch { return null; }
+    };
+    function navigateOther(window,value,how) {
+      const written=String(value),address=realm.resolve(written);
+      let framed=true;
+      try { framed=window.parent!==window; } catch { /* a window that will not say is somebody's frame */ }
+      const physical=/^https?:/.test(address)&&!(parse&&parse(address))?url(realm.siteAddress?realm.siteAddress(address):address,framed&&frameType?{resourceType:frameType}:undefined):written;
+      if(how==='replace')window.location.replace(physical);
+      else window.location.href=physical;
+    }
+    const standIns=new WeakMap();   // a foreign Location → what the page is handed for it
+    function foreignLocation(window,native) {
+      const made=new Proxy({},{
+        get(_target,name) {
+          if(name==='assign'||name==='replace')return value=>navigateOther(window,value,name);
+          // The whole address first: one of ours stands for a site's, whichever part is asked for.
+          let destination=null;
+          if(typeof name==='string'&&name in ADDRESS_PARTS||name==='toString'||name===Symbol.toPrimitive) {
+            const href=native.href,ours=parse&&parse(String(href));
+            destination=ours&&ours.destUrl?new URL(ours.destUrl):null;
+            if(name==='toString'||name===Symbol.toPrimitive)return()=>destination?destination.href:href;
+            if(destination)return destination[name];
+          }
+          const value=Reflect.get(native,name);
+          return typeof value==='function'?value.bind(native):value;
+        },
+        set(_target,name,value) {
+          if(name==='href')navigateOther(window,value);
+          else Reflect.set(native,name,value);
+          return true;
+        },
+        has:(_target,name)=>Reflect.has(native,name),
+        getPrototypeOf:()=>Object.getPrototypeOf(realm.location),
+      });
+      standIns.set(native,made);
+      return made;
+    }
+    // A `Location` does not say whose it is, so the windows this one can reach are asked. Page
+    // objects called `location` (a router's) leave on the prototype test.
+    const notALocation=new WeakSet();
+    function frameLocation(value) {
+      const known=standIns.get(value);
+      if(known===undefined&&(notALocation.has(value)||Object.getPrototypeOf(value)===Object.prototype))return value;
+      const seen=new Set();
+      const find=(window,depth)=>{
+        if(!window||seen.has(window)||seen.size>200)return null;
+        seen.add(window);
+        try { if(window.location===value)return window; } catch { /* asked, and refused */ }
+        if(depth<6)try {
+          for(let i=0;i<window.length;i++){const found=find(window[i],depth+1);if(found)return found;}
+        } catch { /* a window whose frames are not ours to count */ }
+        return null;
+      };
+      let owner=null;
+      try { owner=find(unwrap(nativeTop),0)||find(unwrap(globals.opener),0); } catch { /* no other window */ }
+      if(!owner){if(known===undefined)notALocation.add(value);return known||value;}
+      if(owner===globals)return realm.location;
+      const served=servedRealm(owner);
+      return served?served.location:known||foreignLocation(owner,value);
+    }
+    /** The object of `frame.contentWindow.location = v`, or of a destructuring from that window. */
+    function frameStandIn(window,object) {
+      return new Proxy({},{
+        get:(_target,name)=>helpers.get(name==='location'?helpers.loc(window.location):Reflect.get(object,name)),
+        has:(_target,name)=>name in object,
+        set(_target,name,value) {
+          if(name!=='location')return Reflect.set(object,name,value);
+          const served=servedRealm(window);
+          if(served)served.location.href=realm.resolve(String(value));
+          else navigateOther(window,value);
+          return true;
+        },
+      });
+    }
+
+    let rewriter;   // undefined until the first string that needs it; null when there is none
+    // What makes a string worth the parser. Narrower than the door's own test on purpose: a
+    // template compiler hands `new Function` bodies full of `obj[key]`, and none of them name
+    // a window.
+    const NAMES_A_WINDOW=/\b(?:location|top|parent|eval|import)\b|\b(?:window|self|globalThis|document|this)\s*\[/;
+
     const helpers={
       /** A bare `location` read: the realm's, when the value is the window's own. */
       loc(value) {
         if(value===realm.location)return value;
-        return value===nativeLocation?realm.location:value;
+        return value===nativeLocation?realm.location:typeof value==='object'&&value?frameLocation(value):value;
       },
       /** A bare `top` read: this tab's root, because the native one is Lite's shell. */
       top(value) {
@@ -130,6 +243,47 @@
         const root=findTabRoot();
         return root&&globals===root&&value===globals['parent']?root:value;
       },
+      /**
+       * A read whose name is only known at run time (`w[k]`): whichever of the three it was, the
+       * value says so. This is in every loop a page runs over objects, so anything that is not an
+       * object leaves on the first test.
+       */
+      get(value) {
+        if(typeof value!=='object'||value===null)return value;
+        if(value===nativeLocation)return realm.location;
+        if(value===nativeTop)return helpers.top(value);
+        if(value===nativeParent)return helpers.parent(value);
+        // `frames[name]` hands out a frame's window without `contentWindow` being asked. Plain
+        // objects and arrays leave first; `window` is a name any window answers with itself.
+        const proto=Object.getPrototypeOf(value);
+        if(proto===Object.prototype||proto===Array.prototype)return value;
+        let isWindow=false;
+        try { isWindow=value.window===value; } catch { /* a location or a document of another site */ }
+        if(!isWindow)return value;
+        adopt(value);
+        return handOut(value);
+      },
+      /** The object of a store or of a destructuring: this window's stand-in, or the object itself. */
+      win(object) {
+        if(object===globals)return windowStandIn||(windowStandIn=standInFor(globals));
+        if(object&&object===nativeDocument)return documentStandIn||(documentStandIn=standInFor(nativeDocument));
+        const other=otherWindow(object);
+        if(other&&managed(object))return object;   // its stand-in answers for its own `location`
+        return other?frameStandIn(other,object):object;
+      },
+      /** `location = v`: a navigation when the name is the window's, a variable when the page declared one. */
+      ref(read,write) {
+        return {
+          get v() { return helpers.loc(read()); },
+          set v(value) {
+            let held;
+            // A `let` still in its dead zone throws here and must throw on the store instead.
+            try { held=read(); } catch { write(value);return; }
+            if(held===nativeLocation||held===realm.location)realm.location.href=String(value);
+            else write(value);
+          },
+        };
+      },
       /** A dynamic `import(specifier)`: the specifier becomes a proxy URL, or stays as it was. */
       moduleUrl(specifier,baseUrl) {
         if(typeof specifier!=='string'||!specifier)return specifier;
@@ -139,22 +293,35 @@
           // Handing it back untouched is what makes a second pass harmless; the rewriter has
           // its own guard against wrapping the call twice, so this is the runtime half.
           if(realmHost(absolute.host))return specifier;
+          // Any other scheme is not an address the door serves. `web-mobile:entry` is a key in
+          // ChatGPT's import map and only the browser can look it up; `blob:` and `data:` are
+          // modules the browser already has.
+          if(!/^https?:$/.test(absolute.protocol))return specifier;
           return url(absolute.href);
         } catch { return specifier; }
       },
-      /** An `eval`/`new Function` body: the seam, not yet a rewrite. */
-      code(value) { return value; },
+      /** Script text the page is about to run: `eval`, `new Function`, an inline script it built. */
+      code(value,{module=false}={}) {
+        if(typeof value!=='string'||!(NAMES_A_WINDOW.test(value)||module&&/\bexport\b/.test(value)))return value;
+        if(rewriter===undefined) {
+          rewriter=null;
+          try { rewriter=loadRewriter?loadRewriter():null; } catch { /* the string runs as written */ }
+        }
+        return rewriter?rewriter(value,Object.assign({baseUrl:realm.destination||realm.location.href},
+          module?{sourceType:'module',resolve:specifier=>helpers.moduleUrl(specifier)}:null)):value;
+      },
     };
 
-    // The same five functions under the names the rewritten text uses. Two spellings because
+    // The same functions under the names the rewritten text uses. Two spellings because
     // the short ones are what a test or a bridge calls, and the long ones are a wire contract
     // with `rewrite-js.cjs` — so the mapping is written once, here, rather than by stripping a
     // prefix at runtime, which would silently agree with a name nobody chose.
     const named={'__vt$loc':helpers.loc,'__vt$top':helpers.top,'__vt$parent':helpers.parent,
+      '__vt$get':helpers.get,'__vt$win':helpers.win,'__vt$ref':helpers.ref,
       '__vt$moduleUrl':helpers.moduleUrl,'__vt$code':helpers.code};
 
     /**
-     * Define the five globals on `target` (the window), share them one level up, and hand them
+     * Define the globals on `target` (the window), share them one level up, and hand them
      * to every frame the page creates from now on.
      *
      * WHY A DEFINITION ON THE WINDOW IS NOT ENOUGH
@@ -207,10 +374,11 @@
       return shared;
     }
 
-    // Frames this bundle has already handed over, so a page that reads `iframe.contentWindow`
-    // in a loop does not pay five cross-window property reads per iteration. A `WeakSet`
-    // because the frame, not this bundle, decides when it is gone.
-    const adopted=typeof WeakSet==='function'?new WeakSet():null;
+    // Windows that refused, so WebKit does not write "Blocked a frame" once per read. One that was
+    // handed over says so itself (`ADOPTED`): a frame's window object stays the same across
+    // its documents while everything in it is replaced, and a list kept here called the new
+    // document done — BBC's ad script then found a native `fetch` in it (2026-12-31).
+    const refused=typeof WeakSet==='function'?new WeakSet():null;
 
     // What else a frame the page made for itself needs, once per window. `js-helpers` does not
     // know what the hook installs (`bootstrap.js` passes the network sinks, and knows nothing
@@ -219,16 +387,20 @@
     let frameHook=null;
 
     /** Give a window the names, leaving any it already has — including its own realm's. */
+    // `message-shim.js`'s: the window as this document is to hold it, and whether Lite drives it.
+    let handOut=value=>value,managed=()=>false;
     function adopt(target) {
       if(!target||typeof target!=='object')return target;
-      if(adopted&&adopted.has(target))return target;
+      if(refused&&refused.has(target))return target;
+      try { if(Object.prototype.hasOwnProperty.call(target,ADOPTED))return target; }
+      catch { if(refused)refused.add(target);return target; }
       for(const name of JS_HELPERS) {
         try {
           if(typeof target[name]!=='undefined')continue;
           Object.defineProperty(target,name,{configurable:true,enumerable:false,value:named[name]});
         } catch { break; }   // a window we may not touch: the ones already set still stand
       }
-      if(adopted)adopted.add(target);
+      try { Object.defineProperty(target,ADOPTED,{value:true}); } catch { /* and is asked again */ }
       // The page gets the window the native getter answered whether the hook liked it or not, so
       // a sink that cannot install itself in a foreign realm (a cross-origin window throws on the
       // first property read) costs that frame its sinks, not the page its `contentWindow`.
@@ -278,10 +450,12 @@
       return patched;
     }
 
-    return Object.assign({patch,adopt,findTabRoot,nativeLocation,named},helpers);
+    return Object.assign({patch,adopt,handWindowsOut(fn,isManaged) { handOut=fn;managed=isManaged; },findTabRoot,nativeLocation,named},helpers);
   }
 
-  const JS_HELPERS=['__vt$loc','__vt$top','__vt$parent','__vt$moduleUrl','__vt$code'];
+  const ADOPTED='__vt$adopted';
+  const ADDRESS_PARTS={href:1,origin:1,protocol:1,host:1,hostname:1,port:1,pathname:1,search:1,hash:1};
+  const JS_HELPERS=['__vt$loc','__vt$top','__vt$parent','__vt$get','__vt$win','__vt$ref','__vt$moduleUrl','__vt$code'];
 
   return {createJsHelpers,JS_HELPERS,REALM_HOST};
 });

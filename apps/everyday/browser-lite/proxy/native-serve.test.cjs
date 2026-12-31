@@ -316,3 +316,33 @@ test('a rewrite storm cannot hold the door’s other traffic behind it',async()=
   assert.equal(api.kind,'raw','the shape the init POST is: an answer the pipeline does not read');
   assert.ok(waited<350,'the JSON answer waited '+waited+' ms for the loop — one burn is 100 ms and the storm is six');
 });
+
+test('a worklet has no window and no bundle, so its script brings the names it was given',async()=>{
+  const {Readable}=require('node:stream');
+  const {createNativeEngine}=require('./engine/adapter.cjs');
+  const {requestedKind}=require('./native-request.cjs');
+  const source='class P { process(i) { out.push(i[k], typeof location); } } new P().process({a: 7});';
+  const fetch=async()=>({statusCode:200,headers:{'content-type':'application/javascript'},res:Readable.from([Buffer.from(source)])});
+  const {serve}=createNativeServe({engine:createNativeEngine({url:value=>value,fetch}),fetch,inject:['/bundle.js']});
+  const result=await serve({url:'http://site.example/w.js',requested:requestedKind('s',{dest:'audioworklet'})});
+  const context=require('node:vm').createContext({k:'a',out:[]});
+  require('node:vm').runInContext(result.body.toString(),context);
+  assert.deepEqual([...context.out],[7,'undefined']);
+  assert.ok(!result.body.toString().includes('/bundle.js'));
+});
+
+test('a page whose body breaks off is asked for once more over HTTP/1.1, and a write is not',async()=>{
+  const {Readable}=require('node:stream'),zlib=require('node:zlib');
+  const {createNativeEngine}=require('./engine/adapter.cjs');
+  const whole=zlib.gzipSync('<p>hello</p>'),asked=[];
+  const fetch=async({method,http1})=>{asked.push([method,http1]);
+    return {statusCode:200,headers:{'content-type':'text/html','content-encoding':'gzip'},
+      res:Readable.from([http1?whole:whole.subarray(0,15)])};};
+  const {serve}=createNativeServe({engine:createNativeEngine({url:value=>value,fetch}),fetch,inject:[]});
+  const page=await serve({url:'https://site.example/'});
+  assert.match(page.body.toString(),/hello/);
+  assert.deepEqual(asked,[['GET',false],['GET',true]]);
+  asked.length=0;
+  await assert.rejects(serve({url:'https://site.example/',method:'POST',body:Buffer.from('x')}));
+  assert.deepEqual(asked,[['POST',false]]);
+});

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_742 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_747 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -765,6 +765,11 @@ _742 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the HTTP/2 fingerprint is Chrome's too, because a Chrome hello over Node's frames reads as a spoof — and matching it did not move the wall](#browser-lite-the-http2-fingerprint-is-chromes-too-because-a-chrome-hello-over-nodes-frames-reads-as-a-spoof-and-matching-it-did-not-move-the-wall)
 - [Browser Lite: every Lite navigation told the site it was an iframe asked for by Lite's own domain, because the two Fetch-Metadata rules lived only in the engine being replaced](#browser-lite-every-lite-navigation-told-the-site-it-was-an-iframe-asked-for-by-lites-own-domain-because-the-two-fetch-metadata-rules-lived-only-in-the-engine-being-replaced)
 - [Browser Lite: a Cloudflare wall that survives full wire parity is the challenge's own client-side check refusing a framed document, and the answer is the hand-off bar, not another header](#browser-lite-a-cloudflare-wall-that-survives-full-wire-parity-is-the-challenges-own-client-side-check-refusing-a-framed-document-and-the-answer-is-the-hand-off-bar-not-another-header)
+- [Browser Lite: the native door sent a user's own session cookies from every embedded frame, because it read the jar and not the request's view of it](#browser-lite-the-native-door-sent-a-users-own-session-cookies-from-every-embedded-frame-because-it-read-the-jar-and-not-the-requests-view-of-it)
+- [Browser Lite: a module worker's imports say `Sec-Fetch-Dest: worker` too, so the mode has to say which is the entry](#browser-lite-a-module-workers-imports-say-sec-fetch-dest-worker-too-so-the-mode-has-to-say-which-is-the-entry)
+- [Browser Lite: only a window's own operations are bound on a stand-in, because a bound constructor has no statics](#browser-lite-only-a-windows-own-operations-are-bound-on-a-stand-in-because-a-bound-constructor-has-no-statics)
+- [Browser Lite: a rewritten attribute keeps what the author wrote beside it, because a page compares what it reads with what it wrote](#browser-lite-a-rewritten-attribute-keeps-what-the-author-wrote-beside-it-because-a-page-compares-what-it-reads-with-what-it-wrote)
+- [Browser Lite: a read of `location`, `top` or `parent` is decided by the value and a write by the object, because the name can be computed](#browser-lite-a-read-of-location-top-or-parent-is-decided-by-the-value-and-a-write-by-the-object-because-the-name-can-be-computed)
 
 <!-- END TOC -->
 
@@ -28267,3 +28272,74 @@ details) as the explanation of a wall whose client-side half never reached the n
 here so the next session reaches them deliberately rather than by reflex; faking `window.top`
 (impossible across origins, and it is the check); and letting the tab load the site outside the
 door (that is not Lite).
+
+## Browser Lite: the native door sent a user's own session cookies from every embedded frame, because it read the jar and not the request's view of it
+
+**Symptom.** `check-gateway.py` had never been run to the end on the native engine. When it was, a
+frame of site B inside a page of site A fetched with B's `SameSite=Strict` session cookie. In a real
+browser that cookie stays home.
+
+**Cause.** `cookie-policy.cjs`'s `cookieView()` holds the rules — role, credentials mode, `SameSite`,
+third-party partition — and only hammerhead's `dispatch` hook built one. The native path read and
+wrote `session.cookies` directly. The page's own cookies were also stored without their `SameSite`.
+
+**Fix.** `gateway.cjs`'s `nativeCookies()` builds the same view for every native request, socket and
+document refill, over the same `gateway.jar(realm)`, so an embedded site has its partition.
+
+**Lesson.** A rule that lives in one engine's hook is a rule the other engine does not have. The same
+suite found the cross-origin redirect hand-over missing for the same reason (a `307` lost its POST);
+it is now `redirectChallenge()`, called by both.
+
+## Browser Lite: a module worker's imports say `Sec-Fetch-Dest: worker` too, so the mode has to say which is the entry
+
+**Symptom.** On native, a module worker that imported anything died with *importScripts cannot be used
+if worker type is "module"*.
+
+**Cause.** The door prefixed the classic runtime (`importScripts(...)`) to whatever arrived with
+`Sec-Fetch-Dest: worker`. Both browsers send that for a module worker's static imports as well.
+
+**Fix.** `requestedKind()` reads `Sec-Fetch-Mode`: a classic worker's script is `same-origin`, a module
+import is `cors`. A `blob:` worker never passes the door, so `worker-shim.js` carries the document's
+config into it (without it every other site was addressed at the document's own realm and refused) and
+gives a blob *module* its state and runtime as two imports ahead of its own code.
+
+## Browser Lite: only a window's own operations are bound on a stand-in, because a bound constructor has no statics
+
+**Symptom.** reCAPTCHA threw *k is not a function* on native. It makes a hidden frame and takes clean
+builtins from it: `frame.contentWindow.Object.getOwnPropertyNames`.
+
+**Cause.** `message-shim.js` hands out a Proxy for another window and bound every function read from it.
+`Object.bind(w)` is callable and has none of `Object`'s properties.
+
+**Fix.** Browser operations have no `prototype` property and must be called on their window; those, and
+the few names Lite itself wrapped, are bound. Everything else is handed over as it is. The Proxy also
+answers `frames`, `self` and indexed or named frames with stand-ins, so
+`parent.frames.ad.postMessage(...)` is translated like any other message, and with whatever the bridge
+registered through `vibetopManageWindow` — which is how a popup's `location`, `close()` and `focus()`
+reach Lite's app without hooking a rewriter's helper names.
+
+## Browser Lite: a rewritten attribute keeps what the author wrote beside it, because a page compares what it reads with what it wrote
+
+**Symptom.** On native, `getAttribute('href')`, `[href^="/x"]`, `outerHTML` and `Attr.value` answered with
+Lite's proxy address. Client-side routers and hydration compare those strings.
+
+**Fix.** `rewrite-html.cjs` and `dom-urls.js` put the author's text in a sibling `vt-<attribute>`, and
+every reader answers from it. A selector, in CSS or `querySelector`, becomes
+`[href]:where([vt-href^="x"],[href^="x"]:not([vt-href]))`: `:where()` leaves the specificity alone.
+
+**Rejected.** Parsing the proxy address back. It gives the *resolved* address, and `./a` is not
+`https://site/dir/a` to a page that wrote `./a`.
+
+## Browser Lite: a read of `location`, `top` or `parent` is decided by the value and a write by the object, because the name can be computed
+
+**Symptom.** Amazon was a blank page on native. Its bot check reads `window[k]` with `k` computed, got
+the real `Location`, and saw Lite's host.
+
+**Fix.** `x[k]` goes through `__vt$get`, which asks what the *value* is: the real location, top or parent
+is exchanged, anything else returned (6.7 ns a read). A store has no value to ask, so
+`__vt$win(object)` answers for the object. Bare `onmessage = f`, `addEventListener(...)` and
+`postMessage(...)` arrive with `this` undefined and mean the window.
+
+**And one gate rule for both engines.** WebKit sends no Fetch Metadata on a synchronous XHR. A realm
+request without it is taken as same-origin CORS only when it is authenticated, its URL says XHR, its
+Referer is this very realm and its Accept does not ask for a document.

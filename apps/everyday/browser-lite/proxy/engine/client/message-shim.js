@@ -97,6 +97,8 @@
   function createMessageShim({globals} = {}) {
     const win = globals;   // the window this shim was built for — the one `patch` installs on
 
+    // Set by `patch` where windows are handed out as stand-ins: the one for a window found otherwise.
+    let handOut = value => value, isManaged = () => false;
     /** The bridge's hook, or null while the bundle is the only thing that has loaded. */
     function hook(name, where) {
       const host = where || win;
@@ -171,6 +173,12 @@
         return null;
       };
 
+      // `onmessage = f` and `postMessage(m, o)` name no object, and WebKit hands a strict accessor
+      // `undefined` for `this` there. The browser's own members read that as the global object;
+      // these keep the handler under it in a `WeakMap`, which threw instead — so the page's handler
+      // was never installed at all (stackoverflow.com, zhihu.com, 2026-12-31).
+      const owner = self => (self === undefined || self === null ? windowObject : self);
+
       // 1. The way out. The page's targetOrigin is a site origin; the browser is about to
       // compare it against the recipient's realm one, so the bridge picks the destination.
       const postHost = ownerOf('postMessage');
@@ -184,7 +192,7 @@
             // argument at all the page gets the browser's TypeError rather than a silent send.
             if (new.target) throw new TypeError('postMessage cannot be called as a constructor');
             const translate = hook('vibetopPostMessage', globals);
-            if (translate && arguments.length > 0) return translate(this, arguments, targetOrigin);
+            if (translate && arguments.length > 0) return translate(owner(this), arguments, targetOrigin);
             return native.apply(this, arguments);
           },
         });
@@ -218,6 +226,20 @@
         }
         return post;
       }
+      // Only a window's own operation has to be called on the window. A constructor or a library read
+      // off a frame must be the thing itself: a bound copy has no statics, and `frame.contentWindow
+      // .Object.getOwnPropertyNames` — reCAPTCHA taking a clean builtin — was `undefined`. The
+      // browser's operations have no `prototype`; the names listed are the ones Lite has wrapped.
+      const WRAPPED = /^(?:fetch|open|setTimeout|setInterval|(?:add|remove)EventListener|dispatchEvent)$/;
+      const needsWindow = (prop, value) => prop !== 'Proxy' && (WRAPPED.test(String(prop))
+        || !Object.prototype.hasOwnProperty.call(value, 'prototype'));
+      // A popup is a frame of Lite's app: its address, `close()` and `focus()` are the app's to carry
+      // out, so the bridge names what stands in for them (`client-bridge.js`'s `open`).
+      const managed = new WeakMap();
+      if (standIns) globals.vibetopManageWindow = (real, held) => { managed.set(unwrapWindow(real), held); return standIn(unwrapWindow(real)); };
+      isManaged = value => managed.has(unwrapWindow(value));
+      const isWindow = value => { try { return value.window === value; } catch { return false; } };
+      handOut = value => standIn(value);
       function standIn(real) {
         if (!standIns || real === null || typeof real !== 'object' || real === windowObject) return real;
         // Idempotent: a value we already handed out as a stand-in stays itself. One `MessageEvent`
@@ -235,15 +257,24 @@
         const proxy = new Proxy(real, {
           get(target, prop, receiver) {
             if (prop === 'postMessage') return posterFor(target);
+            const held = managed.get(target);
+            if (held && Object.prototype.hasOwnProperty.call(held, prop)) return held[prop];
             const value = Reflect.get(target, prop, target);
-            if (typeof value !== 'function') return value;
+            // `parent.frames['ad'].postMessage`: a window read off a stand-in is posted to as well.
+            if (value !== null && typeof value === 'object') return value === target ? proxy : isWindow(value)
+              ? ((prop === 'parent' || prop === 'top') && ownRealm(value) ? value : standIn(value)) : value;
+            if (typeof value !== 'function' || !needsWindow(prop, value)) return value;
             // A method read off the stand-in stays callable: bound to the window it came from,
             // once per property, so `parent.addEventListener === parent.addEventListener`.
             let fn = methods.get(prop);
             if (!fn) { fn = value.bind(target); methods.set(prop, fn); }
             return fn;
           },
-          set(target, prop, value) { return Reflect.set(target, prop, value, target); },
+          set(target, prop, value) {
+            const held = managed.get(target);
+            if (prop === 'location' && held) { held.location.href = value; return true; }
+            return Reflect.set(target, prop, value, target);
+          },
           has(target, prop) { return Reflect.has(target, prop); },
           getPrototypeOf(target) { return Reflect.getPrototypeOf(target); },
           setPrototypeOf(target, proto) { return Reflect.setPrototypeOf(target, proto); },
@@ -263,6 +294,20 @@
       // `postMessage`; the same owner walk finds them, and a frozen accessor is left alone.
       // Only where the stand-ins exist at all: on a `Window.prototype` engine the hand-out is
       // already the patched window, and wrapping it would add a layer for nothing.
+      // An ancestor on this very realm runs this shim itself, so its own `postMessage` translates —
+      // and a page compares it (`frame.contentWindow.parent === window`), which a stand-in fails.
+      // Only an ancestor: a frame or a popup held today may be on another site tomorrow. Asked
+      // once per window, because WebKit writes every refusal to the console.
+      const ownRealms = new WeakMap();
+      function ownRealm(real) {
+        if (!real || typeof real !== 'object') return false;
+        if (!ownRealms.has(real)) {
+          let own = false;
+          try { own = !!real.document; } catch { /* another origin */ }
+          ownRealms.set(real, own);
+        }
+        return ownRealms.get(real);
+      }
       if (standIns) for (const name of ['parent', 'top', 'opener']) {
         const host = ownerOf(name);
         const accessor = host && Object.getOwnPropertyDescriptor(host, name);
@@ -278,7 +323,7 @@
         // in — which the native setter gives us for free: it drops this accessor entirely.
         Object.defineProperty(host, name, {
           configurable: true, enumerable: accessor.enumerable,
-          get: function () { return standIn(read.call(this)); },
+          get: function () { const real = read.call(this); return name !== 'opener' && ownRealm(real) ? real : standIn(real); },
           set: accessor.set,
         });
         patched.push('Window.' + name);
@@ -307,7 +352,8 @@
       const targetProto = globals.EventTarget && globals.EventTarget.prototype;
       const add = targetProto && Object.getOwnPropertyDescriptor(targetProto, 'addEventListener');
       const remove = targetProto && Object.getOwnPropertyDescriptor(targetProto, 'removeEventListener');
-      const gated = (target, type) => target === windowObject && type === 'message';
+      // `owner` again: a bare `addEventListener('message', f)` is how most pages spell it.
+      const gated = (target, type) => type === 'message' && owner(target) === windowObject;
       const captureOf = options => options === true || (!!options && options.capture === true);
       if (add && typeof add.value === 'function' && remove && typeof remove.value === 'function') {
         const nativeAdd = add.value, nativeRemove = remove.value;
@@ -345,7 +391,6 @@
       const prepared = new WeakSet();
       function prepare(frameWindow) {
         if (!frameWindow || prepared.has(frameWindow)) return frameWindow;
-        prepared.add(frameWindow);   // every shape of frame is asked about once, per window
         try {
           // A served frame has the bridge (and its own bundle, installed at load); a frame
           // navigated away has a fresh window the door bannered. Neither needs this. A
@@ -356,7 +401,7 @@
               if (typeof win[name] === 'function') { try { frameWindow[name] = win[name]; } catch { /* a frozen frame stays as it is */ } }
             createMessageShim({ globals: frameWindow }).patch(frameWindow);
           }
-        } catch { /* unreadable, or a frame that refuses the install: it posts as it always did */ }
+        } catch { prepared.add(frameWindow); /* unreadable, or one that refuses the install: it posts as it always did */ }
         return frameWindow;
       }
       const frameProto = globals.HTMLIFrameElement && globals.HTMLIFrameElement.prototype;
@@ -391,14 +436,14 @@
         Object.defineProperty(messageHost, 'onmessage', {
           configurable: true, enumerable: onMessage.enumerable,
           get: function () {
-            const held = handlers.get(this);
-            return held ? held.original : read.call(this);
+            const held = handlers.get(owner(this));
+            return held ? held.original : read.call(owner(this));
           },
           set: function (handler) {
-            if (typeof handler !== 'function' && handler !== null) return write.call(this, handler);
+            if (typeof handler !== 'function' && handler !== null) return write.call(owner(this), handler);
             const wrapper = handler === null ? null : wrapperFor(handler, false);
-            handlers.set(this, {original: handler, wrapper});
-            return write.call(this, wrapper);
+            handlers.set(owner(this), {original: handler, wrapper});
+            return write.call(owner(this), wrapper);
           },
         });
         patched.push('Window.onmessage');
@@ -407,7 +452,7 @@
       return {patched, skipped};
     }
 
-    return {patch, invoke, hook};
+    return {patch, invoke, hook, window: value => handOut(value), managed: value => isManaged(value)};
   }
 
   return {createMessageShim};

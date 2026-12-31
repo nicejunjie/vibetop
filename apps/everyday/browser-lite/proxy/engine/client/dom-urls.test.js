@@ -27,9 +27,9 @@ const FRAME = codec.resourceTypeString({ isIframe: true });
 const kindOf = value => parse(value).resourceType || '';
 
 function harness({ destination = 'https://site.example/a/b?x=1#top', iframeType = null, tagName = null,
-  srcset = SRCSET } = {}) {
+  srcset = SRCSET, code, selector } = {}) {
   const realm = createRealm({ physical: HOST, destination, proxy: url });
-  const shim = createDomUrls({ realm, url, parse, iframeType, srcset });
+  const shim = createDomUrls({ realm, url, parse, iframeType, srcset, code, selector });
   // A stand-in for `HTMLAnchorElement.prototype` and friends: accessors over a
   // content-attribute map, the way a browser's prototype reads and writes attributes
   // — and `Element.prototype`'s attribute pair underneath, because the attribute half
@@ -80,14 +80,16 @@ test('no attribute is the empty string, and so is every part of it', () => {
   const { shim, proto, element } = harness();
   shim.patch(proto, 'href');
   assert.equal(element.href, '', 'a browser answers "" for an anchor with no href, not the document');
-  for (const part of shim.URL_PARTS) assert.equal(shim.partDescriptorFor(proto, 'href', part).get.call(element), '', part);
+  for (const part of shim.URL_PARTS) assert.equal(shim.partDescriptorFor(proto, 'href', part).get.call(element),
+    part === 'protocol' ? ':' : '', part + ', which is what a browser answers');
 });
 
-test('an attribute that is present but empty resolves against the base, as any relative reference does', () => {
+test('the browser\'s own empty answer stays empty', () => {
+  // The native getter has already resolved the attribute, so `''` is `new Image().src`, not a page.
   const { shim, proto, attrs, element } = harness();
   shim.patch(proto, 'href');
   attrs.href = '';
-  assert.equal(element.href, 'https://site.example/a/b?x=1#top');
+  assert.equal(element.href, '');
 });
 
 test('writing a relative href stores a proxy URL and reads back the destination', () => {
@@ -177,13 +179,14 @@ test('the table holds URL properties and nothing else', () => {
   const names = new Set(shim.table.flatMap(([, list]) => list));
   for (const notAUrl of ['target', 'formtarget', 'rel', 'ping', 'type'])
     assert.ok(!names.has(notAUrl), notAUrl + ' is not a URL property, and the table is what says so');
-  for (const shouldBeThere of ['href', 'src', 'action', 'formaction', 'data', 'poster'])
+  for (const shouldBeThere of ['href', 'src', 'action', 'formAction', 'data', 'poster'])
     assert.ok(names.has(shouldBeThere), shouldBeThere);
   // `srcset` and `imagesrcset` are in the table as *candidate lists*, and the two sets are the
   // difference: the generic path would otherwise wrap `a.png 1x, b.png 2x` as one destination
   // the door cannot serve.
-  for (const list of ['srcset', 'imagesrcset']) {
-    assert.ok(names.has(list), list + ' is in the table, as a list');
+  for (const property of ['srcset', 'imageSrcset']) {
+    const list = property.toLowerCase();
+    assert.ok(names.has(property), list + ' is in the table, as a list');
     assert.ok(shim.URL_LIST_ATTRIBUTE_NAMES.has(list), list + ' is in the list set');
     assert.ok(!shim.URL_ATTRIBUTE_NAMES.has(list), list + ' is not in the single-URL set');
   }
@@ -508,4 +511,53 @@ test('a frame is a frame whoever wrote its src: one rule, three write paths', ()
     for (const name of names)
       assert.equal(!!(where && where.iframe), iface === 'HTMLIFrameElement' || iface === 'HTMLFrameElement',
         iface + '.' + name + ' is typed exactly when it is a frame');
+});
+
+// An element that keeps its attributes the way a document does, for the reads that ask what was
+// *written* rather than what the browser requests.
+function markup() {
+  const { shim } = harness({ code: text => text.replace(/location/g, 'L(location)'), selector: text => 'S(' + text + ')' });
+  class NamedNodeMap { constructor(list) { list.forEach((entry, i) => { this[i] = entry; }); this.length = list.length; } }
+  class Element {
+    constructor(tagName) { this.tagName = tagName; this.held = new Map(); if (tagName === 'A') this.href = null; }
+    setAttribute(name, value) { this.held.set(String(name).toLowerCase(), String(value)); }
+    getAttribute(name) { const key = String(name).toLowerCase(); return this.held.has(key) ? this.held.get(key) : null; }
+    removeAttribute(name) { this.held.delete(String(name).toLowerCase()); }
+    setAttributeNS(_namespace, name, value) { this.held.set(name, String(value)); }
+    getAttributeNS(_namespace, name) { return this.held.get(name) ?? this.held.get('xlink:' + name) ?? null; }
+    getAttributeNames() { return [...this.held.keys()]; }
+    get attributes() { return new NamedNodeMap([...this.held].map(([name, value]) => ({name, value}))); }
+    querySelector(selector) { return selector; }
+  }
+  const report = shim.patchAttributes({ Element });
+  return { a: new Element('A'), div: new Element('DIV'), report };
+}
+
+test('an attribute answers what the page wrote, not the address it became', () => {
+  const { a } = markup();
+  a.setAttribute('href', '/next');
+  assert.match(a.held.get('href'), /bl-u1000/, 'the browser still has the address to follow');
+  assert.equal(a.getAttribute('href'), '/next', 'a router compares it with its own route table');
+  assert.deepEqual(a.getAttributeNames(), ['href']);
+  assert.equal(a.attributes.length, 1);
+  assert.equal(a.attributes[0].name, 'href');
+  assert.deepEqual([...a.attributes].map(entry => entry.name), ['href']);
+  a.setAttribute('href', '#top');
+  assert.deepEqual([...a.held], [['href', '#top']], 'a value nobody changed keeps no copy, and drops the old one');
+  a.setAttribute('href', 'x');
+  a.removeAttribute('href');
+  assert.equal(a.held.size, 0);
+});
+
+test('a handler written as an attribute is script, and an SVG icon has two spellings of href', () => {
+  const { a, div } = markup();
+  div.setAttribute('onclick', 'go(location)');
+  assert.equal(div.held.get('onclick'), 'go(L(location))');
+  assert.equal(div.getAttribute('onclick'), 'go(location)');
+  div.setAttribute('data-href', '/x');
+  assert.deepEqual([div.held.get('data-href'), div.held.size], ['/x', 3], 'an ordinary attribute is only itself');
+  a.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', '/i.svg#k');
+  assert.match(a.held.get('xlink:href'), /bl-u1000/);
+  assert.equal(a.getAttributeNS('http://www.w3.org/1999/xlink', 'href'), '/i.svg#k');
+  assert.equal(a.querySelector('[href="/x"]'), 'S([href="/x"])', 'and a selector is asked in the written currency');
 });

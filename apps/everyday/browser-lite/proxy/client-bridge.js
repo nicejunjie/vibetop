@@ -13,6 +13,7 @@
     Object.defineProperty(window, 'cookieStore', {configurable: true, enumerable: true, get: () => store});
   } catch {}
   delete window.__vtBrowserConfig;
+  if(config.messageParent && window.__vtClient?.referrer)window.__vtClient.referrer.embedder=config.messageParent;
   // The engine seam (docs/plans/browser-lite-engine.md, "Decoupling the page code"):
   // the hammerhead path aliases it to the engine object (extra-url-attrs.js, the file
   // just before this one in the bridge bundle), the native client bundle defines its
@@ -95,7 +96,8 @@
     if(origin && origin!=='null')prefetchOrigin(origin);
   },true);
   function isChild(owner,target) {
-    try {for(let i=0;i<owner.frames.length;i++)if(owner.frames[i]===target)return true;}catch{}
+    const own=(window.vibetopUnwrapWindow||(w=>w))(owner);   // a stand-in's frames are stand-ins, never `target`
+    try {for(let i=0;i<own.frames.length;i++)if(own.frames[i]===target)return true;}catch{}
     return false;
   }
   function messageTarget(origin,relation) {
@@ -190,7 +192,9 @@
     // The base is what makes a relative `targetOrigin` parseable here as it is in the
     // browser; without it the hint line threw before the resolver below ever ran.
     const stamp=args[0],hint=targetOrigin==='*'?'*':new URL(targetOrigin==='/'?config.documentOrigin:targetOrigin,config.documentOrigin).origin;
-    if(stamp===Object(stamp))try{stamp.targetUrl=hint;}catch{}   // a frozen message is the page's, not ours to rewrite
+    // The native engine has no envelope and nothing that reads the hint, so the page's own object is
+    // left alone there: a receiver that validates its message is not handed a field nobody sent.
+    if(!window.vibetopUnwrapWindow && stamp===Object(stamp))try{stamp.targetUrl=hint;}catch{}   // a frozen message is the page's, not ours to rewrite
     return native.postMessage.call(target,stamp,destination,transfer);
   };
   window.vibetopNativeOriginStorage = true;
@@ -470,7 +474,9 @@
     // window, and the popup gets this window as its opener (see below).
     const tabTop=!!(config.navigation && !config.nested);
     const resolve=url=>originalUrl(new URL(url,originalUrl(window.location.href)).href);
-    function popupIndex(w) {try{for(let i=0;i<window.parent.length;i++)if(window.parent[i]===w)return i;}catch{}return -1;}
+    const app=unwrapWindow(window.parent);
+    function popupIndex(w) {try{for(let i=0;i<app.length;i++)if(app[i]===w)return i;}catch{}return -1;}
+    const closePopup=w=>{const index=popupIndex(w);if(index>=0)send({action:'close',popup:{index}});};
     function navigatePopup(w,url) {
       let target;try{target=resolve(String(url));}catch{return;}
       const index=popupIndex(w);
@@ -480,6 +486,10 @@
       const go=url=>navigatePopup(w,url);
       return {get href(){return '';},set href(url){go(url);},assign:go,replace:go,reload(){},toString(){return '';}};
     }
+    // The native engine hands the page a stand-in that answers with these; the old one has its
+    // helpers hooked below and hands out the window itself.
+    const manage=window.vibetopManageWindow;delete window.vibetopManageWindow;
+    const handOut=w=>manage?manage(w,{location:popupLocation(w),close(){closePopup(w);},focus(){},blur(){}}):w;
     const open = function (url,name,features) {
       let target='';
       if(url!=null && String(url)!==''){try{target=resolve(String(url));}catch{return null;}}
@@ -491,17 +501,17 @@
       if(!tabTop){if(target && navigator.userActivation?.isActive)ask('tab',target);return null;}
       if(name && name!=='_blank' && namedPopups.has(name)) {
         const existing=namedPopups.get(name);
-        if(!existing.closed){if(target)navigatePopup(existing,target);return existing;}
+        if(!existing.closed){if(target)navigatePopup(existing,target);return handOut(existing);}
         namedPopups.delete(name);popups.delete(existing);
       }
       // The UI refuses popups without a user gesture; answer like a browser.
       if(!navigator.userActivation?.isActive)return null;
-      let w=null;try{const count=window.parent.length;if(count>0)w=window.parent[count-1];}catch{}
+      let w=null;try{const count=app.length;if(count>0)w=app[count-1];}catch{}
       if(!w || w===window)return null;
       popups.add(w);if(name && name!=='_blank')namedPopups.set(name,w);
       if(target)prefetchTarget('top',new URL(target).origin);
       send({action:'open',url:target,popup:{name,features:String(features==null?'':features).slice(0,256)}});
-      return w;
+      return handOut(w);
     };
     window.open = open;
     // w.close()/w.focus() and w.location on a popup: the engine routes method
@@ -516,7 +526,7 @@
     };
     hook('__call$',original=>function(owner,method,args){
       if(popups.has(owner)) {
-        if(method==='close'){const index=popupIndex(owner);if(index>=0)send({action:'close',popup:{index}});return undefined;}
+        if(method==='close'){closePopup(owner);return undefined;}
         if(method==='focus'||method==='blur')return undefined;
       }
       return pass(original,this,arguments);

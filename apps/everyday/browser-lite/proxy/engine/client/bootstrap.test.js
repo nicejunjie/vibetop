@@ -22,6 +22,7 @@ const { createCssSink } = require('./css-sink.js');
 const { createMessageShim } = require('./message-shim.js');
 const { createSocketShim } = require('./socket-shim.js');
 const { createSriShim } = require('./sri-shim.js');
+const { createCodeSink } = require('./code-sink.js');
 const { rewriteHtml, encodeAttributeValue } = require('../rewrite-html.cjs');
 const { rewriteCss } = require('../rewrite-css.cjs');
 const { createClientBundle } = require('./bootstrap.js');
@@ -82,6 +83,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopPerformance: {createPerformanceShim},
     vibetopSocketShim: {createSocketShim},
     vibetopSri: {createSriShim},
+    vibetopCodeSink: {createCodeSink},
     // The window's own history, and the listener registry a `popstate` arrives
     // through: what the history shim compares `this` against, and what it must not
     // throw at when a context has neither.
