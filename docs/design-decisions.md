@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_741 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_742 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -764,6 +764,7 @@ _741 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a redirect is rewritten where the headers are, not where the body is, because the `raw` return skips everything below it](#browser-lite-a-redirect-is-rewritten-where-the-headers-are-not-where-the-body-is-because-the-raw-return-skips-everything-below-it)
 - [Browser Lite: the HTTP/2 fingerprint is Chrome's too, because a Chrome hello over Node's frames reads as a spoof — and matching it did not move the wall](#browser-lite-the-http2-fingerprint-is-chromes-too-because-a-chrome-hello-over-nodes-frames-reads-as-a-spoof-and-matching-it-did-not-move-the-wall)
 - [Browser Lite: every Lite navigation told the site it was an iframe asked for by Lite's own domain, because the two Fetch-Metadata rules lived only in the engine being replaced](#browser-lite-every-lite-navigation-told-the-site-it-was-an-iframe-asked-for-by-lites-own-domain-because-the-two-fetch-metadata-rules-lived-only-in-the-engine-being-replaced)
+- [Browser Lite: a Cloudflare wall that survives full wire parity is the challenge's own client-side check refusing a framed document, and the answer is the hand-off bar, not another header](#browser-lite-a-cloudflare-wall-that-survives-full-wire-parity-is-the-challenges-own-client-side-check-refusing-a-framed-document-and-the-answer-is-the-hand-off-bar-not-another-header)
 
 <!-- END TOC -->
 
@@ -28194,14 +28195,19 @@ sourceless, and the unrecorded case is the same event seen from the other side. 
 the request before either rule runs, so translating what it forwarded cannot loosen the
 admission it was judged on.
 
-**Also measured, and not ours to fix.** The origin's copy of `Accept-Encoding` is Cloudflare's,
-not the browser's: through the tunnel the same echo says `gzip, br` where the tab, direct, says
-`gzip, deflate, br, zstd`. Nothing in Lite writes that value — the door forwards the tab's list
-verbatim (pinned in `native-upstream.test.cjs`; a probe through the fixture: no header in ⇒ none
-out, the full list in ⇒ the same list out) — and the `proxy_set_header Accept-Encoding ""` that
-would explain it is on the xpra locations, not on the Lite door's. So do not chase it: the edge
-replaces that header for every visitor of every Cloudflare-fronted origin, and a door cannot
-restore what the edge overwrote.
+**The third header in that echo was Lite's to fix after all.** `Accept-Encoding` said `gzip, br`
+where the tab, direct, says `gzip, deflate, br, zstd` — and nothing in Lite wrote that value: the
+door forwards the tab's list verbatim (pinned in `native-upstream.test.cjs`; a probe through the
+fixture: no header in ⇒ none out, the full list in ⇒ the same list out), and the
+`proxy_set_header Accept-Encoding ""` that would explain it is on the xpra locations, not on the
+Lite door's. The edge does it: the tab reaches its own door through Cloudflare, and Cloudflare
+replaces `Accept-Encoding` with the list *it* sends to origins (`gzip, br` with Brotli on). First
+read as "not ours, the edge overwrote it and no door can restore it" — which was half right: the
+door cannot know what the browser offered, but it knows what a browser *would* offer, and for a
+document it can simply ask in those terms (v1.38.311: `DOCUMENT_ENCODINGS`, for a navigation whose
+`Accept` names html — a document is always decoded here, while a body streamed through untouched
+must not arrive at its own tab in an encoding that tab never offered). Measured again after that:
+the echo answers **identically** through Lite and direct, every header, name and value.
 
 **Rejected.** Translating `sec-fetch-*` on the tab's side of the door (the gate reads those very
 headers to admit a request); claiming `none` for a *subresource* the door cannot place (only a
@@ -28209,3 +28215,47 @@ navigation has a "no page behind it" reading, and inventing one for an image wou
 invention in the other direction); and teaching the door to re-add `deflate`/`zstd` to
 `Accept-Encoding` (a streamed body it does not decode would then reach a tab that never offered
 the encoding it arrives in).
+
+
+## Browser Lite: a Cloudflare wall that survives full wire parity is the challenge's own client-side check refusing a framed document, and the answer is the hand-off bar, not another header
+
+**Symptom.** After the Fetch-Metadata and `Accept-Encoding` fixes (v1.38.310, v1.38.311), a header
+echo answers **identically** through Lite and from the same browser direct — every header, name and
+value — and the connection already matched Chrome's HTTP/2 fingerprint and TLS hello. claude.ai
+still answers the document with `403` + `cf-mitigated: challenge`, and the challenge page renders
+its own failure panel: *"Unable to connect to the website. This error may be caused by a problem
+with claude.ai, which is preventing the security verification process from completing."*
+
+**Cause (as far as it is reachable).** That panel is **Cloudflare's** markup, not Lite's — it sits
+in the served HTML with CF's obfuscated class names (`_3c78a5b9…`), beside the "Performing security
+verification" text. And CF's orchestrate script stops *before* doing anything observable: it loads
+(200 through the door), writes `_cf_chl_opt` (32 obfuscated keys), and then makes **no request at
+all** — no iframe to `challenges.cloudflare.com`, no XHR, no beacon, no console error. A check that
+fails without a network attempt is a check of the environment, and the one thing this document is,
+unambiguously, is **a frame of another site**. The same browser loading claude.ai top-level is not
+challenged at all, and loading it inside an iframe of an ordinary page is *not* challenged either —
+the score lets it in — so framing is not what earns the 403; it is what makes the 403 unsurvivable.
+
+**What was ruled out on the way (all measured on the deployed door, 2026-12-30).** The whole wire:
+TLS hello (`/cdn-cgi/trace` reports the same `tls=TLSv1.3 kex=X25519MLKEM768`), HTTP/2 `SETTINGS` +
+window + pseudo-header order, and every request header, now byte-identical to the browser's own.
+Also: the engine (hammerhead refuses identically — so this is not a native-rewrite regression), the
+egress IP (a real Chrome behind it gets in), a stale `cf_clearance` (none exists to carry: the full
+Browser is never challenged, so there is nothing to hand over), and the UA/hint pair.
+
+**Why it cannot be A/B'd from inside Lite.** Loading the realm URL as a top-level document is
+refused by the door's own gate (`403`, "Browser request unavailable") — a realm address is only
+loadable as Lite's frame. So "would this challenge complete top-level?" has no in-Lite control, and
+the honest instrument is a real browser's frame tree, not this one.
+
+**What Lite does about it.** The wrapper already says so, and it was measured on this wall:
+*"This site's bot check doesn't accept Browser Lite. Open it in the full Browser instead."* with
+**Open in Browser** (`#open-browser`, visible) and *I've signed in* — and the full Browser is where
+Claude works, because its document is top-level. That is the fix for this class of wall: the
+hand-off, which exists, not another fingerprint field.
+
+**Rejected.** Chasing the remaining wire fields (HTTP/2 header *order*, TLS record-level JA4
+details) as the explanation of a wall whose client-side half never reached the network — named
+here so the next session reaches them deliberately rather than by reflex; faking `window.top`
+(impossible across origins, and it is the check); and letting the tab load the site outside the
+door (that is not Lite).
