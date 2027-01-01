@@ -6,6 +6,7 @@ import pwd
 import shutil
 import socket
 import subprocess
+import time
 
 import pytest
 
@@ -58,6 +59,37 @@ def test_render_only_never_invokes_mutators_and_nginx_accepts_output(tmp_path, e
     target.write_text(prefix + aux + '\n' + site + '\n}\n')
     check = subprocess.run([nginx, '-t', '-p', str(tmp_path) + '/', '-c', str(target)], capture_output=True, text=True)
     assert check.returncode == 0, check.stderr
+    if enabled is True:
+        check_long_addresses(nginx, tmp_path, target, port)
+
+
+def check_long_addresses(nginx, tmp_path, target, port):
+    """A realm takes a 30k address. Only a running nginx shows it: the realm block's own limit has no say."""
+    temp = ''.join(f'  {kind}_temp_path {tmp_path}/{kind};\n' for kind in ('client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'))
+    # Port 9 refuses, so nothing here reaches a manager that runs on this machine.
+    target.write_text(target.read_text().replace('http {', 'http {\n' + temp, 1).replace('127.0.0.1:7680', '127.0.0.1:9'))
+    server = subprocess.Popen([nginx, '-p', str(tmp_path) + '/', '-c', str(target), '-g', 'daemon off; master_process off;'],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def status(length):
+        with socket.create_connection(('127.0.0.1', port), timeout=5) as client:
+            client.sendall(f'GET /x?{"a" * length} HTTP/1.1\r\nHost: bl-u1000-{"a" * 32}.realms.example.com\r\n'
+                           'Connection: close\r\n\r\n'.encode())
+            return int(client.recv(64).split()[1])
+    try:
+        for _ in range(100):
+            try:
+                short = status(10)
+                break
+            except OSError:
+                time.sleep(0.05)
+        else:
+            pytest.fail('nginx did not start')
+        assert short != 414
+        assert status(30000) == short
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
 
 
 def test_browser_activation_preserves_every_unrelated_site_byte(monkeypatch):

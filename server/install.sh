@@ -156,6 +156,12 @@ $tls_listen    server_name _;
     # Don't advertise the nginx version in Server: / error pages.
     server_tokens off;
 
+    # nginx reads the request line before it knows the host, so the length of
+    # an address is limited by THIS block, the default server, for every site
+    # on the port. Browser Lite carries sites' own addresses, and those can be
+    # longer than the default 8k (bilibili posts one of 11k).
+    large_client_header_buffers 4 32k;
+
     root $LANDING_DIR;
     index index.html;
 

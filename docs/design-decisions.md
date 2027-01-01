@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_760 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_761 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -783,6 +783,7 @@ _760 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: pages in `<frame>`, `<object>` and `<embed>` were refused](#browser-lite-pages-in-frame-object-and-embed-were-refused)
 - [Browser Lite: "The page could not be opened" when three things were asked at once](#browser-lite-the-page-could-not-be-opened-when-three-things-were-asked-at-once)
 - [Browser Lite: the native engine is the default, and the engine switch is a menu](#browser-lite-the-native-engine-is-the-default-and-the-engine-switch-is-a-menu)
+- [A long address is refused by nginx's default server, not by the site's own block](#a-long-address-is-refused-by-nginxs-default-server-not-by-the-sites-own-block)
 
 <!-- END TOC -->
 
@@ -28577,3 +28578,13 @@ reloaded every tab. It is now a button at the end of the strip that opens a menu
 and what a change does. A dot on the button says the fallback is in use. Arrow keys move without choosing, because choosing
 restarts. `check-engine-menu.py` covers it.
 
+## A long address is refused by nginx's default server, not by the site's own block
+
+- **Symptom:** bilibili's 11 KB statistics POST (all of it in the address) got a 414 through Lite, though the realm block sets
+  `large_client_header_buffers 4 32k`.
+- **Cause:** nginx reads the request line before it has the Host header, so it uses the buffers of the port's default server. The
+  realm block's value only counts for the headers after it. Every address over 8k was refused, on every host.
+- **Fix:** The same setting in the default server in `server/install.sh`. Not at http level: a host whose `nginx.conf` already sets it
+  there would get a duplicate directive, and nginx would refuse to start.
+- **Test:** `test_browser_proxy_render.py` starts nginx and sends a 30k address. Looking for the directive in the text is what
+  let this through before.

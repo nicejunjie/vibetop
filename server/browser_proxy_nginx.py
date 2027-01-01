@@ -76,6 +76,7 @@ server {{
     # Script-set cookies travel back as "__Host-cw|..." sync cookies, several
     # times their plain size. investing.com crossed the default 8k within one
     # page load; then every request 400'd, so none could clear them again.
+    # (Headers only. The address is limited by the default server, server/install.sh.)
     large_client_header_buffers 4 32k;
     # Sites' cookies come back as engine sync cookies, both in the auth reply's
     # X-VT-Browser-Cookie and in rewritten Set-Cookie headers. The default
