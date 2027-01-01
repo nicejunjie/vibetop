@@ -105,42 +105,25 @@ function edgeHarness(version = '27.0') {
   }
   return {events,paints,classes,edge,values,navigator,mode,doc,advance};
 }
-test('resume re-detects installed mode and coalesces lifecycle/viewport refreshes', () => {
+test('resume re-detects installed mode', () => {
   const h=edgeHarness();
   assert.equal(h.classes.has('ios27-standalone'),false);
   h.mode.matches=true; // independent from navigator.standalone
-  h.events.pageshow();h.events.focus();h.events.resize();
+  h.events.pageshow();
   assert.equal(h.classes.has('ios27-standalone'),true);
   assert.equal(h.values['--app-h'],'800px');
-  h.advance(119);assert.equal(h.edge.style.display,'');
-  h.advance(1);assert.equal(h.edge.style.display,'none');assert.equal(h.paints.length,1);
-  h.paints.shift()();assert.equal(h.edge.style.display,'none');
-  h.paints.shift()();assert.equal(h.edge.style.display,'');
-  h.advance(1800);assert.equal(h.paints.length,0,'height settling does not repeatedly remove the edge');
 });
-test('edge restores without animation frames, and stale callbacks cannot disturb a new cycle', () => {
+// WebKit takes no new top edge once the page was touched or scrolled: an edge hidden for
+// two frames was gone, and the first row blurred until a reload (iPad, 2027-01-01).
+test('nothing ever takes the top edge away', () => {
   const h=edgeHarness();h.navigator.standalone=true;
-  h.events.pageshow();h.advance(120);
-  const old=h.paints.shift();assert.equal(h.edge.style.display,'none');
-  h.advance(250);assert.equal(h.edge.style.display,'');
-  h.events['vibetop:wake']();h.advance(120);assert.equal(h.edge.style.display,'none');
-  old();assert.equal(h.edge.style.display,'none');assert.equal(h.paints.length,1);
-  h.paints.shift()();h.paints.shift()();assert.equal(h.edge.style.display,'');
-});
-test('hiding or navigating away restores a pending edge synchronously', () => {
-  const h=edgeHarness();h.navigator.standalone=true;
-  h.events.pageshow();h.advance(120);h.paints.shift()();
-  h.doc.hidden=true;h.events.visibilitychange();assert.equal(h.edge.style.display,'');
-  h.paints.shift()();h.advance(2000);assert.equal(h.paints.length,0);
-  h.doc.hidden=false;h.events.visibilitychange();h.advance(120);
-  assert.equal(h.edge.style.display,'none');h.events.pagehide();assert.equal(h.edge.style.display,'');
-});
-test('ordinary Safari and earlier iOS never toggle the edge', () => {
-  for(const version of ['26.6','27.0']) {
-    const h=edgeHarness(version);h.navigator.standalone=version==='26.6';
-    h.events.pageshow();h.events.resize();h.advance(2000);
-    assert.equal(h.edge.style.display,'');assert.equal(h.paints.length,0);
-  }
+  let writes=0;
+  Object.defineProperty(h.edge.style,'display',{get(){return '';},set(){writes++;}});
+  for(const e of ['pageshow','focus','resize','orientationchange','load','vibetop:wake']) { h.events[e]();h.advance(2000); }
+  h.doc.hidden=true;h.events.visibilitychange();h.doc.hidden=false;h.events.visibilitychange();
+  h.events.pagehide();h.events.pageshow();h.advance(2000);
+  assert.equal(writes,0);assert.equal(h.paints.length,0);
+  assert.equal(h.classes.has('ios27-standalone'),true);
 });
 
 // A launch iOS performs while the app is hidden can leave the web view covering

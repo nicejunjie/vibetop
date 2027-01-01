@@ -32,6 +32,10 @@ does what it is told: fingers, screenshots, rotation. JavaScript runs in the pag
 app's name in the status bar, a handle in the corner); most real ones are in Full Screen Apps, where the bottom inset
 differs (25, not 20). It is in Settings, Multitasking & Gestures. The page starts 32 below the top.
 
+**An older iOS.** Some faults are in one version only. On the Mac: `xcodebuild -downloadPlatform iOS -buildVersion 27.0`
+(8 GB), then `xcrun simctl create "vibetop iPad mini 27.0" "iPad mini (A17 Pro)" com.apple.CoreSimulator.SimRuntime.iOS-27-0`,
+and `--model "iPad mini 27.0"`.
+
 **Traps.**
 - Coordinates are screen points; the page starts below the clock (62 on recent models).
 - While iOS shows its "Paste" question Safari is frozen: only touch and screenshot. `tree`

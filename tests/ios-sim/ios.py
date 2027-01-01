@@ -288,7 +288,8 @@ def start(a):
                         stage + "/", host + ":ios-sim/"], check=True)
     # On its own there: it must outlive a dropped connection.
     run = SSH + [host]
-    last = "pkill -f 'mac.sh .* %d$'; pkill -f 'ios-sim/srv.py %d$'; pkill -f 'test-without-building.*=vibetop %s ' && sleep 3" % (a.port, a.port, a.model)
+    last = "pkill -f 'mac.sh .* %d$'; pkill -f 'ios-sim/srv.py %d$'; id=$(xcrun simctl list devices | grep -F '    vibetop %s (' | grep -oE '[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}' | head -1); "
+    last = (last + "[ -n \"$id\" ] && pkill -f \"test-without-building.*id=$id\" && sleep 3") % (a.port, a.port, a.model)
     subprocess.run(run + ["%s; cd ios-sim && mkdir -p out && rm -f out/start-%d.log; nohup bash mac.sh '%s' %d >out/start-%d.log 2>&1 </dev/null &"
                           % (last, a.port, a.model, a.port, a.port)], check=True)
     phone, end = Phone(a.port), time.time() + 280

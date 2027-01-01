@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_762 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_763 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -785,6 +785,7 @@ _762 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native engine is the default, and the engine switch is a menu](#browser-lite-the-native-engine-is-the-default-and-the-engine-switch-is-a-menu)
 - [A long address is refused by nginx's default server, not by the site's own block](#a-long-address-is-refused-by-nginxs-default-server-not-by-the-sites-own-block)
 - [An iPad mini got the desktop's bars: three lines of usage, one open app, and a key bar with no keyboard](#an-ipad-mini-got-the-desktops-bars-three-lines-of-usage-one-open-app-and-a-key-bar-with-no-keyboard)
+- [The first row blurred under the status bar until a reload: our own recovery caused it](#the-first-row-blurred-under-the-status-bar-until-a-reload-our-own-recovery-caused-it)
 
 <!-- END TOC -->
 
@@ -17656,6 +17657,8 @@ The mechanism comes from WebKit source and an independent iOS 27 device
 experiment, but this exact Vibetop change still needs checking on the
 operator's device.
 
+*(The recovery described next was removed on 2027-01-01: it was the cause. See "The first row blurred under the status bar until a reload".)*
+
 **Intermittent recurrence (2026-10-12, reviewed with Claude Code).** The operator
 reports that the blur can return until reload. Standalone detection is now
 re-probed on lifecycle events, and the fixed candidate is removed/restored across
@@ -28610,7 +28613,23 @@ clock, which iPadOS shows above anyway, and background apps as icons. On its sid
 **Rejected.** `pointer: coarse` for the layout: an iPad with a trackpad reports a fine pointer. One line for the usage upright:
 the bars do not fit beside the numbers.
 
-**Not solved.** The same screenshot shows the first usage row blurred under the status bar. In the iPad mini simulator (iPadOS 27.2)
-`#ios27-top-edge` prevents it: without the class the blur is there, with it never, through keyboard, rotation (also while
-hidden), sign-in pages, reload, background and launch. The iPad ran 27.0 and was installed, with the class on by every
-sign. No fix was guessed.
+The blurred first row in the same screenshot: next entry.
+
+## The first row blurred under the status bar until a reload: our own recovery caused it
+
+**Symptom.** On iOS 27 in the installed app the first row was sharp at launch and blurred some time later, until a reload
+(operator's iPad mini, 27.0, 2027-01-01; on the iPhone reported as "intermittent" since 2026-10-12).
+
+**Cause.** `#ios27-top-edge` makes WebKit fill the strip under the status bar instead of blurring. WebKit samples that edge only
+until the page was touched or scrolled (`Page::canSampleTopFixedContainerEdge`); after that it keeps the edge it has, as long
+as its element is rendered (`Page::updateFixedContainerEdges`). `apph.js` hid the element for two frames after every turn,
+scroll and resume, as a "recovery". Once the page had been used, that threw the edge away and no new one was taken.
+
+**Shown** in the simulator on iPadOS 27.0, by sharpness of the first row in the screenshot: 7.9 at launch, 1.7 after going
+Home, turning and coming back, also after scrolling the page and back. In that state the strip no longer follows the element's
+colour. With the element kept rendered and nothing else changed, the same steps stay sharp. 27.2 does not show the fault.
+
+**Fix.** The recovery is gone; nothing may hide the element while the app runs. A lost edge comes back only with a reload.
+
+**Lesson.** A bug of one iOS version needs that version: `xcodebuild -downloadPlatform iOS -buildVersion 27.0`, see
+`tests/ios-sim/README.md`. The first search ran on 27.2 only and found nothing.

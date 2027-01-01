@@ -270,59 +270,31 @@
     })();
   }
 
-  var edgeState = null, edgeTimer, settleTimers = [];
-  function restoreTopEdge() {
-    var state = edgeState;
-    if (!state) return;
-    edgeState = null;
-    clearTimeout(state.timeout);
-    state.edge.style.display = '';
-  }
-  function refreshTopEdge() {
-    syncTopEdge();
-    if (!ios27 || !standalone || document.hidden || edgeState) return;
-    var edge = document.getElementById && document.getElementById('ios27-top-edge');
-    if (!edge || typeof requestAnimationFrame !== 'function') return;
-    var state = edgeState = { edge: edge, timeout: null };
-    // Restore even if the browser stops delivering animation frames. Stale
-    // callbacks must never restore or clear a subsequent refresh cycle.
-    function restore() { if (edgeState === state) restoreTopEdge(); }
-    state.timeout = setTimeout(restore, 250);
-    edge.style.display = 'none';
-    requestAnimationFrame(function() {
-      if (edgeState !== state) return;
-      requestAnimationFrame(restore);
-    });
-  }
-  function scheduleTopEdge() {
-    clearTimeout(edgeTimer);
-    if (ios27 && standalone && !document.hidden) edgeTimer = setTimeout(refreshTopEdge, 120);
-  }
+  // Never hide #ios27-top-edge, not for a frame: once the page was touched or scrolled
+  // WebKit keeps the edge it has but takes no new one (Page::updateFixedContainerEdges),
+  // so what is taken away blurs the first row until a reload. Hiding and showing it after
+  // every turn, scroll and resume, meant to bring it back, is what lost it.
+  var settleTimers = [];
   function settle() { syncTopEdge(); apply(); }
   function tick() {
-    settle(); scheduleTopEdge();
+    settle();
     settleTimers.forEach(clearTimeout);
     settleTimers = [80, 300, 800, 1800].map(function(ms) { return setTimeout(settle, ms); });
   }
-  function viewportChanged() { settle(); scheduleTopEdge(); }
-  function suspendTopEdge() {
-    clearTimeout(edgeTimer);
-    settleTimers.forEach(clearTimeout); settleTimers = [];
-    restoreTopEdge();
-  }
-  addEventListener('pagehide', suspendTopEdge);
+  function suspend() { settleTimers.forEach(clearTimeout); settleTimers = []; }
+  addEventListener('pagehide', suspend);
   addEventListener('vibetop:wake', tick);
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tick);
   else tick();
   addEventListener('load', tick);
   addEventListener('pageshow', tick);
   addEventListener('focus', tick);
-  document.addEventListener('visibilitychange', function () { if (document.hidden) suspendTopEdge(); else tick(); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) suspend(); else tick(); });
   addEventListener('orientationchange', tick);
-  addEventListener('resize', viewportChanged);
+  addEventListener('resize', settle);
   if (window.visualViewport) {
-    visualViewport.addEventListener('resize', viewportChanged);
-    visualViewport.addEventListener('scroll', viewportChanged);
+    visualViewport.addEventListener('resize', settle);
+    visualViewport.addEventListener('scroll', settle);
   }
   // The full-screen report above starts with no event at all, and so can its end.
   // Re-measure on a slow clock.
