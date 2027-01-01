@@ -663,7 +663,7 @@ class BrowserGateway {
       // `iframe` is the descriptor's word, the same one `nativeDocumentInject` below is handed:
       // one read of the URL's type token for "frame or page", so the header the site is told and
       // the page code the tab is served cannot disagree about which the tab is.
-      headers:upstreamHeaders({headers:req.headers,cookie,referer,destination:parsed.destUrl,
+      headers:upstreamHeaders({element:req.vtFrameElement,headers:req.headers,cookie,referer,destination:parsed.destUrl,
         reqOrigin,navigation:req.vtNavigation||null,method:req.method,iframe:descriptor.iframe}),
       ajax:descriptor.ajax,
       body,
@@ -891,7 +891,9 @@ class BrowserGateway {
   bindChildFrame(req,res,physical,parsed) {
     // A form posted into a frame keeps its method and its body across a 307.
     const posted=req.method==='POST' && this.native;
-    if(req.method!=='GET'&&!posted||req.headers['sec-fetch-dest']!=='iframe'||req.headers['sec-fetch-mode']!=='navigate'
+    // An `<object>` or `<embed>` of another site's picture was given a frame's address, and goes to a picture's.
+    const picture=!!req.vtFrameElement && req.headers['sec-fetch-mode']==='no-cors';
+    if(req.method!=='GET'&&!posted||!picture&&(req.headers['sec-fetch-dest']!=='iframe'||req.headers['sec-fetch-mode']!=='navigate')
       ||req.headers['sec-fetch-site']!=='same-origin'||!urls.parseResourceType(parsed.resourceType).isIframe)return false;
     const owner=this.registry.realm(physical);
     if(!owner||owner.resourceOnly)return false;
@@ -899,14 +901,14 @@ class BrowserGateway {
     const windowId=String(parsed.windowId||'');
     if(windowId.split('~')[0]!==this.registry.realms.contextToken(owner.context))return false;
     let target;
-    try{target=this.registry.scope.run({req},()=>this.url(destination,{resourceType:parsed.resourceType,windowId,context:owner.context}));}
+    try{target=this.registry.scope.run({req},()=>this.url(destination,{resourceType:picture?undefined:parsed.resourceType,windowId,context:owner.context}));}
     catch{deny(res);return true;}
     // Frames created with referrerpolicy=no-referrer reach the child realm
     // with no provable source. This hop already verified it, so admit that
     // exact URL once, briefly, on the same sign-in.
     const now=Date.now();
     for(const [key,grant] of this.frameGrants)if(grant.expires<=now)this.frameGrants.delete(key);
-    if(this.frameGrants.size<1024)this.frameGrants.set(new URL(target).href,{expires:now+60000,lease:req.vtLease,source:owner,
+    if(!picture && this.frameGrants.size<1024)this.frameGrants.set(new URL(target).href,{expires:now+60000,lease:req.vtLease,source:owner,
       // A browser writes `Origin: null` on a post a redirect took to another site, and this redirect is ours.
       origin:posted&&req.headers.origin===physical?owner.origin:null});
     res.writeHead(posted?307:302,{'Location':target,'Cache-Control':'no-store','Referrer-Policy':'strict-origin-when-cross-origin'});res.end();
@@ -1185,7 +1187,7 @@ class BrowserGateway {
     transforms.forcedRequestTransforms['sec-fetch-site'] = (_value,ctx) =>
       navigationFetchSite(ctx.req.vtNavigation,ctx.dest.reqOrigin,ctx.dest.domain);
     transforms.requestTransforms['sec-fetch-dest'] = (value,ctx) =>
-      mainFrameFetchDest(value,ctx.req.headers['sec-fetch-mode'],ctx.dest.isIframe);
+      ctx.req.vtFrameElement || mainFrameFetchDest(value,ctx.req.headers['sec-fetch-mode'],ctx.dest.isIframe);
     transforms.requestTransforms['proxy-authorization'] = () => undefined;
     // The engine decodes gzip, deflate and br to rewrite a body, and zstd where
     // Node's zlib has it (zstd-patch.cjs), so the browser's own Accept-Encoding
@@ -1242,6 +1244,17 @@ class BrowserGateway {
     const physical = this.registry.protocol+'//'+req.headers.host;
     let location; try { location = new URL(req.url,physical); } catch { return deny(res,400); }
     const parsed = urls.parseProxyUrl(physical+req.url);
+    // Fetch Metadata names the element. To every rule here `<frame>` is an iframe, and so are `<object>`
+    // and `<embed>` where the engine marks their addresses as one; the site is told what the browser said.
+    const element=req.headers['sec-fetch-dest'];
+    const framed=!!parsed && !!urls.parseResourceType(parsed.resourceType).isIframe;
+    if(req.headers['sec-fetch-mode']==='navigate' && framed && (element==='frame' || (this.native && ['object','embed'].includes(element)))) {
+      req.vtFrameElement=element;req.headers['sec-fetch-dest']='iframe';
+    } else if(this.native && req.headers['sec-fetch-mode']==='no-cors' 
+      && (['object','embed'].includes(element) || (framed && element==='image'))) {
+      // What the browser shows as a picture it does not navigate to. (WebKit calls that `image` itself.)
+      req.vtFrameElement=element;req.headers['sec-fetch-dest']='image';
+    }
     if(this.registry.isRealm) {
       if(parsed && !upgrade && this.bindChildFrame(req,res,physical,parsed))return true;
       if(parsed) {

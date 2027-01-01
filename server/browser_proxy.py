@@ -411,7 +411,9 @@ class Bridge:
             return self.reply(handler, 401, {"message": "Browser Lite sign-in has ended. Reopen it from Vibetop."})
         except (BrokenPipeError, ConnectionResetError):
             return
-        except (OSError, RuntimeError, http.client.HTTPException):
+        except (OSError, RuntimeError, http.client.HTTPException) as error:
+            logging.getLogger("vibetop").warning("browser-lite %s %s failed: %s: %s", handler.command, handler.path[:60],
+                                                 type(error).__name__, str(error)[:200])
             return self.reply(handler, 503, {"message": "Browser Lite is unavailable. Retry shortly."})
 
     def check_post_origin(self, headers):

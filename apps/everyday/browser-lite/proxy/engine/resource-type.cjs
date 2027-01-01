@@ -55,10 +55,10 @@ function resourceFlags(where = {}) {
   // Mutually exclusive by tag, which is what the measurement showed: no construct asked
   // for two flags, because the combination the source contemplates (a named `target` on
   // an iframe-flagged tag) needs a browser's answer about whether that target exists.
-  if (tag === 'iframe' || tag === 'frame') return {isIframe: true};
+  // An `<object>` or `<embed>` that shows a page is a frame like any other, with a realm of its own.
+  if (['iframe', 'frame', 'object', 'embed'].includes(tag)) return {isIframe: true};
   if (tag === 'form' || tag === 'input' || tag === 'button') return {isForm: true};
   if (tag === 'script') return {isScript: true};
-  if (tag === 'object') return {isObject: true};
   if (tag === 'link' && rel === HTML_IMPORT_REL) return {isHtmlImport: true};
   if (tag === 'link' && (rel === SCRIPT_PRELOAD_REL || (rel === 'preload' && as === SCRIPT_PRELOAD_AS)))
     return {isScript: true};

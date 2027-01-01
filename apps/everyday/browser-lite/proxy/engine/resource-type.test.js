@@ -18,12 +18,13 @@ test('the constructs that say what they are', () => {
       ['button', { tag: 'button', attribute: 'formaction' }],
       ['script', { tag: 'script', attribute: 'src' }],
       ['object', { tag: 'object', attribute: 'data' }],
+      ['embed', { tag: 'embed', attribute: 'src' }],
       ['link[rel=import]', { tag: 'link', attribute: 'href', rel: 'import' }],
       ['link[rel=modulepreload]', { tag: 'link', attribute: 'href', rel: 'modulepreload' }],
       ['link[rel=preload][as=script]', { tag: 'link', attribute: 'href', rel: 'preload', as: 'script' }],
     ].map(([name, where]) => [name, resourceTypeFor(where)])),
     {
-      iframe: 'i', frame: 'i', form: 'f', input: 'f', button: 'f', script: 's', object: 'o',
+      iframe: 'i', frame: 'i', form: 'f', input: 'f', button: 'f', script: 's', object: 'i', embed: 'i',
       'link[rel=import]': 'h', 'link[rel=modulepreload]': 's', 'link[rel=preload][as=script]': 's',
     });
 });

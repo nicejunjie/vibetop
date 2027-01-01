@@ -295,3 +295,10 @@ test('a module worker\'s import is a script, though the browser calls it a worke
   assert.equal(requestedKind('',{dest:'worker',mode:'same-origin'}),'worker');
   assert.equal(requestedKind('',{dest:'worker',mode:'cors'}),'script');
 });
+
+test('a site is told which element asked for the page it is framed in',()=>{
+  const told=(dest,mode,element)=>upstreamHeaders({headers:{'sec-fetch-dest':dest,'sec-fetch-mode':mode},destination:'https://a.example/',iframe:true,element})['sec-fetch-dest'];
+  assert.equal(told('iframe','navigate',null),'iframe');
+  assert.equal(told('iframe','navigate','frame'),'frame');
+  assert.equal(told('image','no-cors','embed'),'embed');
+});

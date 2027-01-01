@@ -197,3 +197,35 @@ def test_a_revoked_session_cannot_restart_a_door(tmp_path):
     with pytest.raises(ValueError, match="expired|revoked"):
         manager.restart(claims)
     assert commands == []
+
+
+def test_commands_sent_together_wait_their_turn(tmp_path):
+    # A heartbeat and a save of the tabs were enough to have the page opened beside them refused.
+    manager, claims, _ = runtime(tmp_path)
+    manager.ready[claims["uid"]] = (claims["epoch"], manager.revision)
+    manager.ensure = lambda claims: None
+    release, running = threading.Event(), []
+    def exchange(uid, command, data):
+        running.append(command)
+        assert release.wait(3)
+        return 200, {}
+    manager._exchange = exchange
+    answers = []
+    threads = [threading.Thread(target=lambda c=c: answers.append(manager.call(claims, c, {})[0]))
+               for c in ("heartbeat", "tabs", "open", "open", "open")]
+    for thread in threads:
+        thread.start()
+    release.set()
+    for thread in threads:
+        thread.join(3)
+    assert answers == [200] * 5 and len(running) == 5
+
+
+def test_a_user_cannot_take_every_slot(tmp_path):
+    manager, claims, _ = runtime(tmp_path)
+    manager.patience = .01
+    while manager.user_slots[claims["uid"]].acquire(blocking=False):
+        pass
+    with pytest.raises(RuntimeError, match="busy"):
+        manager.call(claims, "open", {})
+    assert manager.slots._value > 20

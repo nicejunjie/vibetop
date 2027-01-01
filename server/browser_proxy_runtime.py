@@ -67,7 +67,11 @@ class Runtime:
         self.locks = collections.defaultdict(threading.RLock)
         self.ready = {}
         self.slots = threading.BoundedSemaphore(32)
-        self.user_slots = collections.defaultdict(lambda: threading.BoundedSemaphore(2))
+        # Commands of one user run one at a time (`locks`); this is how many may wait, so that one user
+        # cannot hold every slot. A heartbeat, a save of the tabs and a page being opened are three, and a
+        # phone beside a computer doubles that.
+        self.user_slots = collections.defaultdict(lambda: threading.BoundedSemaphore(8))
+        self.patience = 10
 
     def names(self, uid):
         base = self.prefix + "-" + str(uid)
@@ -292,9 +296,9 @@ TimeoutStopSec=10
             raise ValueError("Invalid browser control")
         uid = claims["uid"]
         slot = self.user_slots[uid]
-        if not slot.acquire(blocking=False):
+        if not slot.acquire(timeout=self.patience):
             raise RuntimeError("Browser control is busy")
-        if not self.slots.acquire(blocking=False):
+        if not self.slots.acquire(timeout=self.patience):
             slot.release()
             raise RuntimeError("Browser control is busy")
         try:

@@ -125,7 +125,7 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * this module a policy that holds no state between requests.
  */
 function upstreamHeaders({headers = {}, cookie = null, referer = null, destination = '', reqOrigin = null,
-  navigation = null, method = 'GET', iframe = false} = {}) {
+  navigation = null, method = 'GET', iframe = false, element = null} = {}) {
   const out = {};
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined || value === null) continue;
@@ -189,7 +189,7 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   // request before either rule ran, so translating what it forwarded cannot loosen the admission
   // it was judged on.
   if (out['sec-fetch-dest']) {
-    out['sec-fetch-dest'] = mainFrameFetchDest(out['sec-fetch-dest'], header(headers, 'sec-fetch-mode'), iframe);
+    out['sec-fetch-dest'] = element || mainFrameFetchDest(out['sec-fetch-dest'], header(headers, 'sec-fetch-mode'), iframe);
   }
   // What the site is offered to encode the page with. Chrome's document request offers
   // `gzip, deflate, br, zstd`, and Lite's tab cannot say that to its own door: the tab reaches

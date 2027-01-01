@@ -503,13 +503,13 @@ test('a frame is a frame whoever wrote its src: one rule, three write paths', ()
   // And the table's typed interfaces are exactly the tags the server types — a drift here is a
   // page whose static frame works and whose script-made one does not.
   const typed = new Set(shim.table.filter(([, , where]) => where && where.iframe).map(([iface]) => iface));
-  assert.deepEqual([...typed], ['HTMLIFrameElement', 'HTMLFrameElement']);
+  assert.deepEqual([...typed], ['HTMLIFrameElement', 'HTMLFrameElement', 'HTMLEmbedElement', 'HTMLObjectElement']);
   const serverFrames = new Set(shim.table.filter(([iface]) => typed.has(iface))
     .map(([iface]) => (iface === 'HTMLIFrameElement' ? 'iframe' : 'frame')));
   for (const tag of serverFrames) assert.equal(resourceTypeFor({ tag }), FRAME, tag);
   for (const [iface, names, where] of shim.table)
     for (const name of names)
-      assert.equal(!!(where && where.iframe), iface === 'HTMLIFrameElement' || iface === 'HTMLFrameElement',
+      assert.equal(!!(where && where.iframe), typed.has(iface),
         iface + '.' + name + ' is typed exactly when it is a frame');
 });
 

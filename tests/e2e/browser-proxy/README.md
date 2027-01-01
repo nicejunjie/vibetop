@@ -40,7 +40,7 @@ VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/br
 ```
 
 `check-frames.py` (native engine) opens one page twice, through Lite and in the same browser without it,
-and compares what 24 kinds of embedded frame see. Chromium logs three 401s there: a sandboxed frame may
+and compares what 30 kinds of embedded frame see. Chromium logs three 401s there: a sandboxed frame may
 not load its first script tags with a cookie, and then loads the same files itself.
 
 The driver uses a loopback CONNECT proxy to resolve only the fixture namespace;

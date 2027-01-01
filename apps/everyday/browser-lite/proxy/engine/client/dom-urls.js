@@ -133,7 +133,7 @@
     ['HTMLStyleElement', ['href']],
     ['HTMLIFrameElement', ['src'], {iframe: true}],
     ['HTMLFrameElement', ['src'], {iframe: true}],
-    ['HTMLEmbedElement', ['src']],
+    ['HTMLEmbedElement', ['src'], {iframe: true}],
     ['HTMLSourceElement', ['src']],
     ['HTMLTrackElement', ['src']],
     // `src` is the media interface's, not `HTMLVideoElement`'s, and a property is spelled the way
@@ -144,7 +144,7 @@
     ['HTMLInputElement', ['src','formAction']],
     ['HTMLButtonElement', ['formAction']],
     ['HTMLFormElement', ['action']],
-    ['HTMLObjectElement', ['data']],
+    ['HTMLObjectElement', ['data'], {iframe: true}],
     // Candidate lists, not URLs: patched only when the shim was built with the door's
     // `srcset` scanner to split them with, and marked so both the property path and the
     // attribute pair run the list through it instead of wrapping the whole value as one URL.
@@ -174,7 +174,7 @@
   // property table (which knows an interface), `setAttribute` (which knows an element's
   // `tagName`) and the HTML sink's scanner (which knows a tag) — and one rule has to answer
   // all three, because a frame is a frame whoever wrote its `src`.
-  const IFRAME_TAGS = new Set(['iframe', 'frame']);
+  const IFRAME_TAGS = new Set(['iframe', 'frame', 'object', 'embed']);
   const frameConstruct = where => !!(where
     && (where.iframe === true || IFRAME_TAGS.has(String(where.tag || '').toLowerCase())));
 

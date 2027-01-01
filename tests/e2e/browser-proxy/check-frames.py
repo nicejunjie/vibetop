@@ -10,7 +10,8 @@ from playwright.async_api import async_playwright
 
 FRAMES = ['served', 'served-sandboxed', 'sandboxed', 'property', 'attribute', 'property-sandboxed', 'markup',
           'written', 'appended', 'blob', 'inner', 'touched', 'moved', 'clicked', 'posted', 'moved-away', 'clicked-away', 'posted-away',
-          'redirected', 'linked', 'filled', 'blob-markup', 'blob-replaced', 'sandboxed-inner']
+          'redirected', 'linked', 'filled', 'blob-markup', 'blob-replaced', 'sandboxed-inner',
+          'frameset', 'frameset-away', 'object', 'object-away', 'embed', 'object-set']
 # Lite shows the page in a `blob:` as `srcdoc`, whose address and base are the page's around it.
 BLOB = {'name', 'self', 'parentHref', 'pingFrom', 'sender', 'missing'}
 READ = '()=>({reports:window.reports,senders:window.senders,markup:window.markupRead})'
@@ -40,6 +41,7 @@ async def main():
             plain = await context.new_page()
             await plain.goto('http://a.source-one.test/frames')
             expected = await collect(plain)
+            pictures = await plain.evaluate('()=>window.pictures')
             page = await context.new_page()
             page.on('pageerror', lambda e: print('PAGE ERROR', str(e)[-200:], flush=True))
             page.on('response', lambda r: print('HTTP', r.status, r.url[:200], flush=True) if r.status >= 400 else None)
@@ -50,6 +52,7 @@ async def main():
             await stage.evaluate("()=>{const a=document.createElement('a');a.href='/frames';document.body.appendChild(a);a.click()}")
             await stage.wait_for_function("()=>document.title==='Frames'", timeout=15000)
             seen = await collect(stage)
+            shown = await stage.evaluate('()=>window.pictures')
             clean_markup = (await stage.evaluate(READ))['markup']
             # A blank window whose runtime is taken back is the browser's own again, whatever a shim patches.
             # (Playwright's WebKit gives every window a GestureEvent of its own, so the untouched one is asked too.)
@@ -67,9 +70,11 @@ async def main():
             await browser.close()
         wrong = [f'{name}.{key}: {seen[name].get(key)!r}, the browser says {value!r}'
                  for name in FRAMES for key, value in expected[name].items() if seen[name].get(key) != value and (not name.startswith('blob') or name == 'blob-replaced' or key in BLOB)]
+        wrong += [f'picture {name}: {shown.get(name)}, the browser says {pictures.get(name)}' for name in {**pictures, **shown} if shown.get(name) != pictures.get(name)]
         if not clean_markup:
             wrong.append('innerHTML shows the page what Lite added to a blob: frame')
         if os.environ.get('VT_SHOW'):
+            print(json.dumps(pictures, indent=1))
             print(json.dumps(expected, indent=1))
         assert not any('missing' in expected[name] for name in FRAMES), {n: expected[n] for n in FRAMES if 'missing' in expected[n]}
         assert not left, left

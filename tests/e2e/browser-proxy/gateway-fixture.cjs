@@ -394,6 +394,12 @@ const source = http.createServer(async (req,res) => {
     res.setHeader('Content-Type','text/html');res.end('<!doctype html><a id="a" href="'+to+'">on</a><form id="f" method="post" action="'+to+'"></form><script>setTimeout(()=>{'
       +({script:"location.href=document.getElementById('a').href",link:"document.getElementById('a').click()",form:"document.getElementById('f').submit()"})[how]+'},50)</script>');return;
   }
+  if (req.url === '/pixel.png') {res.setHeader('Content-Type','image/png');res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64'));return;}
+  if (req.url === '/frames-set') {
+    res.setHeader('Content-Type','text/html');
+    res.end('<!doctype html><title>set</title><script>addEventListener("message",e=>{if(e.source===parent)return;if(e.data.ready)e.source.postMessage("ping "+e.data.ready,"*");else parent.postMessage(e.data,"*")})</script>'
+      +'<frameset cols="50%,50%"><frame src="/frames-plain?name=frameset"><frame src="http://b.source-two.test/frames-plain?name=frameset-away"></frameset>');return;
+  }
   if (req.url === '/frames') {
     const attribute=text=>text.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
     res.setHeader('Content-Type','text/html');
@@ -432,6 +438,13 @@ const source = http.createServer(async (req,res) => {
       for(const [name,origin,how] of [['moved','','script'],['clicked','','link'],['posted','','form'],['moved-away','http://b.source-two.test','script'],['clicked-away','http://b.source-two.test','link'],['posted-away','http://b.source-two.test','form']])
         add(f=>{f.src='/frames-go?how='+how+'&to='+encodeURIComponent(origin+'/frames-plain?name='+name)});
       add(f=>{f.src='/frames-redirect'});
+      add(f=>{f.src='/frames-set'});
+      holder.appendChild(document.createElement('p')).innerHTML='<object data="/frames-plain?name=object" type="text/html"></object><object data="http://b.source-two.test/frames-plain?name=object-away" type="text/html"></object><embed src="/frames-plain?name=embed" type="text/html">';
+      window.pictures={};
+      for(const tag of ['object','embed'])for(const site of ['','http://c.source-three.test'])for(const file of ['/pixel.png','/image.svg','/missing.png']){
+        const e=document.createElement(tag),name=tag+site+file;e.onload=()=>{pictures[name]='load'};e.onerror=()=>{pictures[name]='error'};
+        e[tag==='object'?'data':'src']=site+file;e.type=file.endsWith('svg')?'image/svg+xml':'image/png';document.body.appendChild(e)}
+      const object=document.createElement('object');object.type='text/html';object.data='/frames-plain?name=object-set';document.body.appendChild(object);
       add(f=>{f.name='linked'});add(f=>{f.name='filled'});
       const a=document.createElement('a');a.target='linked';a.href='http://b.source-two.test/frames-plain?name=linked';document.body.appendChild(a);a.click();
       const form=document.createElement('form');form.target='filled';form.method='post';form.action='http://b.source-two.test/frames-plain?name=filled';

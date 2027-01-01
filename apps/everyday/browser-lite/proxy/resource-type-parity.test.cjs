@@ -88,10 +88,12 @@ test('the old engine\'s server pass types these constructs this way (measured, n
       html+' — if this changed, the engine moved its rule and the native table has to be re-measured');
 });
 
+// The one place the two differ: the door refused both as the old engine types them, and they are frames.
+const FRAMED=new Set(['object','embed']);
 test('and the native table says the same thing for the same place',()=>{
   for(const {html,asks} of CASES)
     for(const ask of asks)
-      assert.equal(resourceTypeFor(ask.where),ask.type||null,`${html} at ${ask.where.tag}[${ask.where.attribute}]`);
+      assert.equal(resourceTypeFor(ask.where),FRAMED.has(ask.where.tag)?'i':ask.type||null,`${html} at ${ask.where.tag}[${ask.where.attribute}]`);
 });
 
 test('a named target makes nothing an iframe on the server, whatever the source says',()=>{

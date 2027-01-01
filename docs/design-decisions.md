@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_757 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_759 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -780,6 +780,8 @@ _757 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a frame with no address gets its runtime from its parent, and can give it back](#browser-lite-a-frame-with-no-address-gets-its-runtime-from-its-parent-and-can-give-it-back)
 - [Browser Lite: a module worker's own script is an import of ours, and the site's module is one address](#browser-lite-a-module-workers-own-script-is-an-import-of-ours-and-the-sites-module-is-one-address)
 - [Browser Lite: a 304 we dressed up as text made the browser drop its cached script](#browser-lite-a-304-we-dressed-up-as-text-made-the-browser-drop-its-cached-script)
+- [Browser Lite: pages in `<frame>`, `<object>` and `<embed>` were refused](#browser-lite-pages-in-frame-object-and-embed-were-refused)
+- [Browser Lite: "The page could not be opened" when three things were asked at once](#browser-lite-the-page-could-not-be-opened-when-three-things-were-asked-at-once)
 
 <!-- END TOC -->
 
@@ -28490,7 +28492,7 @@ The bundle also goes after the doctype now: before it, pages without `<html>` or
 
 **Rejected.** Dropping `sandbox` as the old engine does. Loading the bundle in every blank frame: it arrives after the
 page's next statement, which already uses the frame.
-`tests/e2e/browser-proxy/check-frames.py` compares 24 kinds of frame with a browser without Lite.
+`tests/e2e/browser-proxy/check-frames.py` compares 30 kinds of frame with a browser without Lite.
 
 ## Browser Lite: a module worker's own script is an import of ours, and the site's module is one address
 
@@ -28535,4 +28537,27 @@ a default `text/plain; charset=utf-8`, and a 304's headers replace those of the 
 
 **Fix.** `native-serve.cjs` passes on an answer without a body (304, 204, 205, any `HEAD`). A type the site does repeat still gets
 our charset, because the copy kept is the rewritten one.
+
+## Browser Lite: pages in `<frame>`, `<object>` and `<embed>` were refused
+
+**Symptom.** A page built from a `<frameset>` showed "Browser request unavailable" in each pane, in Chromium and on both
+engines. Pages, PDFs and SVGs in an `<object>` or `<embed>` did not show in any browser.
+
+**Cause.** `Sec-Fetch-Dest` names the element (`frame`, `object`, `embed`), and every rule of the gate asks for `iframe`. WebKit
+says `iframe` for a `<frame>`, which hid it. The other two also had addresses typed as a resource, so the page had no realm.
+
+**Fix.** The native engine types `<object>` and `<embed>` addresses as a frame's, and `gateway.cjs` reads the three names as
+`iframe` once, at the door, for such an address only. The site is told the real name. The same elements show pictures, which are
+not navigations (WebKit calls them `image`): one of another site is sent on to that site's picture address.
+`check-frames.py` compares all of it with a browser without Lite, now 30 kinds of frame and 12 pictures.
+
+## Browser Lite: "The page could not be opened" when three things were asked at once
+
+**Symptom.** Opening a page now and then failed at once with that bar, and Retry worked. Nothing was logged.
+
+**Cause.** The manager let one user have two control commands at a time and refused a third with a 503. A heartbeat, a save of
+the tabs and a page being opened are three, and two devices make that common.
+
+**Fix.** Commands of one user still run one at a time, but up to eight wait, ten seconds at most. The reason behind a 503 is now
+in the manager's log.
 
