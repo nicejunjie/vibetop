@@ -16,7 +16,9 @@
 const { test, expect } = require('@playwright/test');
 const { openApp, openStartMenu } = require('../helpers');
 
-const TABLET = ['ipad-pro-11', 'ipad-pro-11-landscape', 'ipad-gen-11'];
+// ipad-gen-11 is upright and under 800 wide: one app at a time there, like a phone.
+const TABLET = ['ipad-pro-11', 'ipad-pro-11-landscape'];
+const SMALL = { width: 744, height: 1101 }, SMALL_TURNED = { width: 1133, height: 712 };   // iPad mini, installed
 
 // Enable window mode before any script on the page runs, so the first render is
 // already in window mode (toggling afterwards races the desktop-state fetch).
@@ -68,11 +70,24 @@ test.describe('window mode', () => {
     test.skip(!TABLET.includes(info.project.name), 'tablet lanes only');
     await page.goto('/');
     await openApp(page, 'notes');
-    // iPad gen 11 portrait is 656x944 — under the OLD `max>=1000 || w>=900` gate,
-    // so window mode silently switched itself off when that iPad was rotated.
     expect(await page.evaluate(() => document.body.classList.contains('wm'))).toBe(true);
     await expect(page.locator('#win-notes')).toHaveClass(/floating/);
     await expect(page.locator('#win-notes .win-titlebar')).toBeVisible();
+  });
+
+  test('a small tablet: windows on its side, one app at a time upright, and back', async ({ page }, info) => {
+    test.skip(!TABLET.includes(info.project.name), 'tablet lanes only');
+    await page.setViewportSize(SMALL_TURNED);
+    await page.goto('/');
+    await openApp(page, 'notes');
+    await expect(page.locator('#win-notes')).toHaveClass(/floating/);
+    await expect(page.locator('#wm-btn')).toBeVisible();
+    await page.setViewportSize(SMALL);
+    await expect(page.locator('#win-notes')).not.toHaveClass(/floating/);
+    await expect(page.locator('#wm-btn')).toBeHidden();
+    await expect(page.locator('#sd-btn')).toBeHidden();
+    await page.setViewportSize(SMALL_TURNED);
+    await expect(page.locator('#win-notes')).toHaveClass(/floating/);
   });
 
   test('phones never get windows even with the flag on', async ({ page }, info) => {

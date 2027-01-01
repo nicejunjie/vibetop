@@ -38,6 +38,12 @@ BAR = """(function () {
   return b; })()"""
 
 
+def clock(p):
+    """Where the page starts on the upright screen: under the clock, on an iPad in Safari under its toolbar."""
+    w, h, page = p.js("[screen.width, screen.height, innerHeight]")
+    return h - page if w >= 600 else 62 if h > 736 else 20
+
+
 def check(p, out):
     """Long-press, paste and the keyboard, in Safari and in the installed app."""
     bad = []
@@ -53,7 +59,7 @@ def check(p, out):
         p.do("clipboard", text="PASTED text")
         start()
         w, top = p.js("[innerWidth, screen.height - innerHeight]")
-        inset = 62 if p.js("screen.height") > 736 else 20     # where the page starts under the clock
+        inset = clock(p)
         inset = p.js("window.__inset || 0") or inset
         for up in (False, True):
             name = "%s, keyboard %s: " % (mode, "up" if up else "down")
@@ -126,7 +132,7 @@ def table(p, out):
         p.js("(localStorage.removeItem('vibetop:tip:files-addr:v1'), 1)")
         p.app("files")
         want(p.until("!!document.querySelector('.vibe-coach')"), mode + ": Files shows its tip")
-        inset = 62 if p.js("screen.height") > 736 else 20      # a phone with a Home button: a low clock
+        inset = clock(p)
         inset = p.js("window.__inset || 0") or inset
         row = "[].find.call(L.document.querySelectorAll('.row'), function (r) { return /results.csv/.test(r.textContent); })"
         p.until(TABLE % ("!!" + row))
@@ -229,7 +235,7 @@ def limit(p, out):
         p.app("terminal")
         p.until(LIMIT % "!!T && !!$('.tab.active')")
         time.sleep(1)
-        inset = 62 if p.js("screen.height") > 736 else 20
+        inset = clock(p)
         t("(T.__sent = [], T.__f = T.fetch, T.fetch = function (u, o) { if (o && o.method === 'POST') T.__sent.push(o.body); return T.__f.apply(T, arguments); }, 1)")
         tap("#sched-btn")
         want(p.until(LIMIT % "seen('#sp-limit') && /Claude.s limit resets/.test($('#sp-limit').textContent)"), name + "the form offers the reset")

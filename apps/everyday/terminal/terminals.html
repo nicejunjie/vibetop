@@ -61,6 +61,13 @@
     transition: background 0.1s, color 0.1s;
   }
   .tab .close:hover { background: #ff4444; color: #fff; }
+  /* A tablet: × was a 16px grey speck in the corner. It gets the tab's whole right
+     end, and the empty left side goes, so more tabs fit upright. */
+  @media (pointer: coarse) and (min-width: 600px) and (min-height: 400px) {
+    .tab { padding: 10px 32px 10px 14px; min-width: 96px; }
+    .tab .close { top: 0; bottom: 0; right: 0; width: 30px; height: auto; font-size: 16px; color: #9dbfa6; }
+    .tab.active .close { color: #e6ffec; }
+  }
   .tab-add {
     align-self: stretch; flex-shrink: 0;
     display: flex; align-items: center; justify-content: center;

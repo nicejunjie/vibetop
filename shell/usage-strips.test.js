@@ -571,6 +571,24 @@ test('a phone keeps the countdown as long as it can, then empties it', () => {
   assert.ok(h.dims.every((d) => d.hidden === false), 'emptied, never hidden: the cell must stay');
 });
 
+test('a tablet only chooses text: the stylesheet gives every plan the same width', () => {
+  const h = fitHarness(false, 5);
+  h.sandbox.matchMedia = (q) => ({ matches: q === h.sandbox.VT_TABLET_MQ });
+  h.sandbox.document.body = { classList: { contains: (c) => c === 'is-touch' } };
+  const rows = [{ scrollWidth: 50, clientWidth: 50 }];
+  const all = h.wrap.querySelectorAll;
+  h.wrap.querySelectorAll = (s) => (/, /.test(s) ? rows : all(s));
+  h.sandbox.vtFitUsage();
+  assert.deepEqual(h.text(), ['2h 10m', '3d 4h'], 'never the long form, however the lines wrap');
+  assert.ok(!h.classes.has('tight'));
+  rows[0].scrollWidth = 60;
+  h.sandbox.vtFitUsage();
+  assert.deepEqual(h.text(), ['2h10m', '3d4h']);
+  assert.ok(h.classes.has('tight'), 'the name goes before a number does');
+  assert.ok(shell.includes('@media ' + h.sandbox.VT_TABLET_MQ + ' {'), 'the same query on both sides');
+  assert.match(shell, /body\.is-touch \.cu-strips \{ display: grid; grid-auto-flow: column; grid-auto-columns: minmax\(0, 1fr\)/);
+});
+
 // "1m ago" at the end of every row cost a phone a whole column to say the
 // reading was current (user, 2026-11-26). A current row now says nothing; an
 // old one is greyed, and the age moved to the name's tooltip.

@@ -28,6 +28,10 @@ serves it on the Mac's localhost with made-up data (`data.py`) and a fake termin
 (`fake.js`), so no live terminal is touched. `Tests/Agent.swift` runs in the simulator and
 does what it is told: fingers, screenshots, rotation. JavaScript runs in the page itself.
 
+**iPad.** `--model "iPad mini (A17 Pro)"` works too, upright and on its side. A new one starts in "Windowed Apps" (the
+app's name in the status bar, a handle in the corner); most real ones are in Full Screen Apps, where the bottom inset
+differs (25, not 20). It is in Settings, Multitasking & Gestures. The page starts 32 below the top.
+
 **Traps.**
 - Coordinates are screen points; the page starts below the clock (62 on recent models).
 - While iOS shows its "Paste" question Safari is frozen: only touch and screenshot. `tree`

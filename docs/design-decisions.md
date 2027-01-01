@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_761 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_762 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -784,6 +784,7 @@ _761 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: "The page could not be opened" when three things were asked at once](#browser-lite-the-page-could-not-be-opened-when-three-things-were-asked-at-once)
 - [Browser Lite: the native engine is the default, and the engine switch is a menu](#browser-lite-the-native-engine-is-the-default-and-the-engine-switch-is-a-menu)
 - [A long address is refused by nginx's default server, not by the site's own block](#a-long-address-is-refused-by-nginxs-default-server-not-by-the-sites-own-block)
+- [An iPad mini got the desktop's bars: three lines of usage, one open app, and a key bar with no keyboard](#an-ipad-mini-got-the-desktops-bars-three-lines-of-usage-one-open-app-and-a-key-bar-with-no-keyboard)
 
 <!-- END TOC -->
 
@@ -28588,3 +28589,28 @@ restarts. `check-engine-menu.py` covers it.
   there would get a duplicate directive, and nginx would refuse to start.
 - **Test:** `test_browser_proxy_render.py` starts nginx and sends a 30k address. Looking for the directive in the text is what
   let this through before.
+
+## An iPad mini got the desktop's bars: three lines of usage, one open app, and a key bar with no keyboard
+
+**Symptom (2027-01-01, a screenshot).** Upright, the usage pills took three lines of three different widths; on its side two. The
+open apps were a 139px slot showing "rminal" and half of the next one. On its side the esc/tab key bar lay over the taskbar
+with no keyboard up, for good.
+
+**Cause.** 744px is wider than every phone breakpoint (680/736), so the desktop's layout applied, and everything but the open
+apps is unshrinkable there. The row also shrank without an event, when the stats got a line per GPU, so the app in front stayed
+scrolled out. The key bar: while an iPad turns, the new width is reported before the new height. 1101 was remembered as the
+no-keyboard height of the 1133px width, whose real one is 712, so every later reading looked like a keyboard.
+
+**Fix.** A tablet layout on `body.is-touch`, different for the two ways up. Usage: a grid of equal columns whatever the plan is
+called, one line on its side, a two-line card (5h over wk) upright; the columns inside are fixed too, so the bars are equally
+long. Upright under 800px it works like a phone: no window buttons (and no windows; they return when it is turned back), no
+clock, which iPadOS shows above anyway, and background apps as icons. On its side names turn to icons only when they do not fit.
+`VibeKeybar.capBase` limits a baseline to what the screen has at that width, which also repairs a wrong one already stored.
+
+**Rejected.** `pointer: coarse` for the layout: an iPad with a trackpad reports a fine pointer. One line for the usage upright:
+the bars do not fit beside the numbers.
+
+**Not solved.** The same screenshot shows the first usage row blurred under the status bar. In the iPad mini simulator (iPadOS 27.2)
+`#ios27-top-edge` prevents it: without the class the blur is there, with it never, through keyboard, rotation (also while
+hidden), sign-in pages, reload, background and launch. The iPad ran 27.0 and was installed, with the class on by every
+sign. No fix was guessed.

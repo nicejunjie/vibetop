@@ -148,6 +148,7 @@ function vtUsageAgeTitle(d) {
 // a form — "2h 10m (2:30 PM)" over "4h02m" reads as two different displays.
 //   desktop: full ("2h 10m (2:30 PM)"); if the strips wrap onto more than one
 //            line, the countdown alone — but only if that saves a line.
+//   tablet:  a cell of its own, the same width for every plan.
 //   phone:   countdown ("2h 10m"), then "2h10m", then the same with the gaps
 //            closed up, and only then no reset text at all.
 //            A tap swaps the countdown for the clock time for a few seconds.
@@ -155,6 +156,8 @@ function vtUsageAgeTitle(d) {
 // grid cell, and taking a cell out slides every later column one place left.
 // A phone on its side: one line for every plan. Same query as desktop.html.
 var VT_SHORT_MQ = '(orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
+// A tablet, with body.is-touch. Same query as desktop.html.
+var VT_TABLET_MQ = '(min-width: 681px) and (min-height: 501px)';
 var vtUsageAt = false, vtUsageAtTimer = null;
 function vtFitUsage() {
   var wrap = document.getElementById('cu-strips');
@@ -173,6 +176,19 @@ function vtFitUsage() {
       if (tops.indexOf(rows[i].offsetTop) < 0) tops.push(rows[i].offsetTop);
     }
     return tops.length;
+  }
+  // A tablet: the stylesheet gives every plan the same width and a place for each
+  // number, so only the text is chosen here: the countdown, or the clock time
+  // for a few seconds after a tap.
+  if (window.matchMedia(VT_TABLET_MQ).matches && document.body.classList.contains('is-touch')) {
+    var over = function() {
+      var rows = wrap.querySelectorAll('.cu-strip:not([hidden]), .cu-strip:not([hidden]) .cu-dim');
+      for (var i = 0; i < rows.length; i++) if (rows[i].scrollWidth > rows[i].clientWidth + 1) return true;
+      return false;
+    };
+    show(vtUsageAt ? 'at' : 'mid', false);
+    if (over()) show(vtUsageAt ? 'at' : 'min', true);
+    return;
   }
   var short = window.matchMedia(VT_SHORT_MQ).matches;
   if (!narrow && !short) {

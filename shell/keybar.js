@@ -68,7 +68,20 @@
     return { kbUp: kbUp, barTop: barTop, lift: lift };
   }
 
-  var api = { compute: compute, KB_GAP: KB_GAP, PAD: PAD };
+  // While an iPad turns, the new width comes first and the height still is the old one.
+  // That height was remembered as the no-keyboard height of the new orientation, for
+  // good: on its side the key bar lay over the taskbar with no keyboard up. So no
+  // baseline is taller than the screen is at that width. Split View (a width that is
+  // neither side of the screen) has no such limit.
+  function capBase(h, w, screen) {
+    var a = (screen && screen.width) || 0, b = (screen && screen.height) || 0;
+    if (!a || !b) return h;
+    if (w === Math.max(a, b)) return Math.min(h, Math.min(a, b));
+    if (w === Math.min(a, b)) return Math.min(h, Math.max(a, b));
+    return h;
+  }
+
+  var api = { compute: compute, capBase: capBase, KB_GAP: KB_GAP, PAD: PAD };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.VibeKeybar = api;
 })(typeof self !== 'undefined' ? self : this);

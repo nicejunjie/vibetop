@@ -10,7 +10,7 @@
  */
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { compute, PAD } = require("./keybar.js");
+const { compute, capBase, PAD } = require("./keybar.js");
 
 const BAR_H = 50;
 
@@ -149,4 +149,16 @@ test("iOS 27 iPhone 18 Pro (baseH 714): closed, open-sparse, open-dense", () => 
   assert.equal(dense.lift, 291);      // (648 + PAD) - 361
   // and the post-lift content really leaves PAD clearance above the bar:
   assert.equal(648 - dense.lift + PAD, dense.barTop);
+});
+
+test("a baseline is never taller than the screen at that width", () => {
+  // iPad mini, installed (simulator, 2027-01-01): 744x1101 upright, 1133x712 on its side.
+  // While it turned, width 1133 was seen with the old height, and 1101 was remembered.
+  const mini = { width: 744, height: 1133 };
+  const base = capBase(1101, 1133, mini);
+  assert.equal(compute({ innerH: 712, vvH: 712, vvTop: 0, baseH: base, barH: BAR_H }).kbUp, false);
+  assert.equal(compute({ innerH: 712, vvH: 318, vvTop: 0, baseH: base, barH: BAR_H }).kbUp, true);
+  assert.equal(capBase(1101, 744, mini), 1101);
+  assert.equal(capBase(1101, 560, mini), 1101, "Split View: no limit known");
+  assert.equal(capBase(894, 440, undefined), 894);
 });

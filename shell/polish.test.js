@@ -136,6 +136,7 @@ test('a phone turned with the keyboard up still knows the keyboard is up', () =>
   const src = shell.slice(shell.indexOf('      if (w !== baseW) {'), shell.indexOf('      // Typing while the keyboard is still rising'));
   const store = { 874: 154 };                       // learned wrong by an older version
   const turn = new Function('w', 'curH', 'document', 'store', `var baseW = 402, baseH = 812;
+    function capBase(h) { return h; }
     function priorsLoad() { baseH = Math.max(baseH, store[baseW] || 0); } function priorsSaveBase() { store[baseW] = baseH; }
     ${src}; return baseH;`);
   assert.equal(turn(874, () => 154, { documentElement: { clientHeight: 402 } }, store), 402);

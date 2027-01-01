@@ -33,8 +33,8 @@ FIXED = {
         "ok": True, "open": [], "active": None, "running": ["terminal"], "reset_epoch": 1, "close_targets": [],
         "sys_stats": True, "usage_show": True, "claude_usage": True, "codex_usage": True, "agy_usage": True,
         "claude": usage(.42, .3), "codex": usage(.2, .6), "agy": usage(.1, .9), "terminals_running": 5, "warnings": [],
-        "system": {"cpu": {"pct": 37, "temp": 61}, "gpus": [{"pct": 88, "temp": 71}],
-                   "mem": {"used": 41.2e9, "total": 128e9, "used_gb": 41.2, "total_gb": 128}}},
+        "system": {"cpu_percent": 18, "cpu_temp": 86, "memory_used_gb": 100, "memory_total_gb": 121, "gpus": [
+            {"id": "gpu%d" % i, "name": "GPU", "integrated": False, "percent": 100, "temp": 65 - i, "vram_used_gb": 24, "vram_total_gb": 24} for i in (1, 2)]}},
     "/api/terminals/names": {"ok": True, "order": [1, 2, 3, 4, 5], "names": {
         "1": "claude", "2": "a-very-long-descriptive-terminal-name", "3": "\u6784\u5efa\u670d\u52a1\u5668", "4": "deploy"}},
     "/api/terminals/status": {"running": [1, 2, 3, 4, 5], "unprotected": [], "order": [1, 2, 3, 4, 5], "schedules": [

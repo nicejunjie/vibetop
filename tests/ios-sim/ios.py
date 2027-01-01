@@ -118,14 +118,15 @@ class Phone:
         time.sleep(1)
         self.do("home")                     # and to its first page
         time.sleep(1)
-        w = 300
         for _ in range(3):
-            m = re.search(r"Icon, [^\n]*{{(-?[\d.]+), [^}]*}, {([\d.]+),[^\n]*'Vibetop'", self.tree("home"))
+            tree = self.tree("home")
+            m = re.search(r"Icon, [^\n]*{{(-?[\d.]+), [^}]*}, {([\d.]+),[^\n]*'Vibetop'", tree)
             if not m:
                 return False
-            if 0 <= float(m.group(1)) < 360 and float(m.group(2)):   # on a page not drawn yet it is all 0
+            wide = float(re.search(r"{{0\.0, 0\.0}, {([\d.]+),", tree).group(1))
+            if 0 <= float(m.group(1)) < wide - 40 and float(m.group(2)):   # on a page not drawn yet it is all 0
                 return True
-            self.swipe(w, 300, 20, 300, .15)
+            self.swipe(wide * .8, 300, 20, 300, .15)
             time.sleep(1)
         return False
 
@@ -134,7 +135,8 @@ class Phone:
         if self.icon():
             return
         self.open(app=None)
-        for label in ("MoreMenuButton", "Share", "View More", "Add to Home Screen", "Add"):
+        steps = ("MoreMenuButton", "Share", "View More", "Add to Home Screen", "Add")
+        for label in steps[self.js("Math.min(screen.width, screen.height) >= 600"):]:      # an iPad has Share in its toolbar
             self.ok("tapLabel", label=label)
             time.sleep(2)
 
@@ -173,7 +175,7 @@ class Phone:
 
     def keyboard(self, up, seconds=15):
         """Until the soft keyboard is up (or down), then let the page settle."""
-        ok = self.until("(visualViewport.height < screen.height * .65) === %s" % str(up).lower(), seconds)
+        ok = self.until("(visualViewport.height < screen.height * (Math.min(screen.width, screen.height) >= 600 ? .75 : .65)) === %s" % str(up).lower(), seconds)
         time.sleep(1)
         return ok
 

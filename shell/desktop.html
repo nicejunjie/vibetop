@@ -1399,6 +1399,58 @@
     .cu-strips.tight .cu-bar { display: none; }
   }
 
+  /* === A tablet ===
+     Wide enough for the desktop layout, but too narrow for a desktop's worth of
+     bars: on an iPad mini the usage pills took three lines upright and two on its
+     side, and the open apps were a 139px slot showing "rminal" and half of the
+     next one. Body.is-touch, not pointer:coarse: an iPad with a trackpad reports
+     a fine pointer. usage-strips.js VT_TABLET_MQ is the same query. */
+  @media (min-width: 681px) and (min-height: 501px) {
+    body.is-touch { --tb: calc(54px + env(safe-area-inset-bottom) / 2); }
+    body.is-touch .taskbar { padding-bottom: calc(env(safe-area-inset-bottom) / 2); }
+    body.is-touch .task-app .close { width: 28px; height: 28px; font-size: 17px; margin-left: 0; }
+    body.is-touch .task-app { padding-right: 5px; }
+    /* vtFitTaskbar(): the names do not fit. Only the app in front keeps its name
+       and its ×, as on a phone. */
+    .task-apps.crowded .task-app:not(.active) { width: 42px; padding: 0; gap: 0; justify-content: center; }
+    .task-apps.crowded .task-app:not(.active) .name, .task-apps.crowded .task-app:not(.active) .close { display: none; }
+    .task-apps.crowded .task-app:not(.active) .icon { font-size: 26px; }
+    /* Still too many: fade the side that goes on, so a cut icon reads as "more". */
+    .task-apps.more-l { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px); mask-image: linear-gradient(to right, transparent, #000 28px); }
+    .task-apps.more-r { -webkit-mask-image: linear-gradient(to left, transparent, #000 28px); mask-image: linear-gradient(to left, transparent, #000 28px); }
+    .task-apps.more-l.more-r { -webkit-mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
+    /* Usage: every plan the same width, whatever its name or numbers, and every
+       column inside fixed, so the bars are as long as each other too. On its side:
+       one line. Turning a plan off is in Start > Plan Limits. */
+    body.is-touch .cu-strips { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+    body.is-touch .cu-strip { gap: 8px; padding: 1px 8px; overflow: hidden; }
+    body.is-touch .cu-x, body.is-touch .cu-long { display: none; }
+    body.is-touch .cu-short { display: inline; }
+    body.is-touch .cu-brand { flex: none; width: 58px; min-width: 0; }
+    body.is-touch .cu-seg, body.is-touch .cu-seg ~ .cu-seg { flex: 1 1 0; gap: 4px; margin: 0; }
+    body.is-touch .cu-lbl { flex: none; width: 17px; }
+    body.is-touch .cu-bar { flex: 1 1 0; width: auto; min-width: 12px; }
+    body.is-touch .cu-pct { flex: none; width: 33px; min-width: 0; }
+    body.is-touch .cu-dim { flex: none; width: 54px; }
+    body.is-touch .cu-msg, body.is-touch .cu-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    /* vtFitUsage(): narrower still. The logo names the plan, and "2h 11m" closes up. */
+    body.is-touch .cu-strips.tight .cu-long, body.is-touch .cu-strips.tight .cu-short { display: none; }
+    body.is-touch .cu-strips.tight .cu-brand { width: 13px; }
+  }
+  /* Upright: one card per plan, 5h above wk. */
+  @media (orientation: portrait) and (min-width: 681px) and (max-width: 1100px) and (min-height: 501px) {
+    body.is-touch .cu-strip {
+      display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; align-items: center; padding: 3px 10px;
+    }
+    body.is-touch .cu-brand { grid-column: 1; grid-row: 1 / span 2; }
+    body.is-touch .cu-seg, body.is-touch .cu-msg, body.is-touch .cu-note { grid-column: 2; }
+  }
+  /* Upright the width is what is short, and the iPad's own status bar already
+     shows time and date: the apps get the clock's place. */
+  @media (orientation: portrait) and (min-width: 737px) and (max-width: 900px) {
+    body.is-touch .tb-clock, body.is-touch #tb-clock-sep { display: none; }
+  }
+
   /* === Implicit keyboard ⌨ button (touch only) ===
      Browser (xpra canvas) and Terminal (xterm) take keyboard input but have no
      DOM field of their own, and live-typing into the terminal's own textarea
@@ -1697,6 +1749,16 @@
   var openApps = [];   // ids, in taskbar order
   var active   = null;
 
+  // Enlarge window chrome (title bar, resize grips) for touch; the tablet layout
+  // hangs on it too, so it comes before anything is laid out. Self-contained
+  // (don't reference IS_TOUCH — it's assigned later in this IIFE) and OR of every
+  // touch signal, since no single one is reliable everywhere: maxTouchPoints (5
+  // on real iPads), ontouchstart, and pointer/any-pointer:coarse.
+  if ((navigator.maxTouchPoints || 0) > 0 || ('ontouchstart' in window) ||
+      (window.matchMedia && (matchMedia('(pointer: coarse)').matches || matchMedia('(any-pointer: coarse)').matches))) {
+    document.body.classList.add('is-touch');
+  }
+
   // --- Floating window mode (real desktop-OS windows) ------------------------
   // Enabled by ?wm=1 or localStorage['vibetop:wm']='1' (default OFF → the classic
   // full-screen switcher). Desktop only — on touch/narrow, apps stay full-screen
@@ -1733,6 +1795,9 @@
     // (iPad gen 11 656, Nexus 7 600, unfolded Z Fold 928); every phone is well
     // under it. Touch drag/resize is handled — see the body.is-touch CSS.
     var w = window.innerWidth || 0, h = window.innerHeight || 0;
+    // A small tablet held upright works like a phone: one app at a time, and the two
+    // window buttons' place goes to the open apps. Turned back, the windows are as left.
+    if (w < 800 && h > w && document.body.classList.contains('is-touch')) return false;
     if (Math.min(w, h) >= 600 && Math.max(w, h) >= 900) return true;
     // A mouse-driven desktop keeps windows at any height — a short, wide browser
     // window is still a desktop. The fine-pointer test is what keeps a shallow
@@ -2388,14 +2453,6 @@
     var _roT = null;
     new ResizeObserver(function(){ if (_roT) return; _roT = requestAnimationFrame(function(){ _roT = null; reflowWindows(); }); }).observe(framesEl);
   }
-  // Enlarge window chrome (title bar, resize grips) for touch. Self-contained
-  // (don't reference IS_TOUCH — it's assigned later in this IIFE) and OR of every
-  // touch signal, since no single one is reliable everywhere: maxTouchPoints (5
-  // on real iPads), ontouchstart, and pointer/any-pointer:coarse.
-  if ((navigator.maxTouchPoints || 0) > 0 || ('ontouchstart' in window) ||
-      (window.matchMedia && (matchMedia('(pointer: coarse)').matches || matchMedia('(any-pointer: coarse)').matches))) {
-    document.body.classList.add('is-touch');
-  }
 
   // --- Browser keyboard relay ------------------------------------------------
   // The Browser (xpra canvas) takes keyboard input but has no DOM field of its
@@ -2805,7 +2862,9 @@
     // value is what drew the bar mid-screen in v347.)
     function priorsLoad() {
       try { baseH = Math.max(baseH, +localStorage.getItem('vibetop:kbBase:' + baseW) || 0); } catch (e) {}
+      baseH = capBase(baseH, baseW);
     }
+    function capBase(h, w) { return window.VibeKeybar && VibeKeybar.capBase ? VibeKeybar.capBase(h, w, window.screen) : h; }
     function priorsSaveBase() {
       try { localStorage.setItem('vibetop:kbBase:' + baseW, String(Math.round(baseH))); } catch (e) {}
     }
@@ -2941,7 +3000,7 @@
         baseW = w; baseH = document.documentElement.clientHeight || 0; priorsLoad(); priorsSaveBase();
       }
       var h = curH();
-      if (h > baseH) { baseH = h; priorsSaveBase(); }   // taller reading -> new baseline, remembered
+      if (capBase(h, w) > baseH) { baseH = capBase(h, w); priorsSaveBase(); }   // taller reading -> new baseline, remembered
       // Typing while the keyboard is still rising makes iOS scroll the whole page up to
       // "reveal" the terminal's invisible input, and leave it there: tabs gone, text under
       // the clock, the taskbar showing below the keys. There is nothing to reveal (the lift
@@ -3350,9 +3409,34 @@
     markMenuRunning();
     revealActiveTask();
   }
+  // A tablet's row of open apps: names while they fit, else icons (.crowded; always on a
+  // small one held upright, see windowModeCapable), and a fade where it goes on. A phone scrolls the whole bar instead, and a desktop
+  // with a mouse keeps its names.
+  function vtFitTaskbar() {
+    var e = taskAppsEl;
+    e.classList.remove('crowded');
+    if (document.body.classList.contains('is-touch')) e.classList.toggle('crowded', (window.innerWidth < 800 && window.innerHeight > window.innerWidth) || e.scrollWidth > e.clientWidth + 1);
+    markTaskEdges();
+  }
+  function markTaskEdges() {
+    var e = taskAppsEl, touch = document.body.classList.contains('is-touch');
+    e.classList.toggle('more-l', touch && e.scrollLeft > 2);
+    e.classList.toggle('more-r', touch && e.scrollLeft + e.clientWidth < e.scrollWidth - 2);
+  }
+  taskAppsEl.addEventListener('scroll', markTaskEdges, { passive: true });
+  // The row also shrinks with nothing touched: the stats beside it get a line per GPU.
+  if (window.ResizeObserver) {
+    var taskW = 0;
+    new ResizeObserver(function() {
+      if (taskAppsEl.clientWidth === taskW) return;
+      taskW = taskAppsEl.clientWidth;
+      requestAnimationFrame(revealActiveTask);
+    }).observe(taskAppsEl);
+  }
   // On a phone the whole taskbar scrolls sideways; the app you just switched to
   // must not be the one that is scrolled out of view.
   function revealActiveTask() {
+    vtFitTaskbar();
     try {
       var b = taskAppsEl.querySelector('.task-app.active');
       if (b && b.scrollIntoView) b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
