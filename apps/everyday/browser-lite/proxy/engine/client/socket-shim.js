@@ -76,7 +76,7 @@
    *                     still connects securely to the door, which dials the plain socket
    *                     downstream. Mixed content is the browser's rule; the door is https.
    */
-  function createSocketShim({realm, url, parse, socketType, proxyProtocol = 'wss:'} = {}) {
+  function createSocketShim({realm, url, parse, socketType, proxyProtocol = 'wss:', ownBase = true} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the socket shim needs a realm');
     if (typeof url !== 'function') throw new Error('the socket shim needs a proxy-URL builder');
     const read = typeof parse === 'function' ? parse : () => null;
@@ -92,6 +92,9 @@
       if (typeof raw === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       const value = String(raw);
       const ours = read(value);
+      // What no browser can place is the native constructor's to refuse — and so is a relative
+      // address in a blob worker (`ownBase: false`), whose base is the `blob:` itself.
+      if (!ours && (realm.placeable && !realm.placeable(value) || !ownBase && !/^\s*[a-z][a-z\d+.-]*:/i.test(value))) return value;
       const site = ours && ours.destUrl ? ours.destUrl : realm.resolve(value);
       let target = null;
       try { target = new URL(site); } catch { return value; }
@@ -128,6 +131,7 @@
         return instance;
       }
       VtSocket.prototype = Native.prototype;
+      Object.defineProperty(Native.prototype, 'constructor', {configurable: true, writable: true, enumerable: false, value: VtSocket});
       Object.setPrototypeOf(VtSocket, Native);   // statics — `WebSocket.OPEN` — ride the chain
       globals.WebSocket = VtSocket;
       patched.push('WebSocket');

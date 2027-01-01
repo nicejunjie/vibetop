@@ -352,9 +352,10 @@
         native.xhrSend.call(xhr);
         return xhr.status === 200 ? {type: xhr.getResponseHeader('content-type'), text: xhr.responseText} : null;
       },
-      remove(el) { el.removeAttribute('srcdoc'); }
+      remove(el) { el.removeAttribute('vt-blob'); el.removeAttribute('srcdoc'); }
     });
     window.vibetopFrameAttribute = (el, name, value) => blobFrames.attribute(el, name, value);
+    window.vibetopFramePage = address => blobFrames.page(address);
     if (extra && engine.processors && engine.processors.domProcessor) {
       const processor = engine.processors.domProcessor, processElement = processor.processElement;
       processor.processElement = function (el, replacer) {

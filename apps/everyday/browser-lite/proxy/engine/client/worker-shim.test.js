@@ -182,9 +182,18 @@ test('the replacement Worker keeps the browser\'s contract', () => {
   assert.equal(constructed[0].options.credentials, 'omit', 'options ride along untouched');
   assert.throws(() => globals.Worker('/worker.js'), TypeError, 'called without new, it still throws the constructor\'s TypeError');
   assert.throws(() => new globals.Worker(Symbol('worker')), TypeError, 'a Symbol is refused before anything is built');
-  const missing = new globals.Worker(undefined);
+  const missing = new globals.Worker();
   assert.equal(missing.marker, 'worker', 'the missing-argument case reaches the native constructor');
-  assert.equal(constructed[1].scriptURL, undefined, 'undefined reaches the native constructor untranslated');
+  assert.equal(constructed[1].scriptURL, undefined, 'which is the one to refuse it');
+  assert.equal(w.constructor, globals.Worker);
+
+  const read = [];
+  new globals.Worker({ toString() { read.push('url'); return '/w.js'; } }, {
+    get type() { read.push('type'); return 'module'; }, get name() { read.push('name'); return 7; },
+    get credentials() { read.push('credentials'); return undefined; } });
+  assert.deepEqual(read, ['url', 'credentials', 'name', 'type'], 'each option once, in the browser\'s order');
+  assert.deepEqual(constructed.at(-1).options, { name: '7', type: 'module' });
+  assert.throws(() => new globals.Worker('/w.js', { credentials: 'never', get name() { throw new Error('read'); } }), TypeError);
 
   class Sub extends globals.Worker {}
   const s = new Sub('/worker.js');
@@ -218,4 +227,26 @@ test('a blob module gets its state and its runtime as imports, and its own speci
 test('a classic blob worker carries the document\'s config, or every other site is asked for at this realm', () => {
   const { shim } = harness({ bundleUrl: HOST + '/client.js', config: { sites: 1 } });
   assert.match(shim.banner(), /self\.__vtClientConfig=\{"sites":1\};importScripts\(/);
+});
+
+test('a data: worker that asks for something runs like a blob worker, and any other as written', () => {
+  const { dataText } = require('./worker-shim.js');
+  assert.equal(dataText('data:text/javascript,postMessage(%22%E4%BD%A0%22)#x'), 'postMessage("\u4f60")');
+  assert.equal(dataText('data:text/javascript;base64,' + Buffer.from('a="\u4f60"').toString('base64')), 'a="\u4f60"');
+  assert.equal(dataText('data:text/javascript'), null);
+  const { shim } = harness();
+  assert.equal(shim.workerScriptURL('data:text/javascript,postMessage(1)', {}, {}), 'data:text/javascript,postMessage(1)');
+});
+
+test('a worker that lists its globals does not find Lite\'s names among them', () => {
+  const vm = require('node:vm');
+  const { hideNames } = require('./worker-shim.js');
+  const context = vm.createContext({});
+  vm.runInContext('globalThis.hide=' + hideNames.toString() + ';globalThis.__vt$get=1;globalThis.vibetopX=1;globalThis.mine=1;hide(globalThis)', context);
+  const names = vm.runInContext('[Reflect.ownKeys(globalThis),Object.getOwnPropertyNames(globalThis),Object.keys(globalThis),Object.keys(Object.getOwnPropertyDescriptors(globalThis))]', context);
+  for (const list of names) {
+    assert.ok(list.includes('mine'));
+    assert.ok(!list.some(name => typeof name === 'string' && /^(?:__vt|vibetop)/.test(name)));
+  }
+  assert.deepEqual([...vm.runInContext('Object.keys({vibetopX:1})', context)], ['vibetopX'], 'a site\'s own object is its own');
 });

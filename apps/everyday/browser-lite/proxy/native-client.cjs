@@ -42,7 +42,9 @@ function clientBundleSource({ dir = CLIENT_DIR, files = CLIENT_BUNDLE } = {}) {
     return text;
   });
   // The parser is cached for a year like every static route, so its address carries its bytes.
-  return sources.join('\n').replace(rewriterPath, rewriterPath + '?v='
+  // `URL` by parameter: a worker that deletes the globals it does not know (ChatGPT's answers) must
+  // not take it from the runtime that is still resolving that worker's imports.
+  return ('(function(URL){' + sources.join('\n') + '\n})(URL);').replace(rewriterPath, rewriterPath + '?v='
     + crypto.createHash('md5').update(rewriterSource()).digest('hex'));
 }
 

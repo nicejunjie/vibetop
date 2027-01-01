@@ -7,7 +7,20 @@ from pathlib import Path
 import sys
 from urllib.parse import quote
 from engines import CHROMIUM, SANDBOX, WEBKIT
-from playwright.async_api import async_playwright, expect
+from playwright.async_api import Error, async_playwright, expect
+
+async def settled(page,frame):
+    await expect(page.locator('body')).not_to_have_class(re.compile(r'loading'))
+    await expect(frame.locator('#route')).to_have_text('{"route":0}')
+    return await frame.locator('body').evaluate('window.documentMarker')
+
+async def reloaded(frame,marker):
+    for _ in range(200):
+        try:
+            if await frame.locator('body').evaluate('(_,old)=>window.documentMarker && window.documentMarker!==old',marker,timeout=1000):return
+        except Error:pass
+        await asyncio.sleep(.05)
+    raise AssertionError('the forgotten page never reloaded')
 
 async def main():
     engine=sys.argv[1]
@@ -109,6 +122,7 @@ async def main():
             await expect(page.get_by_role('textbox',name='Address or search')).to_have_value(re.compile(r'^http://b\.source-two\.test/'))
             for expiry in ['heartbeat','recovery']:
                 lose_next=True
+                marker=await settled(page,frame)
                 await page.locator('#back').click()
                 await expect(page.locator('#retry')).to_be_visible()
                 await page.evaluate("async()=>await fetch('/__test/expire',{method:'POST'})")
@@ -118,6 +132,8 @@ async def main():
                     await page.locator('#retry').click()
                 # A forgotten lane reloads the current page in place (v1.38.9x), quietly:
                 # the lost Back is dropped, the entries stay, and Back still works.
+                # The address already reads b: only a new document shows the reload happened.
+                await reloaded(frame,marker)
                 await expect(page.locator('#notice')).to_be_hidden()
                 await expect(page.get_by_role('textbox',name='Address or search')).to_have_value(re.compile(r'^http://b\.source-two\.test/'))
                 await expect(frame.locator('#route')).to_have_text('{"route":0}')
@@ -129,8 +145,19 @@ async def main():
                 await page.locator('#forward').click()
                 await expect(page.get_by_role('textbox',name='Address or search')).to_have_value(re.compile(r'^http://b\.source-two\.test/'))
                 await expect(frame.locator('#route')).to_have_text('{"route":0}')
+            # A forgotten lane nobody noticed yet: the toolbar still does what was asked, without an error.
+            for action,host in [('back','a.source-one'),('reload','a.source-one'),('forward','b.source-two')]:
+                marker=await settled(page,frame)
+                await page.evaluate("async()=>await fetch('/__test/expire',{method:'POST'})")
+                await page.locator('#'+action).click()
+                await reloaded(frame,marker)
+                await expect(page.get_by_role('textbox',name='Address or search')).to_have_value('http://'+host+'.test/history')
+                await expect(page.locator('#notice')).to_be_hidden()
+                back,forward=(page.locator('#back'),page.locator('#forward'))
+                await expect(back if host[0]=='b' else forward).to_be_enabled()
+                await expect(forward if host[0]=='b' else back).to_be_disabled()
             assert not errors,errors
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['slow Back then Retry retains target and Forward','slow Reload then Retry adds no history entry','lost Back and Reload control responses replay without duplicating history','a page still loading when the next address is typed stays in history','expiry during a failed Back reloads in place and keeps history']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['slow Back then Retry retains target and Forward','slow Reload then Retry adds no history entry','lost Back and Reload control responses replay without duplicating history','a page still loading when the next address is typed stays in history','expiry during a failed Back reloads in place and keeps history','Back, Reload and Forward survive a forgotten lane']}))
             await browser.close()
     finally:
         if proc.returncode is None:

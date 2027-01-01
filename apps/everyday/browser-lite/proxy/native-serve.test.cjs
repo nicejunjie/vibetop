@@ -2,7 +2,7 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const http=require('node:http'),net=require('node:net');
-const {createNativeServe,asUtf8,workerBanner,moduleWorkerBanner,SHEBANG}=require('./native-serve.cjs');
+const {createNativeServe,asUtf8,workerBanner,moduleWorkerEntry,SHEBANG}=require('./native-serve.cjs');
 const {createNativeUpstream}=require('./native-upstream.cjs');
 const {createNativeEngine}=require('./engine/adapter.cjs');
 const {EgressProxy}=require('./egress.cjs');
@@ -59,41 +59,31 @@ test('a classic worker gets the runtime as an importScripts line, and a plain sc
   } finally {await site.close();}
 });
 
-test('a module worker gets the same runtime, as an import that runs before its own graph',async()=>{
-  // pdf.js's worker is the site this is written for: `engine/rewrite-js.cjs` turned its
-  // `parent` read into `__vt$parent(parent)`, and with nothing defining that name the whole
-  // worker died on its first statement — WebKit reported it to the page as pdf.js's own
-  // `UnknownErrorException`, so the viewer loaded, painted, and never showed a page.
-  const site=await up((req,res)=>{res.writeHead(200,{'content-type':'application/javascript'});res.end('export const x=parent;\n');});
+test('a module worker is the runtime and then the site\'s module under the address every import gives it',async()=>{
+  // pdf.js's worker is why there is a runtime: its `parent` read became `__vt$parent(parent)`, and with
+  // nothing defining that name it died on its first statement.
+  let asked=0;
+  const site=await up((req,res)=>{asked++;res.writeHead(200,{'content-type':'application/javascript; charset=windows-1252'});
+    res.end(req.url==='/m/worker.mjs'?'export const x=parent,y="\u4f60";\n':'import {x} from "./worker.mjs";\n');});
   try {
     const worker=await site.serve({url:'http://site.example/m/worker.mjs',requested:'worker-module'});
-    assert.equal(worker.kind,'script');
-    assert.equal(worker.body.toString(),'import "/__vt/realm.js";export const x=__vt$parent(parent);\n',
-      'the rewrite names a helper and the splice defines it, in that order, in one body');
-    // The position is the whole point. A statement spliced on top would run *after* the
-    // module's own imports are evaluated, which is after the first chunk of the graph has
-    // read a helper — and `importScripts(…)`, the classic banner, is a ReferenceError here.
-    assert.ok(worker.body.toString().startsWith('import "/__vt/realm.js";'),'the runtime is ahead of everything the body does');
-    assert.equal(Number(worker.headers['content-length']),worker.body.length,'the length says what is served');
-  } finally {await site.close();}
-});
-
-test('a shebang stays at byte zero, because nothing may be spliced in front of it',async()=>{
-  const site=await up((req,res)=>{res.writeHead(200,{'content-type':'application/javascript'});res.end('#!/usr/bin/env node\nexport const x=1;\n');});
-  try {
-    const body=(await site.serve({url:'http://site.example/w.mjs',requested:'worker-module'})).body.toString();
-    assert.ok(body.startsWith('#!/usr/bin/env node\nimport "/__vt/realm.js";'),
-      'the runtime goes after the shebang, not before it: '+JSON.stringify(body));
-    assert.ok(body.endsWith('export const x=1;\n'),'and the site keeps its own code');
+    const entry=worker.body.toString();
+    assert.match(entry,/^import "\/__vt\/realm\.js";import "([^"]+)";$/,'the runtime is evaluated first');
+    assert.equal(asked,0,'the site is asked once, by the import');
+    assert.equal(Number(worker.headers['content-length']),worker.body.length);
+    const chunk=(await site.serve({url:'http://site.example/m/chunk.mjs',requested:'script',utf8:true})).body.toString();
+    assert.equal(/"([^"]+)"/.exec(chunk)[1],/;import "([^"]+)"/.exec(entry)[1],'a chunk that imports the entry names the same module');
+    const body=(await site.serve({url:'http://site.example/m/worker.mjs',requested:'script',utf8:true})).body.toString();
+    assert.equal(body,'export const x=__vt$parent(parent),y="\u4f60";\n','a worker\'s script is UTF-8 whatever its header says');
   } finally {await site.close();}
 });
 
 test('the worker banner is one import per bundle source, quoted',()=>{
   assert.equal(workerBanner(['/__vt/engine/client.js?v=a b']),'importScripts("/__vt/engine/client.js?v=a b");');
   assert.equal(workerBanner([]),'','no bundle, no banner');
-  assert.equal(moduleWorkerBanner(['/__vt/engine/client.js?v=a b']),'import "/__vt/engine/client.js?v=a b";',
-    'the module banner quotes the same list, in the one spelling a module accepts');
-  assert.equal(moduleWorkerBanner([]),'','and is as empty as the other');
+  assert.equal(moduleWorkerEntry(['/__vt/config.js','/__vt/client.js?v=a b'],'E','c/p'),
+    'import "/__vt/config.js?cap=c%2Fp";import "/__vt/client.js?v=a b&cap=c%2Fp";import "E";',
+    'a worker that sends no cookie shows the capability instead');
   assert.ok(SHEBANG.test('#!/usr/bin/env node\nexport;'), 'a shebang ends at a newline');
   assert.ok(SHEBANG.test('#!/x\u2028export;'), 'and at the two separators a `[^\\r\\n]` class does not see');
   assert.ok(!SHEBANG.test('x#!/y\n'), 'only at byte zero');

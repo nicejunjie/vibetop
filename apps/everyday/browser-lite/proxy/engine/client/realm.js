@@ -164,6 +164,11 @@
       catch{return at;}
     }
 
+    /** Whether a browser could place `value` at all; `resolve` answers where the page is when not. */
+    function placeable(value){
+      try{new URL(String(value),baseHref()||siteHref());return true;}catch{return false;}
+    }
+
     // The realm's own origin, for the one question `resolve` cannot answer: is this value written *in
     // realm currency*? `physical` is the full proxy address, and a page composes out of the host alone.
     let realmOrigin=null;
@@ -199,6 +204,7 @@
       physical,
       location,
       resolve,
+      placeable,
       baseHref,
       siteAddress,
       assign:value=>assign(value),

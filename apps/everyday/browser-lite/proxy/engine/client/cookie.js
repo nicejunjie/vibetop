@@ -101,9 +101,11 @@
    * - `sessionId` — the mirror's second field; copies from another session (a stale
    *                 realm from before a re-login) stay invisible. Without it any
    *                 session's copy is accepted.
+   * - `thirdParty` — this document is embedded in another site, where a browser keeps only
+   *                 `SameSite=None; Secure` cookies.
    * - `now`       — the clock, injectable so expiry is testable without waiting.
    */
-  function createCookieShim({realm,document,sessionId=null,now=Date.now}={}) {
+  function createCookieShim({realm,document,sessionId=null,now=Date.now,thirdParty=false}={}) {
     let host='';
     try{host=new URL(realm.site||realm.location.href).hostname.toLowerCase();}catch{/* said below */}
     if(!host)throw new Error('the cookie shim needs a realm');
@@ -276,10 +278,18 @@
       return visible.join('; ');
     }
 
+    // What a browser does not store, and the door (`gateway.cjs`'s `nativeCookie`) never folds into
+    // the jar: kept here, the page would read back a cookie its site is never sent.
+    function refused(cookie) {
+      if(cookie.secure&&realm.location.protocol==='http:')return true;
+      if(cookie.sameSite==='none'&&!cookie.secure)return true;
+      return thirdParty&&cookie.sameSite!=='none';
+    }
+
     function write(line) {
       sync();
       const cookie=parseWrite(line);
-      if(!cookie)return;
+      if(!cookie||refused(cookie))return;
       const stamp=cookie.lastAccessed;
       if(expired(cookie,stamp)) {
         memory.delete(cookie.name);

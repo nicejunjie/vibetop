@@ -73,40 +73,22 @@ function workerBanner(bundle) {
   return bundle.map(source => 'importScripts(' + JSON.stringify(source) + ');').join('');
 }
 
-// The runtime a *module* worker runs before its own code: the same bundle, spelled as an
-// `import`, for the same reason, and in the same position — first in the body.
+// What a *module* worker is given as its own script: three imports — the runtime, then the site's
+// module. Imports are evaluated in order, so the helpers `engine/rewrite-js.cjs` named exist before
+// any body in the site's graph reads one; a statement spliced into that module would run after them.
 //
-// WHY AN IMPORT AND NOT A STATEMENT
-//
-// `importScripts` is a ReferenceError in a module, so the classic banner cannot be reused.
-// The alternative — a prelude of statements, which is what a script body could take — is
-// worse than useless here: an ES module's imports are evaluated *before* its body runs, so
-// statements spliced on top would execute after the first chunk of the worker's own graph
-// had already read a helper. An `import` written first in source order is evaluated first
-// in the graph, which is the only position that means the helpers `engine/rewrite-js.cjs`
-// named (`__vt$parent`, `__vt$loc`) exist when any body in that graph reads one. That is
-// also why the splice belongs on the entry alone: the helpers land on the worker's global
-// scope, so a chunk that reads one finds it there, and importing the bundle per chunk would
-// run the installer once per chunk and patch `fetch` again each time.
-//
-// WHY THE BUNDLE AND NOT A HANDFUL OF HELPERS
-//
-// The old engine's module runtime (`worker-module-runtime.cjs`) defines its own handful of
-// identity helpers, because its own worker bundle needs a settings object and a sandbox
-// this engine does not have. Here the runtime is one file for every context — the page gets
-// it as a `<script>`, a classic worker as `importScripts`, a module worker as `import` — and
-// what a module worker gains beyond the helpers is the fetch shim, which is the difference
-// between a worker's `fetch('./data.json')` reaching the site and reaching the door as a
-// path nobody asked for.
-function moduleWorkerBanner(bundle) {
-  return bundle.map(source => 'import ' + JSON.stringify(source) + ';').join('');
+// The site's module is an import and not this body because a module is its address. Bundlers put code
+// that chunks share into the entry, and a chunk imports it back by the address every import is given;
+// served here under the worker's own address, the entry was a second module, run twice, answering
+// every message twice. A worker that sends no credentials imports the runtime without them too, so
+// its address shows `capability`, as a sandboxed frame's does.
+function moduleWorkerEntry(bundle, entry, capability = '') {
+  const own = source => capability ? source + (source.includes('?') ? '&' : '?') + 'cap=' + encodeURIComponent(capability) : source;
+  return [...bundle.map(own), entry].map(source => 'import ' + JSON.stringify(source) + ';').join('');
 }
 
-// A body's shebang, if it has one: legal at byte zero of a script or a module, and
-// nothing may be spliced in front of it — an `import` before `#!…` is a syntax error on
-// the site's whole file, which is a worse answer than the one this splice is fixing. The
-// old engine's module pass strips and re-emits the same thing (`processModule`), including
-// the two separators JavaScript ends a line on and a `[^\r\n]` class does not see.
+// A body's shebang, if it has one: legal at byte zero of a script, and nothing may be spliced in
+// front of it. JavaScript ends the line on two separators a `[^\r\n]` class does not see.
 const SHEBANG = /^#![^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/;
 
 // `content-type` after a rewrite: the body is UTF-8 now, whatever it was, and saying so
@@ -149,8 +131,13 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
   const bundle = inject.filter(Boolean);
 
   async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null,
-    redirectContext = null, inject = null, frameStarter = '', servedStarter = '', http1 = false} = {}) {
+    redirectContext = null, inject = null, frameStarter = '', servedStarter = '', utf8 = false, capability = '', http1 = false} = {}) {
     const destination = typeof url === 'string' ? url : url.href;
+    if (requested === 'worker-module') {
+      const body = Buffer.from(moduleWorkerEntry(bundle, engine.moduleUrl(destination), capability), 'utf8');
+      return {statusCode: 200, headers: {'content-type': 'text/javascript; charset=utf-8', 'content-length': String(body.length)},
+        body, res: null, kind: 'script', destination, charset: 'utf-8', rewritten: true};
+    }
     // Headers first, bytes second: the type is what decides whether reading the body is
     // worth doing, and a 40 MB video is not.
     const upstream = await send({url: destination, method, headers, body, stream: true, http1});
@@ -206,14 +193,19 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
       // trip, over HTTP/1.1: a site whose HTTP/2 stream breaks once breaks again (measured on
       // minecraft.net, where every client's does). A write is not repeated: the site has had it.
       if (http1 || !['GET', 'HEAD'].includes(method)) throw error;
-      return serve({url, method, headers, body, ajax, requested, redirectContext, inject, frameStarter, servedStarter, http1: true});
+      return serve({url, method, headers, body, ajax, requested, redirectContext, inject, frameStarter, servedStarter, utf8, http1: true});
     }
     if (undone) { delete result.headers['content-encoding']; delete result.headers['content-length']; }
     result.bytes = bytes;
 
-    const declared = engine.charsetOf({contentType, url: destination, bytes, requested, kind});
+    const declared = engine.charsetOf({contentType: utf8 ? '' : contentType, url: destination, bytes, requested: utf8 ? 'worker-module' : requested, kind});
     let text = engine.decode(bytes, declared.charset);
     result.charset = declared.charset;
+    // A module is UTF-8 whatever its header says, and nothing in a request tells one from a script.
+    if (requested === 'script' && declared.charset !== 'utf-8' && /^\s*(?:import\b[^(]|export\b)/m.test(text)) {
+      text = engine.decode(bytes, 'utf-8');
+      result.charset = 'utf-8';
+    }
 
     // The meta pass, only where a meta can actually win. Which is only in a document: a script
     // body that contains the text `charset=gb2312` somewhere — in a string, in a comment — is not
@@ -273,16 +265,6 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
       const shebang = (rewritten.match(SHEBANG) || [''])[0];
       result.body = Buffer.from(shebang + WORKLET_PRELUDE + rewritten.slice(shebang.length), 'utf8');
       result.headers['content-length'] = String(result.body.length);
-    } else if (requested === 'worker-module' && bundle.length) {
-      // A module worker gets the same runtime, as an `import` — see `moduleWorkerBanner`
-      // for why it has to be an import and why one splice covers the whole graph. The
-      // type token says `sm` for the entry the tab constructed and for nothing the entry
-      // imports: a chunk's URL was built by the rewrite pass with no construct behind it
-      // (`engine/resource-type.cjs`), so chunks arrive here as plain scripts and are
-      // rewritten without a second copy of the installer.
-      const shebang = (rewritten.match(SHEBANG) || [''])[0];
-      result.body = Buffer.from(shebang + moduleWorkerBanner(bundle) + rewritten.slice(shebang.length), 'utf8');
-      result.headers['content-length'] = String(result.body.length);
     }
     return result;
   }
@@ -290,4 +272,4 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
   return {serve, bundle};
 }
 
-module.exports = {createNativeServe, asUtf8, REDIRECT, workerBanner, moduleWorkerBanner, SHEBANG};
+module.exports = {createNativeServe, asUtf8, REDIRECT, workerBanner, moduleWorkerEntry, SHEBANG};

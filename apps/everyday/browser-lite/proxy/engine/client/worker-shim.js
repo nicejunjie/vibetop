@@ -53,17 +53,61 @@
   //
   // WHAT IS DELIBERATELY NOT HERE
   //
-  // **`data:` workers.** ChatGPT's answer worker is one, and the old engine reads and
-  // uploads its source; on this path a `data:` worker runs without the runtime until a
-  // fixture asks for more. The guard that leaves it alone is `dom-urls.js`'s — passed in
-  // by the installer rather than re-declared, because a third copy of the not-a-request
-  // table is exactly the drift `dom-urls.test.js` exists to catch.
+  // **The runtime in a `data:` worker that asks for nothing.** One that does (an import, a
+  // `fetch`) gets its source in a wrapped blob like a blob worker; the rest run as written,
+  // which also keeps them the opaque origin a `data:` worker is.
   //
-  // **Option validation.** `credentials`, `name`, `type` validity and the
-  // no-`new`-operator TypeError are the native constructor's; this shim reads `type`
-  // only, and lets every other refusal come from the browser unchanged.
+  // **The refusals.** The options are read here once, in the order the browser converts them,
+  // because reading `type` first and letting the browser read it again is visible to a page
+  // with getters. What they may hold is still the native constructor's to say, except that a
+  // bad `credentials` must stop the conversion before `name` is read.
 
-  const BLOB_SCHEME = /^blob:/i;
+  const BLOB_SCHEME = /^\s*blob:/i;
+  const DATA_SCRIPT = /^\s*data:([^,]*?)(;\s*base64)?\s*,([^]*)$/i;
+  // What the runtime can do something for in a worker whose bytes came from nowhere.
+  const ASKS = /\b(?:import|importScripts|fetch|XMLHttpRequest|WebSocket|EventSource|Worker)\b/;
+
+  /** The text of a `data:` address without its fragment, or null. */
+  function dataText(address) {
+    const found = DATA_SCRIPT.exec(String(address).replace(/#[^]*$/, ''));
+    if (!found) return null;
+    try {
+      const bytes = found[3].replace(/%([0-9a-f]{2})/gi, (all, hex) => String.fromCharCode(parseInt(hex, 16)));
+      if (/[^\x00-\xff]/.test(bytes)) return decodeURIComponent(found[3]);
+      const binary = found[2] ? atob(bytes) : bytes;
+      return new TextDecoder().decode(Uint8Array.from(binary, c => c.charCodeAt(0)));
+    } catch { return null; }
+  }
+
+  // A blob's text, read synchronously because the page may revoke its address the moment it has used
+  // it; the blob is local memory, so no request waits. Through the browser's own XHR: this bundle's
+  // would turn the address into one for the door. Null for what cannot be read.
+  function blobText(globals, address) {
+    const native = (globals.__vtEngine && globals.__vtEngine.nativeMethods) || {};
+    const request = new (native.XMLHttpRequest || globals.XMLHttpRequest)();
+    (native.xhrOpen || request.open).call(request, 'GET', address, false);
+    const mimeType = native.xhrOverrideMimeType || request.overrideMimeType;
+    if (mimeType) mimeType.call(request, 'text/javascript; charset=utf-8');
+    (native.xhrSend || request.send).call(request, null);
+    return request.status === 200 ? {text: request.responseText, type: request.getResponseHeader('content-type') || 'text/javascript'} : null;
+  }
+
+  const CHOICES = {credentials: ['omit', 'same-origin', 'include'], type: ['classic', 'module']};
+  /** The page's options as the browser would convert them: each read once, in its order. */
+  function convertOptions(given) {
+    if (given === null || (typeof given !== 'object' && typeof given !== 'function')) return given;
+    const options = {};
+    for (const key of ['credentials', 'name', 'type']) {
+      const value = given[key];
+      if (value === undefined) continue;
+      if (typeof value === 'symbol') throw new TypeError("Failed to construct 'Worker': Cannot convert a Symbol value to a string");
+      options[key] = String(value);
+      if (CHOICES[key] && !CHOICES[key].includes(options[key]))
+        throw new TypeError("Failed to construct 'Worker': Failed to read the '" + key + "' property from 'WorkerOptions': The provided value '"
+          + options[key] + "' is not a valid enum value.");
+    }
+    return options;
+  }
 
   /**
    * `createWorkerShim({realm, url, parse, isProxiable, moduleType, scriptType, bundleUrl})`
@@ -87,7 +131,7 @@
    * - `code`       — `js-helpers.js`'s, for a blob *module*, whose specifiers nobody else sees.
    */
   function createWorkerShim({realm, url, parse, isProxiable, moduleType = 'sm', scriptType = 's', bundleUrl = null,
-    config = null, code = text => text} = {}) {
+    config = null, code = text => text, capability = ''} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the worker shim needs a realm');
     if (typeof url !== 'function') throw new Error('the worker shim needs a proxy-URL builder');
     if (typeof isProxiable !== 'function') throw new Error('the worker shim needs the not-a-request guard from dom-urls.js');
@@ -104,6 +148,11 @@
     }
     function banner() { return state() + 'importScripts(' + JSON.stringify(bundleUrl) + ');'; }
 
+    // A module worker that sends no credentials imports the runtime without them too, so its address
+    // shows the tab's capability, as a sandboxed frame's does.
+    const runtimeFor = options => capability && options && options.credentials === 'omit'
+      ? bundleUrl + (bundleUrl.includes('?') ? '&' : '?') + 'cap=' + encodeURIComponent(capability) : bundleUrl;
+
     // Read a blob's source the way `client-bridge.js` does: synchronously, because the
     // page may revoke the URL the moment `new Worker` returns, and the blob is local
     // memory so no request thread is held. The read goes through the seam's
@@ -113,21 +162,23 @@
     // `native.xhrOpen` for its own upload. Anything the read refuses (a revoked URL, a
     // cross-origin blob) is passed through un-wrapped: a worker without the runtime is
     // the unpatched behaviour, not a new failure.
-    function wrapBlob(globals, raw, module) {
+    function wrapSource(globals, raw, options) {
       try {
-        const native = (globals.__vtEngine && globals.__vtEngine.nativeMethods) || {};
-        const read0 = new (native.XMLHttpRequest || globals.XMLHttpRequest)();
-        (native.xhrOpen || read0.open).call(read0, 'GET', raw, false);
-        const mimeType = native.xhrOverrideMimeType || read0.overrideMimeType;
-        if (mimeType) mimeType.call(read0, 'text/javascript; charset=utf-8');
-        (native.xhrSend || read0.send).call(read0, null);
-        if (read0.status !== 200) return raw;
-        const type = read0.getResponseHeader('content-type') || 'text/javascript';
+        const module = !!options && options.type === 'module';
+        let held;
+        if (BLOB_SCHEME.test(raw)) held = blobText(globals, raw.trim());
+        else {
+          const text = dataText(raw);
+          held = text !== null && ASKS.test(text) ? {text, type: 'text/javascript'} : null;
+        }
+        if (!held) return raw;
+        const {text, type} = held;
         const blob = (...parts) => globals.URL.createObjectURL(new globals.Blob(parts, {type}));
         // Imports run in order and before the module's own first line: the state, then the runtime.
-        if (module) return blob('import ' + JSON.stringify(blob(state())) + ';import ' + JSON.stringify(bundleUrl) + ';',
-          code(read0.responseText, {module: true}));
-        return blob(banner(), read0.responseText);
+        if (module) return blob('import ' + JSON.stringify(blob(state())) + ';import ' + JSON.stringify(runtimeFor(options)) + ';',
+          code(text, {module: true}));
+        // An `import()` is the one thing in a classic script no runtime can answer for.
+        return blob(banner(), /\bimport\s*\(/.test(text) ? code(text) : text);
       } catch { return raw; }
     }
 
@@ -145,10 +196,11 @@
       const ours = read(raw);
       if (ours && ours.destUrl) return raw;           // never wrap a realm inside a realm
       const module = !!(options && options.type === 'module');
-      if (BLOB_SCHEME.test(raw))
+      if (BLOB_SCHEME.test(raw) || DATA_SCRIPT.test(raw))
         return bundleUrl && globals && globals.XMLHttpRequest && globals.Blob && globals.URL
-          ? wrapBlob(globals, raw, module) : raw;
-      if (!isProxiable(raw)) return raw;              // data:, javascript:, `#frag`, ''
+          ? wrapSource(globals, raw, options) : raw;
+      if (!isProxiable(raw)) return raw;              // javascript:, `#frag`, ''
+      if (realm.placeable && !realm.placeable(raw)) return raw;   // the native SyntaxError
       return url(realm.resolve(raw), module ? {resourceType: moduleType} : undefined);
     }
 
@@ -176,9 +228,13 @@
         function ProxiedWorker(scriptURL, options) {
           if (new.target === undefined)
             throw new TypeError("Failed to construct 'Worker': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
-          return Reflect.construct(NativeWorker, [workerScriptURL(scriptURL, options, globals), options], new.target);
+          if (!arguments.length) return Reflect.construct(NativeWorker, [], new.target);
+          if (typeof scriptURL === 'symbol') workerScriptURL(scriptURL);
+          const address = scriptURL === undefined ? 'undefined' : String(scriptURL), given = convertOptions(options);
+          return Reflect.construct(NativeWorker, [workerScriptURL(address, given, globals), given], new.target);
         }
         ProxiedWorker.prototype = NativeWorker.prototype;
+        Object.defineProperty(NativeWorker.prototype, 'constructor', {configurable: true, writable: true, enumerable: false, value: ProxiedWorker});
         Object.defineProperty(globals, 'Worker', {
           configurable: true, writable: true, enumerable: globals.propertyIsEnumerable('Worker'),
           value: ProxiedWorker,
@@ -199,5 +255,25 @@
     return {banner, workerScriptURL, importURL, patch};
   }
 
-  return {createWorkerShim};
+  /**
+   * Keep Lite's own names out of a worker's lists of its globals. A worker that runs strangers' code
+   * deletes every global it does not know and gives up on one that stays, and the code it then runs is
+   * rewritten and calls the helpers: they can neither go nor be seen to stay.
+   */
+  function hideNames(globals) {
+    const shown = name => typeof name !== 'string' || !/^(?:__vt|vibetop)/.test(name);
+    const isGlobal = object => {
+      for (let at = globals; at && at !== Object.prototype; at = Object.getPrototypeOf(at)) if (at === object) return true;
+      return false;
+    };
+    const replace = (owner, name, answer) => {
+      const native = owner[name];
+      Object.defineProperty(owner, name, {configurable: true, writable: true, enumerable: false,
+        value: {[name](object) { const found = native.apply(this, arguments); return isGlobal(object) ? answer(found) : found; }}[name]});
+    };
+    for (const [owner, name] of [[Reflect, 'ownKeys'], [Object, 'getOwnPropertyNames'], [Object, 'keys']]) replace(owner, name, found => found.filter(shown));
+    replace(Object, 'getOwnPropertyDescriptors', found => { for (const name of Object.keys(found)) if (!shown(name)) delete found[name]; return found; });
+  }
+
+  return {createWorkerShim, blobText, dataText, hideNames};
 });

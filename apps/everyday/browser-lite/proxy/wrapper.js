@@ -352,14 +352,21 @@
     tab.historyQueue ||= [];tab.historyQueue.push(delta);
     if(tab.historyBusy)return;
     tab.historyBusy=true;const generation=tab.historyGeneration||0;
+    // The server may have forgotten this tab since its last heartbeat (a proxy
+    // restart): take the same step once more in a new session, as go() does.
+    const openTarget=url=>tab.controller.open(url).catch(error=>{
+      if(!error.reset||generation!==(tab.historyGeneration||0))throw error;
+      tab.controller.expire();if(tab.targetPosition)tab.targetPosition.sequence=tab.controller.sequence+1;
+      return tab.controller.open(url);
+    });
     (async()=>{
       while(tab.historyQueue.length && tabs.has(tab.id) && generation===(tab.historyGeneration||0)) {
         const step=tab.historyQueue.shift();
-        if(step===0){tab.targetPosition={position:tab.position,url:tab.state.url,sequence:tab.controller.sequence+1};await tab.controller.open(tab.state.url);tab.historyQueue=[];break;}
+        if(step===0){tab.targetPosition={position:tab.position,url:tab.state.url,sequence:tab.controller.sequence+1};await openTarget(tab.state.url);tab.historyQueue=[];break;}
         const index=tab.position+step;if(index<0||index>=tab.history.length)continue;
         const target=tab.history[index];
         if(target.documentId===tab.controller.documentId)await tab.controller.traverse(target.id);
-        else {tab.targetPosition={position:index,url:target.url,previousPosition:tab.position,sequence:tab.controller.sequence+1};tab.position=index;await tab.controller.open(target.url);tab.historyQueue=[];break;}
+        else {tab.targetPosition={position:index,url:target.url,previousPosition:tab.position,sequence:tab.controller.sequence+1};tab.position=index;await openTarget(target.url);tab.historyQueue=[];break;}
       }
     })().catch(error=>{if(generation!==(tab.historyGeneration||0))return;if(tab.targetPosition?.previousPosition!==undefined)tab.position=tab.targetPosition.previousPosition;if(!tab.controller.pending)delete tab.targetPosition;tab.historyQueue=[];if(active===tab)status(error.message,true);})
       .finally(()=>{tab.historyBusy=false;});
@@ -372,7 +379,7 @@
   $('retry').onclick=()=>{
     const tab=active;tab.historyGeneration=(tab.historyGeneration||0)+1;tab.historyQueue=[];
     if(tab.targetPosition){delete tab.targetPosition.epoch;delete tab.targetPosition.tabId;if(!tab.controller.pending)tab.targetPosition.sequence=tab.controller.sequence+1;}
-    status('Retrying…');const retry=tab.targetPosition && !tab.controller.pending?tab.controller.open(tab.targetPosition.url):tab.controller.retry();retry.catch(error=>{if(active===tab)status(error.message,true);});
+    status('Retrying…');const retry=tab.targetPosition && !tab.controller.pending?tab.controller.open(tab.targetPosition.url):tab.controller.retry();retry.catch(error=>{if(error.reset&&tab.state?.url){reopen(tab);return;}if(active===tab)status(error.message,true);});
   };
   $('open-browser').onclick=()=>{
     if(active?.state && session?.openInBrowser(active.state.url))status('Opening in Browser…');

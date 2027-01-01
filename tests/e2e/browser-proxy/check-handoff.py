@@ -29,11 +29,12 @@ async def main():
             frame=page.frame_locator('#stage > iframe:not([hidden])')
             await expect(frame.locator('h1')).to_have_text('Site a')
             address=page.get_by_role('textbox',name='Address or search')
-            # A Google-account service: the bar at once, no dead end.
+            # A Google service opens signed in with the session carried from the full
+            # Browser (v1.38.130), so it gets no bar; only an interactive sign-in does.
             await address.fill('https://mail.google.com/'); await address.press('Enter')
-            await expect(page.locator('#handoff')).to_be_visible()
-            await expect(page.locator('#handoff-text')).to_contain_text('Google account')
-            await expect(page.locator('#continue-here')).to_be_hidden()
+            await expect(page.locator('.tab.active .select')).to_have_text('mail.google.com')
+            await page.wait_for_timeout(500)
+            await expect(page.locator('#handoff')).to_be_hidden()
             # Google sign-in reached from a site: the bar, and the tab comes back on its own.
             await address.fill('http://a.source-one.test/'); await address.press('Enter')
             await expect(frame.locator('h1')).to_have_text('Site a')
@@ -50,7 +51,7 @@ async def main():
             await page.wait_for_timeout(5000)
             after=await page.evaluate('async()=>(await (await fetch("/__test/login-checks")).json()).loginChecks')
             assert after==checks,'polling stops once the tab has continued: %s -> %s'%(checks,after)
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['Google service bar','sign-in bar','auto-continue on login change','polling stops']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['no bar on a Google service','sign-in bar','auto-continue on login change','polling stops']}))
             await browser.close()
     finally:
         if proc.returncode is None:

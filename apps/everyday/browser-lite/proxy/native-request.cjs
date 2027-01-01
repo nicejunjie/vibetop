@@ -69,6 +69,7 @@ const DOCUMENT_ENCODINGS = 'gzip, deflate, br, zstd';
 
 // The sandbox the embed policy is enforced with, even when a site finds a URL the
 // rewrite did not reach (gateway.cjs's forced `content-security-policy`).
+const embeddable = headers => !headers['x-frame-options'] && !/frame-ancestors/i.test(String(headers['content-security-policy'] || ''));
 const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-pointer-lock';
 
 /**
@@ -279,6 +280,8 @@ function requestDescriptor(parsed = {}, {dest = '', mode = ''} = {}) {
   return {
     type,
     requested: requestedKind(type, {dest, mode}),
+    // A worker's script and everything it imports statically is UTF-8, whatever the site says.
+    utf8: dest === 'worker',
     ajax: !!kind.isAjax,
     // The URL's own word, and nothing else — including nothing from `Sec-Fetch-Dest`. That
     // header says `iframe` for **every** document this door serves, because Lite runs the whole
@@ -309,7 +312,7 @@ function requestDescriptor(parsed = {}, {dest = '', mode = ''} = {}) {
  * could neither read nor delete.
  */
 function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [], reqOrigin = null,
-  reqRealmOrigin = null, role = 'auth', anonymous = false, document = false, workerCsp = null,
+  reqRealmOrigin = null, role = 'auth', anonymous = false, sandboxed = false, document = false, workerCsp = null,
   syncCookies = null} = {}) {
   const out = {};
   for (const [name, value] of Object.entries(result.headers || {})) {
@@ -350,7 +353,11 @@ function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [],
 
   // Forced: set whether or not the site sent one. The realm's policy is what keeps a
   // framed page from framing its own ancestors, and an unrewritten URL can still escape it.
-  const policy = workerCsp || framePolicies(result.headers || {}, result.destination, registry, parentOrigin, trustedAncestors)
+  // A page for a frame inside a sandboxed document (`realm-gate.cjs`) gets an origin of its own. Its
+  // embedder has none a policy could name, so a site's rule about who may embed it is "nobody", as it
+  // is in a browser, and no rule is none.
+  const policy = sandboxed ? (embeddable(result.headers || {}) ? '' : "frame-ancestors 'none'; ") + SANDBOX.replace(' allow-same-origin', '')
+    : workerCsp || framePolicies(result.headers || {}, result.destination, registry, parentOrigin, trustedAncestors)
     .map(directive => directive + '; ' + SANDBOX).join(', ');
   if (policy) out['content-security-policy'] = policy; else delete out['content-security-policy'];
 

@@ -6,7 +6,17 @@ from pathlib import Path
 import sys
 from urllib.parse import quote
 from engines import CHROMIUM, SANDBOX, WEBKIT
-from playwright.async_api import async_playwright, expect
+from playwright.async_api import Error, async_playwright, expect
+
+async def until(frame,expression,arg=None):
+    # A toolbar navigation (and go(0), which the toolbar performs) gives the page a
+    # fresh frame, so a held Frame goes stale: ask whichever frame is showing.
+    for _ in range(200):
+        try:
+            if await frame.locator('body').evaluate('(_,arg)=>('+expression+')',arg,timeout=1000):return
+        except Error:pass
+        await asyncio.sleep(.05)
+    raise AssertionError('never true: '+expression)
 
 async def main():
     engine=sys.argv[1]
@@ -51,15 +61,13 @@ async def main():
             await expect(page.locator('#back')).to_be_disabled()
             reload_marker=await child.evaluate('window.documentMarker')
             await child.evaluate('()=>history.go(0)')
-            initial=next(f for f in page.frames if f.parent_frame==page.main_frame and 'a.source-one.test' in f.url)
-            await initial.wait_for_function('(marker)=>window.documentMarker && window.documentMarker!==marker',arg=reload_marker)
+            await until(frame,'window.documentMarker && window.documentMarker!==arg',reload_marker)
             await expect(page.locator('#back')).to_be_disabled()
-            await expect(page.locator('#status')).to_have_text('a.source-one.test')
+            await expect(page.locator('#notice')).to_be_hidden()
             # Same-origin full navigation retains server epoch, but rotates Document.
             marker=await child.evaluate('window.documentMarker')
             await frame.locator('#new-document').click()
-            live=next(f for f in page.frames if f.parent_frame==page.main_frame and 'a.source-one.test' in f.url)
-            await live.wait_for_function('(marker)=>window.documentMarker && window.documentMarker!==marker',arg=marker)
+            await until(frame,'window.documentMarker && window.documentMarker!==arg',marker)
             await expect(page.locator('#back')).to_be_enabled()
             # Full-document Back remains a URL reopen, explicitly checked as such.
             await frame.locator('#draft').fill('second document')
@@ -69,20 +77,25 @@ async def main():
             await expect(page.locator('#back')).to_be_disabled()
             # Anchor reconciliation must retain the pre-anchor scroll position.
             await child.evaluate('()=>scrollTo(0,600)')
-            await live.wait_for_function('scrollY===600')
+            await until(frame,'scrollY===600')
             await frame.locator('#jump-anchor').click()
             await expect(page.locator('#address')).to_have_value('http://a.source-one.test/history#anchor')
             await page.locator('#back').click()
-            await live.wait_for_function('Math.abs(scrollY-600)<2')
+            await until(frame,'Math.abs(scrollY-600)<2')
             for host in ['b.source-two.test','c.source-three.test']:
+                marker=await child.evaluate('window.documentMarker')
                 await page.locator('#address').fill('http://'+host+'/history')
                 await page.locator('#address').press('Enter')
-                await expect(page.locator('#status')).to_have_text(host)
+                await until(frame,'window.documentMarker && window.documentMarker!==arg',marker)
+                await expect(page.locator('.tab.active .select')).to_have_text('History fixture')
+                await expect(page.locator('#address')).to_have_value('http://'+host+'/history')
                 await expect(frame.locator('#route')).to_have_text('{"route":0}')
             await page.locator('#back').evaluate('button=>{button.click();button.click();}')
-            await expect(page.locator('#status')).to_have_text('b.source-two.test')
+            await expect(page.locator('#address')).to_have_value('http://b.source-two.test/history')
+            await expect(frame.locator('#route')).to_have_text('{"route":0}')
             await page.locator('#forward').click()
-            await expect(page.locator('#status')).to_have_text('c.source-three.test')
+            await expect(page.locator('#address')).to_have_value('http://c.source-three.test/history')
+            await expect(frame.locator('#route')).to_have_text('{"route":0}')
             assert not errors,errors
             print(json.dumps({'engine':engine,'status':'PASS','checks':['navigation before load','reload/go(0) replace current entry','same-origin new document','explicit cross-document reopen','anchor scroll']}))
             await browser.close()

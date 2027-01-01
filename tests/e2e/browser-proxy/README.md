@@ -40,7 +40,7 @@ VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/br
 ```
 
 `check-frames.py` (native engine) opens one page twice, through Lite and in the same browser without it,
-and compares what 21 kinds of embedded frame see. Chromium logs three 401s there: a sandboxed frame may
+and compares what 24 kinds of embedded frame see. Chromium logs three 401s there: a sandboxed frame may
 not load its first script tags with a cookie, and then loads the same files itself.
 
 The driver uses a loopback CONNECT proxy to resolve only the fixture namespace;
@@ -183,17 +183,21 @@ Worker network and module coverage:
 ```
 
 The default includes module-worker startup, eval/Function-created imports and
-WorkerLocation; it currently exits nonzero on those four compatibility gaps. `--network-only` explicitly limits the scope to the classic-worker network
+WorkerLocation. It passes on the native engine; the old engine fails some of it. A case that throws or
+gets no answer is recorded as that case's result and the run continues.
+`VT_BROWSER_ENGINE=native` runs the same checks on Lite's own engine: its behaviour is
+held to the unrewritten baseline's, and the checks of hammerhead's internals are
+listed under `skipped` in the printed JSON. `--network-only` explicitly limits the scope to the classic-worker network
 subset (excluding generated code and WorkerLocation): fetch/XHR, cookies/credentials, allowed and denied CORS, relative and
 cross-origin/nested dynamic imports, typed-array Blob sources and binary transfer.
 Both engines pass that subset. Context-level request observation includes worker
 requests; an escaped request fails the check. Fixtures share ports with the other
-gateway checks, so run them sequentially.
+gateway checks: run them sequentially, or give each its own `VT_FIXTURE_PORT`.
 
 Use `check-workers.py chromium --native` (or `webkit --native`) for the matching
 unrewritten baseline — `--native` here means *the browser talking to the site with no
 rewriting at all*, which is a different native from `VT_BROWSER_ENGINE=native` (Lite's own
 engine, still behind the proxy). Read the env line of that script, not the flag, when you
 want to know which of the two ran. Its opt-in HTTP resolver allows only the three owned
-fixture hostnames. All 15 native cases pass in both engines, including the four
-currently failing proxied cases. This baseline does not count as proxy acceptance.
+fixture hostnames. The baseline itself fails `inlineDataSandbox` in both engines (the
+fixture's sandboxed import gets no CORS header), so read that case against the baseline. This baseline does not count as proxy acceptance.

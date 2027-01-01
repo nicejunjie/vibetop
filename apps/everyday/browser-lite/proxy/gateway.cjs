@@ -377,6 +377,7 @@ class BrowserGateway {
       const config = {realmMode:!!registry.isRealm, sessionId:this.session.id, frame:this.framePaths};
       if(registry.isRealm && realm && !realm.resourceOnly) {
         config.documentOrigin = realm.origin;
+        config.thirdParty = cookieContext(realm) === 'none';
         config.self = registry.map(realm.origin);
         config.realmHost = registry.realms.hostAffixes();
         config.resourceKey = registry.realms.resourceKey(realm.context).toString('base64url');
@@ -666,13 +667,20 @@ class BrowserGateway {
         reqOrigin,navigation:req.vtNavigation||null,method:req.method,iframe:descriptor.iframe}),
       ajax:descriptor.ajax,
       body,
-      requested:descriptor.requested,
+      requested:descriptor.requested,utf8:descriptor.utf8,
+      capability:req.vtRole==='relay'?String(parsed.windowId||'').split('~')[2]||'':'',
       redirectContext:descriptor.redirectContext,
       // A document gets Lite's page code on top of the runtime; the pipeline uses this list for
       // `kind === 'page'` bodies only, so a worker or a script never sees it.
       inject: this.nativeDocumentInject(req, parsed.destUrl, {iframe: descriptor.iframe}),
       ...this.frameStarters(req, physical, parsed, descriptor.iframe),
     });
+    // A worker's own script may not come from another site, by redirect either, and a browser says so
+    // for the script it was given. This one is an import of ours (`native-serve.cjs`), so the door does.
+    if (result.redirectTo && descriptor.utf8 && new URL(result.redirectTo).origin !== new URL(parsed.destUrl).origin) {
+      const importer = urls.parseProxyUrl(req.headers.referer);
+      if (importer && importer.destUrl === parsed.destUrl && urls.parseResourceType(importer.resourceType).isWorkerModule) return deny(res);
+    }
     const challenge = !descriptor.iframe && result.redirectTo && this.redirectChallenge(req,{
       windowId,status:result.statusCode,location:result.redirectTo,from:parsed.destUrl,body:body||Buffer.alloc(0)});
     if (challenge) { result.statusCode = 303; result.headers.location = challenge; }
@@ -735,7 +743,7 @@ class BrowserGateway {
     const headers = responseHeaders(result,{
       registry:this.registry,parentOrigin:this.parentOrigin,trustedAncestors:this.trustedAncestors,
       reqOrigin,reqRealmOrigin,
-      role:req.vtRole,anonymous:!!req.vtAnonymous,workerCsp:req.vtWorkerCsp||null,
+      role:req.vtRole,anonymous:!!req.vtAnonymous,sandboxed:!!req.vtSandboxed,workerCsp:req.vtWorkerCsp||null,
       syncCookies,
       // The old engine's rule, whose `ctx.isPage` is what this pipeline calls kind `page`.
       document:result.kind === 'page' || descriptor.iframe || descriptor.eventSource,
@@ -868,7 +876,11 @@ class BrowserGateway {
     const socket=(this.registry.protocol==='https:'?'wss:':'ws:')+'//'+host;
     // Eval is allowed as it is in pages: ChatGPT draws every answer with code
     // compiled in a worker. Generated code still reaches only these hosts.
-    return 'default-src '+source+'; script-src '+source+" 'unsafe-eval' 'wasm-unsafe-eval'; connect-src "+source+' '+socket+' blob: data:'+'; worker-src '+source+"; object-src 'none'; base-uri 'none'";
+    // On the native engine that covers code a worker puts in a `blob:` or `data:` and imports, or starts
+    // a worker of its own from: the browser runs both under this same policy.
+    // (WebKit holds a worker's static imports to `worker-src`.)
+    const made=this.native?' blob: data:':'';
+    return 'default-src '+source+'; script-src '+source+made+" 'unsafe-eval' 'wasm-unsafe-eval'; connect-src "+source+' '+socket+' blob: data:'+'; worker-src '+source+made+"; object-src 'none'; base-uri 'none'";
   }
   url(destination,options={}) { return urls.getProxyUrl(destination,{sessionId:this.session.id,...options}); }
   // A page names a new cross-origin iframe on its own host (no synchronous
@@ -1382,7 +1394,7 @@ class BrowserGateway {
           const found=this.frameGrants.get(key);
           if(found && found.expires>Date.now() && (!this.ingressIdentity || found.lease===req.vtLease)){grant=found;this.frameGrants.delete(key);}
         }
-        const decision=authorizeRequest(req.headers,req.vtRealm,this.registry.realms,{approvedMain:!!candidate||!!grant||tabOwnNavigation,websocket:upgrade,workerModule:!!urls.parseResourceType(parsed.resourceType).isWorkerModule,opaque:this.native});
+        const decision=authorizeRequest(req.headers,req.vtRealm,this.registry.realms,{approvedMain:!!candidate||!!grant||tabOwnNavigation,websocket:upgrade,workerModule:this.native||!!urls.parseResourceType(parsed.resourceType).isWorkerModule,opaque:this.native});
         if(!decision.allowed) {
           // The four headers the decision read, because a 403 with no source header is the one
           // refusal this door gives that cannot be reproduced from the address bar: the URL is
@@ -1407,6 +1419,7 @@ class BrowserGateway {
           }
         }
         req.vtCookieContext=cookieContext(req.vtRealm);
+        if(decision.sandboxed)req.vtSandboxed=true;
         if(decision.anonymous){req.vtAnonymous=true;req.vtCookieContext='none';req.vtNoCookies=decision.cookies===false;}
         if(req.vtNavigation && (req.vtNavigation.crossSiteRedirect || (req.vtNavigation.sourceOrigin && !sameSite(req.vtNavigation.sourceOrigin,parsed.destUrl))))
           req.vtCookieContext=['GET','HEAD'].includes(req.method)?'lax':'none';
@@ -1433,9 +1446,9 @@ class BrowserGateway {
       }
       if (!upgrade && (!req.headers['sec-fetch-mode'] || !req.headers['sec-fetch-dest'])) return deny(res);
       if (req.headers['sec-fetch-mode'] === 'navigate') {
-        if (!auth || req.headers['sec-fetch-dest'] !== 'iframe') return deny(res);
+        if ((!auth && !req.vtSandboxed) || req.headers['sec-fetch-dest'] !== 'iframe') return deny(res);
       }
-      if (!auth && ['document','iframe','object','embed','serviceworker'].includes(req.headers['sec-fetch-dest'])) return deny(res);
+      if (!auth && !req.vtSandboxed && ['document','iframe','object','embed','serviceworker'].includes(req.headers['sec-fetch-dest'])) return deny(res);
       return false;
     }
     if(location.pathname==='/__vt/worker') {

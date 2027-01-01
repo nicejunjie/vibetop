@@ -76,7 +76,7 @@
    * - `realmHost`— optional override of the realm-host shape, for a test or a deploy whose
    *                realm domain is not the default one.
    */
-  function createJsHelpers({realm,url,globals,realmHost=realmHostPattern,loadRewriter=null,parse=null,frameType=null,scriptType=null}={}) {
+  function createJsHelpers({realm,url,globals,realmHost=realmHostPattern,loadRewriter=null,parse=null,frameType=null,scriptType=null,moduleText=null}={}) {
     if(!realm||!realm.location)throw new Error('the JS helpers need a realm');
     if(!globals)throw new Error('the JS helpers need a window');
     if(typeof url!=='function')throw new Error('the JS helpers need the bundle URL builder');
@@ -227,6 +227,23 @@
     // a window.
     const NAMES_A_WINDOW=/\b(?:location|top|parent|eval|import|postMessage)\b|\b(?:window|self|globalThis|document|this)\s*\[/;
 
+    // A module the page built itself, whose own imports nobody has rewritten. The same address gives
+    // the same module every time, so a rewritten copy is kept.
+    const inlineModules=new Map();
+    function inlineModule(address) {
+      if(inlineModules.has(address))return inlineModules.get(address);
+      let made=address;
+      try {
+        const text=moduleText?moduleText(address):null;
+        if(text!==null&&/\b(?:import|export)\b/.test(text)) {
+          const running=helpers.code(text,{module:true});
+          if(running!==text)made=globals.URL.createObjectURL(new globals.Blob([running],{type:'text/javascript'}));
+        }
+      } catch { /* as written */ }
+      if(made!==address)inlineModules.set(address,made);
+      return made;
+    }
+
     const helpers={
       /** A bare `location` read: the realm's, when the value is the window's own. */
       loc(value) {
@@ -297,9 +314,13 @@
             return ours&&ours.destUrl?ours.destUrl:found;
           };
         }
+        // `import(new URL('./chunk.js',import.meta.url))`: converted here as the browser would, which is
+        // also who reports a conversion that throws, as the rejection it is.
+        if(specifier!==null&&typeof specifier==='object')try { specifier=String(specifier); } catch { return specifier; }
         if(typeof specifier!=='string'||!specifier)return specifier;
         // A bare name is a key of the import map, which only the browser can look up.
-        if(!/^(?:\/|\.\.?\/|[a-z][a-z\d+.-]*:)/i.test(specifier.trim()))return specifier;
+        // Anything else is an address on its own, in every spelling the URL parser forgives.
+        if(!/^(?:\/|\.\.?\/)/.test(specifier))try { new URL(specifier); } catch { return specifier; }
         try {
           const absolute=new URL(specifier,String(baseUrl||realm.site||realm.destination));
           // Already a proxy address — a chunk loader that resolved once and cached the answer.
@@ -307,8 +328,9 @@
           // its own guard against wrapping the call twice, so this is the runtime half.
           if(realmHost(absolute.host))return specifier;
           // Any other scheme is not an address the door serves. `web-mobile:entry` is a key in
-          // ChatGPT's import map and only the browser can look it up; `blob:` and `data:` are
-          // modules the browser already has.
+          // ChatGPT's import map and only the browser can look it up. `blob:` and `data:` are modules
+          // the browser already has, but what *they* import is an address like any other.
+          if(/^(?:blob|data):$/.test(absolute.protocol))return inlineModule(specifier);
           if(!/^https?:$/.test(absolute.protocol))return specifier;
           return url(absolute.href,scriptType?{resourceType:scriptType}:undefined);   // spelled as the door spells an import
         } catch { return specifier; }

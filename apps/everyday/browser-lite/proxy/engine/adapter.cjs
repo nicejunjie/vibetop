@@ -40,7 +40,7 @@
 
 const codec = require('./url-codec.cjs');
 const {spliceFirst} = require('./client/frame-runtime.js');
-const {rewriteHtml, firstBaseHref} = require('./rewrite-html.cjs');
+const {rewriteHtml, firstBaseHref, DATA_SCRIPT, dataText} = require('./rewrite-html.cjs');
 const {resourceTypeFor} = require('./resource-type.cjs');
 const {rewriteCss} = require('./rewrite-css.cjs');
 const {rewriteJs} = require('./rewrite-js.cjs');
@@ -116,6 +116,9 @@ function createResolver({baseUrl, url, documentUrl = null}) {
   };
 }
 
+// What a module's address is built for, wherever it is written.
+const MODULE = {tag: 'script', attribute: 'src'};
+
 // The body, rewritten according to what it is. A body whose kind is not a text
 // format comes back as it went in — the caller decides what to do with bytes.
 function rewrite({kind, text, baseUrl, url, style, frameStarter = ''}) {
@@ -129,7 +132,15 @@ function rewrite({kind, text, baseUrl, url, style, frameStarter = ''}) {
   // A module is one module however it is reached, and the browser tells modules apart by address:
   // `import './a.js'` has to be spelled exactly as `<script type="module" src="a.js">`, a
   // `modulepreload` and an import map spell it, or the page runs the file twice.
-  const scriptResolve = value => alreadyProxied(value) ? value : resolve(value, {tag: 'script', attribute: 'src'});
+  const scriptResolve = value => alreadyProxied(value) ? value
+    : /^data:/i.test(value) ? dataModule(value) : resolve(value, MODULE);
+  // A module that is its own address: nobody fetches it from us, and its imports are addresses too.
+  const dataModule = value => {
+    const found = DATA_SCRIPT.exec(value), written = found && dataText(value.slice(found[0].length), !!found[1]);
+    if (!written) return value;
+    const running = rewriteJs(written, {baseUrl, sourceType: 'module', resolve: scriptResolve});
+    return running === written ? value : 'data:text/javascript;charset=utf-8,' + encodeURIComponent(running);
+  };
   if (kind === 'page') {
     // A `<base href>` moves where every relative in the document lands: a browser resolves them
     // against the base URL, and the engine being replaced resolves a served page the same way
@@ -211,6 +222,8 @@ function createNativeEngine({url, injectables, fetch} = {}) {
   if (typeof url !== 'function') throw new Error('the native engine needs a proxy-URL builder');
   return {
     name: 'native',
+    // The address every import of this module is given, so the module is one wherever it is named.
+    moduleUrl: destination => url(destination, {where: MODULE, ...typeFor(MODULE)}),
     // Part 1 of the four: the wire format, so a caller can also read a proxy URL
     // back (a tab's address, a probe, a URL a page handed back to us).
     codec,

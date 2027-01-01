@@ -47,6 +47,14 @@ test('Retry recovers the same approval instead of submitting the form again',asy
  const retry=c.retry();await tick();assert.deepEqual(r[1].body,r[0].body);assert.equal(r[1].command,'approve');
  r[1].resolve(state(2));await retry;assert.equal(frame.src,state(2).entry);
 });
+test('a Retry answered after a newer navigation does not show the old page',async()=>{
+ const {controller:c,requests:r,frame}=fixture();const shown=[];c.onState=item=>shown.push(item.url);
+ const first=c.open('https://site1.example');await tick();r[0].reject(new Error('Connection lost'));await assert.rejects(first);
+ const retry=c.retry();await tick();const newer=c.open('https://site2.example');
+ r[1].resolve(state(1));await tick();assert.equal(frame.src,'');assert.equal(r[2].body.epoch,2);
+ r[2].resolve(state(2));await Promise.all([retry,newer]);
+ assert.equal(frame.src,state(2).entry);assert.deepEqual(shown,[state(2).url]);
+});
 test('a refused first open resets the lane and Retry retains the typed address',async()=>{
  const {controller:c,requests:r}=fixture();const first=c.open('https://site1.example');await tick();
  const error=Object.assign(new Error('Too many tabs'),{definitive:true,reset:true});r[0].reject(error);await assert.rejects(first);

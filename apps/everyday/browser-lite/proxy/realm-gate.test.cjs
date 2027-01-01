@@ -73,13 +73,19 @@ test('module dependency worker/cors metadata permits resources without promoting
   'without it there is nothing left to read, and a copied URL is not proof');
 });
 
-test('a sandboxed document that names nobody is a stranger: served without an identity, and nowhere to navigate',()=>{
+test('a sandboxed document that names nobody is a stranger: served without an identity',()=>{
  const {r,a}=fixture(),nobody=(dest,mode,extra)=>headers(a,dest,{'sec-fetch-site':'cross-site','sec-fetch-mode':mode,origin:undefined,referer:undefined,...extra});
  const anonymous={allowed:true,source:null,navigation:false,anonymous:true,cookies:false},on={opaque:true};
  assert.deepEqual(authorizeRequest(nobody('script','no-cors'),a,r,on),anonymous);
  assert.deepEqual(authorizeRequest(nobody('empty','cors',{origin:'null'}),a,r,on),anonymous);
- for(const [dest,mode] of [['iframe','navigate'],['worker','same-origin'],['object','no-cors']])
+ for(const [dest,mode] of [['worker','same-origin'],['object','no-cors']])
   assert.equal(authorizeRequest(nobody(dest,mode),a,r,on).allowed,false,dest);
+ const framed={allowed:true,source:null,navigation:true,anonymous:true,cookies:false,sandboxed:true},go=extra=>nobody('iframe','navigate',extra);
+ assert.deepEqual(authorizeRequest(go(),a,r,on),framed,'a frame inside it, as Chromium asks');
+ assert.deepEqual(authorizeRequest(go({referer:a.physical+'/x'}),a,r,on),framed,'and as WebKit does');
+ assert.equal(authorizeRequest(go({referer:'https://stranger.example/'}),a,r,on).allowed,false,'another site embedding the address');
+ assert.equal(authorizeRequest(go({origin:'https://stranger.example'}),a,r,on).allowed,false);
+ assert.equal(authorizeRequest(go(),a,r).allowed,false);
  assert.equal(authorizeRequest(nobody('script','no-cors'),a,r).allowed,false,'not on the other engine');
  assert.equal(authorizeRequest(nobody('empty','cors',{origin:'https://stranger.example'}),a,r,on).allowed,false);
 });

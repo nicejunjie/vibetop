@@ -376,7 +376,7 @@ const source = http.createServer(async (req,res) => {
     try{r.data=(await(await fetch('/frame-data')).json()).data}catch(e){r.data='failed'}
     try{r.own=(await fetch('/frame-own')).status}catch(e){r.own='refused'}
     r.mode=document.compatMode;
-    try{document.cookie='frame_cookie=1;path=/';r.cookie=document.cookie.includes('frame_cookie=1')}catch(e){r.cookie=e.name}
+    try{document.cookie='frame_cookie=1;path=/';r.cookie=document.cookie.includes('frame_cookie=1');document.cookie='frame_cookie=;path=/;max-age=0'}catch(e){r.cookie=e.name}
     try{r.parentHref=parent.location.href}catch(e){r.parentHref=e.name}
     const img=new Image();img.src='/image.svg';r.image=await new Promise(done=>{img.onload=()=>done(img.src);img.onerror=()=>done('failed')});
     addEventListener('message',e=>{if(e.data==='ping '+r.name){r.pingFrom=e.origin;e.source.postMessage({report:r},'*')}});
@@ -419,7 +419,14 @@ const source = http.createServer(async (req,res) => {
       s.textContent=text('appended').replace(/^[^]*?<scr`+`ipt>/,'').replace(/<.script>$/,'');
       const lib=blank.createElement('script');lib.src='/frame-lib.js';lib.onload=()=>blank.body.appendChild(s);blank.body.appendChild(lib);
       add(f=>{f.src=URL.createObjectURL(new Blob([text('blob')],{type:'text/html'}))});
+      const inBlob=name=>URL.createObjectURL(new Blob([text(name)],{type:'text/html'}));
+      holder.appendChild(document.createElement('p')).innerHTML='<iframe title="in markup" src="'+inBlob('blob-markup')+'"></iframe>';
+      const reused=holder.appendChild(document.createElement('p'));reused.innerHTML='<iframe src="'+inBlob('never')+'"></iframe>';
+      window.markupRead=/^<iframe src="blob:[^"]*"><.iframe>$/.test(reused.innerHTML);
+      reused.firstChild.src='/frames-plain?name=blob-replaced';
       add(f=>{f.src='/frames-plain?name=touched'}).contentWindow.early=1;
+      // A frame with an address, inside a sandboxed one: nobody there may see who is asking.
+      add(f=>{f.setAttribute('sandbox','allow-scripts');f.srcdoc='<title>outer</title><iframe src="/frames-plain?name=sandboxed-inner"></iframe><scr'+'ipt>addEventListener("message",e=>{const f=document.querySelector("iframe");if(e.source===f.contentWindow){if(e.data.ready)f.contentWindow.postMessage("ping "+e.data.ready,"*");else parent.postMessage(e.data,"*")}})</scr'+'ipt>'});
       for(const [name,origin,how] of [['moved','','script'],['clicked','','link'],['posted','','form'],['moved-away','http://b.source-two.test','script'],['clicked-away','http://b.source-two.test','link'],['posted-away','http://b.source-two.test','form']])
         add(f=>{f.src='/frames-go?how='+how+'&to='+encodeURIComponent(origin+'/frames-plain?name='+name)});
       add(f=>{f.src='/frames-redirect'});

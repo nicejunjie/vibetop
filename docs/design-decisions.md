@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_755 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_756 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -778,6 +778,7 @@ _755 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a cookie change is saved within half a second, not at once](#browser-lite-a-cookie-change-is-saved-within-half-a-second-not-at-once)
 - [Browser Lite: `fetch("blob:…")` is the browser's own business, and so is `location = "mailto:…"`](#browser-lite-fetchblob-is-the-browsers-own-business-and-so-is-location-mailto)
 - [Browser Lite: a frame with no address gets its runtime from its parent, and can give it back](#browser-lite-a-frame-with-no-address-gets-its-runtime-from-its-parent-and-can-give-it-back)
+- [Browser Lite: a module worker's own script is an import of ours, and the site's module is one address](#browser-lite-a-module-workers-own-script-is-an-import-of-ours-and-the-sites-module-is-one-address)
 
 <!-- END TOC -->
 
@@ -28477,7 +28478,9 @@ asks the parent, or loads the bundle itself when a sandbox hides the parent. Fou
 - `event.source` is the window whose *function* called `postMessage`. `x.postMessage()` is therefore rewritten to
   `__vt$to(x).postMessage()`, which sends with the caller's own function.
 - A sandboxed document sends no cookie, no `Referer`, and `Origin: null`. `realm-gate.cjs` serves its subresources as a
-  stranger's (native engine only): no cookies at all, `no-store`, the site's own CORS answer. Navigations stay refused.
+  stranger's (native engine only): no cookies at all, `no-store`, the site's own CORS answer. A frame inside it gets a page on
+  the same terms, sent with a sandbox of its own, so a copied address gains nothing in any other embedder. (Every realm
+  is one site, so only an initiator with no origin makes that navigation `cross-site`; WebKit still sends a `Referer`.)
 - A link or form taking a frame to *another site* looked like the tab leaving. The address is given the frame type just
   before the browser reads it. A post crosses the door's hop as a 307, after which browsers say `Origin: null`; the door
   remembers who posted.
@@ -28485,6 +28488,35 @@ asks the parent, or loads the bundle itself when a sandbox hides the parent. Fou
 The bundle also goes after the doctype now: before it, pages without `<html>` or `<head>` were in quirks mode.
 
 **Rejected.** Dropping `sandbox` as the old engine does. Loading the bundle in every blank frame: it arrives after the
-page's next statement, which already uses the frame. **Still open:** a frame inside a sandboxed frame is refused in
-Chromium (no cookie on the navigation), and a `blob:` frame made through `innerHTML` is not covered.
-`tests/e2e/browser-proxy/check-frames.py` compares 21 kinds of frame with a browser without Lite.
+page's next statement, which already uses the frame.
+`tests/e2e/browser-proxy/check-frames.py` compares 24 kinds of frame with a browser without Lite.
+
+## Browser Lite: a module worker's own script is an import of ours, and the site's module is one address
+
+**Symptom.** On the native engine, a module worker that imported from another site, started with `credentials: 'omit'`,
+or came from a `blob:`/`data:` that imports, died with a bare "Worker error". The worker suite had never run on this
+engine: it read the old engine's internals. Against a browser without Lite, 20 cases differed.
+
+**Cause.** Several, each small. The ones worth remembering:
+
+- **The entry was served under an address of its own** (type `sm`, with the runtime spliced in front), while every import
+  of the same file says `s`. A browser tells modules apart by address, and bundlers put shared code in the entry, so a
+  chunk importing it back ran the whole worker a second time, `onmessage` included.
+- **Without credentials the runtime is a 401.** Its imports follow the worker's credentials mode.
+- **Static imports of a worker say `Sec-Fetch-Dest: worker`**, as an entry does, and the gate let only `sm` through. The
+  mode tells them apart (an entry is always `same-origin`), so no flag is needed.
+- **A worker that deletes its globals** (ChatGPT's answers) removes our helpers, or gives up when one will not go.
+
+**Fix.** `native-serve.cjs` answers the worker's address with three imports (config, runtime, the site's module under the
+address every import uses). The runtime's addresses carry the tab's capability when no cookie will. In workers Lite's names
+are left out of `Reflect.ownKeys` and its relatives, and the bundle takes `URL` as a parameter. `blob:`/`data:` modules
+have their own imports rewritten, so the worker policy allows both as scripts: `eval` was allowed there already, and the
+code meets the same policy.
+
+**Rejected.** Typing every static import `sm`: a file reached by both a static and a dynamic import would be two modules.
+Giving every `data:` worker the runtime: one that asks for nothing keeps its opaque origin.
+**Known gap:** WebKit reads `a <!--b` in a module as a comment; the rewriter's parser does not, and leaves the file as written.
+
+**Also found there.** Back, Forward, Reload and Retry showed an error when the door had forgotten the tab (after a
+restart), where the address bar simply tried again; and a Retry answered after a newer Back or Forward took over its place
+in the history, leaving a page in the list twice. `check-history-retry.py` covers both.

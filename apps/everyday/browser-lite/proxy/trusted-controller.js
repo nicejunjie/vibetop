@@ -40,7 +40,10 @@
     }
     retry() {
       if(!this.pending)return this.open(this.state?.url||this.lastRequestedUrl);
-      return this.enqueue(async()=>{const state=await this.recover();if(state?.entry)this.activate(state);});
+      // A navigation asked for while this answer is on its way owns the next
+      // activation; showing the old page now would take over its history slot.
+      const sequence=this.sequence;
+      return this.enqueue(async()=>{const state=await this.recover();if(state?.entry && sequence===this.sequence)this.activate(state);});
     }
     async open(url) {
       this.lastRequestedUrl=url;

@@ -86,7 +86,7 @@
    *                   being replaced answer it.
    */
   function createHtmlSink({globals, rewriteHtml, encodeAttributeValue, rewriteCss, url, parse, code = text => text,
-    startFrame = html => html, firstBaseHref = () => null} = {}) {
+    startFrame = html => html, framePage = null, firstBaseHref = () => null} = {}) {
     if (typeof rewriteHtml !== 'function') throw new Error('the HTML sink needs the door\'s HTML pass');
     if (typeof encodeAttributeValue !== 'function') throw new Error('the HTML sink needs the door\'s entity encoder');
     if (typeof url !== 'function') throw new Error('the HTML sink needs the attribute builder');
@@ -142,7 +142,7 @@
       const text = textOf(html);
       if (text === null || !worthScanning(text)) return html;
       return forSetter(html, rewriteHtml(text, {url, keep: true, script: runsScripts ? (js, where) => code(js, {module: where.sourceType === 'module'}) : leaveScripts, handler: js => code(js),
-        srcdoc: frameDocument}), text);
+        srcdoc: frameDocument, framePage}), text);
     }
 
     /**
@@ -159,7 +159,7 @@
           try { return url(new URL(address, base).href, where); } catch { /* as written */ }
         return url(address, where);
       };
-      return forSetter(value, startFrame(rewriteHtml(text, {url: at, keep: true, srcdoc: frameDocument, handler: js => code(js),
+      return forSetter(value, startFrame(rewriteHtml(text, {url: at, keep: true, srcdoc: frameDocument, framePage, handler: js => code(js),
         script: (js, where) => code(js, {module: where.sourceType === 'module'})})), text);
     }
 

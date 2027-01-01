@@ -10,10 +10,10 @@ from playwright.async_api import async_playwright
 
 FRAMES = ['served', 'served-sandboxed', 'sandboxed', 'property', 'attribute', 'property-sandboxed', 'markup',
           'written', 'appended', 'blob', 'inner', 'touched', 'moved', 'clicked', 'posted', 'moved-away', 'clicked-away', 'posted-away',
-          'redirected', 'linked', 'filled']
+          'redirected', 'linked', 'filled', 'blob-markup', 'blob-replaced', 'sandboxed-inner']
 # Lite shows the page in a `blob:` as `srcdoc`, whose address and base are the page's around it.
 BLOB = {'name', 'self', 'parentHref', 'pingFrom', 'sender', 'missing'}
-READ = '()=>({reports:window.reports,senders:window.senders})'
+READ = '()=>({reports:window.reports,senders:window.senders,markup:window.markupRead})'
 
 
 async def collect(frame):
@@ -50,6 +50,7 @@ async def main():
             await stage.evaluate("()=>{const a=document.createElement('a');a.href='/frames';document.body.appendChild(a);a.click()}")
             await stage.wait_for_function("()=>document.title==='Frames'", timeout=15000)
             seen = await collect(stage)
+            clean_markup = (await stage.evaluate(READ))['markup']
             # A blank window whose runtime is taken back is the browser's own again, whatever a shim patches.
             # (Playwright's WebKit gives every window a GestureEvent of its own, so the untouched one is asked too.)
             leftovers = '''()=>{
@@ -65,9 +66,9 @@ async def main():
             left = [name for name in await stage.evaluate(leftovers) if name not in native]
             await browser.close()
         wrong = [f'{name}.{key}: {seen[name].get(key)!r}, the browser says {value!r}'
-                 for name in FRAMES for key, value in expected[name].items() if seen[name].get(key) != value and (name != 'blob' or key in BLOB)
-                 # The door refuses a third party's cookie as a browser does; the document that set it still reads it back.
-                 and not (key == 'cookie' and expected[name].get('host', '').startswith('b.'))]
+                 for name in FRAMES for key, value in expected[name].items() if seen[name].get(key) != value and (not name.startswith('blob') or name == 'blob-replaced' or key in BLOB)]
+        if not clean_markup:
+            wrong.append('innerHTML shows the page what Lite added to a blob: frame')
         if os.environ.get('VT_SHOW'):
             print(json.dumps(expected, indent=1))
         assert not any('missing' in expected[name] for name in FRAMES), {n: expected[n] for n in FRAMES if 'missing' in expected[n]}

@@ -42,6 +42,13 @@ function authorizeRequest(headers,target,registry,{approvedMain=false,websocket=
  const source=sourceRecord(headers,target,registry);
  if(mode==='navigate' || ['document','iframe','frame'].includes(dest)) {
   if(mode!=='navigate' || dest!=='iframe' || target.resourceOnly)return {allowed:false};
+  // A frame inside a document sandboxed without `allow-same-origin`: every realm is one site, so only
+  // an initiator with no origin makes this `cross-site`. Chromium names nobody; WebKit still sends the
+  // address the document was given. Nobody is who asks either way, so the page it gets is nobody's: no
+  // cookie, and `sandboxed` has the door send it with a sandbox of its own, which leaves a copied
+  // address nothing to gain in any other embedder.
+  if(opaque && !approvedMain && headers['sec-fetch-site']==='cross-site' && (!headers.origin || headers.origin==='null') && (!headers.referer || source))
+   return {allowed:true,source:null,navigation:true,anonymous:true,cookies:false,sandboxed:true};
   return {allowed:approvedMain || authorizeChild(source,target),source,navigation:true};
  }
  // Both engines use worker/cors for module dependencies, but worker/same-origin

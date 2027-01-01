@@ -334,7 +334,8 @@
     // Skipping is a line in the report, not an exception — the bundle runs in a worker-ish
     // context too, and "this window has no document" is not a failure of the bundle.
     // A sandboxed document has no cookies, and the browser is the one to say so.
-    const cookies = globals.document && globals.origin !== 'null' ? createCookieShim({realm, document: globals.document, sessionId: session}) : null;
+    const cookies = globals.document && globals.origin !== 'null' ? createCookieShim({realm, document: globals.document, sessionId: session,
+      thirdParty: !!(config && config.thirdParty)}) : null;
 
     // `document.referrer`, which the browser answers in realm currency: the referring page's whole
     // proxy address, session and signed capability included. The rule is Lite's own and the same on
@@ -374,7 +375,9 @@
     // the page's first statement rather than a graceful nothing.
     const loadRewriter = parent ? parent.loadRewriter : rewriterLoader(globals, physical, String(window).split('~')[2]);
     const jsHelpers = createJsHelpers({realm, url, globals, parse: codec.parseProxyUrl, frameType,
-      scriptType: codec.resourceTypeString({isScript: true}), loadRewriter});
+      scriptType: codec.resourceTypeString({isScript: true}), loadRewriter,
+      moduleText: address => /^\s*data:/i.test(address) ? kit.vibetopWorker.dataText(address)
+        : (held => held && held.text)(kit.vibetopWorker.blobText(globals, address.trim()))});
 
     // The router's address book. It gets the bundle's plain builder — the same one a
     // clicked link uses, so a pushed address reloads through the same door — and the
@@ -393,7 +396,7 @@
       realm, url, parse: codec.parseProxyUrl, isProxiable: domUrls.isProxiable,
       moduleType: codec.resourceTypeString({isScript: true, isWorkerModule: true}),
       scriptType: codec.resourceTypeString({isScript: true}),
-      bundleUrl, config, code: (text, how) => jsHelpers.code(text, how),
+      bundleUrl, config, code: (text, how) => jsHelpers.code(text, how), capability: String(window).split('~')[2] || '',
     });
 
     // Markup the page hands the parser *after* the door served the document
@@ -407,6 +410,7 @@
       globals, rewriteHtml, rewriteCss, encodeAttributeValue: kit.vibetopRewriteHtml.encodeAttributeValue,
       url: (value, where) => domUrls.attributeFor(value, where), parse: codec.parseProxyUrl,
       code: jsHelpers.code,
+      framePage: address => typeof globals.vibetopFramePage === 'function' ? globals.vibetopFramePage(address) : null,
       // The document of a frame starts with the script that gives it a runtime.
       startFrame: html => config && config.frame ? frames.spliceFirst(html, frames.starter(frames.frameLoaders({
         origin: new URL(physical).origin, document: realm.site, windowId: window, paths: config.frame}))) : html,
@@ -437,7 +441,7 @@
     // *connect* scheme, which is the realm's (`wss:` on an https page) whatever the
     // destination's socket scheme is, because the CSP lets sockets through only to realm
     // hosts and the plain-or-secure choice downstream is the door's `upgrade()` to make.
-    const socketShim = createSocketShim({
+    const socketShim = createSocketShim({ownBase: !/^blob:/.test(String(globals.location.href)), 
       realm, url, parse: codec.parseProxyUrl,
       socketType: codec.resourceTypeString({ isWebSocket: true }),
       proxyProtocol: physical.split(':')[0] === 'https' ? 'wss:' : 'ws:',
@@ -611,6 +615,7 @@
     const net = fetchShim.patch(globals);
     const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
     const names = jsHelpers.patch(globals, adoptSinks);
+    if (!globals.document && typeof globals.importScripts === 'function') kit.vibetopWorker.hideNames(globals);
     const hist = historyShim.patch(globals);
     const workers = workerShim.patch(globals);
     const sockets = socketShim.patch(globals);

@@ -94,7 +94,7 @@ test('a stylesheet is rewritten, a script only where the list reaches, and the r
     'a bare `location` becomes the helper call, and a literal import is resolved like any other URL');
   assert.equal(engine.rewrite({kind: 'script',
     text: 'import("P/https://site.test/dir/chunk.js");', baseUrl: 'https://site.test/dir/p.js'}),
-    'import("P/https://site.test/dir/P/https://site.test/dir/chunk.js");',
+    'import("P/https://site.test/dir/chunk.js");',
     'the guard asks the codec, and this stand-in\'s answer is a prefix rather than a proxy URL');
   // The same body against the real codec: a script that names a proxy URL it read back at
   // runtime must not have it wrapped again, which would be a realm inside a realm.

@@ -151,6 +151,8 @@
 
   /** The name an attribute's written value is kept under. */
   const WRITTEN = 'vt-';
+  // On a frame whose `srcdoc` is Lite's: the page behind its `blob:` address.
+  const BLOB_FRAME = WRITTEN + 'blob';
   const writtenName = name => WRITTEN + name.replace(':', '-');
 
   const NAMED_ENTITIES = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' '};
@@ -374,6 +376,20 @@
     } catch { return null; }
   }
 
+  /** Every attribute of the tag at `from`, as written; the first of two wins, as in a parser. */
+  function tagAttributes(html, from) {
+    const found = {};
+    for (let scan = from; scan < html.length;) {
+      let k = scan;
+      while (k < html.length && (isSpace(html[k]) || html[k] === '/')) k++;
+      if (k >= html.length || html[k] === '>') break;
+      const attribute = readAttribute(html, k);
+      const name = attribute.name && attribute.name.toLowerCase();
+      if (name && !hasOwn(found, name)) found[name] = attribute.value;
+      scan = Math.max(attribute.end, k + 1);
+    }
+    return found;
+  }
   /** The kept values in the tag whose attributes start at `from`: `{'vt-href': '/next'}`, as spelled. */
   function keptValues(html, from) {
     const kept = {};
@@ -408,7 +424,9 @@
     handler = (js, where) => script(js, {...where, sourceType: 'script'}),
     // An import map's values are module addresses, so they are typed as one: the door has to
     // serve what the map names as the module the browser is about to `import`.
-    importMap = (text, where) => rewriteImportMap(text, value => url(value, where)), srcdoc = null} = {}) {
+    importMap = (text, where) => rewriteImportMap(text, value => url(value, where)), srcdoc = null,
+    // The page behind a frame's `blob:` address, or null: the browser takes one from memory.
+    framePage = null} = {}) {
     if (!html || typeof html !== 'string') return html;
     let out = '';
     let i = 0;
@@ -446,6 +464,11 @@
       const context = contextAttributes(html, j, tag);
       const urlAttributes = hasOwn(URL_ATTRIBUTES, tag) ? URL_ATTRIBUTES[tag] : [];
       const kept = restore ? keptValues(html, j) : null;
+      if (framePage && tag === 'iframe') {
+        const given = tagAttributes(html, j);
+        const page = hasOwn(given, 'srcdoc') || !/^\s*blob:/i.test(given.src || '') ? null : framePage(decodeEntities(given.src));
+        if (page !== null) body += ' ' + BLOB_FRAME + '="" srcdoc="' + encodeAttributeValue(srcdoc ? srcdoc(page) : page) + '"';
+      }
       const original = (from, attribute) => keep ? WRITTEN
         + html.slice(from, attribute.end).replace(attribute.name, attribute.name.replace(':', '-')) + ' ' : '';
       while (scan < html.length) {
@@ -459,7 +482,7 @@
         const after = Math.max(attribute.end, k + 1);
         const name = attribute.name && attribute.name.toLowerCase();
         if (kept && name) {
-          if (hasOwn(kept, name)) {                                  // the copy itself, with the space before it
+          if (hasOwn(kept, name) || (name === 'srcdoc' && hasOwn(kept, BLOB_FRAME))) {                                  // the copy itself, with the space before it
             body += html.slice(cursor, scan);
             cursor = scan = after; continue;
           }
@@ -552,5 +575,5 @@
     return out;
   }
 
-  return {rewriteHtml, rewriteImportMap, firstBaseHref, splitCandidates, decodeEntities, encodeAttributeValue, writtenName, URL_ATTRIBUTES};
+  return {rewriteHtml, DATA_SCRIPT, dataText, rewriteImportMap, firstBaseHref, splitCandidates, decodeEntities, encodeAttributeValue, writtenName, URL_ATTRIBUTES};
 });

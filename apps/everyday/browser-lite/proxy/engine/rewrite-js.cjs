@@ -498,7 +498,8 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
     if (arg.type === 'CallExpression' && arg.callee && arg.callee.type === 'Identifier'
       && arg.callee.name === '__vt$moduleUrl') return null;   // already wrapped
     if (arg.type === 'Literal' && typeof arg.value === 'string' && typeof resolve === 'function') {
-      const resolved = resolve(arg.value);
+      // A bare name is the import map's, here as in a static import.
+      const resolved = normalizeModuleSpecifier(arg.value) && resolve(arg.value);
       // Declined, or already an answer this builder gave: leave the literal be.
       if (!resolved || resolved === arg.value) return null;
       return {start: arg.start, end: arg.end, text: JSON.stringify(resolved)};
