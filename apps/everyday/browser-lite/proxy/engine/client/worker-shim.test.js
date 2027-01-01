@@ -142,6 +142,8 @@ test('importScripts asks the door, in the type a script is', () => {
   const ours = url('https://site.example/x.js', { resourceType: codec.resourceTypeString({ isScript: true }) });
   assert.equal(shim.importURL(ours), ours, 'one of ours stays one of ours');
   assert.equal(shim.importURL('data:text/javascript,postMessage(1)'), 'data:text/javascript,postMessage(1)');
+  const trusted = { toString: () => 'http://c.source-three.test/worker-import.js' };
+  assert.equal(shim.importURL(trusted), proxied, 'a TrustedScriptURL is an object, and Monaco passes one');
   const symbol = Symbol('dep');
   assert.equal(shim.importURL(symbol), symbol, 'the native call refuses a Symbol, in its own words');
 });

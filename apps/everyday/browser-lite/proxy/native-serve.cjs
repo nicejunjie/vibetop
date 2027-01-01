@@ -176,6 +176,15 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
     // `res` is still live, for the gateway to pipe and to destroy if the tab hangs up.
     if (kind === 'raw') return result;
 
+    // Nor is there anything to read in an answer that has no body. A 304's headers *replace* those of
+    // the copy the browser kept, and it seldom repeats the type: one made up here turned a good cached
+    // script into one with no type, which Chromium refuses to run (IKEA, on its second page).
+    if (method === 'HEAD' || [204, 205, 304].includes(upstream.statusCode)) {
+      if (contentType && !redirects) result.headers['content-type'] = asUtf8(contentType);
+      result.kind = 'raw';
+      return result;
+    }
+
     const transfer = String(upstream.headers['content-encoding'] || '').toLowerCase().split(/[,;]\s*/)[0];
     // A body this pipeline means to rewrite has to be undone first. An encoding it has a
     // decoder for but cannot undo is a failure — rewriting corrupt bytes as if they were

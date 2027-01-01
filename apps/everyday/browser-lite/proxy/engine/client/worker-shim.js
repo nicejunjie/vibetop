@@ -177,8 +177,9 @@
         // Imports run in order and before the module's own first line: the state, then the runtime.
         if (module) return blob('import ' + JSON.stringify(blob(state())) + ';import ' + JSON.stringify(runtimeFor(options)) + ';',
           code(text, {module: true}));
-        // An `import()` is the one thing in a classic script no runtime can answer for.
-        return blob(banner(), /\bimport\s*\(/.test(text) ? code(text) : text);
+        // What no runtime can answer for in a classic script: an `import()`, and where the worker is.
+        // Only these, because parsing a large worker holds the page up.
+        return blob(banner(), /\bimport\s*\(|\blocation\s*\.\s*(?:origin|host)/.test(text) ? code(text) : text);
       } catch { return raw; }
     }
 
@@ -206,6 +207,8 @@
 
     /** One `importScripts` argument: ours and the guard's stay, the rest become proxy URLs. */
     function importURL(value) {
+      // Monaco (VS Code's editor) names its language workers with a TrustedScriptURL, an object.
+      if (value !== null && typeof value === 'object') value = String(value);
       if (typeof value !== 'string') return value;    // Symbols and friends: the native call refuses them
       const ours = read(value);
       if (ours && ours.destUrl) return value;

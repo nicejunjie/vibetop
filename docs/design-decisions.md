@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_756 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_757 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -779,6 +779,7 @@ _756 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: `fetch("blob:…")` is the browser's own business, and so is `location = "mailto:…"`](#browser-lite-fetchblob-is-the-browsers-own-business-and-so-is-location-mailto)
 - [Browser Lite: a frame with no address gets its runtime from its parent, and can give it back](#browser-lite-a-frame-with-no-address-gets-its-runtime-from-its-parent-and-can-give-it-back)
 - [Browser Lite: a module worker's own script is an import of ours, and the site's module is one address](#browser-lite-a-module-workers-own-script-is-an-import-of-ours-and-the-sites-module-is-one-address)
+- [Browser Lite: a 304 we dressed up as text made the browser drop its cached script](#browser-lite-a-304-we-dressed-up-as-text-made-the-browser-drop-its-cached-script)
 
 <!-- END TOC -->
 
@@ -28506,6 +28507,8 @@ engine: it read the old engine's internals. Against a browser without Lite, 20 c
 - **Static imports of a worker say `Sec-Fetch-Dest: worker`**, as an entry does, and the gate let only `sm` through. The
   mode tells them apart (an entry is always `same-origin`), so no flag is needed.
 - **A worker that deletes its globals** (ChatGPT's answers) removes our helpers, or gives up when one will not go.
+- **An address may be an object.** Monaco names its language workers with a `TrustedScriptURL`, and `importScripts` passed on
+  whatever was not a string. Anything that takes an address must convert it as the browser does.
 
 **Fix.** `native-serve.cjs` answers the worker's address with three imports (config, runtime, the site's module under the
 address every import uses). The runtime's addresses carry the tab's capability when no cookie will. In workers Lite's names
@@ -28520,3 +28523,16 @@ Giving every `data:` worker the runtime: one that asks for nothing keeps its opa
 **Also found there.** Back, Forward, Reload and Retry showed an error when the door had forgotten the tab (after a
 restart), where the address bar simply tried again; and a Retry answered after a newer Back or Forward took over its place
 in the history, leaving a page in the list twice. `check-history-retry.py` covers both.
+
+## Browser Lite: a 304 we dressed up as text made the browser drop its cached script
+
+**Symptom.** On the native engine a script or stylesheet loaded once, and was refused (`ERR_BLOCKED_BY_ORB` in Chromium) the
+next time its cached copy had to be confirmed. Found on IKEA's second page.
+
+**Cause.** A 304 has no body and seldom repeats the `Content-Type`. The door put it through the rewrite like any script, with
+a default `text/plain; charset=utf-8`, and a 304's headers replace those of the copy the browser kept. With the site's
+`nosniff`, a `text/plain` script does not run. A `HEAD` lost its `Content-Length` the same way.
+
+**Fix.** `native-serve.cjs` passes on an answer without a body (304, 204, 205, any `HEAD`). A type the site does repeat still gets
+our charset, because the copy kept is the rewritten one.
+

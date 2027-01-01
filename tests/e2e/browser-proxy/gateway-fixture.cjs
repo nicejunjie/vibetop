@@ -99,6 +99,7 @@ const source = http.createServer(async (req,res) => {
                             :kind==='b64d'?'data:text/javascript;base64,'+btoa(code):'data:text/javascript,'+encodeURIComponent(code);
                           worker=new Worker(url,{type,credentials:'omit'});
                         }
+                        else if(name==='blobtrusted'||name==='bloborigin'){const source=name==='bloborigin'?'postMessage([location.origin,self.location.origin])':"const p=self.trustedTypes?.createPolicy('w',{createScriptURL:u=>u});try{importScripts(p?.createScriptURL('http://c.source-three.test/worker-lab-classic.js')??'http://c.source-three.test/worker-lab-classic.js');postMessage(self.imported)}catch(e){postMessage(String(e))}";worker=new Worker(URL.createObjectURL(new Blob([source],{type:'application/javascript'})));}
                         else if(name==='blobunicode'||name==='blobstring'){const source='postMessage("你好🌍")';worker=new Worker(URL.createObjectURL(new Blob([name==='blobunicode'?new TextEncoder().encode(source):source],{type:'application/javascript'})));}
                         else worker=name==='blobdynamic'?new Worker(URL.createObjectURL(new Blob([new TextEncoder().encode("import('http://c.source-three.test/one/module.js').then(m=>postMessage(m.message));")],{type:'application/javascript'}))):new Worker('/worker-lab-'+name+'.js',name.startsWith('module')?{type:'module',credentials:name==='modulecredentialsomit'?'omit':name==='modulecredentialsinclude'?'include':'same-origin'}:{});
                         worker.onerror=e=>{e.preventDefault();finish(name==='moduleentryredirect'?'blocked':{error:e.message||'Worker error'});};
@@ -176,6 +177,7 @@ const source = http.createServer(async (req,res) => {
     res.setHeader('Content-Type','application/javascript');
     res.end(req.url.endsWith('/dep.js')?"export {value} from './sibling.js';":"export const value='redirect sibling';");return;
   }
+  if(req.url==='/worker-lab-classic.js'){res.writeHead(200,{'Content-Type':'application/javascript'});res.end("self.imported='one'");return;}
   if(req.url.startsWith('/worker-lab-')&&req.url.endsWith('.js')){
     res.setHeader('Content-Type','application/javascript');
     const name=req.url.slice('/worker-lab-'.length,-3);

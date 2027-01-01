@@ -349,3 +349,22 @@ test('bytes served as text/plain, or as nothing at all, arrive as the bytes they
     } finally {await site.close();}
   }
 });
+
+test('an answer without a body is passed on, and a 304 does not undo the type of the copy kept',async()=>{
+  const site=await up((req,res)=>{
+    if(req.method==='HEAD'){res.writeHead(200,{'content-type':'text/javascript','content-length':'5081'});return res.end();}
+    if(req.url==='/typed.js'){res.writeHead(304,{etag:'"a"','content-type':'text/javascript; charset=gbk'});return res.end();}
+    res.writeHead(req.url==='/none'?204:304,{etag:'"a"'});res.end();});
+  try {
+    for(const [path,status] of [['/a.js',304],['/none',204]]) {
+      const answer=await site.serve({url:'http://site.example'+path,requested:'script'});
+      assert.equal(answer.statusCode,status);assert.equal(answer.kind,'raw');
+      assert.equal(answer.headers['content-type'],undefined);assert.equal(answer.headers.etag,'"a"');
+      assert.notEqual(answer.headers['content-length'],'0');answer.res.resume();
+    }
+    const typed=await site.serve({url:'http://site.example/typed.js',requested:'script'});
+    assert.match(typed.headers['content-type'],/^text\/javascript; ?charset=utf-8$/i,'the copy kept is the rewritten one');typed.res.resume();
+    const head=await site.serve({url:'http://site.example/a.js',method:'HEAD',requested:'script'});
+    assert.equal(head.headers['content-length'],'5081');head.res.resume();
+  } finally {await site.close();}
+});
