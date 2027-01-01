@@ -36,7 +36,7 @@ class GatewayRoutes {
     if (typeof handler !== 'function' && !handler.contentType)
       throw new Error(`A static route needs a contentType: ${method} ${path}`);
     const route = typeof handler === 'function' ? {handler}
-      : {content:handler.content, contentType:handler.contentType, etag:crypto.createHash('md5').update(handler.content).digest('hex')};
+      : {content:handler.content, contentType:handler.contentType, anyOrigin:!!handler.anyOrigin, etag:crypto.createHash('md5').update(handler.content).digest('hex')};
     this.routes.set(`${method} ${path}`, route);
     return this;
   }
@@ -49,7 +49,8 @@ class GatewayRoutes {
     route.handler(req, res);
     return true;
   }
-  #respondStatic(req, res, {content, contentType, etag}) {
+  #respondStatic(req, res, {content, contentType, etag, anyOrigin}) {
+    if (anyOrigin) res.setHeader('access-control-allow-origin', '*');   // the same code for everyone
     if (req.headers['if-none-match'] === etag) { res.statusCode = 304; res.end(); return true; }
     const {maxAge, mustRevalidate} = this.caching;
     res.setHeader('cache-control', `max-age=${maxAge}${mustRevalidate ? ', must-revalidate' : ''}`);

@@ -136,7 +136,7 @@
       native.xhrSend.call(xhr);
     } catch {prefetchingTargets.delete(key);}
   }
-  window.vibetopPostMessage=function(target,args,targetOrigin) {
+  window.vibetopPostMessage=function(target,args,targetOrigin,send) {
     // The browser takes "where" in two shapes: the legacy `(message, origin, transfer)` and the
     // newer `(message, {targetOrigin, transfer})`. A second argument the DOMString overload will
     // not take — `null` or an object — is the dictionary, and both shapes default the origin to
@@ -168,7 +168,7 @@
     target=unwrap(target);
     try {
       const physical=target.location.origin;
-      samePhysical=physical===physicalOrigin || (physical==='null' && target.location.href==='about:blank' && !!target.document);
+      samePhysical=physical===physicalOrigin || (physical==='null' && /^about:(?:blank|srcdoc)/.test(target.location.href) && !!target.document);
     }catch{}
     const destination=resolveMessageTarget({expected:targetOrigin,documentOrigin:config.documentOrigin,physicalOrigin,samePhysical,
       known:()=>{const physical=knownWindows.get(target);return physical?{physical,original:window.vibetopMessageOrigin(physical)}:null;},
@@ -195,7 +195,7 @@
     // The native engine has no envelope and nothing that reads the hint, so the page's own object is
     // left alone there: a receiver that validates its message is not handed a field nobody sent.
     if(!window.vibetopUnwrapWindow && stamp===Object(stamp))try{stamp.targetUrl=hint;}catch{}   // a frozen message is the page's, not ours to rewrite
-    return native.postMessage.call(target,stamp,destination,transfer);
+    return send?send(native.postMessage,target,stamp,destination,transfer):native.postMessage.call(target,stamp,destination,transfer);
   };
   window.vibetopNativeOriginStorage = true;
   window.rammerheadDisableLocalStorageImplementation = true;
@@ -354,6 +354,7 @@
       },
       remove(el) { el.removeAttribute('srcdoc'); }
     });
+    window.vibetopFrameAttribute = (el, name, value) => blobFrames.attribute(el, name, value);
     if (extra && engine.processors && engine.processors.domProcessor) {
       const processor = engine.processors.domProcessor, processElement = processor.processElement;
       processor.processElement = function (el, replacer) {

@@ -104,10 +104,10 @@
    * - `now`       — the clock, injectable so expiry is testable without waiting.
    */
   function createCookieShim({realm,document,sessionId=null,now=Date.now}={}) {
-    if(!realm||!realm.location||typeof realm.location.hostname!=='string'||!realm.location.hostname)
-      throw new Error('the cookie shim needs a realm');
+    let host='';
+    try{host=new URL(realm.site||realm.location.href).hostname.toLowerCase();}catch{/* said below */}
+    if(!host)throw new Error('the cookie shim needs a realm');
     if(!document)throw new Error('the cookie shim needs a document');
-    const host=realm.location.hostname.toLowerCase();
     // The native pair, read off the prototype chain before `patch` shadows it — the
     // rule `dom-urls.js` follows: stand on what the browser has, and where the browser
     // has nothing, say so rather than defining an accessor over thin air.

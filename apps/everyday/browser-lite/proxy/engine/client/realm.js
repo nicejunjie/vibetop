@@ -42,7 +42,7 @@
   // object, which is what makes `window.location` a problem at all (`rewrite-js.cjs`).
   const LOCATION_METHODS=['assign','replace','reload'];
 
-  function createRealm({physical=null,destination,proxy=null,navigate=null,fragment=null,base=null}={}) {
+  function createRealm({physical=null,destination,proxy=null,navigate=null,fragment=null,base=null,live=null,site=null}={}) {
     if(typeof destination!=='string'||!destination)throw new Error('a realm needs the destination URL it stands for');
     let state;
     try{state=new URL(destination);}
@@ -53,14 +53,22 @@
     // address) and a write says so instead of silently doing nothing.
     const proxied=typeof proxy==='function'?proxy:()=>{throw new Error('the realm has no proxy-URL builder yet');};
     let go=typeof navigate==='function'?navigate:null;
+    // A frame the page made: `about:srcdoc` today, its parent's address after `document.open()`. The
+    // browser moves it, so its address is asked for (`live`), and its cookies, its origin and the
+    // requests it makes are those of the page that made it (`site`).
+    const here=()=>{
+      if(typeof live==='function')try{const now=live();if(now&&now!==state.href)state=new URL(now);}catch{/* the last one known */}
+      return state;
+    };
+    const siteHref=()=>/^https?:$/.test(here().protocol)||typeof site!=='function'?state.href:site();
 
     const location={};
     const define=(name,read,write)=>Object.defineProperty(location,name,{enumerable:true,configurable:true,get:read,set:write||(value=>{
       throw new Error('location.'+name+' is read-only on a realm');
     })});
 
-    define('href',()=>state.href,value=>assign(value));
-    define('origin',()=>state.origin);
+    define('href',()=>here().href,value=>assign(value));
+    define('origin',()=>here().origin);
     // Chrome's list of the ancestors' origins, which WebKit does not have at all. Answering
     // the *shape* rather than leaving it undefined is the design: a page that feature-detects
     // with `!!location.ancestorOrigins` then goes on to spread it — and a `{length:0}` object
@@ -69,8 +77,8 @@
     // both reads, and `length === 0` is the same answer the object gave.
     define('ancestorOrigins',()=>[]);
     for(const name of['protocol','host','hostname','port','pathname','search','hash']){
-      define(name,()=>state[name],value=>{
-        const next=new URL(state.href);
+      define(name,()=>here()[name],value=>{
+        const next=new URL(here().href);
         // `location.search='?a=1'`, `'?a=1'` and `'a=1'` all mean the same thing in a
         // browser, and a framework that writes one of them is not wrong.
         if(name==='search'&&value&&!/^[?#]/.test(String(value)))value='?'+value;
@@ -81,7 +89,7 @@
     }
     // A `location` is a string as far as a page is concerned: `'' + location`,
     // `String(location)` and `location + ''` all have to be the site's address.
-    Object.defineProperty(location,'toString',{enumerable:false,configurable:true,value:()=>state.href});
+    Object.defineProperty(location,'toString',{enumerable:false,configurable:true,value:()=>here().href});
     // The type a page can ask about (`x instanceof Location`), when the browser has it.
     if(typeof Location==='function')try{Object.setPrototypeOf(location,Location.prototype);}catch{/* a plain object, as before */}
 
@@ -111,7 +119,7 @@
     // that re-fetched would reload the page on every `#/route` write — which for a
     // hash-routing SPA is on every link click.
     function move(next,info={}) {
-      const before=state;
+      const before=here();
       // `mailto:`, `blob:`, `javascript:`: the browser's to handle, and the page may well stay where it is.
       if(go&&!/^(https?|about):$/.test(next.protocol)) {
         go(next.href,Object.assign({destination:next.href,sameDocument:false},info));
@@ -150,7 +158,7 @@
     // otherwise. An empty value is the document
     // itself (`href=""`, `history.pushState(null,'')`), and a value a browser could
     // not place leaves the page where it is rather than throwing at the caller.
-    function resolve(value,at=baseHref()||state.href){
+    function resolve(value,at=baseHref()||siteHref()){
       if(value===null||value===undefined||value==='')return at;
       try{return new URL(String(value),at).href;}
       catch{return at;}
@@ -177,7 +185,7 @@
       try{next=new URL(String(value));}catch{return String(value);}
       if(realmOrigin===null||next.origin!==realmOrigin)return next.href;
       if(/:\//.test(next.pathname))return next.href;
-      return state.origin+next.pathname+next.search+next.hash;
+      return new URL(siteHref()).origin+next.pathname+next.search+next.hash;
     }
 
     function assign(value,info={}) {
@@ -185,7 +193,9 @@
     }
 
     return {
-      get destination(){return state.href;},
+      get destination(){return here().href;},
+      /** The address whose origin this document has: its own, or for a frame without one its parent's. */
+      get site(){return siteHref();},
       physical,
       location,
       resolve,

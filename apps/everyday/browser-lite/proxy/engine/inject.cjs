@@ -29,6 +29,8 @@
 // a script, and stopping there would push the bundle below a page script.
 // `noscript` is raw text in a browser with scripting on — which is the only kind of
 // browser Lite serves — so a `<script>` inside it is not the first script either.
+const {spliceFirst} = require('./client/frame-runtime.js');
+
 const RAW_TEXT = new Set(['style', 'title', 'textarea', 'xmp', 'noembed', 'noframes', 'script', 'noscript']);
 const TAG = /<([a-zA-Z][a-zA-Z0-9:-]*)/y;
 
@@ -82,7 +84,7 @@ function* childTags(html, from, to) {
  * position the old engine uses. An empty list returns the document untouched, because
  * a document with no bundle to load should not even gain a newline.
  */
-function injectScripts(html, urls) {
+function injectScripts(html, urls, after = '') {
   if (!Array.isArray(urls) || !urls.length) return html;
   const text = String(html === null || html === undefined ? '' : html);
   const tags = [];
@@ -100,10 +102,12 @@ function injectScripts(html, urls) {
     at = first ? first.start : headEnd;
   } else {
     const html5 = tags.find(tag => tag.name === 'html');
-    at = html5 && html5.end > 0 ? html5.end : 0;   // a fragment gets it at the very front
+    // A fragment gets it at the very front — of its content: a script before the doctype makes the
+    // browser read the page in quirks mode, a different layout.
+    at = html5 && html5.end > 0 ? html5.end : spliceFirst(text, '\0').indexOf('\0');
   }
 
-  const injected = urls.map(url => '<script src="' + String(url).replace(/"/g, '&quot;') + '"></script>').join('');
+  const injected = urls.map(url => '<script src="' + String(url).replace(/"/g, '&quot;') + '"></script>').join('') + after;
   return text.slice(0, at) + injected + text.slice(at);
 }
 

@@ -39,6 +39,7 @@
 // `PROXIED_SCHEME` below for what measuring it found.
 
 const codec = require('./url-codec.cjs');
+const {spliceFirst} = require('./client/frame-runtime.js');
 const {rewriteHtml, firstBaseHref} = require('./rewrite-html.cjs');
 const {resourceTypeFor} = require('./resource-type.cjs');
 const {rewriteCss} = require('./rewrite-css.cjs');
@@ -117,7 +118,7 @@ function createResolver({baseUrl, url, documentUrl = null}) {
 
 // The body, rewritten according to what it is. A body whose kind is not a text
 // format comes back as it went in — the caller decides what to do with bytes.
-function rewrite({kind, text, baseUrl, url, style}) {
+function rewrite({kind, text, baseUrl, url, style, frameStarter = ''}) {
   if (!isTextual(kind) || text === null || text === undefined) return text;
   const resolve = createResolver({baseUrl, url});
   // One extra rule for a script body, external or inline: it can name a proxy URL it read back at
@@ -147,8 +148,17 @@ function rewrite({kind, text, baseUrl, url, style}) {
     // The document's own inline scripts resolve against the *document*, which is what `baseUrl`
     // is here, and are told which grammar they are (`type="module"`) by `rewrite-html.cjs`, which
     // is the only thing that has read the tag.
-    return rewriteHtml(text, {url: pageResolve, style, baseUrl, keep: true,
-      script: (js, where) => rewriteJs(js, {baseUrl, sourceType: where.sourceType, resolve: scriptResolve})});
+    const options = {style, baseUrl, keep: true,
+      script: (js, where) => rewriteJs(js, {baseUrl, sourceType: where.sourceType, resolve: scriptResolve})};
+    // A frame whose document is written in the attribute: its base is this document's unless it names
+    // one, and it opens with the script that gives it a runtime (`engine/client/frame-runtime.js`).
+    const frameDocument = (at, html) => {
+      let inner = at;
+      const base = firstBaseHref(html);
+      if (base) try { inner = createResolver({baseUrl: new URL(base, baseUrl).href, documentUrl: baseUrl, url}); } catch { /* as above */ }
+      return spliceFirst(rewriteHtml(html, {...options, url: inner, srcdoc: nested => frameDocument(inner, nested)}), frameStarter);
+    };
+    return rewriteHtml(text, {...options, url: pageResolve, srcdoc: frameStarter ? html => frameDocument(pageResolve, html) : null});
   }
   if (kind === 'css') return rewriteCss(text, resolve);
   if (kind === 'script') return rewriteJs(text, {baseUrl, resolve: scriptResolve});
@@ -177,7 +187,7 @@ function rewrite({kind, text, baseUrl, url, style}) {
 // concatenation order *is* load order. `rewrite-js` is deliberately not among them: it carries a
 // parser, so a page fetches it only when it is about to run a string (`native-client.cjs`,
 // `rewriterSource`).
-const CLIENT_BUNDLE = ['../url-codec.cjs', '../../realm-host.js', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
+const CLIENT_BUNDLE = ['frame-runtime.js', '../url-codec.cjs', '../../realm-host.js', 'realm.js', 'dom-urls.js', 'fetch-shim.js', 'cookie.js',
   'referrer-shim.js', 'document-uri.js',
   'js-helpers.js', 'realm-map.js', 'history-shim.js', 'worker-shim.js',
   '../srcset.cjs', '../rewrite-css.cjs', '../rewrite-html.cjs', 'html-sink.js', 'css-sink.js', 'code-sink.js', 'message-shim.js',

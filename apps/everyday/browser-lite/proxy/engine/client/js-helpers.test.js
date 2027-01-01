@@ -62,7 +62,7 @@ function harness(options = {}) {
 test('the client answers exactly the names the rewriter emits', () => {
   assert.deepEqual(JS_HELPERS, SERVER_NAMES,
     'rewrite-js.cjs emits calls that name these globals; a name changed on one side is a page that throws on load');
-  assert.deepEqual(JS_HELPERS, ['__vt$loc', '__vt$top', '__vt$parent', '__vt$get', '__vt$win', '__vt$ref', '__vt$moduleUrl', '__vt$code']);
+  assert.deepEqual(JS_HELPERS, ['__vt$loc', '__vt$top', '__vt$parent', '__vt$get', '__vt$win', '__vt$ref', '__vt$moduleUrl', '__vt$code', '__vt$to']);
 });
 
 test('a bare `location` read becomes the realm location, and nothing else does', () => {

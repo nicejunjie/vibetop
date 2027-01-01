@@ -221,7 +221,7 @@
    *               wrapping a whole list as one URL would be worse than wrapping nothing.
    */
   function createDomUrls({realm, url, parse, iframeType, eventsourceType, scriptType, srcset, code = text => text,
-    selector = text => text} = {}) {
+    selector = text => text, frameDocument = null, withoutStarter = text => text, frameAttribute = () => {}} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the DOM URL shim needs a realm');
     if (typeof url !== 'function') throw new Error('the DOM URL shim needs a proxy-URL builder');
     const read = typeof parse === 'function' ? parse : () => null;
@@ -254,7 +254,7 @@
     function destinationOf(raw) {
       if (raw === null || raw === undefined) return '';
       const value = String(raw);
-      if (value === '') return realm.location.href;
+      if (value === '') return realm.site || realm.location.href;
       const ours = read(value);
       if (ours && ours.destUrl) return ours.destUrl;
       // Markup nobody rewrote (an XML document, a frame the page wrote into) resolves against
@@ -392,6 +392,7 @@
           return raw === '' ? raw : destinationOf(raw);
         },
         set(value) {
+          if (where && frameConstruct(where)) frameAttribute(this, name, value);
           const held = attributeFor(value, where, this);
           if (typeof value !== 'object') keepWritten(this, name, String(value), held);
           else if (value !== null) keepWritten(this, name, held === '' ? held : String(value), held);
@@ -506,7 +507,9 @@
       takeNatives(globals);
       const nativeSet = proto.setAttribute, nativeGet = proto.getAttribute;
       // What the attribute will hold for a value the page wrote, or the value itself.
+      const isFrameDocument = (element, attr) => attr === 'srcdoc' && !!frameDocument && /^iframe$/i.test(element.tagName);
       const heldFor = (element, attr, value) => {
+        if (attr === 'srcdoc') return isFrameDocument(element, attr) ? frameDocument(value) : value;
         if (HANDLER_NAME.test(attr)) return code(String(value));
         if (attr === 'xlink:href') return attributeFor(value, {tag: element.tagName});
         if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element)
@@ -514,11 +517,12 @@
         return reflects(element, attr) ? attributeFor(value, {tag: element.tagName}, element) : value;
       };
       const tracked = attr => URL_ATTRIBUTE_NAMES.has(attr) || URL_LIST_ATTRIBUTE_NAMES.has(attr)
-        || attr === 'xlink:href' || HANDLER_NAME.test(attr);
+        || attr === 'xlink:href' || attr === 'srcdoc' || HANDLER_NAME.test(attr);
       // What the page wrote for `attr`, given what the attribute holds.
       const writtenFor = (element, attr, raw) => {
         const kept = nativeGet.call(element, writtenName(attr));
         if (kept !== null) return kept;
+        if (attr === 'srcdoc') return withoutStarter(raw);
         if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element)
           return splitLists ? splitLists(attributeDestination, raw) : raw;
         return attr === 'xlink:href' || reflects(element, attr) ? attributeDestination(raw) : raw;
@@ -539,6 +543,7 @@
             if (attr === 'rel' || attr === 'as') retypeLink(this);
             return set;
           }
+          frameAttribute(this, attr, value);
           const held = heldFor(this, attr, value);
           keepWritten(this, attr, String(value), held === value ? String(value) : held);
           return nativeSet.call(this, name, held);
@@ -555,6 +560,14 @@
       });
       const patched = ['Element.setAttribute', 'Element.getAttribute'], skipped = [];
       // `link.href = x; link.rel = 'modulepreload'`: what the address is for is known last.
+      const frame = globals.HTMLIFrameElement && globals.HTMLIFrameElement.prototype;
+      const srcdoc = frameDocument && frame && nativeAccessor(frame, 'srcdoc');
+      if (srcdoc) {
+        Object.defineProperty(frame, 'srcdoc', {configurable: true, enumerable: srcdoc.enumerable,
+          get() { const raw = nativeGet.call(this, 'srcdoc'); return raw === null ? '' : writtenFor(this, 'srcdoc', raw); },
+          set(value) { this.setAttribute('srcdoc', value); }});
+        patched.push('HTMLIFrameElement.srcdoc');
+      }
       function retypeLink(element) {
         if (String(element.tagName).toLowerCase() !== 'link') return;
         const raw = nativeGet.call(element, 'href'), ours = raw && read(raw);

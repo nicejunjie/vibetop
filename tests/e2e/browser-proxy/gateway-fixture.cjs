@@ -361,6 +361,87 @@ const source = http.createServer(async (req,res) => {
     res.setHeader('Content-Type','text/html');
     res.end('<!doctype html><meta charset="utf-8"><title>Echo</title><pre id="headers">'+JSON.stringify(req.rawHeaders).replace(/</g,'&lt;')+'</pre>');return;
   }
+  // Every way a page makes a frame without an address of its own. Each frame reports what it sees;
+  // check-frames.py compares the reports with a browser that has no proxy in it.
+  if (req.url === '/frame-lib.js') {
+    res.setHeader('Content-Type','application/javascript');res.setHeader('Access-Control-Allow-Origin','*');
+    res.end('window.libRan=(window.libRan||0)+1;window.libPlace=[location.href.split(":")[0],typeof top.location,parent===window].join();');return;
+  }
+  if (req.url === '/frame-data') {res.setHeader('Content-Type','application/json');res.setHeader('Access-Control-Allow-Origin','*');res.end('{"data":"from site"}');return;}
+  if (req.url === '/frame-own') {res.setHeader('Content-Type','text/plain');res.end('for its own pages');return;}
+  const report=name=>`<script src="/frame-lib.js"></scr`+`ipt><script>(async()=>{
+    const r={name:${JSON.stringify(name)},href:location.href,origin:location.origin,host:location.hostname,self:window.origin,base:document.baseURI,lib:window.libRan,place:window.libPlace};
+    r.sent=window.sent&&window.sent.join();const key='location';r.computed=window[key].href;
+    const a=document.createElement('a');a.href='/frames-link';r.link=a.href;
+    try{r.data=(await(await fetch('/frame-data')).json()).data}catch(e){r.data='failed'}
+    try{r.own=(await fetch('/frame-own')).status}catch(e){r.own='refused'}
+    r.mode=document.compatMode;
+    try{document.cookie='frame_cookie=1;path=/';r.cookie=document.cookie.includes('frame_cookie=1')}catch(e){r.cookie=e.name}
+    try{r.parentHref=parent.location.href}catch(e){r.parentHref=e.name}
+    const img=new Image();img.src='/image.svg';r.image=await new Promise(done=>{img.onload=()=>done(img.src);img.onerror=()=>done('failed')});
+    addEventListener('message',e=>{if(e.data==='ping '+r.name){r.pingFrom=e.origin;e.source.postMessage({report:r},'*')}});
+    parent.postMessage({ready:r.name},'*');
+  })()</scr`+`ipt>`;
+  if (req.url === '/frames-redirect') {res.writeHead(302,{Location:'http://b.source-two.test/frames-plain?name=redirected'});res.end();return;}
+  if (req.url.startsWith('/frames-plain?')) {
+    let sent='';for await(const chunk of req)sent+=chunk;
+    res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>plain</title><script>window.sent='+JSON.stringify([req.method,sent,req.headers.origin||''])+'</script>'+report(new URL(req.url,'http://x').searchParams.get('name')));return;
+  }
+  if (req.url.startsWith('/frames-go?')) {   // a frame that moves itself on
+    const to=new URL(req.url,'http://x').searchParams.get('to'),how=new URL(req.url,'http://x').searchParams.get('how');
+    res.setHeader('Content-Type','text/html');res.end('<!doctype html><a id="a" href="'+to+'">on</a><form id="f" method="post" action="'+to+'"></form><script>setTimeout(()=>{'
+      +({script:"location.href=document.getElementById('a').href",link:"document.getElementById('a').click()",form:"document.getElementById('f').submit()"})[how]+'},50)</script>');return;
+  }
+  if (req.url === '/frames') {
+    const attribute=text=>text.replace(/&/g,'&amp;').replace(/"/g,'&quot;');
+    res.setHeader('Content-Type','text/html');
+    res.end(`<!doctype html><meta charset="utf-8"><title>Frames</title><h1>Frames</h1>
+    <script>
+      window.reports={};window.senders={};
+      addEventListener('message',e=>{
+        if(e.data&&e.data.ready)e.source.postMessage('ping '+e.data.ready,'*');
+        if(e.data&&e.data.report){reports[e.data.report.name]=e.data.report;senders[e.data.report.name]=e.origin}
+      });
+    </script>
+    <iframe srcdoc="${attribute('<!doctype html><title>x</title>'+report('served'))}"></iframe>
+    <iframe sandbox="allow-scripts" srcdoc="${attribute(report('served-sandboxed'))}"></iframe>
+    <iframe sandbox="allow-scripts" src="/frames-sandboxed"></iframe>
+    <script>
+      const text=name=>${JSON.stringify(report('NAME')).replace(/<\//g,'<\\/').replace(/<script/g,'<scr"+"ipt')}.replace('NAME',name);
+      const add=(set)=>{const f=document.createElement('iframe');set(f);document.body.appendChild(f);return f};
+      add(f=>{f.srcdoc=text('property')});
+      add(f=>{f.setAttribute('srcdoc',text('attribute'))});
+      add(f=>{f.setAttribute('sandbox','allow-scripts');f.srcdoc=text('property-sandboxed')});
+      const holder=document.createElement('div');document.body.appendChild(holder);
+      holder.innerHTML='<iframe srcdoc="'+text('markup').replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe>';
+      const written=add(()=>{}).contentDocument;written.open();written.write(text('written'));written.close();
+      const blank=add(()=>{}).contentDocument,s=blank.createElement('script');
+      s.textContent=text('appended').replace(/^[^]*?<scr`+`ipt>/,'').replace(/<.script>$/,'');
+      const lib=blank.createElement('script');lib.src='/frame-lib.js';lib.onload=()=>blank.body.appendChild(s);blank.body.appendChild(lib);
+      add(f=>{f.src=URL.createObjectURL(new Blob([text('blob')],{type:'text/html'}))});
+      add(f=>{f.src='/frames-plain?name=touched'}).contentWindow.early=1;
+      for(const [name,origin,how] of [['moved','','script'],['clicked','','link'],['posted','','form'],['moved-away','http://b.source-two.test','script'],['clicked-away','http://b.source-two.test','link'],['posted-away','http://b.source-two.test','form']])
+        add(f=>{f.src='/frames-go?how='+how+'&to='+encodeURIComponent(origin+'/frames-plain?name='+name)});
+      add(f=>{f.src='/frames-redirect'});
+      add(f=>{f.name='linked'});add(f=>{f.name='filled'});
+      const a=document.createElement('a');a.target='linked';a.href='http://b.source-two.test/frames-plain?name=linked';document.body.appendChild(a);a.click();
+      const form=document.createElement('form');form.target='filled';form.method='post';form.action='http://b.source-two.test/frames-plain?name=filled';
+      form.innerHTML='<input name="k" value="v &amp; w"><button></button>';document.body.appendChild(form);form.querySelector('button').click();
+      const nest=add(f=>{f.srcdoc='<title>outer</title><scr'+'ipt>const f=document.createElement("iframe");f.srcdoc='+JSON.stringify(text('inner')).replace(/<\\//g,'<\\\\/').replace(/<(?=script)/g,'\\\\x3c')+';document.documentElement.appendChild(f);addEventListener("message",e=>{if(e.source===f.contentWindow){if(e.data.ready)f.contentWindow.postMessage("ping "+e.data.ready,"*");else parent.postMessage(e.data,"*")}})</scr'+'ipt>'});
+    </script>`);return;
+  }
+  if (req.url === '/frames-sandboxed') {
+    res.setHeader('Content-Type','text/html');
+    res.end(`<!doctype html><script src="/frame-lib.js"></script><script type="module" src="/frames-module.js"></script><script>(async()=>{
+      const r={name:'sandboxed',href:location.href,self:window.origin,lib:window.libRan};
+      try{r.data=(await(await fetch('/frame-data')).json()).data}catch(e){r.data='failed'}
+      try{r.cookie=document.cookie}catch(e){r.cookie=e.name}
+      await new Promise(done=>setTimeout(done,500));r.module=window.moduleRan;
+      addEventListener('message',e=>{if(e.data==='ping sandboxed'){r.pingFrom=e.origin;e.source.postMessage({report:r},'*')}});
+      parent.postMessage({ready:r.name},'*');
+    })()</script>`);return;
+  }
+  if (req.url === '/frames-module.js') {res.setHeader('Content-Type','application/javascript');res.setHeader('Access-Control-Allow-Origin','*');res.end('window.moduleRan=location.pathname;');return;}
   if (req.url === '/nested') {
     res.setHeader('Content-Type','text/html');
     res.end('<!doctype html><button id="nested-button">Nested</button><output id="nested-count">0</output><script>document.querySelector("button").onclick=()=>document.querySelector("output").textContent++;</script>');return;

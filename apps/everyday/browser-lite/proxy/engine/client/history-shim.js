@@ -113,7 +113,11 @@
     }
 
     function method(kind, nativeMethod) {
-      return function (state, title, address) {
+      return function patched(state, title, address) {
+        // YouTube takes these from a blank frame, for untouched ones, and calls them on its own
+        // history: that history's window knows its addresses, and this one's does not.
+        const theirs = globals && this && this !== globals.history && this[kind];
+        if (typeof theirs === 'function' && theirs !== patched) return theirs.apply(this, arguments);
         const destination = plan(this, kind, address);
         if (destination === null) return nativeMethod.apply(this, arguments);
         // The native call first: if it refuses the state (a DataCloneError), the

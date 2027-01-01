@@ -234,8 +234,8 @@ test('a foreign document keeps the browser\'s answer and the browser\'s rule', (
 });
 
 test('a frame the page made for itself shares this realm\'s domain', () => {
-  // The leak this pins: an `about:blank` or `srcdoc` frame inherits its creator's origin and runs no
-  // bundle of its own, so the browser answers its `domain` with the host the document is really on —
+  // The leak this pins: an `about:blank` or `srcdoc` frame inherits its creator's origin,
+  // so the browser answers its `domain` with the host the document is really on —
   // the realm's. A page reading `iframe.contentDocument.domain` inside its own origin got a hostname no
   // other read in that origin answers, and a page that had narrowed the domain in the parent did not see
   // the narrowing in the frame. One origin, one `domain`, as browsers have it.

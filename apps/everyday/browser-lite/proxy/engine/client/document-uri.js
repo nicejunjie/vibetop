@@ -109,8 +109,8 @@
   // line, and the cost of the looseness is one cookie written about a wider domain than the site has.
   //
   // A document that is not this one but stands on this realm's host is answered here too: an
-  // `about:blank` or `srcdoc` frame the page made inherits its creator's origin, runs no bundle of its
-  // own, and really is on the realm, so its raw `domain` is this realm's host and its honest reading is
+  // `about:blank` or `srcdoc` frame the page made inherits its creator's origin and
+  // really is on the realm, so its raw `domain` is this realm's host and its honest reading is
   // this realm's site — one origin, one `domain`, as browsers have it, and the narrowed value a page
   // set in the parent reads back in the frame. A frame of *another* site lives on another realm host
   // (realms are per origin) and keeps the browser's answer until its own bundle runs.
@@ -162,7 +162,7 @@
     // The same question for `document.domain`, which one fact widens: a document is answered from this
     // realm when it *is* this realm's document, or when it is standing on this realm's host. The second
     // half is the frame the page made for itself — `about:blank`, `srcdoc` — which inherits its
-    // creator's origin, never runs a bundle, and answers the realm host because that is where it really
+    // creator's origin and answers the realm host because that is where it really
     // is. Answering it raw gave a page two hostnames inside one origin, one per frame.
     //
     // A frame of another site is not swept in by this: realms are per origin, so its browser answer is
@@ -190,13 +190,13 @@
     // raw value, because a realm host is a digest of the origin and the context and cannot be spelled
     // back into an origin from the host alone.
     function realmOrigin() {
-      try { return new URL(realm.destination).origin; } catch { return null; }
+      try { return new URL(realm.site || realm.destination).origin; } catch { return null; }
     }
 
     // The same address one property further down: the host, which is what `document.domain` answers a
     // page until the page narrows it to a suffix of itself — the setter below is what "a suffix" may be.
     function siteHost() {
-      try { return new URL(realm.destination).hostname.toLowerCase(); } catch { return null; }
+      try { return new URL(realm.site || realm.destination).hostname.toLowerCase(); } catch { return null; }
     }
 
     // The host this realm's documents are *physically* on, which is what a browser answers for
@@ -252,7 +252,8 @@
       // back to the document address — the one that moves with `pushState`.
       baseURI: {ours: isThisDocument,
         value: () => (typeof realm.baseHref === 'function' && realm.baseHref()) || realm.destination},
-      origin: {ours: isThisWindow, value: realmOrigin},
+      // A sandboxed document has an origin of its own, and says so.
+      origin: {ours: (owner, raw) => raw !== 'null' && isThisWindow(owner), value: realmOrigin},
       // `ours` takes the browser's raw answer as well as the owner, because for a host the second half of
       // the question is "is this document standing on this realm" — which a same-origin frame is.
       domain: {ours: sharesThisRealm, value: () => siteDomain || siteHost(), setWith: siteDomainSetter},

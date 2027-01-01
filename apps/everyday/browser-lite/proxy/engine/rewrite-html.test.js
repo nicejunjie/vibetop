@@ -168,20 +168,13 @@ test('a template is rewritten, which is the one thing a scanner gets for free th
   // and does not need to know a template exists.
 });
 
-test('srcdoc is left alone, and this is a named gap rather than a silent one', () => {
-  // A srcdoc value is a whole document with its quotes escaped, so rewriting it is a nested
-  // pass: unescape, rewrite against the parent's base, re-escape without double-escaping what
-  // was already escaped. Left as written, the frame's own `src` is proxied and the URLs *inside*
-  // the nested document stay the page's problem.
-  assert.equal(run('<iframe src="/f.html" srcdoc="&lt;img src=&quot;/s.png&quot;&gt;"></iframe>'),
-    '<iframe src="/f.html{src}" srcdoc="&lt;img src=&quot;/s.png&quot;&gt;"></iframe>',
-    'the attribute is not a URL, and its contents are not read');
-  // What that costs, stated rather than discovered later: a srcdoc document inherits its base
-  // from the parent, and the parent's address as the browser holds it is the realm's proxy URL —
-  // so a *relative* URL inside a srcdoc frame resolves against the realm and arrives at the door
-  // as a bare path, which is not a proxy URL the door can route. Absolute URLs inside are
-  // unaffected. Untested against a live page; the first-milestone fixture is where that gets
-  // settled, and if it bites, the nested pass above is the fix.
+test('srcdoc is a document: handed over unescaped, and left alone when nobody takes it', () => {
+  const page = '<iframe src="/f.html" srcdoc="&lt;img src=&quot;/s.png&quot;&gt;"></iframe>';
+  assert.equal(run(page), '<iframe src="/f.html{src}" srcdoc="&lt;img src=&quot;/s.png&quot;&gt;"></iframe>');
+  const asked = [];
+  const out = rewriteHtml(page, {url: value => value, srcdoc: value => { asked.push(value); return '<b title="a&amp;b">'; }});
+  assert.deepEqual(asked, ['<img src="/s.png">']);
+  assert.match(out, / srcdoc="<b title=&quot;a&amp;amp;b&quot;>"| srcdoc="&lt;b title=&quot;a&amp;amp;b&quot;&gt;"/, out);
 });
 
 test('comments and doctypes are copied, and a `>` inside one does not end a tag', () => {

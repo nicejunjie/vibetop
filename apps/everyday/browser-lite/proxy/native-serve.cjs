@@ -149,7 +149,7 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
   const bundle = inject.filter(Boolean);
 
   async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null,
-    redirectContext = null, inject = null, http1 = false} = {}) {
+    redirectContext = null, inject = null, frameStarter = '', servedStarter = '', http1 = false} = {}) {
     const destination = typeof url === 'string' ? url : url.href;
     // Headers first, bytes second: the type is what decides whether reading the body is
     // worth doing, and a 40 MB video is not.
@@ -206,7 +206,7 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
       // trip, over HTTP/1.1: a site whose HTTP/2 stream breaks once breaks again (measured on
       // minecraft.net, where every client's does). A write is not repeated: the site has had it.
       if (http1 || !['GET', 'HEAD'].includes(method)) throw error;
-      return serve({url, method, headers, body, ajax, requested, redirectContext, inject, http1: true});
+      return serve({url, method, headers, body, ajax, requested, redirectContext, inject, frameStarter, servedStarter, http1: true});
     }
     if (undone) { delete result.headers['content-encoding']; delete result.headers['content-length']; }
     result.bytes = bytes;
@@ -248,7 +248,7 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
     const rewritten = kind === 'hls'
       // A playlist is line-based, and Lite already owns that scanner.
       ? rewritePlaylist(text, value => engine.url(new URL(value, destination).href, {where: {kind: 'hls'}}))
-      : await cache?.rewrite({kind, text, baseUrl: destination, url: engine.url}) ?? engine.rewrite({kind, text, baseUrl: destination});
+      : await cache?.rewrite({kind, text, baseUrl: destination, url: engine.url}) ?? engine.rewrite({kind, text, baseUrl: destination, frameStarter});
     result.body = Buffer.from(rewritten, 'utf8');
     result.headers['content-type'] = asUtf8(contentType);
     result.headers['content-length'] = String(result.body.length);
@@ -259,7 +259,7 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
     // wants a `window`.
     const scripts = inject ? inject.filter(Boolean) : bundle;
     if (kind === 'page' && scripts.length) {
-      result.body = Buffer.from(injectScripts(result.body.toString('utf8'), scripts), 'utf8');
+      result.body = Buffer.from(injectScripts(result.body.toString('utf8'), scripts, servedStarter), 'utf8');
       result.headers['content-length'] = String(result.body.length);
     } else if (requested === 'worker' && bundle.length) {
       // A classic worker gets the runtime the only way a script body can: a relative

@@ -94,11 +94,16 @@
    *               the bridge exists — a window with no bridge is a window that behaves as it
    *               did before this file, which is what a bare VM reports too.
    */
-  function createMessageShim({globals} = {}) {
+  function createMessageShim({globals, frame = false} = {}) {
     const win = globals;   // the window this shim was built for — the one `patch` installs on
 
     // Set by `patch` where windows are handed out as stand-ins: the one for a window found otherwise.
-    let handOut = value => value, isManaged = () => false;
+    let handOut = value => value, isManaged = () => false, postTo = () => null;
+    // `event.source` is the window whose function called the browser. In a frame its parent gave a
+    // runtime every function here is the parent's, so the last step is one of the frame's own.
+    let send;
+    if (frame) try { send = win.Function('post', 'to', 'message', 'origin', 'transfer', 'return post.call(to, message, origin, transfer)'); }
+    catch { /* no strings as code here: the parent is named, as before */ }
     /** The bridge's hook, or null while the bundle is the only thing that has loaded. */
     function hook(name, where) {
       const host = where || win;
@@ -192,7 +197,7 @@
             // argument at all the page gets the browser's TypeError rather than a silent send.
             if (new.target) throw new TypeError('postMessage cannot be called as a constructor');
             const translate = hook('vibetopPostMessage', globals);
-            if (translate && arguments.length > 0) return translate(owner(this), arguments, targetOrigin);
+            if (translate && arguments.length > 0) return translate(owner(this), arguments, targetOrigin, send);
             return native.apply(this, arguments);
           },
         });
@@ -215,7 +220,7 @@
           post = function postMessage(message, targetOrigin, transfer) {
             if (new.target) throw new TypeError('postMessage cannot be called as a constructor');
             const translate = hook('vibetopPostMessage', globals);
-            if (translate && arguments.length > 0) return translate(real, arguments, targetOrigin);
+            if (translate && arguments.length > 0) return translate(real, arguments, targetOrigin, send);
             // No bridge yet: the same fallback the patched property above makes, through the
             // native this window answers with — on a cross-origin window that is WebKit's own
             // trampoline, which is exactly what an unpatched page would have called.
@@ -238,6 +243,16 @@
       const managed = new WeakMap();
       if (standIns) globals.vibetopManageWindow = (real, held) => { managed.set(unwrapWindow(real), held); return standIn(unwrapWindow(real)); };
       isManaged = value => managed.has(unwrapWindow(value));
+      // `w.postMessage(…)` as the page wrote it (`__vt$to`): for another window of this origin, a call
+      // made from here. One of another origin is reached the way it always was.
+      const addressed = new WeakMap();
+      postTo = value => {
+        const real = unwrapWindow(value);
+        if (real === windowObject || managed.has(real)) return null;
+        try { if (real.window !== real || !real.document) return null; } catch { return null; }
+        if (!addressed.has(real)) addressed.set(real, { postMessage: posterFor(real) });
+        return addressed.get(real);
+      };
       const isWindow = value => { try { return value.window === value; } catch { return false; } };
       handOut = value => standIn(value);
       function standIn(real) {
@@ -376,36 +391,11 @@
         patched.push('Window.message listeners');
       } else skipped.push('Window.message listeners');
 
-      // 4. The frame this document made that the door never served. An `about:blank` or
-      // `srcdoc` frame has no bundle of its own, and it stands in *this* document's origin —
-      // so a `postMessage` made on its own window carries the page's site origin into a
-      // browser that compares against the realm's (measured on the realm fixture 2026-12-30:
-      // WebKit refuses it as `Unable to post message to http://a.source-one.test. Recipient
-      // has origin https://bl-u1000-…`), and its listeners would read the realm host where
-      // the page expects the site. The engine being replaced sandboxes every window the page
-      // touches; this one patches where the page first touches the frame, because handing out
-      // the window is the last moment the parent still owns it — and a blank frame belongs to
-      // its parent's engine (`blank-frame.cjs` says as much for the engine being replaced).
-      // The seams read their hooks off the window they stand on, so the three bridge answers
-      // travel with the install, and the parent's bridge decides the frame's destinations.
-      const prepared = new WeakSet();
-      function prepare(frameWindow) {
-        if (!frameWindow || prepared.has(frameWindow)) return frameWindow;
-        try {
-          // A served frame has the bridge (and its own bundle, installed at load); a frame
-          // navigated away has a fresh window the door bannered. Neither needs this. A
-          // cross-origin frame throws on the read, which is its own answer: nothing here can
-          // translate a window the browser will not let this document see.
-          if (/^about:(blank|srcdoc)$/.test(frameWindow.location.href) && !frameWindow.vibetopPostMessage) {
-            for (const name of ['vibetopPostMessage', 'vibetopMessageOrigin', 'vibetopMessageGate'])
-              if (typeof win[name] === 'function') { try { frameWindow[name] = win[name]; } catch { /* a frozen frame stays as it is */ } }
-            createMessageShim({ globals: frameWindow }).patch(frameWindow);
-          }
-        } catch { prepared.add(frameWindow); /* unreadable, or one that refuses the install: it posts as it always did */ }
-        return frameWindow;
-      }
+      // 4. A frame's window is another window this document posts to; on the stand-in engine it is
+      // handed out as one, so `f.contentWindow.postMessage` translates. A frame the door never served
+      // gets a runtime of its own, this shim included, from `bootstrap.js` (`adoptFrame`).
       const frameProto = globals.HTMLIFrameElement && globals.HTMLIFrameElement.prototype;
-      for (const name of ['contentWindow', 'contentDocument']) {
+      for (const name of ['contentWindow']) {
         const accessor = frameProto && Object.getOwnPropertyDescriptor(frameProto, name);
         if (!accessor || typeof accessor.get !== 'function' || !accessor.configurable) {
           skipped.push('HTMLIFrameElement.' + name);
@@ -415,12 +405,7 @@
         Object.defineProperty(frameProto, name, {
           configurable: true, enumerable: accessor.enumerable,
           get: function () {
-            const value = read.call(this);
-            try { prepare(name === 'contentWindow' ? value : value && value.defaultView); }
-            catch { /* a frame the browser will not let this document see posts as it always did */ }
-            // A frame's window is the other window this document posts to; on the stand-in
-            // engine it is handed out as one, so `f.contentWindow.postMessage` translates.
-            return name === 'contentWindow' ? standIn(value) : value;
+            return standIn(read.call(this));
           },
         });
         patched.push('HTMLIFrameElement.' + name);
@@ -452,7 +437,7 @@
       return {patched, skipped};
     }
 
-    return {patch, invoke, hook, window: value => handOut(value), managed: value => isManaged(value)};
+    return {patch, invoke, hook, window: value => handOut(value), managed: value => isManaged(value), to: value => postTo(value)};
   }
 
   return {createMessageShim};

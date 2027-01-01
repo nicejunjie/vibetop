@@ -52,9 +52,8 @@
   // not JavaScript — a `application/json` or `importmap` block is data the page reads back as text,
   // and rewriting it would parse JSON as JavaScript and edit a string the page compares against.
   //
-  // Still deferred, and named so the next reader is not surprised: `srcdoc` (a nested document, so
-  // a nested pass — unescape, rewrite against the parent's base, re-escape without
-  // double-escaping). An importmap's values were on this list too; they are URLs the browser
+  // `srcdoc` is a nested document, handed whole to the caller's `srcdoc` (unescaped, and escaped again
+  // on the way back). An importmap's values are URLs the browser
   // fetches, so they now have a pass of their own (`rewriteImportMap`) rather than a gap.
   // `<template>` is *not* on that list,
   // which is the one place this design beats the one it replaces: parse5 keeps a template's
@@ -409,7 +408,7 @@
     handler = (js, where) => script(js, {...where, sourceType: 'script'}),
     // An import map's values are module addresses, so they are typed as one: the door has to
     // serve what the map names as the module the browser is about to `import`.
-    importMap = (text, where) => rewriteImportMap(text, value => url(value, where))} = {}) {
+    importMap = (text, where) => rewriteImportMap(text, value => url(value, where)), srcdoc = null} = {}) {
     if (!html || typeof html !== 'string') return html;
     let out = '';
     let i = 0;
@@ -485,14 +484,14 @@
           }
           scan = after; continue;
         }
-        const codeIn = attribute.value === null ? '' : /^on[a-z]/.test(name || '') ? 'handler'
+        const codeIn = attribute.value === null ? '' : srcdoc && tag === 'iframe' && name === 'srcdoc' ? 'document' : /^on[a-z]/.test(name || '') ? 'handler'
           : urlAttributes.includes(name) && /^\s*javascript:/i.test(attribute.value) ? 'address' : '';
         if (codeIn) {
           const text = decodeEntities(attribute.value);
-          const [scheme, js] = codeIn === 'handler' ? ['', text] : [/^\s*javascript:/i.exec(text)[0], text.replace(/^\s*javascript:/i, '')];
+          const [scheme, js] = codeIn !== 'address' ? ['', text] : [/^\s*javascript:/i.exec(text)[0], text.replace(/^\s*javascript:/i, '')];
           // The browser percent-decodes a `javascript:` body before running it, so an encoded one
           // is not the program it looks like here.
-          const running = codeIn === 'address' && js.includes('%') ? js : handler(js, {tag, attribute: name});
+          const running = codeIn === 'document' ? srcdoc(js) : codeIn === 'address' && js.includes('%') ? js : handler(js, {tag, attribute: name});
           if (running !== js) {
             const quote = html[attribute.valueStart - 1];
             const bare = quote !== '"' && quote !== "'";

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_754 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_755 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -777,6 +777,7 @@ _754 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the native engine keeps rewritten scripts by content, rather than preparing popular sites ahead](#browser-lite-the-native-engine-keeps-rewritten-scripts-by-content-rather-than-preparing-popular-sites-ahead)
 - [Browser Lite: a cookie change is saved within half a second, not at once](#browser-lite-a-cookie-change-is-saved-within-half-a-second-not-at-once)
 - [Browser Lite: `fetch("blob:…")` is the browser's own business, and so is `location = "mailto:…"`](#browser-lite-fetchblob-is-the-browsers-own-business-and-so-is-location-mailto)
+- [Browser Lite: a frame with no address gets its runtime from its parent, and can give it back](#browser-lite-a-frame-with-no-address-gets-its-runtime-from-its-parent-and-can-give-it-back)
 
 <!-- END TOC -->
 
@@ -28457,3 +28458,33 @@ and proxies the rest. The other sinks (attributes, workers, `importScripts`) alr
 reads a blob and a data address by `fetch`, by `Request` and by XHR in both browsers.
 
 **Rejected.** Making the codec refuse other schemes: the door's own `about:` pages go through it.
+
+## Browser Lite: a frame with no address gets its runtime from its parent, and can give it back
+
+**Symptom.** On the native engine nearly every frame the door does not serve was broken: `srcdoc`, `about:blank`,
+`document.write`, `blob:`, sandboxed. Its scripts died on `__vt$get is not defined` (Cloudflare's `jsd/main.js`, in
+ChatGPT), its links and its `location` named the realm host, its messages came from the wrong window.
+
+**Cause.** Only served documents got the client bundle. The old engine gets by because it removes the site's
+`sandbox` isolation, which puts an embedded stranger inside the page's origin. This one keeps it.
+
+**Fix.** `engine/client/frame-runtime.js`. The parent shares the frame's origin, so `__vtClient.adoptFrame` installs the
+whole runtime there synchronously (about 4 ms). `srcdoc` and written documents are rewritten and start with a script that
+asks the parent, or loads the bundle itself when a sandbox hides the parent. Four measured facts shaped it:
+
+- Chromium and WebKit **reuse the blank window** for the same-origin document that loads into it, so a served bundle
+  would wrap our wrappers and recurse. Installs are recorded, and the bundle's first file undoes one.
+- `event.source` is the window whose *function* called `postMessage`. `x.postMessage()` is therefore rewritten to
+  `__vt$to(x).postMessage()`, which sends with the caller's own function.
+- A sandboxed document sends no cookie, no `Referer`, and `Origin: null`. `realm-gate.cjs` serves its subresources as a
+  stranger's (native engine only): no cookies at all, `no-store`, the site's own CORS answer. Navigations stay refused.
+- A link or form taking a frame to *another site* looked like the tab leaving. The address is given the frame type just
+  before the browser reads it. A post crosses the door's hop as a 307, after which browsers say `Origin: null`; the door
+  remembers who posted.
+
+The bundle also goes after the doctype now: before it, pages without `<html>` or `<head>` were in quirks mode.
+
+**Rejected.** Dropping `sandbox` as the old engine does. Loading the bundle in every blank frame: it arrives after the
+page's next statement, which already uses the frame. **Still open:** a frame inside a sandboxed frame is refused in
+Chromium (no cookie on the navigation), and a `blob:` frame made through `innerHTML` is not covered.
+`tests/e2e/browser-proxy/check-frames.py` compares 21 kinds of frame with a browser without Lite.

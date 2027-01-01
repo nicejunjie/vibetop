@@ -225,7 +225,7 @@
     // What makes a string worth the parser. Narrower than the door's own test on purpose: a
     // template compiler hands `new Function` bodies full of `obj[key]`, and none of them name
     // a window.
-    const NAMES_A_WINDOW=/\b(?:location|top|parent|eval|import)\b|\b(?:window|self|globalThis|document|this)\s*\[/;
+    const NAMES_A_WINDOW=/\b(?:location|top|parent|eval|import|postMessage)\b|\b(?:window|self|globalThis|document|this)\s*\[/;
 
     const helpers={
       /** A bare `location` read: the realm's, when the value is the window's own. */
@@ -284,6 +284,11 @@
           },
         };
       },
+      /** The object of `w.postMessage(…)`: a window of this origin is written to in this window's name. */
+      to(object) {
+        if(object===null||typeof object!=='object'||object===globals)return object;
+        return postTo(object)||object;
+      },
       /** A dynamic `import(specifier)`: the specifier becomes a proxy URL, or stays as it was. */
       moduleUrl(specifier,baseUrl) {
         if(typeof specifier==='function') {   // `import.meta.resolve`
@@ -296,7 +301,7 @@
         // A bare name is a key of the import map, which only the browser can look up.
         if(!/^(?:\/|\.\.?\/|[a-z][a-z\d+.-]*:)/i.test(specifier.trim()))return specifier;
         try {
-          const absolute=new URL(specifier,String(baseUrl||realm.destination));
+          const absolute=new URL(specifier,String(baseUrl||realm.site||realm.destination));
           // Already a proxy address — a chunk loader that resolved once and cached the answer.
           // Handing it back untouched is what makes a second pass harmless; the rewriter has
           // its own guard against wrapping the call twice, so this is the runtime half.
@@ -315,7 +320,7 @@
           rewriter=null;
           try { rewriter=loadRewriter?loadRewriter():null; } catch { /* the string runs as written */ }
         }
-        return rewriter?rewriter(value,Object.assign({baseUrl:realm.destination||realm.location.href},
+        return rewriter?rewriter(value,Object.assign({baseUrl:realm.site||realm.destination||realm.location.href},
           module?{sourceType:'module',resolve:specifier=>helpers.moduleUrl(specifier)}:null)):value;
       },
     };
@@ -326,7 +331,7 @@
     // prefix at runtime, which would silently agree with a name nobody chose.
     const named={'__vt$loc':helpers.loc,'__vt$top':helpers.top,'__vt$parent':helpers.parent,
       '__vt$get':helpers.get,'__vt$win':helpers.win,'__vt$ref':helpers.ref,
-      '__vt$moduleUrl':helpers.moduleUrl,'__vt$code':helpers.code};
+      '__vt$moduleUrl':helpers.moduleUrl,'__vt$code':helpers.code,'__vt$to':helpers.to};
 
     /**
      * Define the globals on `target` (the window), share them one level up, and hand them
@@ -338,7 +343,7 @@
      * and bytes the door served can run in a document the door never served. GeoGebra is the
      * measured case: `web3d.nocache.js` fetches its 7.9 MB permutation as text (so the door
      * rewrites it as a script), then appends it as an inline script into a frame the page made
-     * for itself — an `about:blank` iframe with no runtime in it, where the file died at top
+     * for itself — an `about:blank` iframe that then had no runtime in it, where the file died at top
      * level with `Can't find variable: __vt$loc` while the engine being replaced reported
      * nothing at all. That frame needs the names *before* the page's next statement, so the
      * bundle cannot fetch and install itself there: it has to hand them over synchronously.
@@ -396,23 +401,21 @@
 
     /** Give a window the names, leaving any it already has — including its own realm's. */
     // `message-shim.js`'s: the window as this document is to hold it, and whether Lite drives it.
-    let handOut=value=>value,managed=()=>false;
+    let handOut=value=>value,managed=()=>false,postTo=()=>null;
     function adopt(target) {
       if(!target||typeof target!=='object')return target;
       if(refused&&refused.has(target))return target;
       try { if(Object.prototype.hasOwnProperty.call(target,ADOPTED))return target; }
       catch { if(refused)refused.add(target);return target; }
+      // First: a frame with a runtime of its own has the names in its own terms.
+      if(frameHook)try { frameHook(target); } catch { /* the names below are the least a frame needs */ }
       for(const name of JS_HELPERS) {
         try {
           if(typeof target[name]!=='undefined')continue;
           Object.defineProperty(target,name,{configurable:true,enumerable:false,value:named[name]});
         } catch { break; }   // a window we may not touch: the ones already set still stand
       }
-      try { Object.defineProperty(target,ADOPTED,{value:true}); } catch { /* and is asked again */ }
-      // The page gets the window the native getter answered whether the hook liked it or not, so
-      // a sink that cannot install itself in a foreign realm (a cross-origin window throws on the
-      // first property read) costs that frame its sinks, not the page its `contentWindow`.
-      if(frameHook)try { frameHook(target); } catch { /* the frame keeps its own runtime */ }
+      try { Object.defineProperty(target,ADOPTED,{configurable:true,value:true}); } catch { /* and is asked again */ }
       return target;
     }
 
@@ -458,12 +461,12 @@
       return patched;
     }
 
-    return Object.assign({patch,adopt,handWindowsOut(fn,isManaged) { handOut=fn;managed=isManaged; },findTabRoot,nativeLocation,named},helpers);
+    return Object.assign({patch,adopt,handWindowsOut(fn,isManaged,to) { handOut=fn;managed=isManaged;if(to)postTo=to; },findTabRoot,nativeLocation,named},helpers);
   }
 
   const ADOPTED='__vt$adopted';
   const ADDRESS_PARTS={href:1,origin:1,protocol:1,host:1,hostname:1,port:1,pathname:1,search:1,hash:1};
-  const JS_HELPERS=['__vt$loc','__vt$top','__vt$parent','__vt$get','__vt$win','__vt$ref','__vt$moduleUrl','__vt$code'];
+  const JS_HELPERS=['__vt$loc','__vt$top','__vt$parent','__vt$get','__vt$win','__vt$ref','__vt$moduleUrl','__vt$code','__vt$to'];
 
   return {createJsHelpers,JS_HELPERS,REALM_HOST};
 });

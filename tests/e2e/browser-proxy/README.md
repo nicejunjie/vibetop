@@ -35,7 +35,13 @@ VT_REALM_TEST=1 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-pro
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-retry.py webkit
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-optional-chain.py chromium
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-optional-chain.py webkit
+VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-frames.py chromium
+VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-frames.py webkit
 ```
+
+`check-frames.py` (native engine) opens one page twice, through Lite and in the same browser without it,
+and compares what 21 kinds of embedded frame see. Chromium logs three 401s there: a sandboxed frame may
+not load its first script tags with a cookie, and then loads the same files itself.
 
 The driver uses a loopback CONNECT proxy to resolve only the fixture namespace;
 no `/etc/hosts` modification is needed. The reserved example.com suffix avoids

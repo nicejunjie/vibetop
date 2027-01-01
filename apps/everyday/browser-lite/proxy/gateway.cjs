@@ -94,6 +94,7 @@ const clientConfigPath = '/__vt/engine/config.js';
 // native path is only walked when the choice says so, and the old engine is still loaded
 // either way until gateway.cjs stops needing it at all.
 const {createNativeEngine, clientBundle} = require('./engine/adapter.cjs');
+const {starter, frameLoaders} = require('./engine/client/frame-runtime.js');
 const {createNativeServe} = require('./native-serve.cjs');
 const {createRewriteCache} = require('./rewrite-cache.cjs');
 const {createNativeUpstream} = require('./native-upstream.cjs');
@@ -351,7 +352,7 @@ class BrowserGateway {
     // The native engine's client bundle, concatenated from `engine/client/` at boot. It
     // is served whether or not this process chose that engine: four files, no behaviour,
     // and a route the door answers before an engine is asked either way.
-    this.routes.GET(rewriterPath,{content:Buffer.from(rewriterSource()),contentType:'application/javascript; charset=utf-8'});
+    this.routes.GET(rewriterPath,{content:Buffer.from(rewriterSource()),contentType:'application/javascript; charset=utf-8',anyOrigin:true});
     this.routes.GET(clientBundlePath,{content:Buffer.from(nativeClientSource),contentType:'application/javascript; charset=utf-8'});
     // What a native page needs in order to name a *third party's* realm host without asking:
     // the context key and the host affixes, which is what `realm-host.js` digests. The bridge
@@ -373,7 +374,7 @@ class BrowserGateway {
     // the realm it is standing on, which the door refuses. That is the known gap, not a new one.
     this.routes.GET(clientConfigPath,(req,res) => {
       const realm = req.vtRealm;
-      const config = {realmMode:!!registry.isRealm, sessionId:this.session.id};
+      const config = {realmMode:!!registry.isRealm, sessionId:this.session.id, frame:this.framePaths};
       if(registry.isRealm && realm && !realm.resourceOnly) {
         config.documentOrigin = realm.origin;
         config.self = registry.map(realm.origin);
@@ -490,6 +491,8 @@ class BrowserGateway {
       // installs, so a page that got the bundle without the config is a page that names every
       // realm after its own host. The config is `no-store` (it is per-realm, and a realm's key
       // is not something to cache across a context change) while the bundle is content-versioned.
+      // Where a frame that sees neither the door's cookie nor its parent finds the same two files.
+      this.framePaths = {client: clientBundlePath + '?v=' + bundleVersion, bridge: '/__vt/bridge.js?v=' + this.routes.etagFor('/__vt/bridge.js')};
       this.nativeInject = [clientConfigPath].concat(
         clientBundle().map(source => bundleVersion ? source + '?v=' + bundleVersion : source));
       // Lite's own page code, for documents only — see `nativeDocumentInject`. The bridge is one
@@ -584,6 +587,17 @@ class BrowserGateway {
     if (this.registry.isRealm && req.vtWindowId) query.set('windowId', String(req.vtWindowId));
     return this.nativeInject.concat('/__vt/client.js?' + query.toString(), this.bridgeInject);
   }
+  /**
+   * The first scripts of frames that cannot wait for the door: one for the `srcdoc` documents inside
+   * this page, and one for this page itself when it may be a sandboxed frame, whose requests come
+   * without the door's cookie and so found none of its scripts.
+   */
+  frameStarters(req, origin, parsed, iframe) {
+    const first = (parent, served) => starter(frameLoaders({origin, document: parsed.destUrl, windowId: parsed.windowId,
+      paths: this.framePaths, parent}), {served});
+    const around = req.vtSource && authorizeChild(req.vtSource, req.vtRealm) ? req.vtSource.physical : '';
+    return {frameStarter: first(origin, false), servedStarter: iframe ? first(around, true) : ''};
+  }
   async serveNative(req,res) {
     // A method that is not a read has a body, and the bytes have to be *had* before they can
     // travel — otherwise a form submit reaches the site as a POST with nothing in it, which is
@@ -628,7 +642,7 @@ class BrowserGateway {
     // `Host` it is being handed is already the site's own and a `bl-…` origin there reads as a
     // stranger. The **realm** origin the tab actually wrote travels with it so the answer can be
     // converted back (`native-request.cjs`'s `access-control-allow-origin` rule).
-    const reqOrigin = req.vtNavigation?.sourceOrigin || requestOrigin(req.headers,this.registry);
+    const reqOrigin = req.vtNavigation?.sourceOrigin || req.vtPostedFrom || requestOrigin(req.headers,this.registry);
     const reqRealmOrigin = req.headers.origin || null;
     // The referring page, in the **site's** currency: the tab's referer is a realm address, and a
     // site's hot-link rule matches referers by host, so a `bl-…` host is no page of theirs
@@ -657,6 +671,7 @@ class BrowserGateway {
       // A document gets Lite's page code on top of the runtime; the pipeline uses this list for
       // `kind === 'page'` bodies only, so a worker or a script never sees it.
       inject: this.nativeDocumentInject(req, parsed.destUrl, {iframe: descriptor.iframe}),
+      ...this.frameStarters(req, physical, parsed, descriptor.iframe),
     });
     const challenge = !descriptor.iframe && result.redirectTo && this.redirectChallenge(req,{
       windowId,status:result.statusCode,location:result.redirectTo,from:parsed.destUrl,body:body||Buffer.alloc(0)});
@@ -797,7 +812,7 @@ class BrowserGateway {
   // read exactly what a browser would allow them. Without it every frame on a page carried the
   // user's first-party session cookies.
   nativeCookies(req,parsed) {
-    return cookieView(this.registry.isRealm ? this.jar(req.vtRealm) : this.session.cookies,{role:req.vtRole,
+    return cookieView(this.registry.isRealm ? this.jar(req.vtRealm) : this.session.cookies,{role:req.vtNoCookies?'relay':req.vtRole,
       credentials:parsed.credentials,sourceOrigin:req.vtNavigation?.sourceOrigin||requestOrigin(req.headers,this.registry),
       targetOrigin:webUrl(new URL(parsed.destUrl).origin),method:req.method,sameSiteContext:req.vtCookieContext,
       navigation:this.registry.isRealm ? !!req.vtNavigation : req.headers['sec-fetch-mode'] === 'navigate'});
@@ -862,7 +877,9 @@ class BrowserGateway {
   // here, and the frame is sent on to its real child realm. Grants nothing
   // /__vt/map?kind=iframe did not.
   bindChildFrame(req,res,physical,parsed) {
-    if(req.method!=='GET'||req.headers['sec-fetch-dest']!=='iframe'||req.headers['sec-fetch-mode']!=='navigate'
+    // A form posted into a frame keeps its method and its body across a 307.
+    const posted=req.method==='POST' && this.native;
+    if(req.method!=='GET'&&!posted||req.headers['sec-fetch-dest']!=='iframe'||req.headers['sec-fetch-mode']!=='navigate'
       ||req.headers['sec-fetch-site']!=='same-origin'||!urls.parseResourceType(parsed.resourceType).isIframe)return false;
     const owner=this.registry.realm(physical);
     if(!owner||owner.resourceOnly)return false;
@@ -877,8 +894,10 @@ class BrowserGateway {
     // exact URL once, briefly, on the same sign-in.
     const now=Date.now();
     for(const [key,grant] of this.frameGrants)if(grant.expires<=now)this.frameGrants.delete(key);
-    if(this.frameGrants.size<1024)this.frameGrants.set(new URL(target).href,{expires:now+60000,lease:req.vtLease,source:owner});
-    res.writeHead(302,{'Location':target,'Cache-Control':'no-store','Referrer-Policy':'strict-origin-when-cross-origin'});res.end();
+    if(this.frameGrants.size<1024)this.frameGrants.set(new URL(target).href,{expires:now+60000,lease:req.vtLease,source:owner,
+      // A browser writes `Origin: null` on a post a redirect took to another site, and this redirect is ours.
+      origin:posted&&req.headers.origin===physical?owner.origin:null});
+    res.writeHead(posted?307:302,{'Location':target,'Cache-Control':'no-store','Referrer-Policy':'strict-origin-when-cross-origin'});res.end();
     return true;
   }
   applyPrefs(prefs) {
@@ -1363,7 +1382,7 @@ class BrowserGateway {
           const found=this.frameGrants.get(key);
           if(found && found.expires>Date.now() && (!this.ingressIdentity || found.lease===req.vtLease)){grant=found;this.frameGrants.delete(key);}
         }
-        const decision=authorizeRequest(req.headers,req.vtRealm,this.registry.realms,{approvedMain:!!candidate||!!grant||tabOwnNavigation,websocket:upgrade,workerModule:!!urls.parseResourceType(parsed.resourceType).isWorkerModule});
+        const decision=authorizeRequest(req.headers,req.vtRealm,this.registry.realms,{approvedMain:!!candidate||!!grant||tabOwnNavigation,websocket:upgrade,workerModule:!!urls.parseResourceType(parsed.resourceType).isWorkerModule,opaque:this.native});
         if(!decision.allowed) {
           // The four headers the decision read, because a 403 with no source header is the one
           // refusal this door gives that cannot be reproduced from the address bar: the URL is
@@ -1374,6 +1393,7 @@ class BrowserGateway {
           return deny(res);
         }
         req.vtSource=decision.source||grant?.source||null;
+        if(grant&&grant.origin&&req.headers.origin==='null')req.vtPostedFrom=grant.origin;
         if(candidate && decision.navigation) {
           req.vtNavigation=candidate;items.splice(items.indexOf(candidate),1);
           if(!items.length)this.admissions.delete(key);
@@ -1387,7 +1407,7 @@ class BrowserGateway {
           }
         }
         req.vtCookieContext=cookieContext(req.vtRealm);
-        if(decision.anonymous){req.vtAnonymous=true;req.vtCookieContext='none';}
+        if(decision.anonymous){req.vtAnonymous=true;req.vtCookieContext='none';req.vtNoCookies=decision.cookies===false;}
         if(req.vtNavigation && (req.vtNavigation.crossSiteRedirect || (req.vtNavigation.sourceOrigin && !sameSite(req.vtNavigation.sourceOrigin,parsed.destUrl))))
           req.vtCookieContext=['GET','HEAD'].includes(req.method)?'lax':'none';
       }
@@ -1442,7 +1462,10 @@ class BrowserGateway {
       // caller has to prove, both are read from the realm the request arrived on.
       clientBundlePath,clientConfigPath,rewriterPath];
     if (staticPaths.includes(location.pathname)) return false;
-    if (!auth) return deny(res);
+    // A sandboxed frame's own page code: the capability stands for the cookie its browser holds back,
+    // the referer still has to name this realm, and `nested` means it is told nothing about the tab.
+    const frameConfig=nativeDoor && this.registry.isRealm && location.pathname==='/__vt/client.js' && location.searchParams.get('nested')==='1';
+    if (!auth && !frameConfig) return deny(res);
     if(this.registry.isRealm && req.vtRealm.resourceOnly)return deny(res);
     if (['/__vt/map','/__vt/origin','/__vt/message-target'].includes(location.pathname)) {
       if(this.registry.isRealm) {
@@ -1456,7 +1479,12 @@ class BrowserGateway {
       // Script inclusion is not subject to CORS. A task script contains this
       // document's non-HttpOnly cookies, so another physical origin cannot load it.
       if(this.registry.isRealm) {
-        if(sourceRecord(req.headers,req.vtRealm,this.registry.realms)?.physical!==physical)return deny(res);
+        const source=sourceRecord(req.headers,req.vtRealm,this.registry.realms);
+        // A frame that cannot say who it is shows the address it was served at: the context in it is signed.
+        let shown=false;
+        if(frameConfig && !source && !req.headers.origin && !req.headers.referer)
+          try{this.registry.recover(req.headers.host,webUrl(location.searchParams.get('document')),location.searchParams.get('windowId'));shown=true;}catch{}
+        if(source?.physical!==physical && !shown)return deny(res);
       } else if (requestOrigin(req.headers,this.registry) !== this.registry.original(physical)) return deny(res);
       const document = location.searchParams.get('document');
       if (!document || !this.registry.verify(req.headers.host,document)) return deny(res);

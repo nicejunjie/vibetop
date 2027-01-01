@@ -59,9 +59,8 @@
   // so it never executes. `document.write` is the exception — those scripts run — and its strings
   // get the JavaScript pass (`code`), as an inline handler does wherever it is written.
   //
-  // `srcdoc` is rewritten as a fragment, which is right for its attributes and its styles and
-  // leaves its inline scripts alone — a nested document with the parent's base, not a new
-  // base of its own.
+  // `srcdoc` is an attribute, so its accessors are `dom-urls.js`'s; what goes into one is a whole
+  // document, and `frameDocument` here is what makes it.
   //
   // And nothing here rewrites a URL that a *property* assignment carries (`img.src = …`):
   // that is `dom-urls.js`, and the two must not both wrap the same value.
@@ -86,7 +85,8 @@
    *                   `&amp;`, exactly as the browser's own serialisation and as the engine
    *                   being replaced answer it.
    */
-  function createHtmlSink({globals, rewriteHtml, encodeAttributeValue, rewriteCss, url, parse, code = text => text} = {}) {
+  function createHtmlSink({globals, rewriteHtml, encodeAttributeValue, rewriteCss, url, parse, code = text => text,
+    startFrame = html => html, firstBaseHref = () => null} = {}) {
     if (typeof rewriteHtml !== 'function') throw new Error('the HTML sink needs the door\'s HTML pass');
     if (typeof encodeAttributeValue !== 'function') throw new Error('the HTML sink needs the door\'s entity encoder');
     if (typeof url !== 'function') throw new Error('the HTML sink needs the attribute builder');
@@ -141,7 +141,26 @@
     function rewrite(html, runsScripts = false) {
       const text = textOf(html);
       if (text === null || !worthScanning(text)) return html;
-      return forSetter(html, rewriteHtml(text, {url, keep: true, script: runsScripts ? code : leaveScripts, handler: code}), text);
+      return forSetter(html, rewriteHtml(text, {url, keep: true, script: runsScripts ? (js, where) => code(js, {module: where.sourceType === 'module'}) : leaveScripts, handler: js => code(js),
+        srcdoc: frameDocument}), text);
+    }
+
+    /**
+     * A frame's whole document (`srcdoc`): its scripts run, so they are rewritten, and it begins with
+     * the script that gives the frame a runtime to run them in.
+     */
+    function frameDocument(value) {
+      const text = textOf(value);
+      if (text === null) return value;
+      let base = null;
+      try { base = new URL(firstBaseHref(text)); } catch { /* none, or one relative to this document's own */ }
+      const at = (address, where) => {
+        if (base && where.tag !== 'base' && !/^\s*(?:#|[a-z][a-z\d+.-]*:)/i.test(address))
+          try { return url(new URL(address, base).href, where); } catch { /* as written */ }
+        return url(address, where);
+      };
+      return forSetter(value, startFrame(rewriteHtml(text, {url: at, keep: true, srcdoc: frameDocument, handler: js => code(js),
+        script: (js, where) => code(js, {module: where.sourceType === 'module'})})), text);
     }
 
     function toSiteAddress(value) {
@@ -218,10 +237,6 @@
       const shadow = globals.ShadowRoot && globals.ShadowRoot.prototype;
       pair(shadow, 'innerHTML', 'ShadowRoot.innerHTML');
 
-      // A fragment assigned to `srcdoc` is a document the child frame will parse with this
-      // document as its base, so the same builder resolves its relative references.
-      pair(globals.HTMLIFrameElement && globals.HTMLIFrameElement.prototype, 'srcdoc', 'HTMLIFrameElement.srcdoc');
-
       // `document.write` takes any number of strings, and a page may call it that way;
       // `writeln` is the same with a newline appended, which changes nothing about a URL.
       const document_ = globals.Document && globals.Document.prototype;
@@ -232,7 +247,7 @@
       return {patched, skipped};
     }
 
-    return {rewrite, restore, toSiteAddress, patch};
+    return {rewrite, frameDocument, restore, toSiteAddress, patch};
   }
 
   return {createHtmlSink};

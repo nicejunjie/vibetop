@@ -124,7 +124,7 @@ const acorn = require('./vendor/acorn.js');
 const {normalizeModuleSpecifier} = require('../module-specifier.cjs');
 
 // The globals the rewritten text names; the client bundle owes all of them.
-const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$get', '__vt$win', '__vt$ref', '__vt$moduleUrl', '__vt$code'];
+const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$get', '__vt$win', '__vt$ref', '__vt$moduleUrl', '__vt$code', '__vt$to'];
 
 // Bare reads of these become calls of their helper, with the value passed
 // through so a shadowed binding survives (see the header).
@@ -200,7 +200,7 @@ function isHelperCall(node, name) {
 // bundle: an audio or paint worklet runs served scripts, and a missing helper there is a
 // ReferenceError on its first statement.
 const WORKLET_PRELUDE = 'globalThis.__vt$loc||(globalThis.__vt$loc=globalThis.__vt$top=globalThis.__vt$parent='
-  + 'globalThis.__vt$get=globalThis.__vt$win=globalThis.__vt$moduleUrl=globalThis.__vt$code=v=>v,'
+  + 'globalThis.__vt$get=globalThis.__vt$win=globalThis.__vt$moduleUrl=globalThis.__vt$code=globalThis.__vt$to=v=>v,'
   + 'globalThis.__vt$ref=(g,s)=>({get v(){return g()},set v(x){s(x)}}));';
 
 const isCodeCall = node => isHelperCall(node, '__vt$code');
@@ -513,6 +513,9 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
   // to the helper, which runs this same pass over it. `(0, eval)(x)` and `window.eval(x)` are the
   // two spellings of an indirect one.
   if (node.type === 'CallExpression' || node.type === 'NewExpression') {
+    const addressee = node.type === 'CallExpression' && messageTarget(node.callee);
+    if (addressee) return addressee.type === 'SequenceExpression' ? wrapWhole(addressee, '__vt$to')
+      : wrapRead(addressee, node.callee, '__vt$to', source);
     const sink = sinkName(node.callee);
     if (sink === 'Function') return functionSink(node);
     if (node.type === 'CallExpression' && sink === 'eval') {
@@ -523,6 +526,16 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
     }
   }
   return null;
+}
+
+// The object of `w.postMessage(…)`. The browser says a message came from the window whose function
+// made the call, and another window's patched `postMessage` is that window's function: a frame that
+// wrote to its parent was announced as the parent itself. `__vt$to` answers with the caller's own.
+function messageTarget(callee) {
+  if (callee.type !== 'MemberExpression' || callee.computed || callee.property.name !== 'postMessage') return null;
+  const to = callee.object;
+  if (to.type === 'Super' || to.type === 'ThisExpression' || isHelperCall(to, '__vt$to')) return null;
+  return to.type === 'Identifier' && /^(?:self|window|globalThis)$/.test(to.name) ? null : to;
 }
 
 function sinkName(callee) {
@@ -601,7 +614,7 @@ function render(source, edits, lo, hi) {
   return out + source.slice(pos, hi);
 }
 
-const WORTH_PARSING = /\b(?:location|top|parent|eval|Function|import|export|frames)\b|\b(?:window|self)\s*\[|[\w$)\]]\s*\[(?!\s*[\d\]])/;
+const WORTH_PARSING = /\b(?:location|top|parent|eval|Function|import|export|frames|postMessage)\b|\b(?:window|self)\s*\[|[\w$)\]]\s*\[(?!\s*[\d\]])/;
 
 function rewriteJs(source, {sourceType = 'script', baseUrl = null, resolve = null} = {}) {
   if (!source || typeof source !== 'string') return source;

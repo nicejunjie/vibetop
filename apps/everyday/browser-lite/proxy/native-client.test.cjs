@@ -21,7 +21,7 @@ test('the bundle is the files the engine names, joined in that order',()=>{
   // are one URL-attribute rule for the served bytes and for the markup a page assigns at
   // runtime. The first two are near the front because everything after them is built on the
   // answer they give; the scanner sits next to the sink that runs it, dependencies first.
-  const NAMESPACES=['vibetopUrlCodec','vibetopRealmHost','vibetopRealm','vibetopDomUrls','vibetopFetchShim',
+  const NAMESPACES=['vibetopFrameRuntime','vibetopUrlCodec','vibetopRealmHost','vibetopRealm','vibetopDomUrls','vibetopFetchShim',
     'vibetopCookie','vibetopReferrer','vibetopDocumentUri','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker',
     'vibetopSrcset','vibetopRewriteCss','vibetopRewriteHtml','vibetopHtmlSink','vibetopCssSink','vibetopCodeSink','vibetopMessageShim',
     'vibetopPerformance','vibetopSocketShim','vibetopSri','vibetopEngineApi','vibetopClient'];
@@ -69,6 +69,7 @@ test('a bundle with a file missing says so at boot, naming the file',()=>{
     // The two entries outside `engine/client/` are written because they are the bundle's first
     // two — reading them from their parent directories here also proves the `../` and `../../`
     // spellings resolve in a deploy, where the checkout has that shape.
+    fs.writeFileSync(path.join(dir,'frame-runtime.js'),UMD+'return{};})()\n');
     fs.writeFileSync(path.join(dir,'../url-codec.cjs'),UMD+'return{};})()\n');
     fs.writeFileSync(path.join(dir,'../../realm-host.js'),UMD+'return{};})()\n');
     fs.writeFileSync(path.join(dir,'realm.js'),UMD+'return{};})()\n');

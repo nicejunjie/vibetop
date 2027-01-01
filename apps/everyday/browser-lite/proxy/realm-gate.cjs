@@ -1,6 +1,8 @@
 'use strict';
 const {authorizeResource,authorizeChild}=require('./realm-policy.cjs');
 const ANONYMOUS=new Set(['script','style','image','audio','video','track']);
+// What a sandboxed document also asks for, by `fetch` or for its text.
+const OPAQUE=new Set([...ANONYMOUS,'empty','font']);
 function samePhysical(value,record) {
  try{return new URL(value).origin===record.physical;}catch{return false;}
 }
@@ -25,7 +27,7 @@ function sourceRecord(headers,target,registry) {
 }
 // Browser-controlled source headers prove entry into a context; signed target
 // URLs only recover target metadata. Possessing or copying a URL is not proof.
-function authorizeRequest(headers,target,registry,{approvedMain=false,websocket=false,workerModule=false}={}) {
+function authorizeRequest(headers,target,registry,{approvedMain=false,websocket=false,workerModule=false,opaque=false}={}) {
  // Browser WebSocket handshakes omit Fetch Metadata and Referer. Their native
  // Origin is mandatory here; an actual upgrade is supplied by the server, never
  // inferred from a website-controlled request header or a copied proxy URL.
@@ -54,6 +56,13 @@ function authorizeRequest(headers,target,registry,{approvedMain=false,websocket=
  // cache keep it, so a copied address gains nothing and primes nothing.
  if(!source && !headers.origin && !headers.referer && mode==='no-cors' && headers['sec-fetch-site']==='same-site' && ANONYMOUS.has(dest))
   return {allowed:true,source:null,navigation:false,anonymous:true};
+ // A document sandboxed without `allow-same-origin` names itself `null` and, in Chromium, no referer.
+ // It is a stranger to every site, and is served as less than one: without any cookie, never cached,
+ // and what it may read is the site's own CORS answer to `Origin: null`. The `opaque` option is the
+ // native engine's: the other one has no such documents.
+ if(opaque && !source && !headers.referer && (!headers.origin || headers.origin==='null') && ['cors','no-cors'].includes(mode)
+   && headers['sec-fetch-site']==='cross-site' && OPAQUE.has(dest))
+  return {allowed:true,source:null,navigation:false,anonymous:true,cookies:false};
  return {allowed:authorizeResource(source,target),source,navigation:false};
 }
 module.exports={sourceRecord,authorizeRequest};

@@ -71,22 +71,30 @@
   // page is blocked inside its own `eval` when it is asked for, so the request is synchronous —
   // once per document at most, and cached by the browser after the first. The natives are taken now, before
   // the network shim patches them: this address is Lite's own and has no site behind it.
-  function rewriterLoader(globals, physical) {
+  function rewriterLoader(globals, physical, cap) {
     const Request = globals.XMLHttpRequest, compile = globals.Function;
     if (typeof Request !== 'function' || typeof compile !== 'function') return null;
-    // A sandboxed frame is an origin of its own: the door's cookie does not travel with what it asks.
-    // Read now, because the bridge answers `origin` with the site's.
-    if (globals.origin === 'null') return null;
+    // A sandboxed frame is an origin of its own: the door's cookie does not travel with what it asks,
+    // so it shows the tab's capability instead. Read now, because the bridge answers `origin` with the site's.
+    const opaque = globals.origin === 'null';
     const {open, send} = Request.prototype;
+    let loaded;
     return () => {
-      const request = new Request();
-      open.call(request, 'GET', new URL('/__vt/engine/rewriter.js', physical).href, false);
+      if (loaded) return loaded;
+      const request = new Request(), at = new URL('/__vt/engine/rewriter.js', physical);
+      if (opaque) at.searchParams.set('cap', cap || '');
+      open.call(request, 'GET', at.href, false);
       send.call(request);
-      return request.status === 200 ? compile(request.responseText)() : null;
+      return request.status === 200 ? loaded = compile(request.responseText)() : null;
     };
   }
 
-  function createClientBundle({globals, codec, sessionId, windowId} = {}) {
+  /**
+   * `parent` is given for a frame the page made (`about:blank`, `srcdoc`): what the document that
+   * made it hands over instead of the door — `{kit, physical, site, config, bundleUrl, loadRewriter}`.
+   */
+  function createClientBundle({globals, codec, sessionId, windowId, parent = null} = {}) {
+    const kit = parent ? parent.kit : globals;
     if (!globals || !globals.location) throw new Error('the client bundle needs a window with a location');
     if (!codec || typeof codec.proxyUrl !== 'function' || typeof codec.parseProxyUrl !== 'function')
       throw new Error('the client bundle needs the URL codec');
@@ -104,34 +112,39 @@
       ['vibetopRewriteCss', 'rewriteCss'], ['vibetopCssSink', 'createCssSink'],
       ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim'],
       ['vibetopCodeSink', 'createCodeSink'], ['vibetopDocumentUri', 'createDocumentUri'], ['vibetopPerformance', 'createPerformanceShim'],
-      ['vibetopSocketShim', 'createSocketShim'], ['vibetopSri', 'createSriShim']];
-    const missing = SHIMS.filter(([namespace, name]) => typeof (globals[namespace] || {})[name] !== 'function')
+      ['vibetopSocketShim', 'createSocketShim'], ['vibetopSri', 'createSriShim'], ['vibetopFrameRuntime', 'starter']];
+    const missing = SHIMS.filter(([namespace, name]) => typeof (kit[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
-    const createRealm = globals.vibetopRealm.createRealm;
-    const createDomUrls = globals.vibetopDomUrls.createDomUrls;
-    const createFetchShim = globals.vibetopFetchShim.createFetchShim;
-    const createCookieShim = globals.vibetopCookie.createCookieShim;
-    const createJsHelpers = globals.vibetopJsHelpers.createJsHelpers;
-    const createHistoryShim = globals.vibetopHistory.createHistoryShim;
-    const createWorkerShim = globals.vibetopWorker.createWorkerShim;
-    const createHtmlSink = globals.vibetopHtmlSink.createHtmlSink;
-    const createCssSink = globals.vibetopCssSink.createCssSink;
-    const createMessageShim = globals.vibetopMessageShim.createMessageShim;
-    const createReferrerShim = globals.vibetopReferrer.createReferrerShim;
-    const createDocumentUri = globals.vibetopDocumentUri.createDocumentUri;
-    const createPerformanceShim = globals.vibetopPerformance.createPerformanceShim;
-    const createSocketShim = globals.vibetopSocketShim.createSocketShim;
-    const createSriShim = globals.vibetopSri.createSriShim;
-    const createCodeSink = globals.vibetopCodeSink.createCodeSink;
-    const rewriteHtml = globals.vibetopRewriteHtml.rewriteHtml;
-    const rewriteCss = globals.vibetopRewriteCss.rewriteCss;
+    const createRealm = kit.vibetopRealm.createRealm;
+    const createDomUrls = kit.vibetopDomUrls.createDomUrls;
+    const createFetchShim = kit.vibetopFetchShim.createFetchShim;
+    const createCookieShim = kit.vibetopCookie.createCookieShim;
+    const createJsHelpers = kit.vibetopJsHelpers.createJsHelpers;
+    const createHistoryShim = kit.vibetopHistory.createHistoryShim;
+    const createWorkerShim = kit.vibetopWorker.createWorkerShim;
+    const createHtmlSink = kit.vibetopHtmlSink.createHtmlSink;
+    const createCssSink = kit.vibetopCssSink.createCssSink;
+    const createMessageShim = kit.vibetopMessageShim.createMessageShim;
+    const createReferrerShim = kit.vibetopReferrer.createReferrerShim;
+    const createDocumentUri = kit.vibetopDocumentUri.createDocumentUri;
+    const createPerformanceShim = kit.vibetopPerformance.createPerformanceShim;
+    const createSocketShim = kit.vibetopSocketShim.createSocketShim;
+    const createSriShim = kit.vibetopSri.createSriShim;
+    const createCodeSink = kit.vibetopCodeSink.createCodeSink;
+    const frames = kit.vibetopFrameRuntime;
+    const rewriteHtml = kit.vibetopRewriteHtml.rewriteHtml;
+    const rewriteCss = kit.vibetopRewriteCss.rewriteCss;
 
     // A blob worker's own `location` is the blob URL, which the codec cannot read back,
     // so the banner `worker-shim.js` puts in front of its source names the document
     // instead — that address wins over `location`, and everything else (a page, a
     // classic worker the door served at a proxy URL) still reads its own address.
-    const physical = String((globals.__vtWorker && globals.__vtWorker.physical) || globals.location.href);
+    const ownAddress = String((globals.__vtWorker && globals.__vtWorker.physical) || globals.location.href);
+    // A frame the page made has no address of its own. It stands where its parent does, and a frame
+    // that may not see its parent still knows its base, which is the parent's.
+    const unaddressed = /^about:/.test(ownAddress);
+    const physical = parent ? parent.physical : unaddressed ? String(globals.document.baseURI) : ownAddress;
     const parsed = codec.parseProxyUrl(physical);
     if (!parsed || !parsed.destUrl)
       throw new Error('the client bundle needs a proxied document address, not ' + physical);
@@ -153,7 +166,7 @@
     // Absent config (a worker the door bannered but did not configure, a realm the door gave no
     // key to, an already-open tab holding an older bundle) the map is not built and every URL
     // keeps today's answer: the document's own host. That is the known 403, not a new one.
-    const config = globals.__vtClientConfig || null;
+    const config = (parent ? parent.config : globals.__vtClientConfig) || null;
     // The door builds `config.self` from the config request's own window, and that request's
     // `Referer` can reach the door trimmed to a bare origin — leaving the mapping's window with
     // no tab token. The tab is the one part of a `windowId` that is the same for this document
@@ -169,8 +182,8 @@
       const parts = String(self.windowId).split('~');
       if (own && !parts[1]) self = {...self, windowId: [parts[0], own, ...parts.slice(2)].join('~')};
     }
-    const realms = globals.vibetopRealmMap && typeof globals.vibetopRealmHost === 'function'
-      ? globals.vibetopRealmMap.createRealmMap({realmHost: globals.vibetopRealmHost,
+    const realms = kit.vibetopRealmMap && typeof kit.vibetopRealmHost === 'function'
+      ? kit.vibetopRealmMap.createRealmMap({realmHost: kit.vibetopRealmHost,
         key: config && config.resourceKey, affixes: config && config.realmHost,
         documentOrigin: config && config.documentOrigin, self})
       : null;
@@ -270,13 +283,24 @@
       if (!raw) return null;
       let site = String(raw);
       try { const ours = codec.parseProxyUrl(site); if (ours && ours.destUrl) site = ours.destUrl; } catch { /* not one of ours */ }
-      return site === parsed.destUrl ? null : site;
+      return site === parsed.destUrl && !unaddressed && !parent ? null : site;
     }
+
+    // Where a frame the page made really is: `about:srcdoc`, or after `document.open()` its parent's address.
+    function liveAddress() {
+      const raw = String(globals.location.href), ours = codec.parseProxyUrl(raw);
+      return ours && ours.destUrl ? ours.destUrl : raw;
+    }
+    const pageMade = unaddressed || !!parent;
+    // A frame that moves itself is still a frame: without the type the door takes it for the tab.
+    const framed = pageMade || String(parsed.resourceType || '').includes(frameType);
 
     const realm = createRealm({
       physical,
-      destination: parsed.destUrl,
-      proxy: destination => url(destination, {resourceType: null}),
+      destination: pageMade ? liveAddress() : parsed.destUrl,
+      live: pageMade ? liveAddress : null,
+      site: () => parent ? parent.site() : parsed.destUrl,
+      proxy: destination => url(destination, {resourceType: framed ? frameType : null}),
       // `replace` keeps the entry it stands on and `reload` fetches even an address that carries a
       // fragment, neither of which assigning `href` does.
       navigate: (address, how = {}) => {
@@ -299,14 +323,18 @@
       parse: codec.parseProxyUrl, iframeType: codec.resourceTypeString({isIframe: true}),
       eventsourceType: codec.resourceTypeString({isEventSource: true}),
       scriptType: codec.resourceTypeString({isScript: true}),
-      srcset: globals.vibetopSrcset, code: (text, how) => jsHelpers.code(text, how),
-      selector: globals.vibetopRewriteCss && globals.vibetopRewriteCss.rewriteSelector});
+      srcset: kit.vibetopSrcset, code: (text, how) => jsHelpers.code(text, how),
+      selector: kit.vibetopRewriteCss && kit.vibetopRewriteCss.rewriteSelector,
+      frameDocument: value => htmlSink.frameDocument(value), withoutStarter: frames.withoutStarter,
+      // A page in a `blob:` never passed the door: the bridge gives the frame the same page as `srcdoc`.
+      frameAttribute: (element, name, value) => { if (typeof globals.vibetopFrameAttribute === 'function') globals.vibetopFrameAttribute(element, name, value); }});
     const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials});
     // Cookies need a `document`, which a worker does not have: the shim reads the native
     // accessor in order to shadow it, so it is constructed only where there is one to read.
     // Skipping is a line in the report, not an exception — the bundle runs in a worker-ish
     // context too, and "this window has no document" is not a failure of the bundle.
-    const cookies = globals.document ? createCookieShim({realm, document: globals.document, sessionId: session}) : null;
+    // A sandboxed document has no cookies, and the browser is the one to say so.
+    const cookies = globals.document && globals.origin !== 'null' ? createCookieShim({realm, document: globals.document, sessionId: session}) : null;
 
     // `document.referrer`, which the browser answers in realm currency: the referring page's whole
     // proxy address, session and signed capability included. The rule is Lite's own and the same on
@@ -344,8 +372,9 @@
     // rewrite is a server-side decision the page cannot see: if this document's script was
     // rewritten, `__vt$top(top)` is already in it, and a missing helper is a ReferenceError on
     // the page's first statement rather than a graceful nothing.
+    const loadRewriter = parent ? parent.loadRewriter : rewriterLoader(globals, physical, String(window).split('~')[2]);
     const jsHelpers = createJsHelpers({realm, url, globals, parse: codec.parseProxyUrl, frameType,
-      scriptType: codec.resourceTypeString({isScript: true}), loadRewriter: rewriterLoader(globals, physical)});
+      scriptType: codec.resourceTypeString({isScript: true}), loadRewriter});
 
     // The router's address book. It gets the bundle's plain builder — the same one a
     // clicked link uses, so a pushed address reloads through the same door — and the
@@ -358,13 +387,13 @@
     // of the runtime is knowable without another route or another request. A context
     // without it (a worker, a bare VM) constructs blob workers unpatched rather than
     // guessing an origin.
+    const bundleUrl = parent ? parent.bundleUrl : (globals.document && globals.document.currentScript && globals.document.currentScript.src)
+      || (globals.__vtWorker && globals.__vtWorker.bundle) || null;
     const workerShim = createWorkerShim({
       realm, url, parse: codec.parseProxyUrl, isProxiable: domUrls.isProxiable,
       moduleType: codec.resourceTypeString({isScript: true, isWorkerModule: true}),
       scriptType: codec.resourceTypeString({isScript: true}),
-      bundleUrl: (globals.document && globals.document.currentScript && globals.document.currentScript.src)
-        || (globals.__vtWorker && globals.__vtWorker.bundle) || null,
-      config, code: (text, how) => jsHelpers.code(text, how),
+      bundleUrl, config, code: (text, how) => jsHelpers.code(text, how),
     });
 
     // Markup the page hands the parser *after* the door served the document
@@ -375,14 +404,18 @@
     // The scanner's `where` travels with it, so an `<iframe src>` written into a fragment says
     // it is a frame, exactly as the same tag in served markup does.
     const htmlSink = createHtmlSink({
-      globals, rewriteHtml, rewriteCss, encodeAttributeValue: globals.vibetopRewriteHtml.encodeAttributeValue,
+      globals, rewriteHtml, rewriteCss, encodeAttributeValue: kit.vibetopRewriteHtml.encodeAttributeValue,
       url: (value, where) => domUrls.attributeFor(value, where), parse: codec.parseProxyUrl,
       code: jsHelpers.code,
+      // The document of a frame starts with the script that gives it a runtime.
+      startFrame: html => config && config.frame ? frames.spliceFirst(html, frames.starter(frames.frameLoaders({
+        origin: new URL(physical).origin, document: realm.site, windowId: window, paths: config.frame}))) : html,
+      firstBaseHref: kit.vibetopRewriteHtml.firstBaseHref,
     });
 
     // Script text the page puts into a `<script>` element itself (`engine/client/code-sink.js`).
     const codeSink = createCodeSink({code: jsHelpers.code,
-      importMap: text => globals.vibetopRewriteHtml.rewriteImportMap(text, value => jsHelpers.moduleUrl(value))});
+      importMap: text => kit.vibetopRewriteHtml.rewriteImportMap(text, value => jsHelpers.moduleUrl(value))});
 
     // CSS the page hands the browser *after* the door served the stylesheets
     // (`new FontFace(name, src)`, `sheet.replaceSync(css)`, `el.style.background = …`, a
@@ -417,7 +450,7 @@
     // defined its hooks yet: `vibetopPostMessage` for the address going out,
     // `vibetopMessageOrigin` for the one coming back, `vibetopMessageGate` to hold a dispatch
     // while a stranger's origin is looked up rather than block the page for it.
-    const messageShim = createMessageShim({ globals });
+    const messageShim = createMessageShim({ globals, frame: !!parent });
 
     /**
      * The network sinks for a frame the page made for itself — the same `patch` over that frame's
@@ -440,18 +473,126 @@
      * such a frame (`contentDocument.write(html)`), and unpatched every link in it named the
      * realm's bare host and every script in it read the realm's `location`.
      */
-    const foreign = {patched: [], skipped: []};
+    const foreign = {patched: [], skipped: [], failed: []};
     const adoptSinks = win => {
       // A frame the door served has its own runtime — or is on its way to have one, in which case
       // its bundle will wrap this `fetch` again, which is harmless: `translate` answers a URL that
       // is already ours unchanged, so a wrapped wrapper changes nothing.
-      if (!win || win.__vtClient) return;
+      if (!win || adoptFrame(win) || win.__vtClient) return;
       const reports = [fetchShim, htmlSink, cssSink, codeSink].map(sink => sink.patch(win));
       reports.push(domUrls.patchAll(win), domUrls.patchAttributes(win));
       const report = {patched: [].concat(...reports.map(r => r.patched)), skipped: [].concat(...reports.map(r => r.skipped))};
       foreign.patched = foreign.patched.concat(report.patched);
       foreign.skipped = foreign.skipped.concat(report.skipped);
     };
+
+    /**
+     * Give a frame without an address of its own this whole runtime, as its own document would have
+     * had it from the door. True when the frame has one: from here, or one it arrived with.
+     */
+    function adoptFrame(value) {
+      const win = typeof globals.vibetopUnwrapWindow === 'function' ? globals.vibetopUnwrapWindow(value) : value;
+      if (!win || win === globals) return false;
+      try { if (!win.document || !/^about:/.test(String(win.location.href)) && !frames.marked(win)) return !!win.__vtClient; }
+      catch { return false; }   // another origin's
+      if (frames.marked(win)) return true;
+      frames.reset(win);   // the blank document's, when this one took over its window
+      if (win.__vtClient) return true;
+      try {
+        frames.installed(win, () => {
+          for (const name of ['vibetopPostMessage', 'vibetopMessageOrigin', 'vibetopMessageGate', 'vibetopFrameAttribute'])
+            win[name] = (...args) => typeof globals[name] === 'function' ? globals[name](...args) : fallback[name](...args);
+          win.__vtClient = createClientBundle({globals: win, codec, sessionId, windowId,
+            parent: {kit, physical, config, bundleUrl, loadRewriter, site: () => realm.site}});
+          pageServices(win);
+        });
+        return true;
+      } catch (error) {
+        frames.reset(win);
+        foreign.failed.push(String((error && error.message) || error));
+        return false;
+      }
+    }
+    // Until the bridge has loaded, what each hook stands in front of is the browser's own answer.
+    const fallback = {vibetopMessageOrigin: physicalOrigin => physicalOrigin, vibetopMessageGate: () => false, vibetopFrameAttribute() {},
+      vibetopPostMessage: (target, args, origin, send) => send.call(null, nativePost, target, ...args)};
+    const nativePost = globals.__vtEngine && globals.__vtEngine.nativeMethods.postMessage;
+
+    // What the bridge does for a served document and can do for this one too: new tabs, `_top` links.
+    function pageServices(win) {
+      const engine = () => globals.__vtEngine;
+      if (typeof globals.open === 'function') win.open = function open(...args) { return globals.open(...args); };
+      if (win.CookieStore) try {
+        Object.defineProperty(win, 'cookieStore', {configurable: true, enumerable: true, get: () => globals.cookieStore});
+      } catch { /* the browser's stays */ }
+      // `document.open()` takes every listener off the window and its document, these included.
+      const PROBE = 'vt-listening';
+      let heard = false;
+      const watch = () => {
+        heard = false;
+        win.dispatchEvent(new win.Event(PROBE));
+        if (heard) return;
+        win.addEventListener(PROBE, () => { heard = true; });
+        win.__vtClient.watchMoves();
+        const child = engine() && engine().vtChildFrame;
+        if (typeof child === 'function') child(win);
+      };
+      watch();
+      const proto = win.Document && win.Document.prototype;
+      for (const name of ['open', 'write', 'writeln', 'close']) {
+        const native = proto && proto[name];
+        if (typeof native === 'function') proto[name] = {[name](...args) {
+          const answer = native.apply(this, args);
+          if (this === win.document) watch();
+          return answer;
+        }}[name];
+      }
+    }
+
+    /**
+     * A link or a form that moves a *frame* to another site: this one, or one it names. The door puts a
+     * frame's new site in a realm of its own when the address says a frame is coming (`url` above), and
+     * only the click knows which window its target is, so the address is written just before the browser
+     * reads it and put back after.
+     */
+    const nativeSetAttribute = globals.Element && globals.Element.prototype && globals.Element.prototype.setAttribute;
+    const nativeGetAttribute = globals.Element && globals.Element.prototype && globals.Element.prototype.getAttribute;
+    const nativeListen = globals.EventTarget && globals.EventTarget.prototype && globals.EventTarget.prototype.addEventListener;
+    const later = globals.setTimeout;
+    function addressFrame(element, attribute, destination, target) {
+      const document = globals.document, name = String(target || (document.querySelector('base[target]') || {}).target || '');
+      const intoFrame = !name || /^_self$/i.test(name) ? framed
+        : Array.prototype.some.call(document.querySelectorAll('iframe[name],frame[name]'), frame => frame.name === name);
+      let to = null;
+      try { to = new URL(destination); } catch { return; }
+      if (!intoFrame || !/^https?:$/.test(to.protocol) || to.origin === new URL(realm.site).origin) return;
+      const held = nativeGetAttribute.call(element, attribute);
+      nativeSetAttribute.call(element, attribute, url(to.href, {resourceType: frameType}));
+      later.call(globals, () => { if (held !== null) nativeSetAttribute.call(element, attribute, held); }, 0);
+    }
+    function addressForm(form, submitter) {
+      const by = submitter && submitter.hasAttribute('formaction') ? submitter : form;
+      addressFrame(by, by === form ? 'action' : 'formaction', domUrls.destinationOf(nativeGetAttribute.call(by, by === form ? 'action' : 'formaction')),
+        submitter && submitter.getAttribute('formtarget') || form.getAttribute('target'));
+    }
+    function watchMoves() {
+      if (!nativeListen || !globals.document) return;
+      nativeListen.call(globals, 'click', event => {
+        const link = event.defaultPrevented ? null : (event.composedPath ? event.composedPath() : [event.target])
+          .find(node => node && node.nodeType === 1 && /^(?:a|area)$/.test(node.localName) && node.hasAttribute('href'));
+        if (link) addressFrame(link, 'href', domUrls.destinationOf(nativeGetAttribute.call(link, 'href')), link.getAttribute('target'));
+      });
+      nativeListen.call(globals, 'submit', event => {
+        if (!event.defaultPrevented && event.target && event.target.localName === 'form') addressForm(event.target, event.submitter);
+      });
+    }
+    const formProto = globals.HTMLFormElement && globals.HTMLFormElement.prototype;
+    const nativeSubmit = formProto && formProto.submit;   // fires no event
+    if (typeof nativeSubmit === 'function') formProto.submit = function submit() {
+      try { addressForm(this, null); } catch { /* as written */ }
+      return nativeSubmit.apply(this, arguments);
+    };
+    if (!parent) watchMoves();
 
     // `hashchange` names both addresses, and the browser knows the realm's.
     const hashEvent = globals.HashChangeEvent && globals.HashChangeEvent.prototype;
@@ -477,7 +618,7 @@
     const styles = cssSink.patch(globals);
     const code = codeSink.patch(globals);   // after both: its accessors shadow theirs on a script element
     const messages = messageShim.patch(globals);
-    jsHelpers.handWindowsOut(messageShim.window, messageShim.managed);
+    jsHelpers.handWindowsOut(messageShim.window, messageShim.managed, messageShim.to);
     const refs = referrer ? referrer.patch(globals) : {patched: [], skipped: ['document.referrer']};
     const uris = documentUri.patch(globals);
     const timings = performanceShim.patch(globals);
@@ -494,7 +635,7 @@
     // top of it at call time, which is what the old engine does to the same read — its
     // `utils.url.getProxyUrl` is a getter over a function whose last step is the very binding
     // that global reassigns — so the two engines answer a wrapped call the same way.
-    const seam = globals.__vtEngine;
+    const seam = parent ? null : globals.__vtEngine;
     if (seam && typeof seam.bindUrl === 'function') seam.bindUrl({
       // Resolved first, because the old engine's builder resolves too: the codec reads a
       // destination as written, and `/x/y` handed to it would come out as a proxy URL whose
@@ -507,7 +648,7 @@
 
     const report = {
       realm, domUrls, fetchShim, cookies, jsHelpers, historyShim, workerShim, socketShim, htmlSink, cssSink, messageShim, referrer,
-      documentUri, performanceShim, sriShim,
+      documentUri, performanceShim, sriShim, adoptFrame, watchMoves,
       // A page worth reading, in two different ways: `realmMap === null` means the bundle did
       // not arrive complete (no map, no host digest), and `realmMap.local() === false` means
       // it did but no config reached this document — either way every stranger's URL is being

@@ -185,16 +185,13 @@ test('every sink rewrites markup and nothing else about the call', () => {
   globals.document.write('<img src="/a.png">', '<img src="/b.png">');
   assert.deepEqual(globals.calls[1].args.map(text => destinationOf(text.match(/ src="([^"]+)"/)[1])),
     ['https://site.example/a.png', 'https://site.example/b.png'], 'every string argument, in order');
-  const frame = Object.create(globals.HTMLIFrameElement.prototype);
-  frame.srcdoc = '<img src="/a.png">';
-  assert.equal(destinationOf(globals.store.srcdoc.match(/ src="([^"]+)"/)[1]), 'https://site.example/a.png');
 });
 
 test('an interface this browser does not have is reported rather than faked', () => {
   const report = sink().patch({});
   assert.deepEqual(report.patched, []);
   assert.deepEqual(report.skipped, ['Element.innerHTML', 'Element.outerHTML', 'Element.insertAdjacentHTML',
-    'DOMParser.parseFromString', 'Range.createContextualFragment', 'XMLSerializer.serializeToString', 'ShadowRoot.innerHTML', 'HTMLIFrameElement.srcdoc', 'Document.write', 'Document.writeln']);
+    'DOMParser.parseFromString', 'Range.createContextualFragment', 'XMLSerializer.serializeToString', 'ShadowRoot.innerHTML', 'Document.write', 'Document.writeln']);
 });
 
 test('a destination written back into markup is markup again', () => {

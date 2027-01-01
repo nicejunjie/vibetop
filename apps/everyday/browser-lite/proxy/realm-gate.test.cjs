@@ -72,3 +72,14 @@ test('module dependency worker/cors metadata permits resources without promoting
  assert.equal(authorizeRequest({...dependency,origin:'null',referer:undefined},css,r,{workerModule:true}).allowed,false,
   'without it there is nothing left to read, and a copied URL is not proof');
 });
+
+test('a sandboxed document that names nobody is a stranger: served without an identity, and nowhere to navigate',()=>{
+ const {r,a}=fixture(),nobody=(dest,mode,extra)=>headers(a,dest,{'sec-fetch-site':'cross-site','sec-fetch-mode':mode,origin:undefined,referer:undefined,...extra});
+ const anonymous={allowed:true,source:null,navigation:false,anonymous:true,cookies:false},on={opaque:true};
+ assert.deepEqual(authorizeRequest(nobody('script','no-cors'),a,r,on),anonymous);
+ assert.deepEqual(authorizeRequest(nobody('empty','cors',{origin:'null'}),a,r,on),anonymous);
+ for(const [dest,mode] of [['iframe','navigate'],['worker','same-origin'],['object','no-cors']])
+  assert.equal(authorizeRequest(nobody(dest,mode),a,r,on).allowed,false,dest);
+ assert.equal(authorizeRequest(nobody('script','no-cors'),a,r).allowed,false,'not on the other engine');
+ assert.equal(authorizeRequest(nobody('empty','cors',{origin:'https://stranger.example'}),a,r,on).allowed,false);
+});

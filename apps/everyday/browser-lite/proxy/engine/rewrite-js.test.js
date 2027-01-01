@@ -36,7 +36,7 @@ test('top and parent are wrapped reads, and the weather.com loop is the fixture'
   assert.equal(run('for (o = window; o !== top; o = o.parent) a.push(o);'),
     'for (o = window; o !== __vt$top(top); o = __vt$parent(o.parent)) a.push(o);',
     'the member spelling is wrapped too, so the walk upward stops at the tab root either way');
-  assert.equal(run('parent.postMessage(m, "*");'), '__vt$parent(parent).postMessage(m, "*");');
+  assert.equal(run('parent.postMessage(m, "*");'), '__vt$to(__vt$parent(parent)).postMessage(m, "*");');
   assert.equal(run('var t = top, p = parent;'), 'var t = __vt$top(top), p = __vt$parent(parent);');
 });
 
@@ -99,7 +99,7 @@ test('a .top or .parent read is the same family as .location, because a window c
   assert.equal(run('a?.parent.frames; window?.top.x;'), '__vt$parent(a?.parent)?.frames; __vt$top(window?.top).x;',
     'a chain that continues past an optional frame read keeps its short circuit on the next link, '
       + 'and needs none when the receiver is a name the browser always defines');
-  assert.equal(run('window.parent.postMessage(m, "*");'), '__vt$parent(window.parent).postMessage(m, "*");',
+  assert.equal(run('window.parent.postMessage(m, "*");'), '__vt$to(__vt$parent(window.parent)).postMessage(m, "*");',
     'a call *on* the parent window is still a read *of* it — only the member being called is left alone');
   assert.equal(run('view.location();'), 'view.location();',
     'the same guard on the `.location` rule: a callee has to keep its receiver');
@@ -466,8 +466,8 @@ test('a script with nothing on the list is returned as the same string', () => {
 
 test('the helper vocabulary is a closed list and the page code names all of them', () => {
   assert.deepEqual([...JS_HELPERS].sort(),
-    ['__vt$code', '__vt$get', '__vt$loc', '__vt$moduleUrl', '__vt$parent', '__vt$ref', '__vt$top', '__vt$win']);
-  const kitchen = run('location; top; parent; w[k]; w.location = location = u; import(name); eval(code); import.meta.url;');
+    ['__vt$code', '__vt$get', '__vt$loc', '__vt$moduleUrl', '__vt$parent', '__vt$ref', '__vt$to', '__vt$top', '__vt$win']);
+  const kitchen = run('location; top; parent; w[k]; w.location = location = u; w.postMessage(m); import(name); eval(code); import.meta.url;');
   for (const name of JS_HELPERS) assert.ok(kitchen.includes(name), kitchen);
 });
 
@@ -475,4 +475,16 @@ test('a frame reached without contentWindow is recognised too', () => {
   assert.equal(run('window[0].fetch(u); frames.preview.go(); w.frames[name].fetch;'),
     '__vt$get(window[0]).fetch(u); __vt$get(frames.preview).go(); __vt$get(w.frames[name]).fetch;');
   assert.equal(run('frames.length; frames[0] = x; list[0];'), 'frames.length; frames[0] = x; list[0];');
+});
+
+test('a message to another window goes out in the name of the one that sent it', () => {
+  const to = code => rewriteJs(code);
+  assert.equal(to('w.postMessage(m, o)'), '__vt$to(w).postMessage(m, o)');
+  assert.equal(to('e.source.postMessage(m)'), '__vt$to(e.source).postMessage(m)');
+  assert.equal(to('parent.postMessage(m)'), '__vt$to(__vt$parent(parent)).postMessage(m)');
+  assert.equal(to('w?.postMessage(m)'), '__vt$to(w)?.postMessage(m)');
+  assert.equal(to('a?.b.postMessage(m)'), '__vt$to(a?.b)?.postMessage(m)', 'a chain that stops still stops');
+  assert.equal(to('(a, b).postMessage(m)'), '(__vt$to((a, b))).postMessage(m)');
+  for (const own of ['postMessage(m)', 'self.postMessage(m)', 'window.postMessage(m)', 'x.postMessage', '__vt$to(w).postMessage(m)'])
+    assert.equal(to(own), own);
 });

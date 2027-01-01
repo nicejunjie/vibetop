@@ -103,7 +103,7 @@
       if (target.protocol === 'http:') target.protocol = 'ws:';
       else if (target.protocol === 'https:') target.protocol = 'wss:';
       if (!SOCKET_SCHEME.test(target.protocol) || target.hash) return value;
-      return url(webDestination(target.href), {resourceType: socketType, proxyProtocol, reqOrigin: realm.location.origin});
+      return url(webDestination(target.href), {resourceType: socketType, proxyProtocol, reqOrigin: new URL(realm.site || realm.location.href).origin});
     }
 
     // What `socket.url` (and `socket.origin`) should answer for a connect address.
