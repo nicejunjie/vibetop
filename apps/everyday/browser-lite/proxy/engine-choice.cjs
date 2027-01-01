@@ -12,7 +12,8 @@
 // serve a page with a different engine behind it.
 //
 // This module is where `VT_BROWSER_ENGINE` is read (once, at the door) and what it
-// selects. `hammerhead` is the default and is the old path unchanged; `native` is
+// selects. A user's door always sets it (`runtime.cjs`: their choice, else `native`);
+// unset means `hammerhead`, the old path unchanged. `native` is
 // `engine/url-codec.cjs`, which has no dependency on the old engine at all — a
 // claim `engine/independence.test.js` enforces for the whole of `engine/`.
 //
@@ -34,8 +35,8 @@
 const CHOICES = ['hammerhead', 'native'];
 
 /**
- * Which engine this process was told to use. Unset means the old one: a host that
- * says nothing browses exactly as it did before the switch existed.
+ * Which engine this process was told to use. Unset means the old one, which is what
+ * code run outside a door (the unit tests) gets; a door never leaves it unset.
  */
 function engineChoice(env = process.env) {
   const value = env.VT_BROWSER_ENGINE || 'hammerhead';

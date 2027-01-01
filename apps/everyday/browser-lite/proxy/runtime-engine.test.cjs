@@ -28,8 +28,8 @@ function choosing(t, {env, prefs}) {
   return chooseEngine(withConfig(t, prefs));
 }
 
-test('a door that was told nothing runs the engine everyone has always got', t => {
-  assert.equal(choosing(t, {env: undefined, prefs: undefined}), 'hammerhead');
+test('a door that was told nothing runs the default engine', t => {
+  assert.equal(choosing(t, {env: undefined, prefs: undefined}), 'native');
 });
 
 test('what the user saved decides, and is read from beside the cookie jar', t => {
@@ -53,13 +53,13 @@ test('a preference this door cannot honour still boots the default engine', t =>
   fs.writeFileSync(path.join(dir, 'prefs.json'), '{not json');
   const previous = process.env.VT_BROWSER_ENGINE; delete process.env.VT_BROWSER_ENGINE;
   t.after(() => { if (previous === undefined) delete process.env.VT_BROWSER_ENGINE; else process.env.VT_BROWSER_ENGINE = previous; });
-  assert.equal(chooseEngine(config), 'hammerhead');
+  assert.equal(chooseEngine(config), 'native');
 });
 
 test('a missing or unreadable config file does not stop the choice', t => {
   // `chooseEngine` runs before `main` has read the config, so it must survive not having it.
-  assert.equal(choosing(t, {env: undefined, prefs: undefined}), 'hammerhead');
+  assert.equal(choosing(t, {env: undefined, prefs: undefined}), 'native');
   const previous = process.env.VT_BROWSER_ENGINE; delete process.env.VT_BROWSER_ENGINE;
   t.after(() => { if (previous === undefined) delete process.env.VT_BROWSER_ENGINE; else process.env.VT_BROWSER_ENGINE = previous; });
-  assert.equal(chooseEngine(path.join(os.tmpdir(), 'vt-no-such-config-' + process.pid + '.json')), 'hammerhead');
+  assert.equal(chooseEngine(path.join(os.tmpdir(), 'vt-no-such-config-' + process.pid + '.json')), 'native');
 });

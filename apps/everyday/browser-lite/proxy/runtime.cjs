@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const {PrefsStore} = require('./prefs-store.cjs');
+const {PrefsStore, DEFAULTS} = require('./prefs-store.cjs');
 const {engineChoice} = require('./engine-choice.cjs');
 // Which engine this door runs, decided before `gateway.cjs` is loaded — that module reads
 // the choice at require time (`nativeDoor`), so a door that decided later would build half
@@ -19,7 +19,7 @@ function chooseEngine(configPath) {
       const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
       const prefsFile = config.cookieFile ? path.join(path.dirname(config.cookieFile), 'prefs.json') : null;
       process.env.VT_BROWSER_ENGINE = new PrefsStore(prefsFile).load().engine;
-    } catch { /* no config to read, or an unreadable prefs file: the default engine still boots */ }
+    } catch { process.env.VT_BROWSER_ENGINE = DEFAULTS.engine; /* no config to read: the default engine still boots */ }
   }
   return engineChoice();
 }

@@ -8,12 +8,12 @@ test('prefs round-trip through the per-user file',()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-prefs-')),store=new PrefsStore(path.join(dir,'prefs.json'));
   try {
     // Default before anything is saved is ad-block ON and the engine nobody chose.
-    assert.deepEqual(store.load(),{adblock:true,engine:'hammerhead'});
+    assert.deepEqual(store.load(),{adblock:true,engine:'native'});
     store.save({prefs:{adblock:false}});
-    assert.deepEqual(store.load(),{adblock:false,engine:'hammerhead'});
+    assert.deepEqual(store.load(),{adblock:false,engine:'native'});
     assert.equal((fs.statSync(path.join(dir,'prefs.json')).mode&0o777),0o600);
     store.save({prefs:{adblock:true}});
-    assert.deepEqual(store.load(),{adblock:true,engine:'hammerhead'});
+    assert.deepEqual(store.load(),{adblock:true,engine:'native'});
     // A save may name one key and keep the other: the UI toggles one switch at a time.
     store.save({prefs:{adblock:false}});
     store.save({engine:'native'});
@@ -44,8 +44,24 @@ test('the engine is one of the switch\'s own names, and only that',()=>{
   assert.throws(()=>clean({adblock:true},{engine:'quantum'}),/Unknown browser engine "quantum"/);
 });
 
+test('a file from before the change of default names an engine nobody chose',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-prefs-')),file=path.join(dir,'prefs.json'),store=new PrefsStore(file);
+  try {
+    fs.writeFileSync(file,'{"prefs":{"adblock":false,"engine":"hammerhead"},"saved":1}');
+    assert.deepEqual(store.load(),{adblock:false,engine:'native'});
+
+    fs.writeFileSync(file,'{"prefs":{"adblock":false,"engine":"native"},"saved":1}');
+    assert.deepEqual(store.load(),{adblock:false,engine:'native'});
+
+    store.save({engine:'hammerhead'});
+    assert.deepEqual(store.load(),{adblock:false,engine:'hammerhead'});
+    store.save({adblock:true});
+    assert.deepEqual(store.load(),{adblock:true,engine:'hammerhead'});
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
 test('a store with no file returns defaults and never throws',()=>{
   const store=new PrefsStore(null);
-  assert.deepEqual(store.load(),{adblock:true,engine:'hammerhead'});
+  assert.deepEqual(store.load(),{adblock:true,engine:'native'});
   assert.equal(store.save({prefs:{adblock:false}}),null);
 });

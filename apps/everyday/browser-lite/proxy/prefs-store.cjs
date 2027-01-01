@@ -9,9 +9,11 @@ const fs = require('node:fs');
 // again in a settings file is how a saved value and the env var drift apart.
 const {CHOICES} = require('./engine-choice.cjs');
 const MAX_BYTES = 4 * 1024;
-// `hammerhead` until the native engine has earned the default: this file is read at
-// the door's boot, so a default is what every user who never touches the switch gets.
-const DEFAULTS = { adblock: true, engine: 'hammerhead' };
+// This file is read at the door's boot, so a default is what every user who never touches the switch gets.
+const DEFAULTS = { adblock: true, engine: 'native' };
+// Every save writes every key. Before format 2 the default was `hammerhead`, so a file that says it may only
+// mean that somebody once turned the ad blocker off: there it counts as no choice. From 2 on it is one.
+const FORMAT = 2;
 
 function clean(input, previous = DEFAULTS) {
   const source = input && typeof input === 'object' && !Array.isArray(input)
@@ -29,7 +31,7 @@ function clean(input, previous = DEFAULTS) {
   const engine = source.engine === undefined ? before.engine : String(source.engine);
   if (!CHOICES.includes(engine)) throw new Error('Unknown browser engine "' + engine + '"');
   const prefs = { adblock: source.adblock === undefined ? before.adblock : !!source.adblock, engine };
-  const saved = { prefs, saved: Date.now() };
+  const saved = { format: FORMAT, prefs, saved: Date.now() };
   if (Buffer.byteLength(JSON.stringify(saved)) > MAX_BYTES) throw new Error('Browser prefs too large');
   return saved;
 }
@@ -40,7 +42,11 @@ class PrefsStore {
   // so callers never special-case a missing file.
   load() {
     if (!this.file) return { ...DEFAULTS };
-    try { return clean(JSON.parse(fs.readFileSync(this.file, 'utf8'))).prefs; } catch { return { ...DEFAULTS }; }
+    try {
+      const held = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      if (!held.format && held.prefs && held.prefs.engine === 'hammerhead') delete held.prefs.engine;
+      return clean(held).prefs;
+    } catch { return { ...DEFAULTS }; }
   }
   save(input) {
     if (!this.file) return null;

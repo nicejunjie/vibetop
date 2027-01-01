@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_759 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_760 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -782,6 +782,7 @@ _759 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a 304 we dressed up as text made the browser drop its cached script](#browser-lite-a-304-we-dressed-up-as-text-made-the-browser-drop-its-cached-script)
 - [Browser Lite: pages in `<frame>`, `<object>` and `<embed>` were refused](#browser-lite-pages-in-frame-object-and-embed-were-refused)
 - [Browser Lite: "The page could not be opened" when three things were asked at once](#browser-lite-the-page-could-not-be-opened-when-three-things-were-asked-at-once)
+- [Browser Lite: the native engine is the default, and the engine switch is a menu](#browser-lite-the-native-engine-is-the-default-and-the-engine-switch-is-a-menu)
 
 <!-- END TOC -->
 
@@ -28560,4 +28561,19 @@ the tabs and a page being opened are three, and two devices make that common.
 
 **Fix.** Commands of one user still run one at a time, but up to eight wait, ten seconds at most. The reason behind a 503 is now
 in the manager's log.
+
+## Browser Lite: the native engine is the default, and the engine switch is a menu
+
+**Decision (2027-01-01, the owner's).** A door nobody told otherwise runs `native`; `hammerhead` stays as the way out for a page
+that does not work.
+
+**The trap.** Every save of the preferences writes every key, so a user who once turned the ad blocker off had `hammerhead`
+on file without ever choosing it, and would have stayed there. Files now carry `format: 2`; in an older one `hammerhead`
+counts as no choice. The default is set in `prefs-store.cjs` and `runtime.cjs` only: with no environment `engine-choice.cjs`
+still means the old engine, which the unit tests run on.
+
+**The switch** was a chip between the tabs and `+`. It looked like a tab, showed a code name, and one tap restarted the door and
+reloaded every tab. It is now a button at the end of the strip that opens a menu: Standard or Compatibility, one line on each,
+and what a change does. A dot on the button says the fallback is in use. Arrow keys move without choosing, because choosing
+restarts. `check-engine-menu.py` covers it.
 

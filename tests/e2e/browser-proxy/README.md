@@ -201,3 +201,6 @@ engine, still behind the proxy). Read the env line of that script, not the flag,
 want to know which of the two ran. Its opt-in HTTP resolver allows only the three owned
 fixture hostnames. The baseline itself fails `inlineDataSandbox` in both engines (the
 fixture's sandboxed import gets no CORS header), so read that case against the baseline. This baseline does not count as proxy acceptance.
+
+`check-engine-menu.py chromium|webkit` covers the page-engine menu: looking at it changes nothing, a choice saves,
+restarts and reloads the tabs, and a failed restart is told (`VT_SHOT=/path/prefix-` keeps pictures).
