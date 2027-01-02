@@ -47,13 +47,14 @@ const HELPER_SITES = ['chatgpt.com', 'openai.com', 'oaistatic.com', 'oaiusercont
 const usesHelper = host => HELPER_SITES.some(site => host === site || host.endsWith('.' + site));
 class EgressProxy {
   constructor({resolve = dns.lookup, connect = net.createConnection,
-               maxConnections = 384, slotWait = 15000, deniedAddresses = [], deniedCIDRs = [], deniedDomains = [],
+               maxConnections = 384, slotWait = 15000, refusedWaits = [400, 900, 1700], deniedAddresses = [], deniedCIDRs = [], deniedDomains = [],
                interfaces = os.networkInterfaces, secret,
                tlsHelper, tlsHelperSocket, spawnHelper = spawn, helperFor = usesHelper} = {}) {
     this.resolve = resolve;
     this.connect = connect;
     this.maxConnections = maxConnections;
     this.slotWait = slotWait;
+    this.refusedWaits = refusedWaits;
     this.waiters = [];
     this.denied = new Set(deniedAddresses);
     this.deniedDomains = deniedDomains.map(value=>value.toLowerCase().replace(/\.+$/, '')); 
@@ -182,20 +183,30 @@ class EgressProxy {
       socket.once('connect', () => { clearTimeout(timer); resolve(socket); });
     });
   }
+  // One address may be down, and browsers go on to the next; so do we. A home router also refuses
+  // everything for a second or so when many connections start at once (measured: each refusal came in
+  // 3 ms, for 1.3 s), so what was refused is asked again after a pause and not only at the next address.
+  async attempt(destinations, connect) {
+    const all = destinations.slice(0, 4), started = Date.now();
+    for (let round = 0; ; round++) {
+      let failure = null;
+      for (const one of all) {
+        try { return await connect(one); }
+        catch (error) {
+          if (!failure || failedKind(error) === 'refused') failure = error;
+          if (error.blocked || Date.now() - started > 8000) throw failure;
+        }
+      }
+      const wait = failedKind(failure) === 'refused' ? this.refusedWaits[round] : round || all.length > 1 ? 0 : 400;
+      if (!wait) throw failure;
+      await new Promise(r => setTimeout(r, wait));
+    }
+  }
   async open(hostname, port) {
     await this.slot();
     this.pending++;
     try {
-      // One address may be down, and a home router refuses for a moment when many
-      // connections start at once. Browsers go on to the next address; so do we.
-      const all = (await this.destinations(hostname, Number(port))).slice(0, 4), started = Date.now();
-      for (let i = 0; ; i++) {
-        try { return await this.connectTo(all[i % all.length], Number(port)); }
-        catch (error) {
-          if (i + 1 >= Math.max(all.length, 2) || Date.now() - started > 8000) throw error;
-          if (i + 1 >= all.length) await new Promise(r => setTimeout(r, 400));
-        }
-      }
+      return await this.attempt(await this.destinations(hostname, Number(port)), one => this.connectTo(one, Number(port)));
     } finally { this.pending--; }
   }
   // One HTTPS tunnel through the helper: hand it the checked, pinned address
@@ -240,14 +251,7 @@ class EgressProxy {
     await this.slot();
     this.pending++;
     try {
-      const all = (await this.destinations(hostname, 443)).slice(0, 4), started = Date.now();
-      for (let i = 0; ; i++) {
-        try { return await this.spliceTo(all[i % all.length], hostname); }
-        catch (error) {
-          if (error.blocked || i + 1 >= Math.max(all.length, 2) || Date.now() - started > 8000) throw error;
-          if (i + 1 >= all.length) await new Promise(r => setTimeout(r, 400));
-        }
-      }
+      return await this.attempt(await this.destinations(hostname, 443), one => this.spliceTo(one, hostname));
     } finally { this.pending--; }
   }
   headers(req, target, upgrade = false) {

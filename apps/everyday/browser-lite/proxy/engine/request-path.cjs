@@ -46,7 +46,8 @@ const HLS_MIME = /^\s*(application|audio)\/(vnd\.apple\.mpegurl|x-mpegurl|mpegur
 // matches `(.+)(?:;|$)`, which is greedy: `charset=UTF-8; foo=bar` answers
 // `UTF-8; foo=bar` there, and this is one of the differences the parity test pins.
 const CONTENT_TYPE_CHARSET = /(?:^|;)\s*charset=([^;]+)/i;
-const META_CHARSET = /charset ?= ?['"]?([^ ;"']*)['"]?/i;
+// Unquoted, the value ends at the tag's own `>` (docs.docker.com, as minifiers write it).
+const META_CHARSET = /charset\s*=\s*['"]?\s*([^\s;"'>]*?)\s*(?:\/?>|[\s;"'])/i;
 const BOMS = [['utf-8', [0xEF, 0xBB, 0xBF]], ['utf-16le', [0xFF, 0xFE]], ['utf-16be', [0xFE, 0xFF]]];
 
 // HTTP/1.1 says ISO-8859-1 when nothing says otherwise. It is the wrong guess most

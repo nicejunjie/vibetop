@@ -97,16 +97,18 @@ test('a policy refusal names its kind, so the tab can say why',async()=>{
   assert.equal(plain.statusCode,403);assert.equal(plain.headers['x-vt-blocked'],'port');
  } finally {await p.close();}
 });
-test('an address that does not answer is passed over for the next; a single one is tried twice',async()=>{
+test('an address that does not answer is passed over for the next, and refusals are asked again after a pause',async()=>{
  const {EventEmitter}=require('node:events');
  const run=async(addresses,down)=>{const tried=[];
-  const p=new EgressProxy({interfaces:()=>({}),resolve:async()=>addresses.map(address=>({address,family:address.includes(':')?6:4})),
+  const p=new EgressProxy({interfaces:()=>({}),refusedWaits:[5,5],resolve:async()=>addresses.map(address=>({address,family:address.includes(':')?6:4})),
    connect:o=>{tried.push(o.host);const s=new EventEmitter();s.setTimeout=()=>{};s.destroy=()=>{};const fails=down(o.host,tried.length);
     queueMicrotask(()=>fails?s.emit('error',Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'})):s.emit('connect'));return s;}});
   return [await p.open('public.example',443).then(()=>'open',e=>e.code),...tried];};
  assert.deepEqual(await run(['2606:4700::1','8.8.8.8','8.8.4.4'],host=>host==='8.8.8.8'),['open','8.8.8.8','8.8.4.4']);
  assert.deepEqual(await run(['8.8.8.8'],(_h,n)=>n===1),['open','8.8.8.8','8.8.8.8']);
- assert.deepEqual(await run(['8.8.8.8'],()=>true),['ECONNREFUSED','8.8.8.8','8.8.8.8']);
+ assert.deepEqual(await run(['8.8.8.8'],()=>true),['ECONNREFUSED','8.8.8.8','8.8.8.8','8.8.8.8']);
+ // A router that refuses everything for a moment: every address, pause, every address again.
+ assert.deepEqual(await run(['8.8.8.8','8.8.4.4'],(_h,n)=>n<4),['open','8.8.8.8','8.8.4.4','8.8.8.8','8.8.4.4']);
 });
 // The Chrome-fingerprint helper (chrometls/) sits between the egress and the
 // site for HTTPS tunnels: the egress hands it the pinned address and waits for

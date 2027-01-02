@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_770 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_771 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -793,6 +793,7 @@ _770 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a download from another site took the page away](#browser-lite-a-download-from-another-site-took-the-page-away)
 - [Browser Lite: 180 cookies pushed our own login out, and look-alike objects that native functions refuse](#browser-lite-180-cookies-pushed-our-own-login-out-and-look-alike-objects-that-native-functions-refuse)
 - [Browser Lite: a cookie banner that came back every time, and Back caught on a `#` the page added itself](#browser-lite-a-cookie-banner-that-came-back-every-time-and-back-caught-on-a-the-page-added-itself)
+- [Browser Lite: a busy page lost requests to the home router, garbled `<meta charset=utf-8>`, and a live stream taken for an ad](#browser-lite-a-busy-page-lost-requests-to-the-home-router-garbled-meta-charsetutf-8-and-a-live-stream-taken-for-an-ad)
 
 <!-- END TOC -->
 
@@ -28793,3 +28794,22 @@ moment later, and its `postMessage` must be translated however the page calls it
 moment later, and a real step then looked like none (`check-history-boundaries.py` caught it).
 
 Check: `check-page-api.py`.
+
+## Browser Lite: a busy page lost requests to the home router, garbled `<meta charset=utf-8>`, and a live stream taken for an ad
+
+**Symptom.** docs.docker.com showed `âŒ˜ K` for `⌘ K`. The live picture on cbsnews.com's front page stayed black, sometimes
+with and sometimes without the ad blocker.
+
+**Cause and fix.**
+- The encoding in an unquoted `<meta charset=utf-8>` was read up to a space, so it came out as `utf-8>` and the page was taken
+  for Western European (`request-path.cjs`, `META_CHARSET`). Minified pages write it that way.
+- cbsnews.com has its ads put in by Google's server and asks `pubads.g.doubleclick.net/ssai/` for the stream itself. The ad
+  blocker answered with nothing. Those paths are now let through (`adblock-list.cjs`, `streams`); `/gampad/` and the rest stay blocked.
+- When a page opens many connections at once the home router refuses every new one, each within 3 ms, for one to three seconds.
+  The egress went through four addresses in 20 ms and gave up, and the page got a broken request. What was refused is now asked
+  again after 0.4, 0.9 and 1.7 s (`egress.cjs`, `attempt`). Measured on cbsnews.com: 13 of 13 refused requests got through.
+
+**Rejected.** Fewer connections at once: 30 were open when it happened, far below what a browser opens. A site that really
+refuses now takes 3 s to say so.
+
+Check: `egress.test.cjs`, `adblock-list.test.cjs`, `engine/request-path.test.js`.

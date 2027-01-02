@@ -67,4 +67,10 @@ function blocks(host) {
   return suffixMatch(host, BLOCK_SET);
 }
 
-module.exports = { blocks, BLOCK, NEVER };
+// A live channel whose ads are put in by Google's server asks Google for the stream itself
+// (cbsnews.com). Refused, there is no picture at all.
+function streams(url) {
+  return /^pubads(?:-att)?\.g\.doubleclick\.net$/.test(url.hostname) && /^\/(?:ssai|ondemand)\//.test(url.pathname);
+}
+
+module.exports = { blocks, streams, BLOCK, NEVER };

@@ -45,4 +45,6 @@ test('a tracker\'s own site opens, with its own files; the same host in another 
   assert.equal(isAd('https://cdn.amplitude.com/app.js','own'),false);
   assert.equal(isAd('https://cdn.amplitude.com/app.js','news'),true);
   assert.equal(isAd('https://ib.adnxs.com/x','own'),true,'other trackers stay blocked there');
+  assert.equal(isAd('https://pubads.g.doubleclick.net/ssai/event/abc/streams','news'),false,'a live stream, not an ad in it');
+  assert.equal(isAd('https://pubads.g.doubleclick.net/gampad/ads?x','news'),true);
 });

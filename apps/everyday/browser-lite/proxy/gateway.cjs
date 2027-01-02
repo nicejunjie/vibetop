@@ -944,7 +944,7 @@ class BrowserGateway {
   }
   isAd(req,parsed) {
     const url=webUrl(parsed.destUrl);
-    if(!adblock.blocks(new URL(url).hostname))return false;
+    if(!adblock.blocks(new URL(url).hostname)||adblock.streams(new URL(url)))return false;
     // Every page is a frame to the browser here, so `Sec-Fetch-Dest` cannot tell the page from a
     // frame in it; the address's own type can.
     if(req.headers['sec-fetch-mode']==='navigate' && !urls.parseResourceType(parsed.resourceType).isIframe)return false;

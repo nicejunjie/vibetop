@@ -112,6 +112,8 @@ test('a meta declaration is read in both spellings, and only in the head', () =>
   assert.equal(charsetFromMeta('<meta name=viewport content="width=device-width"><meta http-equiv="Content-Type" content="text/html; charset=windows-1252">'),
     'windows-1252');
   assert.equal(charsetFromMeta('<meta name=description content="no charset here">'), null);
+  for (const tag of ['<meta charset=utf-8>', '<meta charset=utf-8/>', "<meta charset = ' utf-8 ' />"])
+    assert.equal(charsetFromMeta('<html lang=en><head>' + tag + '<title>x</title>'), 'utf-8', tag);
   assert.equal(charsetFromMeta('<p>charset=iso-8859-1 in prose</p>'), null, 'a charset outside a tag is text');
   const long = '<!doctype html><html><head><script>var a="<body>";' + 'x'.repeat(5000) + '</script>';
   assert.equal(charsetFromMeta(long + '<title>t</title><meta charset="UTF-8"></head>'), 'utf-8', 'a head that opens with a long script (v.qq.com)');
