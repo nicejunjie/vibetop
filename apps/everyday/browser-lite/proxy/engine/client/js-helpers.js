@@ -288,7 +288,8 @@
         if(other&&managed(object))return object;   // its stand-in answers for its own `location`
         return other?frameStandIn(other,object):object;
       },
-      /** `location = v`: a navigation when the name is the window's, a variable when the page declared one. */
+      /** `location = v`: a navigation when the name is the window's. A page's own variable of a function never
+       *  comes here (`rewrite-js.cjs`'s `declaredWithin`); one at the top of a script is told by what it holds. */
       ref(read,write) {
         return {
           get v() { return helpers.loc(read()); },

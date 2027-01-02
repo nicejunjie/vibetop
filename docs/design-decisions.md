@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_781 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_782 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -804,6 +804,7 @@ _781 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a link that becomes a new-tab link while it is clicked](#browser-lite-a-link-that-becomes-a-new-tab-link-while-it-is-clicked)
 - [Browser Lite: a site's address with another address in it was taken for one of ours](#browser-lite-a-sites-address-with-another-address-in-it-was-taken-for-one-of-ours)
 - [Browser Lite: Akamai's check page is named as one](#browser-lite-akamais-check-page-is-named-as-one)
+- [Browser Lite: esri.com loaded itself without end](#browser-lite-esricom-loaded-itself-without-end)
 
 <!-- END TOC -->
 
@@ -28975,3 +28976,18 @@ Check: `check-page-api.py` (an address within an address).
 
 A page with `#sec-if-cpt-container` is Akamai's check, mostly blank in Lite. The toolbar says so and offers the full Browser, as for
 the other bot walls; Lite does not try to pass it.
+
+## Browser Lite: esri.com loaded itself without end
+
+**Symptom.** esri.com's pages stayed white or faded and started over every second.
+
+**Cause.** The Fathom visitor counter has `function(){var a, location = window.location; …; location = a; …}`. A store into a bare
+`location` was answered by value: if the variable held the page's address, it was a navigation. This one does, and is the function's own.
+
+**Fix.** `rewrite-js.cjs` asks the scopes around a store (`declaredWithin`): a variable, parameter, `catch` name or function of that name
+inside the function or block leaves the store as written. At the top of a classic script `var location` is the window's, so that is still
+told by value, as is every read.
+
+**Rejected.** Scope lookup for reads: they are right by value already, and would cost a lookup each.
+
+Check: `rewrite-js.test.js` (storing into a variable called location), `check-page-api.py` (a variable called location).

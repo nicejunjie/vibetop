@@ -58,6 +58,11 @@ async def main():
               try{await fetch(u);out.push('fetched '+u)}catch(e){if(e.name!=='TypeError')out.push(e.name)}
               const a=document.createElement('a');a.href=u;if(a.href!==u)out.push(u+' reads '+a.href)}return out}""")
             assert refused==[],refused
+            # A function's own variable called `location` holds the page's address and is then given something else.
+            stayed=await frame.evaluate("""()=>new Promise(done=>{window.still=true;const s=document.createElement('script');
+              s.textContent="window.counted=function(){var a,location=window.location;(a=document.createElement('a')).href='/elsewhere';location=a;return location.pathname}()";
+              document.head.append(s);setTimeout(()=>done([window.counted,window.still,location.pathname!=='/elsewhere']),800)})""")
+            assert stayed==['/elsewhere',True,True],stayed
             # A site's address that holds another one is the site's, not one of ours.
             nested='http://b.source-two.test/400x,sig=/https://main.example/cover.jpg'
             async with page.expect_request(lambda r:r.url.endswith('cover.jpg'),timeout=5000) as asked:
@@ -135,7 +140,7 @@ async def main():
             after=await now.evaluate('document.cookie')
             assert 'both=site' in after and 'answered' not in after,after
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','an address within an address','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookies past a farewell','removed cookies stay removed','cookie accessor','fragment while loading']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','an address within an address','a variable called location','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookies past a farewell','removed cookies stay removed','cookie accessor','fragment while loading']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

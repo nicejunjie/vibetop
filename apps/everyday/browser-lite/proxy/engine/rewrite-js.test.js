@@ -30,6 +30,19 @@ test('a bare location read becomes the realm location, and an assignment asks wh
   assert.equal(run('f(location, location.hash);'), 'f(__vt$loc(location), __vt$loc(location).hash);');
 });
 
+test('storing into a variable called location is no navigation, whatever it holds', () => {
+  const store = code => run(code).includes('__vt$ref(');
+  for (const own of ['function f(){var a,location=window.location;location=a}', 'function f(location){location=1}', 'f=({location})=>{location=1}',
+    'f=(a,[b,...location]=[])=>{location=1}', 'function f(){location=1;if(x){for(var location of y);}}', 'function f(){{let location=2;location=1}}',
+    'try{}catch(location){location=1}', 'for(let location=0;;)location=1;', 'for(const x of y){function location(){}location=1}', 'switch(a){case 1:let location;default:location=1}',
+    'function f(){var location;return()=>{class A{m(){location=1}}}}', '(function location(){location=1})'])
+    assert.equal(store(own), false, own);
+  for (const theirs of ['var location;location=1', 'function f(){{let location=2}location=1}', 'function f(){function g(){var location}location=1}', 'function f({location:a}){location=a}',
+    'class A{m(){location=1}}', 'f=a=>location=a', 'try{}catch{location=1}', 'function f(){g({location:1});location=1}'])
+    assert.equal(store(theirs), true, theirs);
+  assert.equal(rewriteJs('let location=window.location;location=1;export{}', {sourceType: 'module'}).includes('__vt$ref('), false, 'a module has its own top');
+});
+
 test('top and parent are wrapped reads, and the weather.com loop is the fixture', () => {
   // The LiveIntent loop that grew an array until the tab ran out of memory
   // (top-level-patch.cjs): only the bare `top` is a free identifier here.

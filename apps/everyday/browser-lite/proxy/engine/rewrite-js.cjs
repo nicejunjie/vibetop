@@ -357,7 +357,7 @@ function functionSink(node) {
 
 // One node, one answer: null (leave it), a replacement (`text`), or a wrap
 // (`prefix`/`suffix` around the same span, so edits nested inside survive).
-function decide(node, parent, grand, {baseUrl, resolve, source, counters, lineStarts}) {
+function decide(node, parent, grand, {baseUrl, resolve, source, counters, lineStarts, scopes}) {
   if (node.type === 'Identifier') {
     const helper = Object.hasOwn(NAMES, node.name) ? NAMES[node.name] : null;
     if (!helper || !parent) return null;
@@ -402,8 +402,12 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters, lineSt
     // threw on it before it held anything — so the target is a pair of closures over the *binding*,
     // and the helper asks which one it is when the store happens. Compound forms read and write
     // through the same pair. `top = x` is not this pass's to interpret.
+    //
+    // What a local one holds does not tell it from the window's: Fathom's counter has
+    // `var a, location = window.location; …; location = a`, and by value that was a navigation, on
+    // every page view (esri.com loaded itself without end). So this one question is asked of the scopes.
     if (parent.type === 'AssignmentExpression' && parent.left === node) {
-      if (node.name !== 'location') return null;
+      if (node.name !== 'location' || declaredWithin(node.name, scopes)) return null;
       return {start: node.start, end: node.end, text: '__vt$ref(()=>location,$=>location=$).v'};
     }
     return {start: node.start, end: node.end, text: helper + '(' + node.name + ')'};
@@ -563,18 +567,50 @@ function sinkName(callee) {
   return null;
 }
 
+// Is `name` a variable of one of these nested nodes, rather than the window's? At the top of a
+// classic script `var location` *is* the window's; a module's is its own.
+function declaredWithin(name, scopes) {
+  const binds = pattern => !!pattern && (pattern.type === 'Identifier' ? pattern.name === name
+    : pattern.type === 'ObjectPattern' ? pattern.properties.some(item => binds(item.value || item.argument))
+      : pattern.type === 'ArrayPattern' ? pattern.elements.some(binds)
+        : pattern.type === 'AssignmentPattern' ? binds(pattern.left)
+          : pattern.type === 'RestElement' && binds(pattern.argument));
+  const declares = (node, kinds) => !!node && (node.type === 'VariableDeclaration'
+    ? kinds.test(node.kind) && node.declarations.some(item => binds(item.id))
+    : /^(?:Function|Class)Declaration$/.test(node.type) && binds(node.id));
+  // `var` belongs to the whole function, however deep it is written.
+  const hoists = node => {
+    if (declares(node, /^var$/)) return true;
+    if (/Function|^Class/.test(node.type)) return false;
+    return Object.keys(node).some(key => {
+      const value = node[key];
+      return Array.isArray(value) ? value.some(item => isNode(item) && hoists(item)) : isNode(value) && hoists(value);
+    });
+  };
+  return scopes.some(scope => {
+    if (/Function/.test(scope.type))
+      return scope.params.some(binds) || scope.type === 'FunctionExpression' && binds(scope.id) || hoists(scope.body);
+    if (scope.type === 'ClassExpression') return binds(scope.id);
+    if (scope.type === 'CatchClause') return binds(scope.param);
+    if (/^For/.test(scope.type)) return declares(scope.init || scope.left, /./);
+    const body = scope.type === 'SwitchStatement' ? scope.cases.flatMap(item => item.consequent)
+      : scope.type === 'BlockStatement' || scope.type === 'StaticBlock' || scope.type === 'Program' && scope.sourceType === 'module' ? scope.body : [];
+    return body.some(item => declares(item, /./) || /^Export/.test(item.type) && declares(item.declaration, /./));
+  });
+}
+
 function collect(ast, source, options) {
   const edits = [];
   // The head of a `new a.b.C()` callee. `new` takes the first call it meets as its own, so a wrap
   // there — `new __vt$top(top).Foo()` — constructs the *helper*; parentheses keep it a member read.
   const constructed = new Set();
   let counters = new Set();
-  const lineStarts = new Set();
+  const lineStarts = new Set(), scopes = [];   // the nodes around the one being visited
   (function visit(node, parent, grand) {
     // The closures inside `__vt$ref(…)` are this pass's own output and name the binding on purpose.
     if (isHelperCall(node, '__vt$ref')) return;
     if (node.type === 'ExpressionStatement') lineStarts.add(node.start);
-    const edit = decide(node, parent, grand, {...options, source, counters, lineStarts});
+    const edit = decide(node, parent, grand, {...options, source, counters, lineStarts, scopes});
     if (edit) {
       if (constructed.has(node)) {
         if (edit.text !== undefined) edit.text = '(' + edit.text + ')';
@@ -585,6 +621,7 @@ function collect(ast, source, options) {
     if (node.type === 'NewExpression')
       for (let link = node.callee; link.type === 'MemberExpression';) constructed.add(link = link.object);
     const outer = counters;
+    scopes.push(node);
     if (FUNCTION_TYPES.test(node.type) || node.type === 'ArrowFunctionExpression') counters = new Set();
     else if (/^(?:For|While|DoWhile)Statement$/.test(node.type)) counters = new Set([...outer, ...loopCounters(node)]);
     for (const key of Object.keys(node)) {
@@ -595,6 +632,7 @@ function collect(ast, source, options) {
       } else if (isNode(value)) visit(value, node, parent);
     }
     counters = outer;
+    scopes.pop();
   })(ast, null, null);
   return edits;
 }
