@@ -5,9 +5,7 @@ const {SERVER_HEADERS,applyServerHeaders}=require('./server-headers.cjs');
 
 // The gateway decides these headers at its own door, so the decision applies to
 // every answer — a proxied page, one of Lite's own routes, and a refusal before
-// the engine is even asked. These tests pin all three, because the code they
-// replaced lived inside the rewrite engine's request handler and applied to the
-// first two by accident.
+// the engine is even asked. These tests pin all three.
 function written(statusCode,...rest){
   const res={statusCode,headers:undefined,args:null,writeHead(...call){this.args=call;return this;}};
   applyServerHeaders(res);

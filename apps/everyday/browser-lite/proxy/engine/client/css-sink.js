@@ -21,9 +21,7 @@
   // Two failures, not one. An absolute site URL in such a string is fetched *directly* — out
   // of the door, so on a real host it leaves for the open internet and on the test proxy it
   // 403s. Measured on Excalidraw: 230 `new FontFace` calls, every one naming a font on its own
-  // CDN, none of them reaching the door, while the engine being replaced answered zero escapes
-  // on the same page because its style processor runs over that same string before the
-  // constructor sees it.
+  // CDN, none of them reaching the door,.
   //
   // A *relative* one is worse, because it is fetched from the wrong address rather than the
   // right one uncalled-for: the browser resolves it against the document's URL, which is the
@@ -59,8 +57,8 @@
   // one-way and nothing is restored.
   //
   // `CSSRule.cssText` (`sheet.cssRules[0].cssText`) reads a rule the browser has already
-  // parsed, and its URL is inside a string the CSSOM owns; the engine being replaced leaves it
-  // alone too. A rule's own `style` is a `CSSStyleDeclaration`, so the properties on it are
+  // parsed, and its URL is inside a string the CSSOM owns. A rule's own `style` is a
+  // `CSSStyleDeclaration`, so the properties on it are
   // translated, which is where a page actually reads a URL from.
   //
   // `innerText` on a `<style>` (the older, layout-forcing spelling of `textContent`, which a
@@ -383,8 +381,7 @@
       // (`style.appendChild(document.createTextNode(css))`) and which touches none of the doors
       // above. Measured on math.stackexchange 2026-12-30: eight `woff`/`otf` requests left for the
       // CDN with the realm host for their `Referer` and came back `403`, the formulas rendering in a
-      // fallback font, while the engine being replaced asks for them through the door — its style
-      // processor runs over a `<style>` when the element is inserted, whatever put the text inside.
+      // fallback font.
       //
       // The guard is the shape of the one above and cheaper: `nodeType === 3` on the incoming child
       // and a `tagName` test on the parent, both of which fail for the ordinary DOM build. A text

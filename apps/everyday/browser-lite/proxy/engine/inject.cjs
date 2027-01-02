@@ -8,22 +8,15 @@
 //
 // WHERE, AND WHY THERE
 //
-// Measured off the engine being replaced rather than invented: its `_addPageResources`
-// calls `insertBeforeFirstScript(node, head)` for every injectable script, which is
-// "before the first `<script>` in `<head>`, or at the end of `<head>` if it has none".
-// That position is the whole point — the realm shim has to run before any page script,
-// and a page script in `<head>` would otherwise beat it to `location`. So this file
-// implements the same rule over the author's bytes, and `inject-parity.test.cjs`
-// asserts the rule matches, not the bytes: the old engine re-serialises the document
-// through parse5 (which rewrites `<!doctype html>` and wraps a bare `<div>` in
-// `<html><head><body>`) and this one does not, on purpose.
+// The bundle goes before the first `<script>` in `<head>`, or at the end of `<head>` if there is
+// none. That position is the whole point: the realm shim has to run before any page script, and a
+// page script in `<head>` would otherwise beat it to `location`. The rule is applied to the author's
+// bytes. Nothing is re-serialised, so the document keeps its doctype, unquoted attributes, case and
+// whitespace, for the same reason `rewrite-html.cjs` is a scanner.
 //
 // WHAT IS NOT HERE
 //
-// A `charset` attribute on the injected `<script>`, which the old engine adds: it
-// declares the encoding of a *fetched* script, and Lite's own responses say UTF-8 in
-// the header. And no re-serialisation, so a document keeps its unquoted attributes,
-// its case and its whitespace — the same reason `rewrite-html.cjs` is a scanner.
+// No `charset` attribute on the injected `<script>`: Lite's own responses say UTF-8 in the header.
 
 // Elements whose text is not markup: a `<style>` naming a `"<script"` selector is not
 // a script, and stopping there would push the bundle below a page script.
@@ -81,7 +74,7 @@ function* childTags(html, from, to) {
 
 /**
  * `injectScripts(html, urls)` — the urls, in order, as `<script src>` tags at the
- * position the old engine uses. An empty list returns the document untouched, because
+ * position described above. An empty list returns the document untouched, because
  * a document with no bundle to load should not even gain a newline.
  */
 function injectScripts(html, urls, after = '') {

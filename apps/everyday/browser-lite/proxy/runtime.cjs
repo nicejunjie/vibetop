@@ -2,14 +2,6 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const {engineChoice} = require('./engine-choice.cjs');
-// Before `gateway.cjs` is loaded, which reads the choice at require time. `VT_BROWSER_ENGINE` is for the
-// tests: nobody can choose the old engine any more.
-function chooseEngine() {
-  process.env.VT_BROWSER_ENGINE ??= 'native';
-  return engineChoice();
-}
-const engine = chooseEngine();
 const {BrowserGateway} = require('./gateway.cjs');
 const {OriginRegistry} = require('./origin-policy.cjs');
 const {RealmOrigins} = require('./realm-origins.cjs');
@@ -26,7 +18,7 @@ const {usesHelper}=require('./egress.cjs');
 // on; anything CF issues from here on matches the new hello.
 // Bump the marker whenever the connection's fingerprint moves again, for the same
 // reason: the clearance was granted *to* a fingerprint, so changing SETTINGS or the
-// window (the h2 half, `tunnel-pool-patch.cjs`) strands every clearance on disk.
+// window (the h2 half, `tunnel-pool.cjs`) strands every clearance on disk.
 // v3: only the sites in `egress.cjs`'s list still go through the helper; theirs stay good.
 function dropStaleClearances(config) {
   if (!config.egressMitm || !config.cookieFile) return 0;
@@ -60,20 +52,9 @@ async function main(config) {
   if (config.origins && config.legacyOrigins) registry.restore(config.origins);
   const authority = new Capabilities(config);
   const relay = await createEgressRelay(config.egressSocket,config.egressSecret);
-  // Rewrite large scripts off the request thread (script-workers.cjs). The pool runs the old
-  // engine's own script processor, which the native path never calls — and resolving it
-  // reaches into `node_modules`, so loading it unconditionally would mean a native door
-  // cannot start on a host where the old engine is not installed. That is exactly the host
-  // the toolbar switch is for, so the pool is built only for the engine that uses it.
-  if (engine !== 'native') {
-    const {engineRequire}=require('./engine.cjs');
-    globalThis.vtProcessScriptAsync=require('./script-workers.cjs').createScriptWorkers({
-      processPath:engineRequire.resolve('testcafe-hammerhead/lib/processing/script/index.js'),
-      size:Math.max(1,Math.min(4,require('node:os').availableParallelism()-1))});
-  }
   const gateway = new BrowserGateway({registry,authority,externalProxy:relay.url,parentOrigin:config.parentOrigin,cookieFile:config.cookieFile,
     engineSessionId:config.engineSessionId,relayCapability:config.relayCapability,
-    ingressIdentity:config.ingressIdentity,trustedAncestors:config.trustedAncestors,engine});
+    ingressIdentity:config.ingressIdentity,trustedAncestors:config.trustedAncestors});
   if(config.ingressIdentity) {
     if(process.env.LISTEN_FDS!=='1'||Number(process.env.LISTEN_PID)!==process.pid)throw new Error('Root-owned ingress socket is required');
     await gateway.listen({fd:3});
@@ -102,14 +83,11 @@ async function main(config) {
     control.once('error',reject);control.listen(config.controlSocket,resolve);
   });
   fs.chmodSync(config.controlSocket,0o600);
-  // Named in the log because the answer is not visible from the unit: the same unit file
-  // runs either engine, and which one it picked depends on an environment variable and a
-  // file in the user's profile directory.
-  console.log('Browser proxy ready engine=' + engine);
+  console.log('Browser proxy ready');
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal,async()=>{
     control.closeAllConnections();control.close();await gateway.close();await relay.close();process.exit();
   });
 }
 if (require.main === module) main(JSON.parse(fs.readFileSync(process.argv[2],'utf8')))
   .catch(error=>{console.error(error.message);process.exit(1)});
-module.exports = {main, dropStaleClearances, chooseEngine};
+module.exports = {main, dropStaleClearances};

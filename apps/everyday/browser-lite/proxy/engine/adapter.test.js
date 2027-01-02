@@ -44,8 +44,8 @@ test('what needs no proxy is left exactly as written', () => {
   assert.equal(resolve('#frag'), '#frag');
   assert.equal(resolve('data:image/png;base64,AA'), 'data:image/png;base64,AA');
   // A frame's `about:blank` is the browser's own document, not a request. It used to be proxied,
-  // which gave the frame a realm URL the door answers with `Browser request unavailable` (403 on
-  // both engines, measured 2026-12-30) and put the frame on a host of its own, so reading its
+  // which gave the frame a realm URL the door answers with `Browser request unavailable` (403,
+  // measured 2026-12-30) and put the frame on a host of its own, so reading its
   // `contentWindow` from the document that made it was a SecurityError.
   assert.equal(resolve('about:blank'), 'about:blank', 'a blank frame is not a request');
 });
@@ -59,8 +59,8 @@ test('a page is rewritten with the resolver, and its inline CSS follows it', () 
 
 test('a page with <base href> resolves its relatives against the base, as the browser does', () => {
   // Measured on angular.dev 2026-12-30 (`<base href="/">` served at `/guide/components`):
-  // a plain browser and the engine being replaced both land a relative at the root, where a
-  // document-based resolver asked the door for the route's directory instead.
+  // a plain browser lands a relative at the root, where a document-based resolver asked the door
+  // for the route's directory instead.
   const html = '<base href="/"><img src="x.png"><a href="next.html">n</a>';
   const out = engine.rewrite({kind: 'page', text: html, baseUrl: 'https://site.test/dir/page.html'});
   assert.ok(out.includes('P/https://site.test/x.png'), out);

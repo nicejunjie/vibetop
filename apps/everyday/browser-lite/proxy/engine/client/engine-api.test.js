@@ -44,15 +44,8 @@ test('the seam answers every name the bridge reads', () => {
   const full = createEngineApi({ globals: fakeWindow() });
   for (const name of NATIVE_METHOD_READS)
     assert.ok(name in full.nativeMethods, name + ' is read by the bridge and not captured from a full window');
-  assert.deepEqual(Object.keys(full.nativeMethods).sort(), NATIVE_METHOD_READS,
-    'and the capture answers no name the bridge does not read');
-  for (const name of URL_READS)
-    if (name !== 'handleUrlsSet') assert.equal(typeof api.utils.url[name], 'function', name);
-  // `handleUrlsSet` is optional by contract — the bridge feature-detects it — so it is
-  // absent until an engine can answer it, rather than a delegate that would hide the
-  // bridge's own srcset fallback.
-  assert.equal(api.utils.url.handleUrlsSet, undefined);
-  assert.deepEqual(api.processors, {}, 'the bridge guards on processors.domProcessor and skips the pass without one');
+  for (const name of NATIVE_METHOD_READS) assert.ok(name in full.nativeMethods, name);
+  for (const name of URL_READS) assert.equal(typeof api.utils.url[name], 'function', name);
   assert.equal(api.vtChildFrame, null);
 });
 
@@ -102,8 +95,8 @@ test('an unbound URL read fails by name, and bindUrl answers it', () => {
 });
 
 test('an override registered before the codec exists survives the binding', () => {
-  // The order the old engine's global cannot serve — its original only exists once the
-  // engine does — and the order the bridge will need here: it registers when it loads,
+  // The order an engine global cannot serve — its original only exists once the
+  // engine does — and the order the bridge needs here: it registers when it loads,
   // and the installer binds whenever the bundle installs.
   const api = createEngineApi({ globals: {} });
   api.overrideGetProxyUrl(original => url => 'P(' + original(url) + ')');
@@ -115,24 +108,13 @@ test('an override registered before the codec exists survives the binding', () =
   assert.equal(api.utils.url.getProxyUrl('https://a/'), '[P(proxy:https://a/)]', 'and wrappers nest in registration order');
 });
 
-test('bindUrl can hand over the optional srcset answer', () => {
-  const api = createEngineApi({ globals: {} });
-  api.bindUrl({ handleUrlsSet: (fn, value) => String(value).split(',').map(part => fn(part.trim())).join(',') });
-  assert.equal(api.utils.url.handleUrlsSet(u => 'P(' + u + ')', 'a, b'), 'P(a),P(b)');
-});
-
 test('the seam publishes the two window globals the bridge reads', () => {
-  // `client-bridge.js` reaches these two through the window rather than through the seam,
-  // because that is where the engine it runs on today keeps them: one is assigned to the
-  // window by that engine's client instead of exported on its namespace, the other is an
-  // array its client drains once the page has started. A native page that published only
-  // `__vtEngine` would throw on the first and never run the second.
   const globals = {};
   const api = createEngineApi({ globals });
   assert.equal(globals.overrideGetProxyUrl, api.overrideGetProxyUrl);
-  assert.equal(globals.rammerheadStartListeners, api.startListeners,
+  assert.equal(globals.vibetopStartListeners, api.startListeners,
     'the global and the seam answer into one registry');
-  assert.deepEqual([...globals.rammerheadStartListeners], [], 'and the global is still an array to read');
+  assert.deepEqual([...globals.vibetopStartListeners], [], 'and the global is still an array to read');
   // Registered through the globals, as the bridge does, and answered through the seam.
   globals.overrideGetProxyUrl(original => url => 'P(' + original(url) + ')');
   api.bindUrl({ getProxyUrl: u => 'proxy:' + u });
@@ -140,17 +122,17 @@ test('the seam publishes the two window globals the bridge reads', () => {
 });
 
 test('a start listener runs when the engine starts, and a late one runs when it arrives', () => {
-  // The two orders this has to serve: the old engine's client drains the array between the
-  // runtime and the page, and this path's bridge is spliced *after* the runtime has already
+  // The two orders this has to serve: the client drains the array between the
+  // runtime and the page, and the bridge is spliced *after* the runtime has already
   // installed — so registration means "queue" before the start and "run now" after it.
   const ran = [];
   const globals = {};
   const api = createEngineApi({ globals });
-  globals.rammerheadStartListeners.push(() => ran.push('queued'));
+  globals.vibetopStartListeners.push(() => ran.push('queued'));
   assert.deepEqual(ran, [], 'nothing runs before the engine has started');
   api.started();
   assert.deepEqual(ran, ['queued']);
-  globals.rammerheadStartListeners.push(() => ran.push('late'));
+  globals.vibetopStartListeners.push(() => ran.push('late'));
   assert.deepEqual(ran, ['queued', 'late'], 'a listener registered after the install still runs');
   assert.equal(api.started(), api, 'starting twice returns the seam');
   assert.deepEqual(ran, ['queued', 'late'], 'and runs nothing a second time');
@@ -181,7 +163,7 @@ test('the seam installs itself on a page, before anything else can ask', () => {
   // The two names the bridge reaches through the window are on it by the same act, so the
   // bridge needs no per-engine branch to find either.
   assert.equal(typeof window.overrideGetProxyUrl, 'function');
-  assert.ok(Array.isArray(window.rammerheadStartListeners));
+  assert.ok(Array.isArray(window.vibetopStartListeners));
 });
 
 test('the file is the UMD shape the bundle concatenates', () => {

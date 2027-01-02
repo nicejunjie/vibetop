@@ -2,9 +2,8 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {OriginRegistry,useCookieJar,uniqueCookie,requestOrigin,refererSite}=require('./origin-policy.cjs');
-// The door's own codec, named rather than taken from `engine-choice.cjs`: this file has to run with
-// the old engine absent (`engine/independence.test.js`), and the rule below is the door's, not the
-// engine's.
+// The door's own codec, loaded directly from `engine/url-codec.cjs`. The rule below is the door's,
+// not the engine's.
 const nativeCodec=require('./engine/url-codec.cjs');
 const options={uid:1000,profile:'a'.repeat(32),secret:Buffer.alloc(32,7),domain:'proxy.example'};
 test('scheme, host, port and profile have real separate origins',()=>{
@@ -47,8 +46,8 @@ test('actual physical Origin wins, URL claims are not an input',()=>{
 });
 test('the referer the site is told is the referring page, in the addresses the site is written in',()=>{
  // codemirror.net's `/try/mods/` measured it 2026-12-30: 403 to a realm referer, 200 to none — its
- // nginx matches referers by host and Lite's realm host is not its domain. The old engine answers in
- // site currency too (`gateway.cjs`'s `dispatch` hook, asserted at the site by `origin-fixture.cjs`),
+ // nginx matches referers by host and Lite's realm host is not its domain. Answers are in
+ // site currency (`gateway.cjs`'s `dispatch` hook, asserted at the site by `origin-fixture.cjs`),
  // so the two columns of these cases are the two halves of its rule.
  const r=new OriginRegistry(options), a=r.register('https://a.example');
  const page=(dest,type='')=>`${a}/S${type}/${dest}`;   // a tab's referer: realm host, page in the path

@@ -58,7 +58,7 @@ async def main():
             await frame.locator('body').evaluate("()=>{window.same=true;history.pushState({},'','/feed?listen&step');postMessage('x','*')}")
             await page.wait_for_timeout(200)
             seen=await frame.locator('body').evaluate('()=>[window.heard,window.same]')
-            assert seen[1] and (seen[0]=='x' or os.environ.get('VT_BROWSER_ENGINE')!='native'),seen   # the old engine delivers only its own envelope
+            assert seen==['x',True],seen
             await expect(page.locator('#address')).to_have_value('http://a.source-one.test/feed?listen&step')
             await page.locator('#back').click()
             await expect(page.locator('#address')).to_have_value('http://a.source-one.test/feed?listen')

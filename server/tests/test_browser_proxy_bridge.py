@@ -359,19 +359,6 @@ def post_to(bridge, lease, path, body=b"{}"):
     return outgoing
 
 
-def test_restarting_the_engine_is_the_manager_restarting_a_unit_not_a_message_to_the_door():
-    # The door cannot restart itself into a different engine (it picks one at boot, and it
-    # is the process that would have to be replaced), so this is a lifecycle command: the
-    # manager restarts the unit and answers, without a control round trip.
-    bridge, lease = setup()
-    seen, called = [], []
-    bridge.runtime.call = lambda *args: called.append(args) or (200, {})
-    bridge.runtime.restart = lambda claims: seen.append(claims["uid"])
-    assert post_to(bridge, lease, "/api/restart") == [200]
-    assert len(seen) == 1, "the restart is performed for the user whose session asked"
-    assert called == [], "and never sent to the door, which is the process being replaced"
-
-
 def test_an_unknown_control_command_is_still_not_forwarded():
     bridge, lease = setup()
     bridge.runtime.call = lambda claims, command, body: (200, {})

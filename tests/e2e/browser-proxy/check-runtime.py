@@ -105,7 +105,7 @@ def main():
             assert time.monotonic() < deadline
             time.sleep(.05)
         assert ingress.exists()
-        assert fetch('/hammerhead.js', 'relay')[0] == 200
+        assert fetch('/__vt/engine/client.js', 'relay')[0] == 200
         assert int(systemctl("show", rewrite_unit + ".service", "-p", "MainPID", "--value")) not in (0, pid)
         # A restart invalidates old control lanes without replaying them.
         systemctl("restart", runtime.names(pw.pw_uid)["rewrite"] + ".service")

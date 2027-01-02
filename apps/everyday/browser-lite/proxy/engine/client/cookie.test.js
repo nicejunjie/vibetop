@@ -69,8 +69,8 @@ test('a folded cookie outlives its physical copy: the jar is transport, not the 
   // The question #52 asked: the mirror copies are ten-minute transport (`max-age=600`), so does a
   // long-lived SPA reading `document.cookie` twenty minutes in see less? No — the fold moved the
   // value into the shim's memory with the *site's* expiry, and the physical copy lapsing afterwards
-  // takes nothing off the page's list. Measured on a real Wikipedia tab in three columns (native,
-  // the engine being replaced, and no proxy all read the same names at t+11 min as at load);
+  // takes nothing off the page's list. Measured on a real Wikipedia tab, Lite and no proxy read
+  // the same names at t+11 min as at load;
   // pinned here against a jar that forgets a pair when the clock passes the max-age it was written
   // with, which is what a browser's jar does with the shim's transport copies.
   let at = NOW;

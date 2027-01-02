@@ -4,32 +4,23 @@ const assert=require('node:assert/strict');
 const {createRealmUrl, webUrl}=require('./realm-url.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
 const {OriginRegistry}=require('./origin-policy.cjs');
-const {hammerhead}=require('./engine.cjs');
-const parse=value=>hammerhead('utils/url').parseProxyUrl(value);
 const urlCodec=require('./engine/url-codec.cjs');
+const parse=urlCodec.parseProxyUrl;
 
-// The door's proxy-URL policy, lifted out of the monkeypatch it lived in. The move itself is
-// proved by the rest of the suite (the hammerhead path is unchanged byte for byte, 673 tests),
-// so what this file pins is the *policy* — the four rules in the module's header, each of
-// which is a scar — and then the thing the move is for: the same policy handed either codec
-// answers the same string, which is what lets `gateway.cjs` take its URL vocabulary from the
-// seam instead of from the engine being replaced.
+// Lite's policy about which address a destination is served from: the rules in the module's header,
+// each of which is a scar.
 
 const PROFILE='a'.repeat(32);
 const SESSION={id:'S'};
 const OPTIONS={sessionId:'S'};
 const realm=()=>new RealmOrigins({uid:7,profile:PROFILE,secret:'test',domain:'example.test'});
 const shared=()=>new OriginRegistry({uid:7,profile:PROFILE,secret:'test',domain:'example.test'});
-// The door's codec, in the door's spelling, from either engine.
-const CODECS={
-  hammerhead:()=>hammerhead('utils/url'),
-  native:()=>({getProxyUrl:urlCodec.proxyUrl,parseProxyUrl:urlCodec.parseProxyUrl,
-    parseResourceType:urlCodec.parseResourceType,getResourceTypeString:urlCodec.resourceTypeString}),
-};
-const builder=(kind,registry)=>createRealmUrl({registry,session:SESSION,urls:CODECS[kind]()});
+const CODEC={getProxyUrl:urlCodec.proxyUrl,parseProxyUrl:urlCodec.parseProxyUrl,
+  parseResourceType:urlCodec.parseResourceType,getResourceTypeString:urlCodec.resourceTypeString};
+const builder=registry=>createRealmUrl({registry,session:SESSION,urls:CODEC});
 
 test('one origin, one realm host — and a second origin gets its own',()=>{
-  const registry=realm(), url=builder('hammerhead',registry);
+  const registry=realm(), url=builder(registry);
   const shop=url('https://shop.example/a',OPTIONS), cdn=url('https://cdn.example/i.png',OPTIONS);
   assert.equal(new URL(shop).host,new URL(registry.map('https://shop.example/a').physical).host,
     'the address is the one the registry derived for that origin');
@@ -45,7 +36,7 @@ test('one origin, one realm host — and a second origin gets its own',()=>{
 });
 
 test('a shared origin gets its own host too, without the realm machinery',()=>{
-  const registry=shared(), url=builder('hammerhead',registry);
+  const registry=shared(), url=builder(registry);
   const shop=url('https://shop.example/a',OPTIONS), cdn=url('https://cdn.example/i.png',OPTIONS);
   assert.equal(new URL(shop).host,new URL(registry.register('https://shop.example')).host,'the registered host for that origin');
   assert.notEqual(new URL(shop).host,new URL(cdn).host);
@@ -54,7 +45,7 @@ test('a shared origin gets its own host too, without the realm machinery',()=>{
 });
 
 test('a URL that is already ours is unwrapped, and only when it is ours',()=>{
-  const registry=realm(), url=builder('hammerhead',registry);
+  const registry=realm(), url=builder(registry);
   const first=url('https://shop.example/a',OPTIONS);
   assert.equal(url(first,OPTIONS),first,
     'a Location header or a link may name the address the tab is on; nesting a proxy URL inside one would fetch a destination whose path is a proxy URL');
@@ -70,7 +61,7 @@ test('a URL that is already ours is unwrapped, and only when it is ours',()=>{
 });
 
 test('a scheme that is not a web page is left exactly as written',()=>{
-  const url=builder('hammerhead',realm());
+  const url=builder(realm());
   assert.equal(url('itms-appss://apps.itunes.com/x',OPTIONS),'itms-appss://apps.itunes.com/x',
     'a site\'s Location can name an app store, and mapping it used to take the runtime down with it');
   assert.equal(url('mailto:reservations@site.example',OPTIONS),'mailto:reservations@site.example');
@@ -78,7 +69,7 @@ test('a scheme that is not a web page is left exactly as written',()=>{
 });
 
 test('credentials in a destination are dropped, and an address nobody can parse is about:blank',()=>{
-  const url=builder('hammerhead',realm());
+  const url=builder(realm());
   const stripped=url('https://user:pass@site.example/a',OPTIONS);
   assert.ok(!stripped.includes('user:pass'),'a password would travel as part of the site\'s own address: '+stripped);
   assert.ok(stripped.includes('site.example/a'),'the destination survives, only its credentials do not');
@@ -87,7 +78,7 @@ test('credentials in a destination are dropped, and an address nobody can parse 
 });
 
 test('a websocket destination keeps a websocket scheme, because a browser treats it as a different request',()=>{
-  const url=builder('hammerhead',realm());
+  const url=builder(realm());
   const wss=url('wss://chat.example/ws',OPTIONS);
   assert.ok(wss.startsWith('wss://'),'not https:// with a ws:// destination: '+wss);
   // `parseProxyUrl` reads an http(s) proxy URL and answers null for a websocket one, so
@@ -99,7 +90,7 @@ test('a websocket destination keeps a websocket scheme, because a browser treats
 });
 
 test('a site on its own port is served from the realm\'s port, with the site\'s port kept in the destination',()=>{
-  const url=builder('hammerhead',realm());
+  const url=builder(realm());
   const withPort=url('https://site.example:8443/a',OPTIONS);
   assert.equal(new URL(withPort).port,'','the realm answers on 443 whatever the site listens on: '+withPort);
   assert.equal(parse(withPort).destUrl,'https://site.example:8443/a',
@@ -111,33 +102,15 @@ test('a registry that cannot map a destination answers about:blank rather than t
   // into a page the tab can show, because a throw here once closed every tab.
   const registry=realm();
   registry.map=()=>{throw new Error('Browser context storage limit');};
-  assert.equal(builder('hammerhead',registry)('https://shop.example/a',OPTIONS),
-    builder('hammerhead',realm())('about:blank',OPTIONS));
+  assert.equal(builder(registry)('https://shop.example/a',OPTIONS),
+    builder(realm())('about:blank',OPTIONS));
 });
 
-test('the policy is the same whichever codec the door was given',()=>{
-  // The point of lifting the patch out: `gateway.cjs` can take `getProxyUrl` from the seam,
-  // and a native-mode process stops reading and writing every URL with the engine it replaced.
-  // Separate registries, so a difference below cannot be two registries in different states.
-  const CASES=['https://shop.example/a','https://shop.example/','https://cdn.example/i.png','https://site.example:8443/a',
-    'http://plain.example/dir/x?q=1&p=2#frag','wss://chat.example/ws','about:blank','https://user:pass@site.example/a',
-    'https://xn--bcher-kva.example/café','https://shop.example/a%20b','https://shop.example/ünïcode'];
-  for(const destination of CASES) {
-    const answers={};
-    for(const kind of Object.keys(CODECS)) answers[kind]=builder(kind,realm())(destination,OPTIONS);
-    // The old engine writes the colon of a port that is not there; the address is the same.
-    const plain=url=>url.replace(/^(https?:\/\/[^/:]+):(?:undefined)?\//,'$1/');
-    assert.equal(answers.native,plain(answers.hammerhead),'both codecs, same destination: '+destination);
-    // The one case where the door writes something other than what it was given is the
-    // credentials case above, where that is the point.
-    assert.ok(answers.native.endsWith('/'+(destination.includes('@')?destination.replace('user:pass@',''):destination)),
-      '…and it is the destination the door wrote: '+answers.native);
-  }
-  // The two rules that never reach the codec, pinned for both spellings too.
-  for(const kind of Object.keys(CODECS)) {
-    const url=builder(kind,realm());
-    assert.equal(url('itms-appss://apps.itunes.com/x',OPTIONS),'itms-appss://apps.itunes.com/x');
-    assert.equal(url('nonsense',OPTIONS),builder(kind,realm())('about:blank',OPTIONS));
+test('the destination is written plainly after the descriptor, whatever it is',()=>{
+  for(const destination of ['https://shop.example/','http://plain.example/dir/x?q=1&p=2#frag','wss://chat.example/ws','about:blank',
+    'https://xn--bcher-kva.example/café','https://shop.example/a%20b','https://shop.example/ünïcode']) {
+    const written=builder(realm())(destination,OPTIONS);
+    assert.ok(written.endsWith('/'+destination),written);
   }
 });
 

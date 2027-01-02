@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_795 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_796 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -818,6 +818,7 @@ _795 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: pictures and scripts refused by a policy the site does not send (costco.com)](#browser-lite-pictures-and-scripts-refused-by-a-policy-the-site-does-not-send-costcocom)
 - [Browser Lite: background pictures missing on React pages (posthog.com)](#browser-lite-background-pictures-missing-on-react-pages-posthogcom)
 - [Browser Lite: an ad script's `atob` is handed our helper's name (n-tv.de, Yahoo)](#browser-lite-an-ad-scripts-atob-is-handed-our-helpers-name-n-tvde-yahoo)
+- [Browser Lite: the old engine is gone, and how an Update drops its packages](#browser-lite-the-old-engine-is-gone-and-how-an-update-drops-its-packages)
 
 <!-- END TOC -->
 
@@ -29143,3 +29144,15 @@ door drops such a policy from markup it serves, but this one is made by script.
 helpers in it. The old engine took them off again; the native one never did.
 
 **Fix.** `engine/client/function-source.js`: `Function.prototype.toString` gives the source as the site wrote it. An address the door resolved inside it stays resolved.
+
+## Browser Lite: the old engine is gone, and how an Update drops its packages
+
+**What.** Rammerhead/hammerhead, 30-odd `*-patch.cjs` files, `build-engine.cjs`, `VT_BROWSER_ENGINE` and the manager's `restart` command are deleted. A release is 9 MB instead of 34, and its build has no step
+that edits third-party code.
+
+**The trap.** An Update reuses the installed release's `node_modules` and refused any change of `package.json`, so the release that removes packages could only have been installed by hand.
+`build-release.py` now accepts a lock file whose packages are all in the installed one with the same integrity hash, and copies those packages and what they link to.
+
+**Rejected.** Leaving the packages in the lock file unused: every later release would copy 25 MB of code nothing runs.
+
+**Before removing anything** what only the old engine did was ported: the error page with Retry, the viewer for files opened in a tab, the Alibaba and Ad-Shield blockers, `Function.toString`.

@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,29 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "server"))
 from browser_proxy_release import PROTOCOL, tree_digest, validate
+
+
+def packages(lock):
+    """{name@version: resolution line} of a pnpm lock file; the line carries the integrity hash."""
+    block = lock.split("\npackages:\n", 1)[1].split("\nsnapshots:\n", 1)[0]
+    return dict(re.findall(r"(?m)^  (\S.*):\n    (resolution: .*)$", block))
+
+
+def copy_modules(installed, target, names):
+    """Copy the named dependencies and whatever they link to, and nothing else the bundle still holds."""
+    target.mkdir()
+    root, wanted, seen = installed.resolve(), [installed / name for name in names], set()
+    for link in wanted:
+        os.symlink(os.readlink(link), target / link.name)
+    while wanted:
+        package = wanted.pop().resolve()
+        # .pnpm/<name@version>/node_modules/ holds the package itself and links to what it needs.
+        home = package.relative_to(root).parts[:2]
+        if home in seen:
+            continue
+        seen.add(home)
+        shutil.copytree(root.joinpath(*home), target.joinpath(*home), symlinks=True)
+        wanted += [item for item in root.joinpath(*home, "node_modules").iterdir() if item.is_symlink()]
 
 
 def main():
@@ -46,11 +70,12 @@ def main():
             parser.error("pnpm must be exactly 10.18.3")
     else:
         # Reuse only a complete, content-verified root-owned release. No shared
-        # store or hard links: compatibility patches must not mutate old code.
+        # store or hard links: a release never changes once it is published.
         validate(args.reuse, owner=0, node_version=version)
-        for name in ("package.json", "pnpm-lock.yaml"):
-            if (source / name).read_bytes() != (args.reuse / name).read_bytes():
-                parser.error("Dependencies changed; explicitly build with --download")
+        # Dropping a dependency needs no download; anything new or different does.
+        have = packages((args.reuse / "pnpm-lock.yaml").read_text())
+        if not packages((source / "pnpm-lock.yaml").read_text()).items() <= have.items():
+            parser.error("Dependencies changed; explicitly build with --download")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".vt-browser-build-", dir=args.output.parent) as temporary:
         stage = Path(temporary) / "bundle"
@@ -81,19 +106,18 @@ def main():
             subprocess.run([node, str(args.pnpm_js.resolve()), "install", "--frozen-lockfile", "--ignore-scripts",
                             "--package-import-method=copy", "--store-dir=" + str(Path(temporary) / "store")], cwd=stage, check=True)
         else:
-            shutil.copytree(args.reuse / "node_modules", stage / "node_modules", symlinks=True)
-        subprocess.run([node, "build-engine.cjs"], cwd=stage, check=True)
+            copy_modules(args.reuse / "node_modules", stage / "node_modules",
+                         json.loads((source / "package.json").read_text())["dependencies"])
         tests = sorted(path.name for path in stage.iterdir() if path.name.endswith((".test.cjs", ".test.js")))
         # The engine's units are run here as well as by ./run-tests.sh: they are
-        # the only proof of the wire format both engines have to agree on, and a
+        # the only proof of the wire format the page and the door share, and a
         # release must not be able to ship without them passing. Recursively, because
         # the client bundle is a directory (engine/client/) and a release that shipped
         # it untested would be shipping the page code no one had run.
         tests += sorted(str(path.relative_to(stage)) for path in (stage / "engine").rglob("*")
                         if path.is_file() and path.name.endswith((".test.cjs", ".test.js")))
         subprocess.run([node, "--test", *tests], cwd=stage, check=True)
-        # Ship licenses carried by dependency packages. Keep source patches so
-        # an offline upgrade is reproducible, but omit test fixtures from code.
+        # Ship licenses carried by dependency packages; omit the tests.
         for name in tests:
             (stage / name).unlink()
         manifest = {"protocol": PROTOCOL, "nodeVersion": version, "pnpmVersion": "10.18.3",

@@ -29,7 +29,7 @@
   // WHY `credentials` IS A NUMBER
   //
   // `Credentials` is the codec's own enum (`engine/url-codec.cjs`), the one the
-  // descriptor carries and the old engine's request pipeline reads. The browser's
+  // descriptor carries and the request pipeline reads. The browser's
   // spelling (`'include'`, `'omit'`, `'same-origin'`) and XHR's boolean
   // (`withCredentials`) are translated to it here, once, at the only place that knows
   // which request it is holding. Anything a shim cannot tell is `unknown` rather than
@@ -44,9 +44,8 @@
   // with a `Blob` or a string answers 200. It is not a Lite artefact, and it is not the door's: the
   // request never leaves the browser. YouTube's media player writes exactly this shape
   // (`new Request(streamUrl, {method: 'POST', body: <stream>, duplex: 'half'})`) for every stream
-  // segment, so on the native engine every one of them failed, `MediaSource` was never fed, and
-  // `video.play()` never settled; the engine being replaced answers 200 for the same request because
-  // its wrapper reads the body rather than passing it along. So read it here and hand the browser
+  // segment, so every one of them failed, `MediaSource` was never fed, and
+  // `video.play()` never settled. So read it here and hand the browser
   // bytes — the same thing the door does on the far side, where `BodyBudget.read` concatenates the
   // body into one buffer before dialing.
   //
@@ -217,8 +216,8 @@
             if (asRequest) return withCookies(nativeFetch.call(this, new globals.Request(request.url, input), init));
             return withCookies(nativeFetch.call(this, request.url, init));
           }
-          // Reading the body makes the call asynchronous by one step, which is what the engine being
-          // replaced does too; a stream that errors is the page's own error to receive, unchanged.
+          // Reading the body makes the call asynchronous by one step; a stream that errors is the
+          // page's own error to receive, unchanged.
           const self = this;
           return withCookies(readStream(streaming).then((bytes) => (asRequest
             ? nativeFetch.call(self, new globals.Request(request.url, requestFields(input, bytes)),
@@ -302,8 +301,7 @@
       // content="https://collector.github.com/github/collect">` — `content` is not a URL
       // attribute, so nothing rewrote it — and handed the site's own address to the
       // beacon, which walked out to `collector.github.com` while every other request on
-      // the page came through the door. Measured against the engine being replaced, which
-      // patches this and answers 0 escaped requests on the same page.
+      // the page came through the door.
       //
       // It goes through `translate`, so a beacon for a relative path resolves against the
       // document rather than the realm, one that is already ours is not wrapped twice, and

@@ -243,8 +243,8 @@ test('a style element\'s text is CSS and everything else is text', () => {
 
 test('a style attribute set by hand is CSS too', () => {
   // `el.setAttribute('style', …)` is the same conversation as `el.style.background = …`, one
-  // level below the CSSOM, and the engine being replaced runs its style processor over the
-  // attribute for the same reason: the browser resolves the URL either way.
+  // level below the CSSOM, and Lite runs its style pass over the attribute for the same reason:
+  // the browser resolves the URL either way.
   const globals = cssWindow();
   sink({ globals }).patch();
   const el = Object.create(globals.Element.prototype);
@@ -266,8 +266,7 @@ test('a stylesheet filled by appending a text node is CSS too', () => {
   // with `style.appendChild(document.createTextNode(css))` — not `textContent`, not `innerHTML`,
   // not `insertRule` — so the rules reached the parser holding the site's own font URLs and the
   // browser fetched eight of them past the door: `403` from the CDN, formulas in a fallback font,
-  // measured on math.stackexchange 2026-12-30 while the engine being replaced asked for them
-  // through itself.
+  // measured on math.stackexchange 2026-12-30.
   const globals = cssWindow();
   sink({ globals }).patch();
   const style = Object.create(globals.Element.prototype);

@@ -1,9 +1,8 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {hammerhead}=require('./engine.cjs');
+const {NativeCookieJar:Cookies}=require('./native-session.cjs');
 const {importLogins}=require('./login-import.cjs');
-const Cookies=hammerhead('session/cookies');
 const NOW=Date.UTC(2026,9,13);
 const cookie=(name,value,extra={})=>({name,value,domain:'chatgpt.com',path:'/',hostOnly:false,secure:true,httpOnly:true,sameSite:'lax',updated:NOW-1000,...extra});
 const header=jar=>jar.getHeader({url:'https://chatgpt.com/',hostname:'chatgpt.com'})||'';

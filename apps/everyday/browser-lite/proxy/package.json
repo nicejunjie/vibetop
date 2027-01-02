@@ -5,7 +5,6 @@
   "description": "Per-origin, server-rewritten Browser Lite runtime",
   "engines": {"node": ">=22"},
   "dependencies": {
-    "rammerhead": "https://github.com/binary-person/rammerhead/archive/ee5fbb7837f5fe752c4b82c18184f42449678d5b.tar.gz",
     "ipaddr.js": "2.2.0",
     "tough-cookie": "4.1.3"
   },

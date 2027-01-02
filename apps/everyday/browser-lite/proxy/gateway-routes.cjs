@@ -1,16 +1,10 @@
 'use strict';
-// Lite's own routes, answered at the gateway's door rather than by the rewrite
-// engine's router. They are Lite's API and Lite's own scripts — nothing about
-// them is engine-specific, so serving them is not something the gateway should
-// have to ask an engine for.
+// Lite's own routes, answered at the gateway's door: Lite's API and Lite's own scripts.
 //
-// The behaviour is hammerhead's, reproduced deliberately: it matched on
-// `<METHOD> <pathname>` with the query stripped, hashed a static body with md5
-// into a bare ETag, answered `If-None-Match` with a bare 304, and took the
-// freshness lifetime from `staticContentCaching`. The shared bridge is cached
-// for a year and revalidated by the `?v=<etag>` in its URL, so a changed header
-// here is a page that refetches 40 KB on every navigation — hence the tests
-// pin the values rather than merely the status.
+// Caching must stay as written. The shared bridge is cached for a year and revalidated by the
+// `?v=<etag>` in its URL, so a changed ETag or header here refetches 40 KB on every navigation.
+// Hence the tests pin the values, not just the status. A static body gets an md5 ETag; a
+// matching `If-None-Match` gets a bare 304.
 //
 // Only literal paths are matched, because that is all Lite registers. A route
 // with a `:param` fails at registration instead of quietly falling through to

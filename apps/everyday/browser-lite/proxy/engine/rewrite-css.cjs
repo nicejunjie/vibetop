@@ -4,7 +4,7 @@
   else root.vibetopRewriteCss=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // CSS rewriting for the native engine: the URLs in `url()` and `@import`.
+  // CSS rewriting for the engine: the URLs in `url()` and `@import`.
   //
   // `resolve(url, kind)` returns the URL as it should be written out — the caller
   // resolves it against the stylesheet's own URL and decides what is not a
@@ -14,7 +14,7 @@
   //
   // WHY A SCANNER AND NOT THE REGEX
   //
-  // The engine being replaced matches
+  // The obvious regex is
   //
   //   /(url\s*\(\s*(['"]?))([^\s]*?)(\2\s*\))|(@import\s+(['"]))([^\s]*?)(\6)/g
   //
@@ -27,14 +27,9 @@
   //
   // WHAT IS DELIBERATELY NOT HERE
   //
-  // The old engine's stylesheet pass also rewrites `:hover` into
-  // `[data-hammerhead-hovered]` and attribute selectors like `a[href=` into their
-  // stored-attribute name. Both exist because that engine rewrites *attributes* to
-  // proxy URLs and keeps the author's value in `hammerhead|stored-data-*`; neither
-  // is a proxy concern, and what the native engine must do instead is decided by
-  // its HTML rewriter (an attribute-selector rewrite is only correct if the DOM
-  // attribute it points at is also rewritten). So this module does URLs, and
-  // rewrite-css-parity.test.cjs names the two divergences rather than hiding them.
+  // Selectors are not rewritten (`:hover`, `a[href=`). An attribute selector is only correct
+  // if the DOM attribute it points at is rewritten too, and that is the HTML rewriter's job.
+  // So this module does URLs only.
 
   const NAME_CHARS = /[A-Za-z0-9_$%-]/;      // a preceding one makes `my-url(` a name, not the function
   const URL_FUNCTION = /^url(?![A-Za-z0-9_$%-])/i;   // …and a following one, `urlset(`

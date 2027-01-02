@@ -1,15 +1,14 @@
 'use strict';
-// The door's half of the cookie mirror on the native path: formatting the copies the site's
-// `Set-Cookie` lines leave in the jar, and reading the copies the page's `document.cookie`
-// writes back into the tab's outgoing `Cookie` header.
+// The door's half of the cookie mirror: formatting the copies the site's `Set-Cookie` lines
+// leave in the jar, and reading the copies the page's `document.cookie` writes back into the
+// tab's outgoing `Cookie` header.
 //
 // THE FORMAT IS THE SHIM'S, NOT ONE INVENTED HERE
 //
 // `engine/client/cookie.js` is the other half of this contract and is already tested, so this
 // module reads and writes exactly what it does: a mirror name is
 // `__Host-<type>|<session>|<name>|<domain>|<path>|<expires>|<lastAccessed>|<maxAge>|<flags>` —
-// nine `|`-separated fields after `__Host-` (hammerhead's patched sync-cookie wire, which
-// `cookie-wire-patch.cjs` pins for the old engine), the name fields URI-encoded, the times
+// nine `|`-separated fields after `__Host-`, the name fields URI-encoded, the times
 // base-36 milliseconds, the flags the JSON `{secure,sameSite,hostOnly}`. Values are stored
 // percent-encoded for `%` and `;` — a raw `;` would end the pair in any jar, and encoding `%`
 // itself is what makes decoding unambiguous. `native-cookie.test.cjs` asserts these functions
@@ -22,29 +21,26 @@
 // are two answers: a subresource gets the lines `jar._set` just stored, a document gets the jar's
 // whole answer for its address (`gateway.cjs`'s mirror, and `native-session.cjs`'s `getCookiesSync`
 // for why the page and the site are asked of the same jar). HttpOnly cookies are filtered here:
-// the page cannot read them, and the old engine's transform filtered them at the same point
-// (`generateSyncCookie`). A live server copy lives ten minutes on the realm
-// (`max-age=600`, `boundSyncCookieLifetime`) — transport, not truth.
+// the page cannot read them. A live server copy lives ten minutes on the realm
+// (`max-age=600`): transport, not truth.
 //
 // IN (page → site): `clientSyncCopies()` reads the tab's outgoing `Cookie` header and returns
 // only the page-set copies (`__Host-c|`, `__Host-cw|`) for this session; `w` copies are the
 // page's own cross-tab transport and never describe a write the site has not seen. A pair with
 // an empty value whose key's expiry has passed is a tombstone — the shim's spelling of a
-// delete (`keyFor` dated 1970), and hammerhead's older
-// `expires=1970` spelling parses the same way.
+// delete (`keyFor` dated 1970).
 //
 // WHAT IS DELIBERATELY NOT HERE
 //
 // The jar. Like `native-request.cjs`, this module is a policy handed values: it formats and
 // parses, it never reads or writes a jar — the gateway owns that state. And no SameSite
 // *enforcement*: the checks that guard a fold (Secure needs https, SameSite=None needs Secure,
-// a tainted context sends only SameSite=None) are the old engine's `_applyClientSyncCookie`
-// checks, and they stay in the gateway beside the jar call they guard.
+// a tainted context sends only SameSite=None) are in the gateway, beside the jar call they guard.
 
 const MIRROR = /^__Host-([scw]+)\|/;
 const FIELDS = 9;
-// A live server copy is transport for ten minutes, exactly as `boundSyncCookieLifetime`
-// bounds the old engine's; a tombstone the door has not consumed yet is far shorter-lived.
+// A live server copy is transport for ten minutes; a tombstone the door has not consumed yet
+// is far shorter-lived.
 const SERVER_AGE = ';path=/;Secure;max-age=600';
 
 // The shim's codec, verbatim (its `encodeMirrorValue`/`decodeMirrorValue` exports): `;` ends a
@@ -90,7 +86,7 @@ function parseMirrorPair(pair) {
 }
 
 // The flags field, or null when it is not flags at all — a malformed sibling is ignored
-// rather than folded, which is what `cookie-wire.test.cjs` pins for the old engine's parser.
+// rather than folded.
 function parseMirrorFlags(entry) {
   try {
     const flags = JSON.parse(decodeURIComponent(entry.flags || ''));

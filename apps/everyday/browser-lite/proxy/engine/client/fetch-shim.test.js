@@ -21,7 +21,7 @@ function harness({ destination = 'https://site.example/a/b' } = {}) {
 test('a request composed out of the realm host asks the door for the site it stands for', () => {
   // Measured on YouTube: the attribution transport POSTs `location.origin + '/youtubei/v1/att/log'`,
   // and `location.origin` is the read a realm document cannot virtualise at runtime, so the value that
-  // arrives here carries the door's host. The engine being replaced sends the site and hears 200;
+  // arrives here carries the door's host. Sent as the site, the request gets 200;
   // without this the door is asked for `https://bl-u1000-…/youtubei/v1/att/log` and answers 400.
   const { shim } = harness();
   const request = shim.translate(HOST + '/youtubei/v1/att/log?prettyPrint=false', { method: 'POST' });
@@ -147,8 +147,7 @@ test('an interface that is not there is reported rather than faked', () => {
 test('a beacon built from a <meta> the door never rewrote goes through the door', () => {
   // GitHub's analytics read `<meta name="octolytics-url" content="https://collector.github.com/…">`:
   // `content` is not a URL attribute, so the only thing standing between that address and the
-  // open internet is this patch. Measured on the real page: 1 escaped POST on the native engine,
-  // 0 on the one being replaced.
+  // open internet is this patch. Measured on the real page: one POST escaped the door.
   const { shim } = harness();
   const globals = fakeGlobals();
   shim.patch(globals);

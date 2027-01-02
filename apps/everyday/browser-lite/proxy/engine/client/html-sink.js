@@ -14,8 +14,7 @@
   // in charge of every URL inside it, and the parser fetches what it is given. Measured on
   // GitHub's repo root: a 24 KB `innerHTML` assignment whose images the parser then asked for
   // at `camo.githubusercontent.com` and `github.com` directly — four requests that walked past
-  // the door, while the engine being replaced answered 0 on the same page because its DOM
-  // processor runs on the string before the parser sees it.
+  // the door,.
   //
   // So the string is rewritten here, with the door's own pass (`engine/rewrite-html.cjs`,
   // shipped in the client bundle for exactly this) and the same builder a rewritten
@@ -39,12 +38,12 @@
   // proxy URL the browser was told to request, so an unpatched getter would answer the page
   // with `bl-u1000-….vt-proxy…` where `getAttribute('src')` on the very same element answers
   // the site's address — and read-modify-write (`host.innerHTML = '<i>' + host.innerHTML +
-  // '</i>'`) would then be storing realm hosts in whatever the page persists. The engine
-  // being replaced answers the site's address here too (measured: its `innerHTML` shows
-  // `https://github.com/…` for an image it proxied), so this is parity and consistency at
-  // once. What it cannot restore is the author's *relative* spelling: `/x/y.png` came in, a
+  // '</i>'`) would then be storing realm hosts in whatever the page persists. Serialisation gives the
+  // site's address too (measured: `innerHTML` shows `https://github.com/…` for an image it
+  // proxied), which keeps it consistent with `getAttribute`. What it cannot restore is the
+  // author's *relative* spelling: `/x/y.png` came in, a
   // proxy URL went into the attribute, and the site's absolute address comes back — which is
-  // what `getAttribute` already answers on this engine, so the two agree.
+  // what `getAttribute` already answers, so the two agree.
   //
   // WHY IT IS IDEMPOTENT RATHER THAN CAREFUL
   //
@@ -82,8 +81,7 @@
    * - `encodeAttributeValue` — the door's encoder (`rewrite-html.cjs`, the inverse of the
    *                   decoder the scanner runs on the way in), because a destination written
    *                   back into markup is markup again: a badge URL's `&` serialises as
-   *                   `&amp;`, exactly as the browser's own serialisation and as the engine
-   *                   being replaced answer it.
+   *                   `&amp;`, exactly as the browser's own serialisation does.
    */
   function createHtmlSink({globals, rewriteHtml, encodeAttributeValue, rewriteCss, url, parse, code = text => text,
     startFrame = html => html, framePage = null, firstBaseHref = () => null} = {}) {

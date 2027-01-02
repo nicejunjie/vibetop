@@ -94,8 +94,8 @@ const sink = (options = {}) => createDocumentUri(Object.assign(
   { realm: realm(), parse: codec.parseProxyUrl }, options));
 
 test('this document answers the realm address every way it reads it', () => {
-  // The measured case: `document.baseURI` handing a page a realm host where the engine being
-  // replaced hands it the site.
+  // The measured case: `document.baseURI` handing a page a realm host where it should hand
+  // the site.
   const globals = documentWindow();
   const page = sink({ globals });
   assert.deepEqual(page.patch(), { patched: READS.map(([i, n]) => i + '.' + n), skipped: [] });
@@ -107,7 +107,7 @@ test('this document answers the realm address every way it reads it', () => {
 });
 
 test('the address follows the realm, because a pushed entry is a new address', () => {
-  // Measured against the engine being replaced: after `history.pushState({}, '', '/pushed-page')`
+  // Measured: after `history.pushState({}, '', '/pushed-page')`
   // both `document.URL` and `baseURI` answer `…/pushed-page`. The browser's own document URL does
   // not move on a push, so an answer translated from the raw value would be stuck on the address the
   // document was loaded with.
@@ -135,8 +135,8 @@ test('a document with a <base href> answers baseURI with the base, not the route
 });
 
 test('the window\'s own origin is the realm\'s, in site currency', () => {
-  // Measured against the engine being replaced on YouTube: `window.origin` and `self.origin` answer
-  // `https://www.youtube.com` there and `https://bl-u1000-…` here, and a page that composes
+  // Measured on YouTube: `window.origin` and `self.origin` must answer `https://www.youtube.com`,
+  // not `https://bl-u1000-…`, or a page that composes
   // `origin + '/youtubei/v1/att/log'` then asks the door for a realm host as if it were a site.
   const globals = documentWindow();
   assert.equal(globals.origin, new URL(PHYSICAL).origin, 'what the browser alone answers: ' + globals.origin);
@@ -168,9 +168,9 @@ test('a browser that keeps `origin` on the window itself is patched there', () =
 test('`document.domain` answers the host the page believes it is on', () => {
   // GitHub takes the `Domain=` of every cookie it writes out of this read (`core-*.js`, module 389901),
   // and `cookie.js` discards a write whose domain the site cannot claim. Measured on
-  // github.com/nodejs/node: the engine being replaced writes `tz`, `cpu_bucket` and
-  // `preferred_color_mode` about 600 ms into the load, this engine wrote none of them — the read had
-  // answered `bl-u1000-…`, so every write was thrown away before it reached the jar.
+  // github.com/nodejs/node: the site writes `tz`, `cpu_bucket` and
+  // `preferred_color_mode` about 600 ms into the load; while the read answered `bl-u1000-…`, every
+  // one of those writes was thrown away before it reached the jar.
   const globals = documentWindow();
   assert.equal(globals.document.domain, REALM_HOST, 'what the browser alone answers: ' + globals.document.domain);
   sink({ globals }).patch();

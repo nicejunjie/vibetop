@@ -3,9 +3,8 @@
   else root.vibetopRealm=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // The realm, seen from inside the page: the first piece of the native engine's
-  // client bundle (`engine/client/`), which is what replaces the old engine's 590 KB
-  // in-page sandbox.
+  // The realm, seen from inside the page: the first piece of the engine's client bundle
+  // (`engine/client/`).
   //
   // WHAT IT IS FOR
   //
@@ -139,9 +138,8 @@
     // The document's base URL in site currency, when the page has one. A `<base href>` moves
     // where every relative reference lands — measured on angular.dev (which ships
     // `<base href="/">`) at `/guide/components`: a plain browser resolves `probe.png` to
-    // `/probe.png`, the engine being replaced resolves it the same way (its client keeps a
-    // `urlResolver` that tracks the base element), and a resolver answering the document
-    // alone built `/guide/probe.png`. `base` is a getter the bundle
+    // `/probe.png`, and a resolver answering the document alone built `/guide/probe.png`.
+    // `base` is a getter the bundle
     // injects (it reads the live document, so a base written after load moves this with it),
     // because this module stands DOM-free; without one, or with a document that has no base,
     // the answer is null and the document's own address resolves as before.
@@ -181,9 +179,8 @@
     // instance keeps its `origin` non-configurable — so code the door never parsed (a script injected
     // after the document was served, an `eval`'d module) still holds `https://bl-u1000-…` as its origin.
     // Measured on YouTube 2026-12-30: the attribution transport POSTed to
-    // `https://bl-u1000-…/youtubei/v1/att/log?prettyPrint=false` and the door answered 400, where the
-    // engine being replaced sent `https://www.youtube.com/youtubei/v1/att/log?prettyPrint=false` and
-    // heard 200. Answer the site address it stands for — this realm's origin, the value's path, query
+    // `https://bl-u1000-…/youtubei/v1/att/log?prettyPrint=false` and the door answered 400.
+    // Answer the site address it stands for — this realm's origin, the value's path, query
     // and fragment. A value whose path already carries a URL is a proxy URL rather than a composed
     // address, and everything else is left exactly as written.
     function siteAddress(value){

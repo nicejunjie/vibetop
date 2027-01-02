@@ -4,9 +4,7 @@ const assert = require('node:assert/strict');
 const { resourceFlags, resourceTypeFor } = require('./resource-type.cjs');
 const { createResolver } = require('./adapter.cjs');
 
-// The rule itself, hermetically: `resource-type-parity.test.cjs` is what proves it agrees
-// with the engine being replaced, but that needs the old engine installed, and this
-// directory is supposed to be readable and testable without it.
+// The rule itself, tested here without anything outside this directory.
 
 test('the constructs that say what they are', () => {
   assert.deepEqual(

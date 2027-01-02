@@ -1,5 +1,5 @@
 'use strict';
-// JavaScript rewriting for the native engine: span edits over a parsed script,
+// JavaScript rewriting for the engine: span edits over a parsed script,
 // for a deliberately short named list. Everything that is not on the list
 // travels exactly as the author wrote it and is answered at runtime instead —
 // by the realm shim, or by the browser itself. Half a JavaScript rewrite is
@@ -55,7 +55,7 @@
 // them reaches past the realm into Lite's own UI frame — the LiveIntent loop
 // `for (o = window; o !== top; o = o.parent)` compared a native `top` with an
 // instrumented `parent`, never matched, and grew an array until the tab ran
-// out of memory (weather.com; `top-level-patch.cjs` has the full story).
+// out of memory (weather.com).
 // Dynamic `import(expr)` and `import.meta.url` are the Vite/webpack chunk
 // loaders and the WASM worker bootstrap; `eval`/`new Function` are the sinks
 // where a string built from a realm URL can still be rewritten.
@@ -64,16 +64,12 @@
 // that is how a shadowed binding survives without scope analysis: inside
 // `function f(location) { … }` the argument still evaluates to the parameter,
 // and `__vt$loc` swaps the realm's location in only when the value it is
-// handed *is* the native one. `top-level-patch.cjs` set this pattern for
-// `top`; the helpers are the ones that know what a realm value looks like.
+// handed *is* the native one. The helpers know what a realm value looks like.
 //
 // THE HELPER VOCABULARY
 //
-// The replacement text names five globals, exported as `JS_HELPERS`, that the
-// client bundle must define before a rewritten script runs — the same
-// dependency the old engine's `__get$Loc`/`__vt$top` helpers had on
-// hammerhead.js. Defining them in `engine/client/` is the wiring step this
-// module deliberately does not make.
+// The rewritten text names the globals in `JS_HELPERS`. The client bundle must
+// define them before a rewritten script runs; this module does not.
 //
 // WHY A VENDORED PARSER AND NOT A SCANNER
 //
@@ -84,14 +80,11 @@
 // after a block from `}`-then-`/` after an object literal on minified code.
 // The plan's external review rejected a parser-free pass for exactly this;
 // acorn settles all of it once. It is *vendored* rather than required from
-// `node_modules` because `independence.test.js` forbids the engine any bare
-// require, and a native-only host may not have the old engine's dependency
-// tree installed at all: the parser has to be a file in the release. And it is
-// *current* rather than frozen because the frozen acorn 8.7.0 copy is a known
-// correctness tax (pdf.js's `v`-flag regex worker was a 500); this parser
-// cannot repeat that, because a source it cannot parse is returned untouched
-// — new syntax is a missed rewrite here, never a broken page. Upgrading is
-// replacing `vendor/acorn.js` and bumping the version pinned in the test.
+// `node_modules`: `independence.test.js` forbids bare requires in the engine, and
+// a host may have no dependency tree at all, so the parser has to be a file in
+// the release. It is kept current: a source the parser cannot parse is returned
+// untouched, so new syntax is a missed rewrite, never a broken page. Upgrading
+// means replacing `vendor/acorn.js` and bumping the version pinned in the test.
 //
 // WHAT IS DELIBERATELY NOT HERE
 //
@@ -102,24 +95,20 @@
 // That is what makes minified aliases, shadowed names and obfuscated keys one case instead of three.
 //
 // A write through a key that is a plain name into something that is not one (`m[i][j] = v`): half of
-// every array loop. `a[k] = v` gets a test instead of a call (`guardReceiver`). Values captured *before* the rewrite reaches them
-// (`Reflect.get(window, 'location')`, a property descriptor's getter) are also out of reach. **Bare**
-// module specifiers (`import {x} from 'chalk'`) —
-// an import map is the browser's to apply, and rewriting the name would take that
-// decision away; `module-specifier.cjs`, which the old engine's module patches run,
-// is what says keep bare names bare. (Absolute and relative specifiers *are* on the
-// list now: the browser fetches them itself, and an absolute one is fetched exactly
-// as written.) `import.meta` besides `.url`. Binding positions, which introduce a name
+// every array loop. `a[k] = v` gets a test instead of a call (`guardReceiver`).
+// Values captured *before* the rewrite reaches them (`Reflect.get(window,
+// 'location')`, a property descriptor's getter) are also out of reach. **Bare**
+// module specifiers (`import {x} from 'chalk'`) are not rewritten: an import map
+// is the browser's to apply, and `module-specifier.cjs` says keep bare names bare.
+// (Absolute and relative specifiers are on the list: the browser fetches them
+// itself, and an absolute one is fetched exactly as written.) `import.meta` besides `.url`. Binding positions, which introduce a name
 // rather than read one. `typeof`/`delete` of a name — `typeof top` in
 // a dedicated worker must stay `typeof` to be safe at all. And a parse failure
 // of any kind, which is the whole script unchanged.
 
 const acorn = require('./vendor/acorn.js');
-// Lite's own rule for what a module specifier even is, shared with the old engine's module patches
-// (`modern-script-patch.cjs`, `worker-origin-patch.cjs`, `worker-module-runtime.cjs`) so that one
-// question — is `chalk` a URL? — has one answer in this product. The engine's independence rule is
-// about the engine it replaces, not about Lite's own modules, and this is the same kind of sharing
-// that put `realm-host.js` in the client bundle.
+// Lite's own rule for what a module specifier is. One question, is `chalk` a URL?,
+// gets one answer in this product.
 const {normalizeModuleSpecifier} = require('../module-specifier.cjs');
 
 // The globals the rewritten text names; the client bundle owes all of them.
@@ -135,17 +124,14 @@ const JS_HELPERS = ['__vt$loc', '__vt$top', '__vt$parent', '__vt$get', '__vt$win
 // `hasOwnProperty.call(obj, prop)` of a polyfill, `toString.call(e)` of a type check — come out as
 // `function hasOwnProperty() { [native code] }(hasOwnProperty)`: the *stringified function* pasted
 // where a helper name belonged, and `[native code]` is not an array. One bad span costs the whole
-// file, so w3schools' `main.v1.0.24.js` and sparteo's `crossfire.js` both died on it. The engine
-// this replaces asks the same question the same way (`top-level-patch.cjs` guards with
-// `Object.prototype.hasOwnProperty.call(NAMES, …)`); `constructor` and `__proto__` are the next
-// names in line for the same accident.
+// file, so w3schools' `main.v1.0.24.js` and sparteo's `crossfire.js` both died on it. `constructor`
+// and `__proto__` would hit the same accident, so the check is an own-property check.
 const NAMES = {location: '__vt$loc', top: '__vt$top', parent: '__vt$parent'};
 
 const FUNCTION_TYPES = /^(?:Function|Class)(?:Declaration|Expression)$/;
 
 // The three declarations whose `source` is a module the browser will fetch: `import x from "…"`,
-// `import "…"`, `export * from "…"`, `export {a} from "…"`. Same three the old engine's
-// `static-import` transformer matches, which is the parity statement.
+// `import "…"`, `export * from "…"`, `export {a} from "…"`.
 const STATIC_SPECIFIER = /^(?:Import|Export(?:All|Named))Declaration$/;
 
 function isNode(value) {
@@ -153,10 +139,8 @@ function isNode(value) {
 }
 
 function parseScript(source, sourceType) {
-  // The flags are the ones the deployed engine runs with (`allowAwaitOutsideFunction`
-  // is a Browser Lite patch of its own), plus the classic-script tolerations that
-  // cost nothing when deciding spans: this pass never rejects a page for grammar a
-  // browser accepted.
+  // Lenient flags: this pass never rejects a page for grammar a browser accepted,
+  // and the tolerations cost nothing when deciding spans.
   try {
     return acorn.parse(source, {
       ecmaVersion: 'latest', sourceType,
@@ -168,7 +152,7 @@ function parseScript(source, sourceType) {
 
 // True when `node` is what one of our own helper calls was given first — the
 // guard that makes `__vt$top(top)` survive a second pass instead of becoming
-// `__vt$top(__vt$top(top))`. `top-level-patch.cjs` needed the same guard.
+// `__vt$top(__vt$top(top))`.
 function isHelperArgument(node, parent, grand) {
   // `__vt$loc(a?.location)`: the optional chain puts a ChainExpression in between.
   if (parent && parent.type === 'ChainExpression') [node, parent] = [parent, grand];
@@ -179,7 +163,7 @@ function isHelperArgument(node, parent, grand) {
 // True when `node` is the member being *called* — `stack.parent()`, `$('a').parent`. A wrapped callee
 // loses its receiver: `__vt$parent(o.parent)()` calls the function with `this` unset, which is a worse
 // failure than the read it was protecting (MediaWiki's bundle threw `undefined is not an object
-// (evaluating 'this.length')` for exactly this, 2026-12-30, where the engine being replaced passed).
+// (evaluating 'this.length')` for exactly this, 2026-12-30).
 function isCallee(node, parent, grand) {
   if (!parent) return false;
   if ((parent.type === 'CallExpression' || parent.type === 'NewExpression') && parent.callee === node) return true;
@@ -436,9 +420,7 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters, lineSt
   // initial location from `${v.location.pathname}${v.location.search}${v.location.hash}` — an
   // aliased window, so `window.location` alone would not have caught it: the router matched 1 route
   // where plain WebKit matches 4 and hydrated nothing (557 keyed elements against 2337, frozen over
-  // 80 s, no error anywhere; measured 2026-12-30). The engine this replaces does not have the
-  // problem, for the reason its page is a Proxy: `location` on a sandbox window is an ordinary
-  // property there, and any name for the window is the same sandbox.
+  // 80 s, no error anywhere; measured 2026-12-30).
   //
   // `top` and `parent` are the same family: `top` is non-configurable too, and pdf.js decides
   // whether it may rename the document with `window.parent !== window` (measured 2026-12-30).
@@ -501,8 +483,7 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters, lineSt
   // exactly as written, which is how the fixture's `#module` came to ask an HTTPS realm for
   // `http://c.source-three.test/module.js` and be refused it as mixed content (measured 2026-12-30).
   // A *bare* specifier stays bare: applying an import map is the browser's job, and
-  // `module-specifier.cjs` — the rule three of the old engine's module patches already run — says
-  // keep bare names bare.
+  // `module-specifier.cjs` says keep bare names bare.
   if (STATIC_SPECIFIER.test(node.type) && node.source && node.source.type === 'Literal'
     && typeof node.source.value === 'string' && typeof resolve === 'function') {
     const specifier = normalizeModuleSpecifier(node.source.value);

@@ -2,7 +2,7 @@
 const {AsyncLocalStorage}=require('node:async_hooks');
 const {RealmRegistry,mainContext,childContext}=require('./realm-policy.cjs');
 const {upstreamUrl}=require('./origin-policy.cjs');
-const {parseResourceType,getResourceTypeString}=require('./engine-choice.cjs').codec();
+const {parseResourceType,getResourceTypeString}=require('./door-codec.cjs').codec();
 const workerModuleKind=getResourceTypeString({isScript:true,isWorkerModule:true});
 // Adapter for the engine's global URL helpers. Request scope is asynchronous,
 // never a mutable "last document" shared by simultaneous pages/CDN responses.

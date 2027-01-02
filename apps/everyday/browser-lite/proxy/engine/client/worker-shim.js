@@ -10,8 +10,7 @@
   // A page's `new Worker('/worker.js')` is a relative reference, and unpatched the
   // browser resolves it against the realm — the request arrives at the door as the bare
   // path `/worker.js` on the realm host, which is not a proxy URL, and the door refuses
-  // it (measured 2026-12-30: the worker 403s were the last 403s in the native column's
-  // log). Same rule `fetch-shim.js` follows for `fetch`: translate on the way out, read
+  // it. Same rule `fetch-shim.js` follows for `fetch`: translate on the way out, read
   // the site address back on the way in. And a worker script that gets past the door
   // still runs untranslated bytes: `importScripts('http://site/dep.js')` inside it is a
   // bare site URL asked for by an HTTPS worker, which the browser blocks as mixed

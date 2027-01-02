@@ -427,8 +427,7 @@ test('one event reaching a second listener keeps the same source stand-in, not a
   // The second listener's wrapper then wrapped the first's stand-in *again* — so a page that
   // compares `event.source` to a window it holds (Google's launcher does exactly
   // `event.source === iframe.contentWindow`) saw a stand-in-of-a-stand-in that matched nothing,
-  // dropped the widget's `_ready`, and showed its error panel. Both engines, because both hand
-  // `postMessage` as a window own property and so run the stand-ins.
+  // dropped the widget's `_ready`, and showed its error panel.
   const globals = webkitShape();
   const sender = Object.create(globals.Window.prototype);
   globals.window.__parent = sender;

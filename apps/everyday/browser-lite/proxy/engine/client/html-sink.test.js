@@ -194,8 +194,8 @@ test('an interface this browser does not have is reported rather than faked', ()
 test('a destination written back into markup is markup again', () => {
   // The badge on a GitHub README: `…badge.svg?branch=main&event=push`. The scanner decodes
   // entities before handing a value over, so the way back has to encode them — which is also
-  // what the browser's own serialisation and the engine being replaced answer (measured: both
-  // show `&amp;event=push`).
+  // what the browser's own serialisation answers (measured:
+  // `&amp;event=push`).
   const page = sink();
   const stored = page.rewrite('<img src="https://gh.example/badge.svg?branch=main&amp;event=push">');
   assert.equal(destinationOf(stored.match(/ src="([^"]+)"/)[1]), 'https://gh.example/badge.svg?branch=main&event=push',

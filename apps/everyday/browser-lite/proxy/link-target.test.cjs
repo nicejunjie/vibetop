@@ -55,10 +55,6 @@ test('a form to a new tab: a search opens there, a post answers in this one',()=
   const post=p.node('form',{action:'/p',target:'_blank',method:'POST'});
   assert.ok(!p.fire('submit',{target:post,submitter:null}).defaultPrevented);assert.equal(post.attributes.target,'_self');
 });
-test('the engine leaves link clicks to this module',()=>{
-  const code=require('node:fs').readFileSync(require('./engine.cjs').engineRequire.resolve('testcafe-hammerhead/lib/client/hammerhead.js'),'utf8');
-  assert.match(code,/handleClickOnLinkOrArea = function \(el\) \{ return; \/\* vt-link-target \*\//);
-});
 test('form.submit() fires no event, and goes to its new tab all the same',()=>{
   const p=page(),form=(attributes)=>p.node('form',attributes,{fields:[['q','weather Paris']]}),submit=p.window.HTMLFormElement.prototype.submit;
   submit.call(form({action:'/search?x=1',target:'_blank'}));

@@ -1,23 +1,16 @@
 'use strict';
-// The door's half of a native request: what goes upstream, what the tab is given back, and
-// what a URL this path writes has to say about itself.
+// The door's half of a request: what goes upstream, what the tab is given back, and what a URL
+// this path writes has to say about itself.
 //
-// WHY THIS IS A MODULE AND NOT A FEW LINES IN THE GATEWAY
+// WHY THIS IS A MODULE
 //
-// The old engine applies these decisions inside its request pipeline, as a table of
-// transforms (`hammerhead('request-pipeline/header-transforms')`) that Lite patches and
-// extends in `installCors()`. Serving a request natively means that pipeline is not
-// running, so the decisions have to live somewhere — and a tab must not behave
-// differently depending on which engine served it, so this module makes *the same*
-// decisions, with the same inputs, and quotes where each one comes from. It is a copy of
-// a policy rather than a copy of a mechanism, which is the point: when the old engine
-// goes, the mechanism goes with it and the policy stays.
+// The decisions are a policy, kept apart from the gateway so they are read in one place. The module
+// holds no state: it decides what a request and a response look like.
 //
 // WHAT IS DELIBERATELY NOT HERE
 //
 // `server-headers.cjs` (referrer-policy, permissions-policy, the reporting headers) is
-// applied by the gateway to every answer it gives, engine included, so it is not repeated
-// here. And the cookie *jar* is not here either: the door hands `upstreamHeaders` the header
+// applied by the gateway to every answer it gives, so it is not repeated here. And the cookie *jar* is not here either: the door hands `upstreamHeaders` the header
 // the jar produced for the site's address (after folding the tab's page-set mirror copies in,
 // `native-cookie.cjs`), hands `responseHeaders` the filtered mirror to send in place of the
 // site's raw `Set-Cookie` lines, and puts those lines back into that jar itself — a jar is
@@ -26,24 +19,20 @@
 //
 // ONE DECISION THAT IS NOT ABOUT HEADERS
 //
-// `redirectContext` is here because it is the same kind of thing: a rule the old engine
-// applies inside its pipeline, on the response side, to a *URL* rather than a header. It is
-// also the one place where "what type does a rewritten URL carry" has two answers — see the
+// `redirectContext` is here because it is the same kind of thing: a rule applied on the response
+// side, to a *URL* rather than a header. It is also the one place where "what type does a rewritten URL carry" has two answers — see the
 // comment on it, and `docs/design-decisions.md` for how both were measured.
 
 const {HOP_BY_HOP, header} = require('./native-upstream.cjs');
 const {framePolicies} = require('./frame-policy.cjs');
 const {realmCacheControl} = require('./cache-policy.cjs');
-const {playlistRange} = require('./hls-patch.cjs');
+const {playlistRange} = require('./hls.cjs');
 const {parseResourceType} = require('./engine/url-codec.cjs');
-// The two Fetch-metadata rules the engine being replaced also calls (`gateway.cjs`'s
-// `forcedRequestTransforms['sec-fetch-site']` and `requestTransforms['sec-fetch-dest']`). One
-// rule per question, read by whichever engine a host runs on.
+// The Fetch-metadata rules for a navigation's site and a main frame's destination.
 const {navigationFetchSite, mainFrameFetchDest} = require('./redirect-policy.cjs');
 
 // A response header the door decides for itself, whatever the site sent.
-//   x-frame-options — a realm tab is framed by Lite, not by the site, and the old
-//     engine drops it for the same reason (gateway.cjs's `installCors`).
+//   x-frame-options — a realm tab is framed by Lite, not by the site.
 //   set-cookie — the realm's cookie space is not the site's, and a `Domain=.example.com`
 //     line would be refused against a `bl-…` realm host anyway. Dropping the site's raw
 //     lines is honest because the value is kept (the jar is fed from this path) and is said
@@ -51,16 +40,13 @@ const {navigationFetchSite, mainFrameFetchDest} = require('./redirect-policy.cjs
 //     *mirror* — the `__Host-s|…` copies `native-cookie.cjs` formats from what the jar stored
 //     and `sync-cookie-policy.cjs` filters — and it travels as `set-cookie` in its place.
 //     This module formats no copy itself; it stays a policy handed values, with no jar in
-//     sight. On the old engine the same job is hammerhead's cookie sandbox reading the
-//     `__Host-s|…` copies its pipeline generates, and `engine/client/cookie.js` is the
-//     native page's reader of them.
+//     sight. `engine/client/cookie.js` is the page's reader of the copies.
 //   content-security-policy-report-only — the site's *reporting* policy, which blocks nothing
 //     and asks to be told about violations of a policy the door has just replaced. Under Lite
 //     the violations it would report are Lite's (a realm host, a rewritten URL), and the report
 //     is a POST to the site's own analytics endpoint, written as a site URL — so it leaves the
-//     door. Measured on YouTube: three `csp.withgoogle.com` POSTs per load where the engine
-//     being replaced sends none. Dropping it is the same decision the line below makes for
-//     enforcement, one header later: the realm's policy is the door's to decide.
+//     door. Dropping it is the same decision the line below makes for enforcement, one header
+//     later: the realm's policy is the door's to decide.
 const DROPPED = new Set(['x-frame-options', 'set-cookie', 'content-security-policy-report-only']);
 
 // What a Chrome document request offers to decode, in Chrome's order. Read at the rule that
@@ -96,12 +82,9 @@ const SANDBOX = 'sandbox allow-scripts allow-same-origin allow-forms allow-downl
  * realm host reads as a cross-site request from an origin that site has never heard of: a
  * CSRF-style `Origin`-vs-`Host` comparison fails, and a CORS allow-list — written in real
  * origins, not in Lite's host names — answers nothing at all. So the requester's **site**
- * origin goes out, named by the door (`origin-policy.cjs`'s `requestOrigin`, the same reader
- * the old engine's `dest.reqOrigin` uses), and the answer is converted back on the way past
- * — see `responseHeaders`. That is what the engine being replaced does
- * (`gateway.cjs`'s `installCors`: `forcedRequestTransforms.origin = ctx.dest.reqOrigin`,
- * `'null'` for a tainted navigation), and the fixture asserts it at the site: a form submit
- * arrives with `Origin: http://b.source-two.test`, not with a realm host.
+ * origin goes out, named by the door (`origin-policy.cjs`'s `requestOrigin`), and the answer is
+ * converted back on the way past — see `responseHeaders`. The fixture asserts it at the site: a
+ * form submit arrives with `Origin: http://b.source-two.test`, not with a realm host.
  *
  * `iframe` is the door's answer to "is this request a frame inside the page, or the page itself"
  * — and it comes from the request URL's own type token (`requestDescriptor`), never from
@@ -145,7 +128,7 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   // `Referrer-Policy: no-referrer` sends and the answer no hot-link rule misreads.
   if (referer) out.referer = referer;
   // The requester's own origin, in the site's currency, whenever the tab said one (or is a
-  // navigation POST, which the old engine also gives an origin to). A tainted navigation —
+  // navigation POST). A tainted navigation —
   // one that crossed a site on the way here — is `null`, because the tab really has stopped
   // being that origin, and a site that checks would be right to refuse it.
   if (reqOrigin && (header(headers, 'origin') || (navigation && method === 'POST')))
@@ -158,9 +141,7 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   // fetches a google.com API as a cross-site request. Google's `clients6.google.com/$rpc`
   // endpoints read exactly that pair as a CSRF probe and answer the impossible one with no
   // CORS grant at all, so the tab sees a refused fetch and the launcher's widgets retry
-  // forever (measured on the deployed door, 2026-12-30). The engine being replaced never
-  // tripped the check: its tabs were same-origin with the proxy, and it forwarded the
-  // `same-origin` the tab wrote. The value a real browser at the requester's origin would
+  // forever (measured 2026-12-30). The value a real browser at the requester's origin would
   // write is computable from the two addresses the door already holds, so the door writes it.
   // A navigation the door recorded as sourceless (a typed address, a bookmark) has no page to
   // be related to, which is exactly what `none` means. And a top-level navigation the door holds
@@ -218,9 +199,8 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
     out['accept-encoding'] = safari ? DOCUMENT_ENCODINGS.replace(', zstd', '') : DOCUMENT_ENCODINGS;
   }
   if (cookie) out.cookie = cookie;
-  // A playlist asked for with a byte range is a playlist read as text, and Lite already
-  // owns the rule for what the site should be sent (hls-patch.cjs, and the old engine's
-  // `requestTransforms.range`).
+  // A playlist asked for with a byte range is a playlist read as text, and hls.cjs owns the rule
+  // for what the site should be sent.
   const range = playlistRange(header(headers, 'range'), {dest: {url: destination}});
   if (range !== undefined && range !== null) out.range = range;
   return out;
@@ -248,13 +228,9 @@ function requestedKind(type = '', {dest = '', mode = ''} = {}) {
  * What a redirect inherits from the request that produced it.
  *
  * A URL inside a body carries only what its own construct said — `<script src>` is a
- * script, an `<img>` says nothing — because the old engine's replacer passes the
- * construct's flags and nothing else (`patchAsyncResourceProcessor.js`:
- * `ctx.toProxyUrl(resolvedUrl, isCrossDomain, resourceType, charsetStr)`). A `Location`
- * is different: it is the browser being told to ask again for the *same kind of thing*,
- * so the old engine rebuilds the request's own flags for it (`transforms.js`'s
- * `resolveAndGetProxyUrl`, whose type argument is `contentInfo.contentTypeUrlToken` —
- * `isIframe`/`isAjax`/`isForm`/`isScript`/`isWorkerModule` of the request). Dropping them
+ * script, an `<img>` says nothing. A `Location` is different: it is the browser being told to
+ * ask again for the *same kind of thing*, so the request's own flags are rebuilt for it
+ * (`isIframe`/`isAjax`/`isForm`/`isScript`/`isWorkerModule` of the request). Dropping them
  * would land a redirect out of an iframe as a top-level document, in another context's
  * cookies, and would strip the credential mode off an ajax redirect the door still has to
  * honour.
@@ -264,8 +240,7 @@ function redirectContext(parsed = {}) {
   const kind = parseResourceType(type);
   const out = {};
   if (type) out.resourceType = type;
-  // The old engine's own line: `ctx.dest.isWorkerModule ? 'utf-8' : void 0` — a module
-  // worker's source is UTF-8 whatever the site's header says.
+  // A module worker's source is UTF-8 whatever the site's header says.
   if (kind.isWorkerModule) out.charset = 'utf-8';
   if (kind.isAjax) {
     if (parsed.credentials !== undefined && parsed.credentials !== null) out.credentials = parsed.credentials;
@@ -334,9 +309,7 @@ function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [],
   // The permission, converted into the currency the browser checks it in. The site was told
   // the requester's *site* origin, so a site that allows this tab answers with that name —
   // while the tab is standing on a *realm* origin, which is what its own CORS check compares
-  // against. The old engine's transform is exactly this conversion
-  // (`gateway.cjs`: `value === ctx.dest.reqOrigin ? ctx.getProxyOrigin() : undefined`, and in
-  // realm mode `getProxyOrigin()` is the requester's realm physical), so the rule reads here:
+  // against. So the rule reads here:
   //
   //   * `*` stays — it means anybody, in either currency;
   //   * a value naming the requester's site origin becomes the realm origin the tab wrote,
@@ -345,7 +318,7 @@ function responseHeaders(result, {registry, parentOrigin, trustedAncestors = [],
   //   * a value that already names the tab's realm origin stays: a site that echoes what it
   //     was told, or one that has learned Lite's hosts, is right the first time;
   //   * anything else names somebody else and is dropped, which is the safe direction — the
-  //     browser then refuses a fetch the other engine would have refused too.
+  //     browser then refuses the fetch.
   //
   // Where the tab wrote no `Origin` (a same-origin `GET` does not) there is nothing to convert
   // *to*, and the browser is not checking anyway, so the site's own answer is left as sent

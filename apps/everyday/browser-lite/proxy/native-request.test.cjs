@@ -3,10 +3,9 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {upstreamHeaders,responseHeaders,requestedKind,redirectContext,requestDescriptor,SANDBOX}=require('./native-request.cjs');
 
-// The door's half of a native request, measured against what the old engine does. Each
-// case quotes the rule it is matching, because the point of this module is that a tab
-// behaves the same whichever engine served it — so a test that only checked "a header came
-// back" would pass on a policy that had quietly drifted.
+// The door's half of a request. Each case quotes the rule it is matching, because the point of
+// this module is the policy a tab sees, and a test that only checked "a header came back" would
+// pass on a policy that had quietly drifted.
 
 const REALM={isRealm:true,protocol:'https:',domain:'realms.proxy.example.com',port:443,realms:{records:new Map()}};
 const SHARED={isRealm:false,protocol:'https:',domain:'proxy.example.com',port:443,byOrigin:new Map(),
@@ -42,7 +41,7 @@ test('what travels upstream: the browser said it, so the site gets it',()=>{
 
 test('the site is told which page asked, in the addresses it is written in',()=>{
   // The conversion itself is `origin-policy.cjs`'s `refererSite` (and `origin-policy.test.cjs`
-  // measures it against the old engine's rule); what this module owns is that the answer *replaces*
+  // measures it); what this module owns is that the answer *replaces*
   // the tab's header rather than joining it, and that no answer means no header.
   const wrote={referer:'https://bl-shop.example/S/https://shop.example/cart'};
   const asked=(over={})=>upstreamHeaders({headers:{...wrote,...over.headers},destination:SITE,...over});
@@ -160,7 +159,7 @@ test('the jar\'s cookie is the only one the site sees, when there is one',()=>{
 });
 
 test('a playlist is fetched whole, because the rewrite changed its length',()=>{
-  // hls-patch.cjs's own rule, which the old engine applies as a request transform.
+  // hls.cjs's own rule.
   const headers={'range':'bytes=0-1023'};
   assert.equal(upstreamHeaders({headers,destination:'https://cdn.example/v/master.m3u8'}).range,undefined);
   assert.equal(upstreamHeaders({headers,destination:'https://cdn.example/v/seg-1.ts'}).range,'bytes=0-1023');
@@ -241,8 +240,8 @@ test('the embed sandbox is enforced whether or not the site has a policy',()=>{
 test('the site\'s report-only policy does not travel, because its reports would', () => {
   // Measured on YouTube: the enforcing header is replaced by the door's own, but the site's
   // *report-only* policy survived — and with it its `report-uri`, a site URL the browser POSTs
-  // to directly. Three such reports per load left the door on the native engine where the engine
-  // being replaced sends none. A report-only policy blocks nothing, so dropping it costs the page
+  // to directly. Three such reports per load left the door. A report-only policy blocks nothing,
+  // so dropping it costs the page
   // no behaviour — only telemetry about Lite, sent to the site's analytics.
   const out = responseHeaders(answer({
     'content-security-policy': "script-src 'nonce-abc'; report-uri https://csp.example/report",
@@ -256,8 +255,7 @@ test('a CORS answer is converted into the currency the browser checks it in',()=
   // The fixture's `/cors-allow` and every hand-written allow-list: the site answers with the
   // origin it was told, `https://shop.example`, and the tab — standing on
   // `https://bl-shop.example` — would refuse that as an answer about somebody else. This is
-  // the old engine's transform (`gateway.cjs`: `value === ctx.dest.reqOrigin ?
-  // ctx.getProxyOrigin() : undefined`), stated with the two names spelled out.
+  // the one below: the site's answer is translated into the tab's currency.
   const kept=(value,over={})=>responseHeaders(answer({'access-control-allow-origin':value}),{...AT,...over})['access-control-allow-origin'];
   assert.equal(kept('*'),'*','`*` means anybody, in either currency');
   assert.equal(kept('https://shop.example'),'https://bl-shop.example',

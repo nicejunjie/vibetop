@@ -6,7 +6,7 @@ const codec = require('../url-codec.cjs');
 
 // Measured through the door on Wikipedia 2026-12-30: after a same-site click the browser answers
 // the referring page's whole proxy address — session and signed relay capability in the path, five
-// hundred-odd characters — and the engine being replaced answers the site address. These are the
+// hundred-odd characters — and a page needs the site address. These are the
 // two currencies, spelled out so every assertion below says which one it expects.
 const REALM = { sessionId: 'sess1', windowId: '1~2~3', proxyProtocol: 'https:',
   proxyHostname: 'bl-u1000-3f.vt-proxy.example', proxyPort: 443 };

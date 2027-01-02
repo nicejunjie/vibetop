@@ -230,9 +230,9 @@ test('a page\'s fetch carries the document\'s session, window and type', () => {
 test('a frame the page made for itself asks the door, not the internet', () => {
   // The Sentry case: its transport does not trust the `fetch` it was handed, so it reads a native
   // one off a throwaway `about:blank` iframe — and on Excalidraw every envelope POST left the door
-  // that way (3 per load, `DIRECT`, with no call in this document's `fetch` behind them) while the
-  // engine being replaced sent none, because its client runs in every frame. Lite's bundle cannot
-  // run there, so the `contentWindow` read is what hands the frame the sinks, and the address is
+  // that way (3 per load, `DIRECT`, with no call in this document's `fetch` behind them).
+  // Lite's bundle cannot run there, so the `contentWindow` read is what hands the frame the
+  // sinks, and the address is
   // resolved against the document that made the frame — which is what a blank frame's base URL is.
   const page = installed();
   const iframe = Object.create(page.globals.HTMLIFrameElement.prototype);
@@ -269,9 +269,8 @@ test('a frame the page names is handed to the door on this page\'s own realm', (
   // context token, so the page cannot compute the child realm's address synchronously.
   // It names the frame on the host it is standing on, and the door mints the child
   // address and 302s the frame there (`bindChildFrame`, gateway.cjs). Measured
-  // 2026-12-30 the other way: digested at the destination's own realm, the frame
-  // arrived as a cross-site iframe the gate refused — CodePen's Result pane left the
-  // page with five frames where the engine being replaced loads six.
+  // 2026-12-30: digested at the destination's own realm, the frame arrived as a cross-site
+  // iframe the gate refused, and CodePen's Result pane showed five frames.
   const KEY = 'dGVzdA';
   const AFFIXES = {prefix: 'https://bl-u1000-', suffix: '.vt-proxy.example'};
   const globals = fakeWindow();

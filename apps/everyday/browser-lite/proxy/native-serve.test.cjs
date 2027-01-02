@@ -8,7 +8,7 @@ const {createNativeUpstream}=require('./native-upstream.cjs');
 const {createNativeEngine}=require('./engine/adapter.cjs');
 const {EgressProxy}=require('./egress.cjs');
 
-// The whole native path, with nothing mocked that Lite already runs for real: a local
+// The whole serving path, with nothing mocked that Lite already runs for real: a local
 // origin, the guarded egress as an actual proxy, and the engine behind the four-part
 // interface. What is faked is only the proxy-URL builder, which the gateway owns.
 async function up(handler,{inject=['/__vt/realm.js'],resolve=async()=>[{address:'1.1.1.1',family:4}]}={}){
@@ -172,9 +172,9 @@ test('bytes the pipeline does not read keep everything they had',async()=>{
 
 test('a body labelled with a word the door does not know is served, not refused',async()=>{
   // `Content-Encoding: none` is a real server's spelling of "not encoded". Throwing on the
-  // unknown word answered Desmos's telemetry beacon with a 500 (measured 2026-12-30) where
-  // the engine being replaced delivers the body — a plain browser ignores a word it does not
-  // know and reads the bytes, so the door passes them through with the word attached, and
+  // unknown word answered Desmos's telemetry beacon with a 500 (measured 2026-12-30).
+  // A plain browser ignores a word it does not know and reads the bytes, so the door passes them
+  // through with the word attached, and
   // the rewrite still runs underneath.
   const site=await up((req,res)=>{res.writeHead(200,{'content-type':'text/html','content-encoding':'none'});res.end(PAGE);});
   try {

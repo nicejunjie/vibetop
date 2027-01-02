@@ -56,7 +56,7 @@ def main():
             headers = {'Host': content_host, 'X-VT-Browser-Role': 'relay',
                        'X-VT-Browser-Expires': str(claims['exp']), 'X-VT-Browser-Relay': auth.mint('relay', lease),
                        **{'X-VT-Browser-' + key: str(claims[key]) for key in ('uid', 'profile', 'epoch', 'lease')}}
-            sock.sendall(('GET /hammerhead.js HTTP/1.1\r\nConnection: close\r\n' +
+            sock.sendall(('GET /__vt/engine/client.js HTTP/1.1\r\nConnection: close\r\n' +
                           ''.join(f'{key}: {value}\r\n' for key, value in headers.items()) + '\r\n').encode())
             response = http.client.HTTPResponse(sock)
             response.begin()

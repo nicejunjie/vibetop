@@ -1,39 +1,35 @@
 'use strict';
-// The native engine's way out — part 3 of the four in `engine/adapter.cjs`.
+// The engine's way out: the `fetch` job of the four in `engine/adapter.cjs`.
 //
 // WHY THIS FILE IS IN proxy/ AND NOT IN engine/
 //
 // `engine/independence.test.js` forbids anything under `engine/` from requiring a
 // module that resolves through `node_modules`, and the way out needs exactly that
-// kind of module: Lite's own tunnel pool (`tunnel-pool-patch.cjs`) is what dials
+// kind of module: Lite's own tunnel pool (`tunnel-pool.cjs`) is what dials
 // the guarded egress with a browser's TLS ClientHello, because Node's own hello is
 // scored as a bot by some origins (Yahoo Finance's data API answered 429 to it).
 // So the engine declares `fetch` as one of its four jobs and the gateway hands it
-// this. Nothing here requires the old engine.
+// this.
 //
-// THE WIRE, WHICH IS THE OLD ENGINE'S
+// THE WIRE
 //
 //   http://   one request to the proxy whose path is the absolute URI, Host the site's
 //   https://  CONNECT to the proxy, TLS inside the tunnel, at most 8 tunnels per host
 //
 // Both carry the egress's own credential in `Proxy-Authorization`, which the egress
-// strips and a site never sees. Redirects are NOT followed: the old engine rewrites
-// `Location` and hands the 3xx to the browser, and an engine that followed them
-// itself would answer a page's `history` with a destination the proxy URL it was
-// given never mentioned.
+// strips and a site never sees. Redirects are NOT followed: `Location` is rewritten and the
+// 3xx goes to the browser, because an engine that followed them itself would answer a page's
+// `history` with a destination the proxy URL it was given never mentioned.
 //
 // THE VERSION OF HTTP THE SITE SEES
 //
 // `https://` asks the tunnel pool for HTTP/2 first, over the same CONNECT and the same
 // browser ClientHello, and falls back to the HTTP/1.1 tunnel above. It is not a speed
 // feature. Cloudflare scores a visitor partly on the version the request arrives on, and
-// measured through Lite's own `/cdn-cgi/trace` the two engines were identical on ip,
-// `tls=`, `kex=` and user agent and differed on one line — `http=http/2` for the engine
-// being replaced, `http=http/1.1` for this door — which is what decided codepen.io: over
-// h2 the pen editor loads, over h1.1 Cloudflare answers the document `403` with its
-// managed challenge, and that challenge then asks for a frame this door never gets to
-// serve. The old engine reaches h2 the same way (`vtHttp2SessionFor` in
-// `tunnel-pool-patch.cjs`), so the pool here is that one, unmodified.
+// measured through Lite's own `/cdn-cgi/trace`, the `http=` line decides it: over h2 codepen.io's pen
+// editor loads, over h1.1 Cloudflare answers the document `403` with its managed challenge,
+// and that challenge then asks for a frame this door never gets to serve. So HTTP/2 is used
+// whenever the site offers it (`tunnel-pool.cjs`).
 //
 // WHAT A REFUSAL LOOKS LIKE
 //
@@ -41,10 +37,7 @@
 // CONNECT (403 + `X-VT-Blocked`, or `X-VT-Failed` with why the dial failed), over
 // plain HTTP it answers the request itself with those same headers. Both arrive
 // here as one named error, so the gateway's error page (`page-error.cjs`) says the
-// same thing whichever scheme a site happens to be on. That asymmetry is still
-// visible in the deployed path, where `gateway.cjs` has to wrap the old engine's
-// `sendRequest` to patch the plain-HTTP voice onto the HTTPS one; here it is one
-// answer at the door.
+// same thing whichever scheme a site happens to be on.
 //
 // THE ONE ANSWER THAT IS NOT A RESPONSE
 //
@@ -65,8 +58,8 @@
 const http = require('node:http');
 const https = require('node:https');
 const zlib = require('node:zlib');
-const {createTunnelPool, createHttp2Pool, BROWSER_TLS} = require('./tunnel-pool-patch.cjs');
-const {zstdSupported} = require('./zstd-patch.cjs');
+const {createTunnelPool, createHttp2Pool, BROWSER_TLS} = require('./tunnel-pool.cjs');
+const {zstdSupported} = require('./zstd.cjs');
 
 // RFC 9110 §7.6.1, plus the proxy's own pair: the credential is between this
 // process and the egress, and a site must not find out that one exists.
@@ -76,13 +69,11 @@ const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'te', 'trailer', 'transf
 // The encodings Node can undo. `deflate` is the zlib format, which is what a
 // server means by it in HTTP even though the name suggests raw deflate.
 const DECODERS = {gzip: zlib.gunzipSync, 'x-gzip': zlib.gunzipSync, deflate: zlib.inflateSync, br: zlib.brotliDecompressSync};
-// The capability check is `zstd-patch.cjs`'s, so the two engines agree on whether
-// this Node can undo zstd rather than each deciding it from zlib separately.
+// The capability check is `zstd.cjs`'s, so one check decides whether this Node can undo zstd.
 if (zstdSupported()) DECODERS.zstd = zlib.zstdDecompressSync;
 
 // The egress's address, as `egress-relay.cjs` prints it, in the shape the tunnel
-// pool and a plain `http.request` both want — the same shape the old engine's
-// `setExternalProxySettings` builds, so one string configures either engine.
+// pool and a plain `http.request` both want.
 function parseEgressProxy(value) {
   let url;
   try { url = new URL(value); } catch { throw new Error('The egress proxy must be a URL, got ' + JSON.stringify(value)); }
@@ -111,9 +102,7 @@ function header(headers, name) {
 }
 
 // Copy the caller's headers without the hop-by-hop ones, keeping the case it wrote
-// them in: the old engine goes as far as rebuilding the browser's original case from
-// `rawHeaders` because some servers ignore a lower-cased header, so dropping case on
-// the floor here would be a regression the first time one of those is opened.
+// them in: some servers ignore a lower-cased header, so dropping case here would be a regression.
 function forwardHeaders(headers, overrides) {
   const out = {};
   for (const [name, value] of Object.entries(headers || {})) {
@@ -128,9 +117,7 @@ function forwardHeaders(headers, overrides) {
 }
 
 // HTTP/2 forbids on the wire what `HOP_BY_HOP` already keeps off, plus `Host` (the
-// authority goes in `:authority`) and the `h2-settings` draft header. The same list the
-// old engine's `formatRequestHttp2Headers` subtracts, so both doors hand a site the same
-// header block. Names are lower-cased because the version says they must be — which is
+// authority goes in `:authority`) and the `h2-settings` draft header. Names are lower-cased because the version says they must be — which is
 // also what a browser sends on h2, so the case the page wrote them in is not lost so much
 // as never having been on this particular wire.
 const H2_FORBIDDEN = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'http2-settings', 'host']);
@@ -140,7 +127,7 @@ const H2_FORBIDDEN = new Set(['connection', 'keep-alive', 'proxy-connection', 't
 // straight off the header block (it is the last field of the Akamai HTTP/2 fingerprint). Node's
 // order is `:method, :path, :authority` + an appended `:scheme` — `m,p,a,s` — where Chrome sends
 // `m,a,s,p`, and that difference alone is enough for a site to tell Lite from the browser whose
-// ClientHello Lite just sent. See `tunnel-pool-patch.cjs` for the frame half of the same story.
+// ClientHello Lite just sent. See `tunnel-pool.cjs` for the frame half of the same story.
 function http2Headers(method, path, authority, headers, scheme = 'https') {
   const out = {':method': method, ':authority': authority, ':scheme': scheme, ':path': path};
   for (const [name, value] of Object.entries(headers)) {
@@ -152,10 +139,8 @@ function http2Headers(method, path, authority, headers, scheme = 'https') {
 }
 
 // A stream the site never answered was never processed upstream, so the request can be
-// sent again — over HTTP/1.1, which is what the old engine's patched `DestinationRequest`
-// does with exactly these two families: the two `NGHTTP2` protocol errors it names itself
-// (a session that turned out to want HTTP/1.1), and the codes that mean a session was
-// closing under the stream. Anything after a response is a truncated body, which is an
+// sent again, over HTTP/1.1, for two families of error: the `NGHTTP2` protocol errors that mean
+// the session wants HTTP/1.1, and the codes that mean a session was closing under the stream. Anything after a response is a truncated body, which is an
 // error and not a retry: the page has already been told the status.
 // An internal error may have come after the site acted, so only a read is repeated on one
 // (office.com's document, 2026-12-30).
@@ -205,7 +190,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   const tunnels = new Map();
   const upgradedTunnels = new Map();
   // HTTP/2 over the same CONNECT and the same ClientHello, one session per destination —
-  // the old engine's pool, with its ten-minute backoff for a site that answers `http/1.1`
+  // the pool's ten-minute backoff for a site that answers `http/1.1`
   // and its 60 s idle close. This door remembers the sessions it was handed so `close()`
   // can shut the ones it opened (the pool keeps its own map, and drops a session when it
   // closes, however that happened).
@@ -227,7 +212,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
       // page-error.cjs reads the reason out of it, and a name it cannot classify
       // blames DNS for a site that was merely slow.
       request.once('timeout', () => request.destroy(new Error('Upstream timeout: the site took too long to respond')));
-      // A CONNECT the egress refused names itself (tunnel-pool-patch.cjs); a socket
+      // A CONNECT the egress refused names itself (tunnel-pool.cjs); a socket
       // failure arrives as Node's own code, which page-error.cjs reads.
       request.once('error', reject);
       if (body === null || body === undefined) request.end();
@@ -354,8 +339,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   // encoding this process has no decoder for is reported in `encoding` and left as the
   // site sent it rather than thrown on: the header stays on the response, so a caller
   // that is only passing bytes through still delivers something a browser can read, and
-  // a caller that means to rewrite the text can look at the field and decline. That is
-  // the old engine's answer too.
+  // a caller that means to rewrite the text can look at the field and decline.
   async function fetch(request) {
     const response = await send(request);
     if (request && request.stream) return {statusCode: response.statusCode, headers: response.headers, res: response, url: request.url};
@@ -394,7 +378,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   // comment claimed until it was measured. A live upgraded socket costs the pool nothing: Node
   // takes it out of the agent's accounting the moment it switches protocols, so twelve live
   // sockets leave the agent counting zero and a page requested over that same agent answers
-  // immediately. A *burst* of handshakes does cost: `tunnel-pool-patch.cjs` holds a placeholder
+  // immediately. A *burst* of handshakes does cost: `tunnel-pool.cjs` holds a placeholder
   // in `agent.sockets` while each CONNECT is in flight (that is what stops a burst opening one
   // tunnel per request), so twelve simultaneous upgrades fill the eight slots and the ninth
   // waits for one to clear — measured as two waves, with a page issued in the same tick ending
@@ -409,7 +393,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
     const target = typeof url === 'string' ? new URL(url) : url;
     // The destination arrives in its **web** form — `http://site/socket`, even for a `wss:`
     // socket — because that is what a proxy URL's destination slot carries: a proxy URL whose
-    // slot says `ws:` is one neither engine's codec parses (`realm-url.cjs`'s `webUrl` is what
+    // slot says `ws:` is one the codec does not parse (`realm-url.cjs`'s `webUrl` is what
     // turns it back for the registry, and this line is what turns it round again). The `ws:`/
     // `wss:` spellings are accepted too, because a caller holding a socket's own URL should not
     // have to un-write it.

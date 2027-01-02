@@ -6,7 +6,7 @@
 // cookies are bound to the browser that solved them): a cookie Lite already has
 // is replaced only when the Browser changed it after Lite's last sync of that
 // site, e.g. a fresh sign-in there.
-const toughCookie=require('./engine-choice.cjs').toughCookie();
+const toughCookie=require('./door-codec.cjs').toughCookie();
 const SAME_SITE=new Set(['none','lax','strict']);
 const MAX=150;
 function validCookie(cookie,host) {

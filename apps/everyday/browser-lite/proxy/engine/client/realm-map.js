@@ -13,7 +13,7 @@
   // `http://cdn.example/app.js` as if it were a `shop.example` resource, and the door
   // refuses it before dialling — `registry.recover()` throws `Wrong realm host`, which
   // arrives at the tab as a `403 Browser request unavailable` (measured 2026-12-30 as
-  // the native column's CORS blocker, and again as its cross-origin `importScripts`).
+  // a CORS blocker, and again as a cross-origin `importScripts`).
   // `gateway-native.test.cjs` pins the door's side: the destination's realm is served,
   // the page's own realm is refused without a dial. This is the page's side.
   //
@@ -21,7 +21,7 @@
   //
   // URL rewriting is synchronous — an attribute setter cannot await a round trip — and
   // a synchronous `XMLHttpRequest` per new origin blocked weather.com for ~14 s, which
-  // is why the old bridge names third-party hosts locally too. The digest needs only
+  // is why third-party hosts are named locally too. The digest needs only
   // the context key, which the door hands a document realm once (`config.resourceKey`),
   // and `realm-host.js`, which is the same HMAC the registry runs (`realm-host.test.cjs`
   // pins the two against each other, and against the door's own config output).

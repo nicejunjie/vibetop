@@ -13,11 +13,8 @@
   // browser's own check, and WebKit refuses the script outright: measured 2026-12-30 on
   // cloudflare.com, epicgames.com and centinel-analytica.com, whose page errors read
   // `Cannot load script due to integrity mismatch` and whose pages never get titled.
-  // The engine being replaced strips the attribute for exactly this reason
-  // (`_processIntegrityAttr`: remove `integrity`, store its value as
-  // `data-hammerhead-integrity`, on `<script>` and `<link>`); the door's HTML pass
-  // renames served markup the same way (`data-vt-integrity`), and this shim is the
-  // runtime half of that contract: a page that *sets* integrity after the door served
+  // The door's HTML pass renames `integrity` to `data-vt-integrity` in served markup, and this
+  // shim is the runtime half of that contract: a page that *sets* integrity after the door served
   // the document — `s.integrity = …`, `s.setAttribute('integrity', …)`, the shape a CDN
   // loader uses — is laying down a hash of bytes it never saw, and it has to land where
   // the door put the ones from the document, or the enforcement comes back.
@@ -33,8 +30,7 @@
   // WHY ONLY SCRIPT AND LINK
   //
   // They are the two elements the browser enforces SRI for, and the two the door's
-  // rewrite can change the bytes of (a script body, a stylesheet) — and the same pair
-  // the engine being replaced limits itself to (`isTagWithIntegrityAttr`). On any other
+  // rewrite can change the bytes of (a script body, a stylesheet). On any other
   // element `integrity` is an ordinary attribute and travels untouched.
 
   const STORED = 'data-vt-integrity';

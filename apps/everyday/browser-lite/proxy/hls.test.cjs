@@ -1,8 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {hammerhead}=require('./engine.cjs');
-const {rewritePlaylist,isHls}=require('./hls-patch.cjs');
+const {rewritePlaylist,isHls}=require('./hls.cjs');
 const MASTER=['#EXTM3U',
   '#EXT-X-MEDIA:NAME="Audio",TYPE=AUDIO,GROUP-ID="audio-128000",URI="/amplify_video/1/pl/mp4a/128000/a.m3u8"',
   '#EXT-X-STREAM-INF:BANDWIDTH=2176000,RESOLUTION=720x720,AUDIO="audio-128000"',
@@ -24,18 +23,6 @@ test('HLS MIME types are recognized and others are not',()=>{
     assert.equal(isHls(type),true,type);
   for(const type of ['','text/plain','application/json','video/mp4','application/vnd.apple.mpegurl-extra'])
     assert.equal(isHls(type),false,type);
-});
-test('the built engine resolves path-absolute playlist URIs against the playlist origin',async()=>{
-  const Charset=hammerhead('processing/encoding/charset');
-  const {process}=hammerhead('processing/resources');
-  const charset=new Charset(); charset.set('utf-8',1);
-  const ctx={destResBody:Buffer.from(MASTER),contentInfo:{encoding:'',charset,isHls:true},
-    dest:{url:'https://video.example/amplify_video/1/pl/master.m3u8',protocol:'https:'},
-    toProxyUrl:url=>'https://realm.example/s/'+url};
-  const out=(await process(ctx)).toString();
-  assert.ok(out.includes('URI="https://realm.example/s/https://video.example/amplify_video/1/pl/mp4a/128000/a.m3u8"'));
-  assert.ok(out.includes('\nhttps://realm.example/s/https://video.example/amplify_video/1/pl/avc1/720x720/v.m3u8\n'));
-  assert.ok(out.includes('#EXT-X-MAP:URI="https://realm.example/s/https://video.example/amplify_video/1/pl/init.mp4"'));
 });
 test('a <video> playlist request through the real gateway comes back rewritten, whole',{timeout:15000},async()=>{
   const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');

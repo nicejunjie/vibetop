@@ -1,20 +1,8 @@
 'use strict';
 const crypto = require('node:crypto');
-// The credential modes are numbers on the wire, and both engines answer with the
-// same ones — which is why this comes from the seam rather than from the engine
-// being installed (`engine-choice.cjs`).
-//
-// Read where it is used, not at require. `codec()` answers the *chosen* engine and memoises
-// per choice, so a module-scope read pins the choice at the moment this file is first
-// required — before the door has necessarily said which engine it is — and on the default
-// hammerhead choice it also means a process cannot so much as require this file without the
-// old engine installed. Measured on CI, 2026-12-30, which installs no `node_modules`: an
-// engine test that needs `realm-policy.cjs` died reaching through this chain for one
-// constant used inside one function. `engine/independence.test.js` now runs every engine
-// test with the old engine unresolvable, which catches the class and not just this instance.
-const {codec} = require('./engine-choice.cjs');
-// Scheme translation only, and it requires nothing — so requiring it at module scope cannot
-// re-create the `codec()` pinning problem above.
+// The credential modes are numbers on the wire. They come from the codec (`door-codec.cjs`).
+const {codec} = require('./door-codec.cjs');
+// Scheme translation only.
 const {webUrl} = require('./realm-url.cjs');
 
 function upstreamUrl(input) {
@@ -104,25 +92,21 @@ function requestOrigin(headers, registry) {
 // realm host is not their domain: the real page sits in the *path*, where no referer rule looks.
 // Measured on codemirror.net 2026-12-30: `/try/` and `/style/` answer 200 to a realm referer,
 // `/try/mods/` — the sandbox's ES modules — answers **403** for the same referer and 200 with no
-// referer at all, so the native engine's sandbox frame loaded its document and was refused its
-// module graph. The engine being replaced answers in site currency (`gateway.cjs`'s `dispatch`
-// hook, asserted at the site by `origin-fixture.cjs`), which is why the same page works there.
+// referer at all, so the sandbox frame loaded its document and was refused its module graph.
+// So the door answers in site currency (`gateway.cjs`).
 //
 // WHAT THE ANSWER IS
 //
 // The browser's own policy, translated into site addresses: `strict-origin-when-cross-origin`
 // sends the whole address to the same site and only the origin across sites — so, the page address
 // when the referring page belongs to the site now being asked, that page's origin when it does not.
-// `destination` is the request this header is for, and it is what decides which of the two, exactly
-// as `this.dest.domain` decides it on the old path.
+// `destination` is the request this header is for, and it is what decides which of the two.
 //
 // Two refusals to answer are part of the rule, not gaps in it. A referer whose realm host does not
 // verify against the page it names (`registry.verify` recomputes the host from that page's origin)
 // is a URL copied from somewhere rather than one this door sent, so it names a *site* and not a
 // page. And a referer that is not one of Lite's at all — the toolbar, a stranger — names no page
-// the site has ever seen, so the answer is `null`, which the gateway turns into no header. (The old
-// engine leaves the header unset in both cases too; a literal `null` string is what it sends for an
-// *origin*, and no referer rule reads that as a page either.)
+// the site has ever seen, so the answer is `null`, which the gateway turns into no header.
 function refererSite(headers, registry, destination = '', urls = codec()) {
   const referer = headers && headers.referer;
   if (!referer) return null;

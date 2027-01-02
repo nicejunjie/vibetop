@@ -35,7 +35,7 @@ test('a page gets a tiny per-document config and a cacheable shared bridge',{tim
     const bridgeSrc=/src="([^"]*\/__vt\/bridge\.js[^"]*)"/.exec(page.text)[1].replace(/&amp;/g,'&');
     const bridgeResponse=await get(new URL(bridgeSrc,pageUrl),{'Sec-Fetch-Dest':'script','Sec-Fetch-Mode':'no-cors','Sec-Fetch-Site':'same-origin',Referer:pageUrl.href});
     assert.equal(bridgeResponse.status,200);
-    assert.ok(bridgeResponse.text.includes('vibetopCreateWorker') && bridgeResponse.text.includes('vibetopInstallHistory'),'the whole bridge');
+    assert.ok(bridgeResponse.text.includes('vibetopInstallLinkTargets') && bridgeResponse.text.includes('vibetopInstallHistory'),'the whole bridge');
     assert.equal(bridgeResponse.headers['cache-control'],'max-age=31536000');
     assert.ok(bridgeResponse.headers.etag,'etag for revalidation');
   } finally {

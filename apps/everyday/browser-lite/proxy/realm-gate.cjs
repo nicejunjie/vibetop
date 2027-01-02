@@ -51,8 +51,8 @@ function authorizeRequest(headers,target,registry,{approvedMain=false,websocket=
    return {allowed:true,source:null,navigation:true,anonymous:true,cookies:false,sandboxed:true};
   return {allowed:approvedMain || authorizeChild(source,target),source,navigation:true};
  }
- // Both engines use worker/cors for module dependencies, but worker/same-origin
- // for entries. A graph flag never promotes a resource-only host to an entry.
+ // Module dependencies use worker/cors, but entries use worker/same-origin.
+ // A graph flag never promotes a resource-only host to an entry.
  const moduleDependency=workerModule && dest==='worker' && mode==='cors';
  if(['worker','sharedworker'].includes(dest) && !moduleDependency
     && (target.resourceOnly || !source || source.origin!==target.origin))return {allowed:false};
@@ -65,8 +65,7 @@ function authorizeRequest(headers,target,registry,{approvedMain=false,websocket=
   return {allowed:true,source:null,navigation:false,anonymous:true};
  // A document sandboxed without `allow-same-origin` names itself `null` and, in Chromium, no referer.
  // It is a stranger to every site, and is served as less than one: without any cookie, never cached,
- // and what it may read is the site's own CORS answer to `Origin: null`. The `opaque` option is the
- // native engine's: the other one has no such documents.
+ // and what it may read is the site's own CORS answer to `Origin: null`.
  if(opaque && !source && !headers.referer && (!headers.origin || headers.origin==='null') && ['cors','no-cors'].includes(mode)
    && headers['sec-fetch-site']==='cross-site' && OPAQUE.has(dest))
   return {allowed:true,source:null,navigation:false,anonymous:true,cookies:false};

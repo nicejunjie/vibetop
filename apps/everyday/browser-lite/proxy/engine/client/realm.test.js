@@ -24,8 +24,8 @@ function realm(options = {}) {
 
 test('a document with a <base href> resolves its relatives against the base', () => {
   // The angular.dev case, measured 2026-12-30: `<base href="/">` served at
-  // `/guide/components`, where a plain browser and the engine being replaced both land
-  // `probe.png` at the root and a document-only resolver built `/a/probe.png`.
+  // `/guide/components`, where a plain browser lands `probe.png` at the root and a document-only
+  // resolver built `/a/probe.png`.
   const { realm: instance } = realm({base: () => 'https://site.example/'});
   assert.equal(instance.baseHref(), 'https://site.example/');
   assert.equal(instance.resolve('probe.png'), 'https://site.example/probe.png');

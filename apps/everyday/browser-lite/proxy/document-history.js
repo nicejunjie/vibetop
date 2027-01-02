@@ -11,7 +11,7 @@
   const guarded=new WeakSet();
   function guardFrame(win) {
     try {
-      if(!win||win===window||guarded.has(win)||win.__vt$frame)return;   // the native engine's runtime does this itself
+      if(!win||win===window||guarded.has(win)||win.__vt$frame)return;   // the engine's runtime does this itself
       const own=win.history,proto=own&&Object.getPrototypeOf(own);
       if(!proto)return;
       guarded.add(win);

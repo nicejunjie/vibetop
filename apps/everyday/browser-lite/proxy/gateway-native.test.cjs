@@ -1,11 +1,6 @@
 'use strict';
 const {describe,before,after,test}=require('node:test');
 const assert=require('node:assert/strict');
-// Said before `gateway.cjs` is required, because the door's URL vocabulary is a process-wide
-// choice (`codec()` is memoised per engine): this file is what proves a native-mode door
-// writes and reads its proxy URLs with `engine/url-codec.cjs` rather than with the parser it
-// is replacing, which is a different claim from "the body was rewritten natively".
-process.env.VT_BROWSER_ENGINE='native';
 const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process'),vm=require('node:vm');
 const {BrowserGateway}=require('./gateway.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
@@ -18,19 +13,16 @@ const codec=require('./engine/url-codec.cjs');
 // writes come back out. Both are UMD modules, so this is the same code the bundle concatenates.
 const {createCookieShim}=require('./engine/client/cookie.js');
 const {createRealm}=require('./engine/client/realm.js');
-const {codec:seamCodec}=require('./engine-choice.cjs');
+const {codec:seamCodec}=require('./door-codec.cjs');
 
-// The switch, end to end: a real gateway, a real egress, a real site, and requests through
-// the door answered by the native pipeline instead of the engine's request path. This is
-// what says `VT_BROWSER_ENGINE=native` is a route through the code and not a label on it.
+// End to end: a real gateway, a real egress, a real site, and requests through the door,
+// answered by the door's own request code.
 //
 // One gateway for the whole file, because a process holds one browser profile
-// (`gateway.cjs`'s `installed` guard) — hence the suite, and hence the control lives
-// elsewhere: `server-headers.test.cjs` drives the same door on the default engine and
-// asserts the same policy headers, so the fork is measured against a path known to answer.
+// (`gateway.cjs`'s `installed` guard).
 //
 // The assertions read the rewritten URLs back with the shared codec rather than matching
-// strings: the claim is that a URL the native engine wrote is the URL the door can read,
+// strings: the claim is that a URL Lite wrote is the URL the door can read,
 // which a regex on a realm host and a base64 context can both miss and over-fit.
 
 const PROFILE='a'.repeat(32);
@@ -195,9 +187,7 @@ describe('a request the native engine answers',{timeout:25000},()=>{
   });
   after(async()=>{await gateway.close();await egress.close();source.close();});
 
-  test('the door knows which engine it chose, and wires only that one',()=>{
-    assert.equal(gateway.engine,'native');
-    assert.equal(gateway.native,true);
+  test('the door has its own way out and its own two scripts',()=>{
     assert.ok(gateway.nativeUpstream,'the native path has its own way out through the egress');
     assert.deepEqual(gateway.nativeInject,
       ['/__vt/engine/config.js','/__vt/engine/client.js?v='+gateway.routes.etagFor('/__vt/engine/client.js')],
@@ -205,17 +195,13 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       + 'order, because the installer reads the config while it installs');
     // The claim this file exists for, stated directly: in this process the door's URL
     // vocabulary *is* Lite's codec. Every URL below is then written and read through it, so
-    // the parity tests are not the only place `engine/url-codec.cjs` is load-bearing.
+    // `engine/url-codec.cjs` is load-bearing in this file too.
     const urls=seamCodec();
     assert.equal(urls.parseProxyUrl,codec.parseProxyUrl,'the door reads proxy URLs with `engine/url-codec.cjs`');
     assert.equal(urls.getProxyUrl.name,'realmUrl',
       'and writes them with Lite\'s own realm policy, installed over the codec\'s name — which in this process is the same codec');
     assert.equal(codec.parseProxyUrl(urls.getProxyUrl('https://shop.example/a',{sessionId:gateway.session.id})).destUrl,
       'https://shop.example/a','policy and codec round-trip together, which is what the door runs on');
-    assert.throws(()=>new BrowserGateway({registry:{protocol:'https:'},externalProxy:'http://x:1',
-      parentOrigin:'https://ui.proxy.example.com',engine:'hammerhead'}),
-      /This process chose the native engine; a gateway cannot be hammerhead/,
-      'a door cannot write URLs with one codec and read them back with the other');
   });
 
   test('a page arrives rewritten, injected, and with the door\'s headers',async()=>{
@@ -225,7 +211,6 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal(page.status,200,page.text.slice(0,300));
     assert.ok(page.text.includes('<title>Shop</title>'),'the site\'s own body is still there');
     assert.match(page.text,/src="\/__vt\/engine\/client\.js\?v=[0-9a-f]{32}"/,'Lite\'s own bundle, cache-busted: '+page.text.slice(0,300));
-    assert.ok(!page.text.includes('hammerhead.js'),'and not the old engine\'s 590 KB sandbox');
     assert.equal(page.text.split('/__vt/engine/client.js').length-1,1,'injected once, not per script tag');
     // And before the bundle, in the document exactly as in the worker banner: the installer
     // reads `__vtClientConfig` while it installs, so a page that got the runtime first is a
@@ -530,8 +515,8 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // The refusal is the thing being pinned, not the 403: the tempting fix for a red fixture is
     // to let the door serve a foreign destination from the page's realm, and that would undo the
     // fence — one origin, one realm host, so cookies, storage and a site's own view of `Origin`
-    // all have somewhere to live. The client has to name the destination's realm (the old engine
-    // does it in the page, from `resourceKey` and `realm-host.js`); this says the door will not
+    // all have somewhere to live. The client has to name the destination's realm (from
+    // `resourceKey` and `realm-host.js`); this says the door will not
     // paper over it. Both halves are asserted so the pair cannot be satisfied by a destination
     // that was never reachable from here at all.
     const page=await door.open('/');
@@ -668,7 +653,7 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // writes no `Accept-Encoding` at all, which is the harder case for the rule and the same one
     // a real tab arrives in.
     assert.equal(atSite.headers['accept-encoding'],
-      'gzip, deflate, br'+(require('./zstd-patch.cjs').zstdSupported()?', zstd':''),
+      'gzip, deflate, br'+(require('./zstd.cjs').zstdSupported()?', zstd':''),
       'a page is offered the encodings a browser would offer (less zstd on a Node that cannot undo '
       +'it), so the site answers in one the door always decodes: '+atSite.headers['accept-encoding']);
   });
@@ -877,23 +862,10 @@ describe('a request the native engine answers',{timeout:25000},()=>{
   });
 });
 
-// The milestone's central claim, made where it can be true. In the process above the old engine
-// is *installed*, so "the native path never asked for it" is unfalsifiable there; here the same
-// resolver guard `engine-choice.test.cjs` uses — `Module._resolveFilename` refusing `rammerhead`
-// and `testcafe-hammerhead` by name, patched before anything is required — runs a whole door:
-// boot, entry flow, a rewritten page, a sub-resource that arrives with the site's own cookie
-// re-dialled from the door's jar, and the serialisation the cookie store would write. The
-// control picks the old engine in the same guarded process and must fail on the guard, which is
-// what stops "it booted" from meaning the guard missed.
-const GUARD_HEAD=`
-const Module=require('node:module');const resolve=Module._resolveFilename;
-Module._resolveFilename=function(request,...rest){
-  if(/^(rammerhead|testcafe-hammerhead)(\\/|$)/.test(request))throw new Error('vt-no-old-engine: '+request);
-  return resolve.call(this,request,...rest);
-};
+// The same door as its own process, the way the host runs it: boot, entry flow, a rewritten page, a
+// sub-resource that arrives with the site's own cookie re-dialled from the door's jar, and the jar as saved.
+const BOOT=`
 const here=process.argv[1];
-`;
-const BOOT=GUARD_HEAD+`
 const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {BrowserGateway}=require(here+'/gateway.cjs');
 const {RealmOrigins}=require(here+'/realm-origins.cjs');
@@ -930,7 +902,7 @@ source.listen(0,'127.0.0.1',async()=>{
   const opened=registry.scope.run({authorization},()=>gateway.open('http://shop.example/',{tabId:'tab-1',epoch:1}));
   const entry=await get(opened.entry);
   const page=await get(entry.headers.location);
-  out.push('boot '+gateway.session.constructor.name+' '+gateway.proxy.constructor.name);
+  out.push('boot '+gateway.session.constructor.name);
   out.push('entry '+entry.status);
   out.push('page '+page.status+' '+page.text.includes('<title>NoEngine</title>'));
   out.push('mirror '+String((page.headers['set-cookie']||[]).join(',')));
@@ -940,8 +912,7 @@ source.listen(0,'127.0.0.1',async()=>{
   const bundle=await get(new URL('/__vt/engine/client.js',entry.headers.location).href);
   out.push('client '+bundle.status+' '+bundle.text.includes('vibetopRealm'));
   out.push('jar '+gateway.session.cookies.serializeJar().slice(0,42));
-  // The one jar the store is never handed: a partition jar, for a context it has just met. This
-  // is where a native door used to reach back for rammerhead after booting without it.
+  // The one jar the store is never handed: a partition jar, for a context it has just met.
   const partition=gateway.cookieStore.get('partition:http://shop.example');
   partition._set('http://shop.example/',['probe=1; Path=/']);
   out.push('partition '+partition.constructor.name+' '+JSON.stringify(partition.getHeader({url:'http://shop.example/',hostname:'shop.example'})));
@@ -953,30 +924,14 @@ source.listen(0,'127.0.0.1',async()=>{
   process.exit(1);
  }});
 `;
-function bootWithoutTheOldEngine(engine){
-  return cp.execFileSync(process.execPath,['-e',BOOT,__dirname],
-    {env:{...process.env,VT_BROWSER_ENGINE:engine},encoding:'utf8',timeout:25000,stdio:['ignore','pipe','pipe']});
-}
-
-test('a native door boots, serves a page and keeps its cookies where the old engine cannot be resolved',()=>{
-  const out=bootWithoutTheOldEngine('native');
-  assert.match(out,/^boot NativeSession NativeProxy/m,
-    'the door built Lite\'s own session and proxy, not hammerhead\'s: '+out.split('\n')[0]);
-  assert.match(out,/entry 303/,'the entry flow ran with no old engine in the process: '+out.split('\n')[1]);
-  assert.match(out,/page 200 true/,'and a page arrived, rewritten, through the real egress: '+out.split('\n')[2]);
-  assert.match(out,/mirror __Host-s\|stableBootTest\|sid\|shop\.example/,'the site\'s cookie reached the tab as the mirror the shim reads: '+out.split('\n')[3]);
-  assert.match(out,/asset 200 true/,'and reached the site again under its own name on the next request: '+out.split('\n')[4]);
-  assert.match(out,/client 200 true/,'and Lite\'s own client bundle is readable, which is the request the gate answers without ever naming the engine\'s worker runtime: '+out.split('\n')[5]);
-  assert.match(out,/jar \{"version":"tough-cookie@/,'the jar the store saves is tough-cookie JSON — the bytes already on disk: '+out.split('\n')[6]);
-  assert.match(out,/partition NativeCookieJar "probe=1"/,
-    'and so is a partition jar, which is the one jar the store is never handed — the branch that '+
-    'used to reach back for rammerhead after the door had booted without it: '+out.split('\n')[7]);
-});
-
-test('and the same boot with the hammerhead door still fails on the guard, which is what makes the claim above mean anything',()=>{
-  let failed=false,why='';
-  try { bootWithoutTheOldEngine('hammerhead'); }
-  catch (error) { failed=true; why=String(error.stderr||'')+String(error.message||''); }
-  assert.ok(failed,'a hammerhead door booted in a process that cannot resolve rammerhead — the guard missed it');
-  assert.match(why,/vt-no-old-engine/,'it failed for the engine, not something else: '+why.slice(0,200));
+test('a door of its own boots, serves a page and keeps its cookies',()=>{
+  const out=cp.execFileSync(process.execPath,['-e',BOOT,__dirname],{encoding:'utf8',timeout:25000,stdio:['ignore','pipe','pipe']});
+  assert.match(out,/^boot NativeSession/m,out);
+  assert.match(out,/entry 303/,out);
+  assert.match(out,/page 200 true/,out);
+  assert.match(out,/mirror __Host-s\|stableBootTest\|sid\|shop\.example/,'the site\'s cookie reached the tab as the mirror the shim reads: '+out);
+  assert.match(out,/asset 200 true/,'and reached the site again under its own name on the next request: '+out);
+  assert.match(out,/client 200 true/,out);
+  assert.match(out,/jar \{"version":"tough-cookie@/,'the jar the store saves is the format already on disk: '+out);
+  assert.match(out,/partition NativeCookieJar "probe=1"/,'a partition jar, the one jar the store is never handed: '+out);
 });

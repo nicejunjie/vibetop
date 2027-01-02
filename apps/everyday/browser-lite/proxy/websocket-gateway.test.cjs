@@ -2,8 +2,7 @@
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {once}=require('node:events');
-const {engineRequire}=require('./engine.cjs');
-const {WebSocket,WebSocketServer}=engineRequire('ws');
+const {WebSocket,WebSocketServer}=require('./websocket-peer.test.cjs');
 const {BrowserGateway}=require('./gateway.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
 const {mainContext}=require('./realm-policy.cjs');

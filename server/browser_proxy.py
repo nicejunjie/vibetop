@@ -19,7 +19,7 @@ from browser_proxy_auth import unique_cookie
 from browser_proxy_runtime import CONTROL_COMMANDS
 
 # What the toolbar may ask. `logins` carries cookies, which only the manager supplies.
-UI_COMMANDS = {*CONTROL_COMMANDS, "restart", "logins-check"} - {"logins"}
+UI_COMMANDS = {*CONTROL_COMMANDS, "logins-check"} - {"logins"}
 
 
 UI_COOKIE = "__Host-vt_bl_ui"
@@ -393,12 +393,6 @@ class Bridge:
                 return self.reply(handler, 200, {"digest": self.logins_digest(claims["uid"], url) if isinstance(url, str) else "",
                                                  "google": self.logins_digest(claims["uid"], "https://accounts.google.com/")},
                                   headers=self.cookies(claims["lease"]))
-            if command == "restart":
-                # Not a control command: there is nobody to tell. The door reads its engine at
-                # boot, so switching back ends means a new process, and the manager is the one
-                # who starts units. The preference was saved by the call before this one.
-                self.runtime.restart(claims)
-                return self.reply(handler, 200, {"restarted": True}, headers=self.cookies(claims["lease"]))
             if isinstance(body, dict):
                 # Only the manager supplies cookies, never the client.
                 body.pop("cookies", None)

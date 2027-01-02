@@ -1,5 +1,5 @@
 'use strict';
-// The native door's WebSocket answer: which headers the site is given for a handshake, what
+// The door's WebSocket answer: which headers the site is given for a handshake, what
 // the tab is handed back, and who closes what when either end hangs up.
 //
 // WHY THIS IS NOT THE REQUEST PATH

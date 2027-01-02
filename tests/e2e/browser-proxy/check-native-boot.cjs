@@ -1,6 +1,6 @@
 'use strict';
-// Boot the door with the native engine and serve a page, a script and the client bundle
-// through the real gateway — the smallest check that says "this engine can answer a tab".
+// Boot the door and serve a page, a script and the client bundle through the real gateway:
+// the smallest check that says it can answer a tab.
 //
 // It runs against a checkout by default and against an installed release with
 // `VT_TEST_PROXY_ROOT=/opt/vibetop-browser-proxy/releases/<sha>`, which is what makes it
@@ -8,9 +8,6 @@
 // directory still starts, still rewrites, and still ships the client it rewrites *for*.
 //
 // Run: node tests/e2e/browser-proxy/check-native-boot.cjs
-// The engine is a *process* choice (the door reads it at load and a gateway may not disagree
-// with it), so it is set before anything is required rather than passed in afterwards.
-process.env.VT_BROWSER_ENGINE = 'native';
 const http = require('node:http'), net = require('node:net'), fs = require('node:fs'),
   os = require('node:os'), path = require('node:path'), assert = require('node:assert/strict');
 
@@ -47,10 +44,8 @@ const SCRIPT = 'var t = top; var here = location.href; import("./chunk.js");';
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vt-boot-'));
   const identity = {uid: 1000, profile: 'a'.repeat(32), epoch: 1};
   const gateway = new BrowserGateway({registry, ingressIdentity: identity, engineSessionId: 'bootCheck',
-    externalProxy: await egress.listen(), parentOrigin: UI, cookieFile: path.join(dir, 'cookies.json'),
-    engine: 'native'});
+    externalProxy: await egress.listen(), parentOrigin: UI, cookieFile: path.join(dir, 'cookies.json')});
   await gateway.listen(path.join(dir, 'g.sock'));
-  assert.equal(gateway.engine, 'native', 'the door was built for the engine the check is about');
 
   const authorization = {...identity, lease: 'b'.repeat(32), relay: 'test.relay',
     expires: Math.floor(Date.now() / 1000) + 120};
@@ -78,7 +73,6 @@ const SCRIPT = 'var t = top; var here = location.href; import("./chunk.js");';
   assert.ok(page.text.includes('<title>Deployed</title>'), 'the site body survived');
   assert.match(page.text, /src="\/__vt\/engine\/client\.js\?v=[0-9a-f]{32}"/,
     'Lite\'s bundle, cache-busted: ' + page.text.slice(0, 240));
-  assert.ok(!page.text.includes('hammerhead.js'), 'and no 590 KB sandbox in front of it');
   assert.equal(page.headers['x-frame-options'], undefined, 'the door answered the headers, not the site');
   assert.equal(page.headers['cache-control'], 'no-store', 'a rewritten document is never stale');
 

@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http'),https=require('node:https'),net=require('node:net'),tls=require('node:tls');
 const {execFileSync}=require('node:child_process');
-const {hammerhead}=require('./engine.cjs');
+const {createTunnelPool,createHttp2Pool,BROWSER_TLS}=require('./tunnel-pool.cjs');
 function certificate(name='localhost'){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-tunnel-'));
   execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN='+name,'-addext','subjectAltName=DNS:'+name,
@@ -27,7 +27,7 @@ test('HTTPS through the egress reuses a capped pool of tunnels',async()=>{
     remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
   });
   const proxyPort=await listen(proxy);
-  const agentFor=hammerhead('request-pipeline/destination-request/agent').vtTunnelAgentFor;
+  const agentFor=createTunnelPool(BROWSER_TLS);
   const settings={host:'127.0.0.1:'+proxyPort,hostname:'127.0.0.1',port:String(proxyPort),authHeader:'Basic secret'};
   assert.equal(agentFor(settings,'localhost:'+sitePort),agentFor({...settings},'localhost:'+sitePort));
   assert.notEqual(agentFor(settings,'localhost:'+sitePort),agentFor(settings,'other:443'));
@@ -108,29 +108,29 @@ test('when the egress terminates TLS the pools trust the local hop',{timeout:200
     remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
   });
   const proxyPort=await listen(proxy);
-  const pool=hammerhead('request-pipeline/destination-request/agent');
+  const agentFor=createTunnelPool(BROWSER_TLS),sessionFor=createHttp2Pool(BROWSER_TLS);
   const settings={host:'127.0.0.1:'+proxyPort,hostname:'127.0.0.1',port:String(proxyPort)};
   const get=(host,agent)=>new Promise((resolve,reject)=>https.get({host,port:sitePort,path:'/',agent},res=>{
     let b='';res.on('data',c=>b+=c);res.on('end',()=>resolve(b));}).on('error',e=>reject(e)));
-  const strict=pool.vtTunnelAgentFor(settings,'mitm.example:'+sitePort);
+  const strict=agentFor(settings,'mitm.example:'+sitePort);
   await assert.rejects(get('mitm.example',strict),/self.signed|unable to verify/); // a self-signed site fails Node's own trust store
   strict.destroy();
   process.env.VT_EGRESS_MITM='1';
   try {
-    const trusting=pool.vtTunnelAgentFor(settings,'mitm2.example:'+sitePort);
+    const trusting=agentFor(settings,'mitm2.example:'+sitePort);
     assert.equal(await get('mitm2.example',trusting),'ok');
     trusting.destroy();
-    const session=await pool.vtHttp2SessionFor(settings,'mitm3.example',sitePort);
+    const session=await sessionFor(settings,'mitm3.example',sitePort);
     assert.ok(session,'the HTTP/2 pool trusts the local hop too');
     session.destroy();
     // A site the helper is not used for, and every site once it has died: back to Node's own check.
     helper=false;
-    const direct=pool.vtTunnelAgentFor(settings,'mitm5.example:'+sitePort);
+    const direct=agentFor(settings,'mitm5.example:'+sitePort);
     await assert.rejects(get('mitm5.example',direct),/self.signed|unable to verify/);direct.destroy();
-    assert.equal(await pool.vtHttp2SessionFor(settings,'mitm6.example',sitePort),null);
+    assert.equal(await sessionFor(settings,'mitm6.example',sitePort),null);
     helper=true;
   } finally {delete process.env.VT_EGRESS_MITM;}
-  const strictAgain=pool.vtTunnelAgentFor(settings,'mitm4.example:'+sitePort);
+  const strictAgain=agentFor(settings,'mitm4.example:'+sitePort);
   await assert.rejects(get('mitm4.example',strictAgain),/self.signed|unable to verify/); // without the flag, verification is back
   strictAgain.destroy();
   for(const s of sockets)s.destroy();
@@ -142,7 +142,6 @@ test('when the egress terminates TLS the pools trust the local hop',{timeout:200
 // them. The door gives non-GET traffic its own lane so it never does. This exercises the real
 // `createHttp2Pool` (the one `native-upstream.cjs` uses) against a server that grants few slots.
 test('a POST on its own lane is not queued behind a GET storm on the shared session',{timeout:30000},async()=>{
-  const {createHttp2Pool,BROWSER_TLS}=require('./tunnel-pool-patch.cjs');
   const {key,cert}=certificate('lane.example');
   process.env.VT_EGRESS_MITM='1'; // the local h2 server is self-signed
   try {
@@ -196,7 +195,6 @@ test('a POST on its own lane is not queued behind a GET storm on the shared sess
 // browser from the same IP is let through). Asserted off the wire rather than off the options,
 // because what matters is the bytes the peer sees.
 test('an h2 session opens with Chrome\'s SETTINGS and Chrome\'s connection window',{timeout:30000},async()=>{
-  const {createHttp2Pool,BROWSER_TLS}=require('./tunnel-pool-patch.cjs');
   const {http2Headers}=require('./native-upstream.cjs');
   const {key,cert}=certificate('fp.example');
   process.env.VT_EGRESS_MITM='1'; // the local h2 server is self-signed
@@ -281,11 +279,11 @@ test('both upstream pools offer Chrome\'s TLS cipher suites in Chrome\'s order',
     remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
   });
   const proxyPort=await listen(proxy);
-  const pool=hammerhead('request-pipeline/destination-request/agent');
+  const agentFor=createTunnelPool(BROWSER_TLS),sessionFor=createHttp2Pool(BROWSER_TLS);
   const settings={host:'127.0.0.1:'+proxyPort,hostname:'127.0.0.1',port:String(proxyPort)};
-  const agent=pool.vtTunnelAgentFor(settings,'tls.example:'+sitePort);
+  const agent=agentFor(settings,'tls.example:'+sitePort);
   await new Promise(resolve=>https.get({host:'tls.example',port:sitePort,path:'/',agent},resolve).on('error',resolve));
-  assert.equal(await pool.vtHttp2SessionFor(settings,'tls2.example',sitePort),null);
+  assert.equal(await sessionFor(settings,'tls2.example',sitePort),null);
   const chrome=[0x1301,0x1302,0x1303,0xc02b,0xc02f,0xc02c,0xc030,0xcca9,0xcca8,0xc013,0xc014,0x009c,0x009d,0x002f,0x0035];
   assert.equal(hellos.length,2);
   for(const hello of hellos)assert.deepEqual(cipherSuites(hello).filter(suite=>suite!==0x00ff),chrome);

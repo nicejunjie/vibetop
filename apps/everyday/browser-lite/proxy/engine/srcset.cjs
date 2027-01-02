@@ -4,20 +4,11 @@
   else root.vibetopSrcset=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // One parser for a srcset candidate list, owned by Lite.
+  // One parser for a srcset candidate list, shared by the rewriter and the page.
   //
-  // WHY THE RULE IS LITE'S AND NOT THE ENGINE'S
-  //
-  // The vendored engine splits a candidate list on *every* comma, which is wrong in the
-  // common case: a CDN URL carries commas inside its own query
-  // (`…?q=h_384,w_256,c_fill/f_webp 1x`), so one image became several broken URLs.
-  // `srcset-patch.cjs` therefore replaced the engine's function with this parser — and
-  // `engine/rewrite-html.cjs`, which has no engine to patch, restated the same rule. Two
-  // copies of one browser rule is exactly how two engines start serving the same page
-  // differently, so the rule lives here and both spellings read it: the rewriter calls
-  // `splitCandidates`, the old engine gets `inlineSource()`, and `engine-choice.cjs` answers
-  // the door's fifth codec name (`handleUrlsSet`) with this module's function, which is what
-  // lets `gateway.cjs` take its whole URL vocabulary from the seam.
+  // A split on every comma is wrong in the common case: a CDN URL carries commas inside its
+  // own query (`…?q=h_384,w_256,c_fill/f_webp 1x`), and one image became several broken URLs.
+  // The rule lives in this one file, because two copies of one browser rule drift apart.
   //
   // THE RULE, AS BROWSERS SPECIFY IT
   //
@@ -58,33 +49,18 @@
     return candidates;
   }
 
-  // The name `inlineSource()` rewrites away. It exists so the function below is *the*
-  // implementation for both the module and the copy inlined into the old engine's bundle,
-  // rather than a paraphrase of it.
-  const SPLIT = splitCandidates;
-
   /**
    * `handleUrlsSet(handler, value, …args)` → the rewritten list, joined with `, `.
    *
-   * `handler` is whatever rewrites a single URL — the engine's replacer on the old path, which
-   * passes its own trailing arguments (resource type, charset, cross-domain flag) through
-   * untouched. The descriptors come back verbatim after each URL, which is what makes the
+   * `handler` rewrites a single URL, and gets the trailing arguments (resource type, charset,
+   * cross-domain flag) untouched. The descriptors come back verbatim after each URL, which is what makes the
    * output re-parseable: a proxy URL has commas in it by the time it is written back.
    */
   function handleUrlsSet(handler, value) {
     var args = Array.prototype.slice.call(arguments, 2);
-    return SPLIT(String(value)).map(function (entry) {
+    return splitCandidates(String(value)).map(function (entry) {
       return handler.apply(void 0, [entry[0]].concat(args)) + (entry[1] ? ' ' + entry[1] : '');
     }).join(', ');
-  }
-
-  /**
-   * The source text to drop into the old engine in place of its own `handleUrlsSet`: self-con-
-   * tained (no module scope), so it survives being pasted into a bundle, and stringified from
-   * the functions above rather than retyped.
-   */
-  function inlineSource() {
-    return handleUrlsSet.toString().replace(/\bSPLIT\b/g, '(' + splitCandidates.toString() + ')');
   }
 
   /**
@@ -101,5 +77,5 @@
     return !address || target === address ? text : found[1] + target;
   }
 
-  return {splitCandidates, handleUrlsSet, handleRefresh, inlineSource};
+  return {splitCandidates, handleUrlsSet, handleRefresh};
 });

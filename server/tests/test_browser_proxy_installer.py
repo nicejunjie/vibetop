@@ -50,3 +50,25 @@ def test_staging_carries_every_input_the_release_builder_demands(tmp_path):
         assert (app / requirement).exists(), f'staged source lacks {requirement}'
     assert (app / 'proxy' / 'engine' / 'url-codec.test.js').is_file(), 'the release runs the engine units'
     assert not list((app / 'proxy').rglob('node_modules')), 'dependencies are reused, not staged'
+
+
+def test_a_dropped_dependency_is_left_behind_without_a_download(tmp_path):
+    # An Update reuses the installed release's modules; the ones nothing asks for any more stay there.
+    spec = importlib.util.spec_from_file_location('lite_release_builder', ROOT / 'apps/everyday/browser-lite/build-release.py')
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    lock = "lockfileVersion: '9.0'\n\npackages:\n\n  a@1.0.0:\n    resolution: {integrity: sha512-a}\n\n  'b@2.0.0':\n    resolution: {integrity: sha512-b}\n\nsnapshots:\n\n  a@1.0.0: {}\n"
+    assert list(builder.packages(lock).values()) == ['resolution: {integrity: sha512-a}', 'resolution: {integrity: sha512-b}']
+    installed = tmp_path / 'node_modules'
+    for name, needs in (('a', ['c']), ('c', []), ('old', ['c'])):
+        home = installed / '.pnpm' / f'{name}@1.0.0' / 'node_modules'
+        (home / name).mkdir(parents=True)
+        (home / name / 'index.js').write_text(name)
+        for other in needs:
+            (home / other).symlink_to(f'../../{other}@1.0.0/node_modules/{other}')
+        if name != 'c':
+            (installed / name).symlink_to(f'.pnpm/{name}@1.0.0/node_modules/{name}')
+    builder.copy_modules(installed, tmp_path / 'new', ['a'])
+    assert sorted(item.name for item in (tmp_path / 'new').iterdir()) == ['.pnpm', 'a']
+    assert sorted(item.name for item in (tmp_path / 'new' / '.pnpm').iterdir()) == ['a@1.0.0', 'c@1.0.0']
+    assert (tmp_path / 'new' / '.pnpm' / 'a@1.0.0' / 'node_modules' / 'c' / 'index.js').read_text() == 'c'

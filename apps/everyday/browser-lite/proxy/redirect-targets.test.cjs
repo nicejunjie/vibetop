@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-const {hammerhead}=require('./engine.cjs');
+const {codec}=require('./door-codec.cjs');
 const {BrowserGateway}=require('./gateway.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
 test('unusual redirect and link targets never throw out of URL mapping',async()=>{
@@ -8,7 +8,7 @@ test('unusual redirect and link targets never throw out of URL mapping',async()=
   const identity={uid:1000,profile:'a'.repeat(32),epoch:1};
   const gateway=new BrowserGateway({registry,ingressIdentity:identity,engineSessionId:'stableTestEngine',
     externalProxy:'http://browser:secret@127.0.0.1:9',parentOrigin:'https://ui.proxy.example.com'});
-  const urls=hammerhead('utils/url');
+  const urls=codec();
   const lease={...identity,lease:'b'.repeat(32),relay:'test.relay',expires:Math.floor(Date.now()/1000)+60};
   const map=target=>registry.scope.run({authorization:lease},()=>urls.getProxyUrl(target,{sessionId:gateway.session.id}));
   // Booking's App Store redirect: other schemes pass through untouched.

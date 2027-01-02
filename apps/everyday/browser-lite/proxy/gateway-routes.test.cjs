@@ -56,7 +56,6 @@ test('only a static body can be versioned into the injected script URL',()=>{
     .GET('/__vt/client.js',(req,res)=>res.end('c'));
   assert.match(routes.etagFor('/__vt/bridge.js'),/^[0-9a-f]{32}$/);
   assert.equal(routes.etagFor('/__vt/client.js'),undefined,'a per-document body has no content version');
-  assert.equal(routes.etagFor('/hammerhead.js'),undefined,"the engine's bundles are not this table's");
 });
 
 test('a route this table cannot serve fails at registration, not as a silent 404',()=>{

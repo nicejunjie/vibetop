@@ -42,9 +42,7 @@
   // a document the page may not read.
   //
   // The realm-host test is a prefix match on the same shape the door builds
-  // (`bl-u<uid>-<hash>.<domain>`). `top-level-patch.cjs` carries the twin of this rule for the
-  // engine being replaced; the two are deliberately separate implementations, because they run
-  // in different clients, and each is pinned by its own tests rather than by a shared module.
+  // (`bl-u<uid>-<hash>.<domain>`).
   //
   // WHAT IS DELIBERATELY NOT HERE
   //
@@ -391,9 +389,9 @@
      * measured case: `web3d.nocache.js` fetches its 7.9 MB permutation as text (so the door
      * rewrites it as a script), then appends it as an inline script into a frame the page made
      * for itself — an `about:blank` iframe that then had no runtime in it, where the file died at top
-     * level with `Can't find variable: __vt$loc` while the engine being replaced reported
-     * nothing at all. That frame needs the names *before* the page's next statement, so the
-     * bundle cannot fetch and install itself there: it has to hand them over synchronously.
+     * level with `Can't find variable: __vt$loc`. That frame needs the names *before* the page's
+     * next statement, so the bundle cannot fetch and install itself there: it has to hand them
+     * over synchronously.
      *
      * A frame that shares this window's realm finds the names on `Window.prototype` (`share`);
      * the measured one does not — WebKit gave the page-made blank document its own realm, with

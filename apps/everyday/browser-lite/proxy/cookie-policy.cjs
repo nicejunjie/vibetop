@@ -1,5 +1,5 @@
 'use strict';
-const toughCookie = require('./engine-choice.cjs').toughCookie();
+const toughCookie = require('./door-codec.cjs').toughCookie();
 const {useCookieJar} = require('./origin-policy.cjs');
 function sameSite(a, b) {
   try {
@@ -36,13 +36,9 @@ function cookieView(cookies, {role, credentials, sourceOrigin, targetOrigin, nav
     return cookie && (cookie.sameSite !== 'none' || cookie.secure)
       && (context !== 'none' || navigation || cookie.sameSite === 'none');
   }) : [];
-  view.setByServer = (url, values) => allowed ? cookies.setByServer(url, view.acceptable(values)) : [];
   // What a document in this context may be shown of the jar, as cookies.
   view.readable = (url, options) => allowed ? cookies.getCookiesSync(url, options)
     .filter(cookie => context !== 'none' || cookie.sameSite === 'none') : [];
-  view.getClientString = url => allowed ? cookies._cookieJar.getCookiesSync(url,{http:false,sameSiteContext:context})
-    .filter(cookie=>context!=='none' || cookie.sameSite==='none').map(cookie=>cookie.cookieString()).join('; ') : '';
-  view.takePendingSyncCookies = () => []; // Never leak another document's cookies.
   return view;
 }
 module.exports = {sameSite, cookieView, registrableDomain};

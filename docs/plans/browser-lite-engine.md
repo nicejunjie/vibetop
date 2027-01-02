@@ -1,26 +1,10 @@
 # Browser Lite: a self-developed rewrite engine
 
-Status, 2026-12-31: **the native engine is usable end to end; hammerhead is still the default.**
-`check-gateway.py`, `check-popups.py`, `check-history.py` and `check-ui.py` pass on native in WebKit
-and Chromium — cookie isolation, CORS, cross-site messages, workers, uploads, downloads, 307 chains
-and popup sign-in — and hammerhead passes the first two on the same tree. Twenty real sites load in
-both browsers with no request going past the door. Against a plain browser on 112 small probes
-native differs in 19-22 places and hammerhead in 25-26. A person chooses with the `engine` key in the
-profile's `prefs.json`, a host with `VT_BROWSER_ENGINE`.
+**Done, 2027-01-02: this is the only engine.** Rammerhead and hammerhead, Lite's patches to them, the
+build step and the switch between the two engines are gone from the code. What was decided on the way is in
+`docs/design-decisions.md`; `tests/e2e/browser-proxy/README.md` says how it is tested.
 
-What native still does not do, on purpose or not yet:
-
-- **A `sandbox` frame without `allow-same-origin` does not run in Chromium** (codemirror.net/try). Its
-  origin is opaque, so the browser leaves Lite's cookie off and the door answers 401; WebKit sends it.
-  Hammerhead makes these work by adding `allow-same-origin`, which takes the site's own isolation
-  away, so it was not copied. The clean answer is to serve such a frame on a realm of its own.
-- **`Function.prototype.toString`** shows Lite's functions, and `document.cookie`-style getters likewise:
-  native does not disguise itself.
-- **`SharedWorker`** is refused at the gate, as on hammerhead.
-- `check-workers.py` is about hammerhead's worker upload protocol and does not apply. `check-handoff.py`,
-  `check-history-retry.py` (WebKit) and `check-history-boundaries.py` fail on *both* engines.
-
-Everything below is the log of how it got here; where it disagrees with this list, this list is right.
+Everything below is the log of how it got here; and describes files that no longer exist.
 
 Started 2026-12-29. Milestone 0 has landed
 and shipped; five engine modules are in — `url-codec.cjs`, pinned to the old

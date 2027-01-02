@@ -16,22 +16,20 @@
   // reloadable and shareable), and the realm *records* the destination (so
   // `location.href` reads back the site's address afterwards, which is what the
   // router compares against on its next route). The state itself rides to the native
-  // call untouched, so `history.state` reads it back with no map of ours — the same
-  // reason hammerhead hands its native method the state with the proxied URL.
+  // call untouched, so `history.state` reads it back with no map of ours.
   //
   // THE OTHER HALF IS THE BRIDGE'S, DELIBERATELY
   //
-  // `document-history.js` — the per-tab journal Lite runs on the old path — does
+  // `document-history.js` — the per-tab journal Lite uses — does
   // three things this shim does not: it keeps its own entry list (so `history.length`,
   // back/forward and scroll restoration describe *the tab*, not the host page's joint
   // session history), it replays entries on traverse with the exact stored physical
   // URL, and it reports snapshots to the UI so the address bar and the back button
   // belong to Lite. None of that is a page-visible URL translation; all of it needs
-  // Lite's UI, so it belongs to the bridge, which is not injected on the native path
-  // yet. What this shim does take from the journal are its two conservative rules:
+  // Lite's UI, so it belongs to the bridge. What this shim does take from the journal are its two conservative rules:
   // a history that is not this window's own is passed through untouched (another
   // frame's history is that frame's realm's business — the shape
-  // `frame-history-guard.test.cjs` pins for the old engine), and the realm re-reads
+  // `frame-history-guard.test.cjs` pins), and the realm re-reads
   // its address on `popstate`, so a browser-side traverse at least leaves the page
   // reading the address the browser moved to instead of the one it left behind.
   //

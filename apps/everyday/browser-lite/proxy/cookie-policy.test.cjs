@@ -1,14 +1,13 @@
 'use strict';
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
-const {hammerhead} = require('./engine.cjs');
+const {NativeCookieJar} = require('./native-session.cjs');
 const {cookieView, sameSite, registrableDomain} = require('./cookie-policy.cjs');
-const Cookies = hammerhead('session/cookies');
 function fixture() {
-  const cookies = new Cookies();
-  cookies.setByServer('https://b.example/', [
+  const cookies = new NativeCookieJar();
+  cookies._set('https://b.example/', [
     'strict=s;Secure;SameSite=Strict', 'lax=l;Secure;SameSite=Lax',
-    'default=d;Secure', 'thirdparty=t;Secure;SameSite=None', 'secret=h;Secure;HttpOnly;SameSite=None']);
+    'default=d;Secure', 'thirdparty=t;Secure;SameSite=None', 'secret=h;Secure;HttpOnly;SameSite=None'], false);
   return cookies;
 }
 const options = {role:'auth', credentials:0, sourceOrigin:'https://a.example', targetOrigin:'https://b.example'};
@@ -38,14 +37,13 @@ test('anonymous requests cannot read or mutate private jar concurrently', () => 
   const cookies = fixture();
   const anonymous = cookieView(cookies, {...options, role:'relay'});
   assert.equal(anonymous.getHeader({url:'https://b.example/'}), null);
-  assert.deepEqual(anonymous.setByServer('https://b.example/', ['thirdparty=attacker;Secure;SameSite=None']), []);
+  assert.deepEqual(anonymous.acceptable(['thirdparty=attacker;Secure;SameSite=None']), []);
   assert.equal(cookieView(cookies, options).getHeader({url:'https://b.example/'}), 'thirdparty=t; secret=h');
-  assert.ok(!cookies.getClientString('https://b.example/').includes('secret='));
 });
 
 test('trusted ancestor context cannot become first-party on a same-origin descendant request',()=>{
  const view=cookieView(fixture(),{...options,sourceOrigin:'https://b.example',sameSiteContext:'none'});
  assert.equal(view.getHeader({url:'https://b.example/'}),'thirdparty=t; secret=h');
- assert.equal(view.getClientString('https://b.example/'),'thirdparty=t');
- assert.deepEqual(view.setByServer('https://b.example/',['strict=changed;Secure;SameSite=Strict']),[]);
+ assert.deepEqual(view.readable('https://b.example/').map(cookie=>cookie.key),['thirdparty','secret']);
+ assert.deepEqual(view.acceptable(['strict=changed;Secure;SameSite=Strict']),[]);
 });

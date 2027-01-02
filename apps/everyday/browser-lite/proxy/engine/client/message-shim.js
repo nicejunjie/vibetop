@@ -3,7 +3,7 @@
   else root.vibetopMessageShim=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // Cross-frame `postMessage`, seen from both ends, on the native engine.
+  // Cross-frame `postMessage`, seen from both ends.
   //
   // WHAT THIS IS FOR
   //
@@ -22,8 +22,7 @@
   // handler with `if (e.origin != document.location.origin) return`, the JS pass has already
   // turned `document.location` into the site's address, and `e.origin` answers the realm host
   // — so the program handed to the sandbox is dropped on the floor and the editor the check
-  // looks for is never built. The engine being replaced answers `https://codemirror.net`
-  // there, and its own page-side gate is what keeps the lookup off the page's thread.
+  // looks for is never built.
   //
   // WHY THE KNOWLEDGE IS NOT HERE
   //

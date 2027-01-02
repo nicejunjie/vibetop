@@ -1,14 +1,8 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
-// Said before `gateway.cjs` is required: the door's engine is a process-wide choice. This file
-// is the native twin of `websocket-gateway.test.cjs` — the same harness, the same real
-// handshakes over a real Unix socket, the same claims about what the site sees — because the
-// claim worth making about a fork is that a page cannot tell the two apart.
-process.env.VT_BROWSER_ENGINE='native';
 const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {once}=require('node:events');
-const {engineRequire}=require('./engine.cjs');
-const {WebSocket,WebSocketServer}=engineRequire('ws');
+const {WebSocket,WebSocketServer}=require('./websocket-peer.test.cjs');
 const {BrowserGateway}=require('./gateway.cjs');
 const {RealmOrigins}=require('./realm-origins.cjs');
 const {mainContext}=require('./realm-policy.cjs');
@@ -17,9 +11,6 @@ const {EgressProxy}=require('./egress.cjs');
 // The door's WebSocket answer, end to end: a real gateway in native mode, a real egress guard,
 // a real site speaking real frames. `native-websocket.test.cjs` holds the policy up; this is the
 // one that says a page's `new WebSocket()` gets an echo, a cookie, and a refusal it can see.
-//
-// `ws` here is the *test's* client and the *site's* server, not the door's engine: the native
-// door dials with `native-upstream.cjs` and pipes bytes it never parses.
 
 test('a native door speaks WebSocket for real: echo, cookies, and a refusal with no upstream request',{timeout:20000},async()=>{
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'vt-wsnative-'));
@@ -31,9 +22,9 @@ test('a native door speaks WebSocket for real: echo, cookies, and a refusal with
       key:req.headers['sec-websocket-key'],version:req.headers['sec-websocket-version'],
       vt:Object.keys(req.headers).filter(name=>name.startsWith('x-vt-')),referer:req.headers.referer});
     // The site sets a cookie in the handshake itself, which is the case Lite's cookie mirror
-    // has to survive on a socket. `ws`'s `handleUpgrade` writes its own 101 head and takes no
+    // has to survive on a socket. the site's `handleUpgrade` writes its own 101 head and takes no
     // extra headers, so the line is inserted into the head as it is written rather than asked
-    // for — the site's frames must still be `ws`'s, because the point is Lite piping a real
+    // for — the site's frames must still be its own, because the point is Lite piping a real
     // conversation it never parses.
     let injected=false;
     const write=socket.write.bind(socket);
@@ -52,14 +43,14 @@ test('a native door speaks WebSocket for real: echo, cookies, and a refusal with
   const registry=new RealmOrigins({uid:1000,profile:'b'.repeat(32),secret:'test',domain:'realms.proxy.example.com'});
   const identity={uid:1000,profile:'b'.repeat(32),epoch:1};
   const gateway=new BrowserGateway({registry,ingressIdentity:identity,engineSessionId:'stableTestEngine',
-    externalProxy:await egress.listen(),parentOrigin:'https://ui.proxy.example.com',engine:'native',
+    externalProxy:await egress.listen(),parentOrigin:'https://ui.proxy.example.com',
     cookieFile:path.join(temporary,'cookies.json')});
   const socketPath=path.join(temporary,'gateway.sock');await gateway.listen(socketPath);
   const lease={...identity,lease:'c'.repeat(32),relay:'test.relay',expires:Math.floor(Date.now()/1000)+120};
   // The address a page's own rewriting writes for a socket: the realm's host under a websocket
   // *proxy* protocol, the `!w` type flag, and the destination in its web form — `http://`, even
   // though the page wrote `ws://`. That is what the wire has always carried, because a proxy URL
-  // whose destination slot says `ws:` is one neither engine's codec can read back (measured:
+  // whose destination slot says `ws:` is one the codec cannot read back (measured:
   // `check-gateway.py`'s upgrade request line ends `…!w!a.source-one.test/http://a.source-one
   // .test/socket`). Turning the web form back into a transport decision is the socket dial's job.
   const url=new URL(registry.scope.run({authorization:lease},()=>gateway.url('http://owned.example/socket',

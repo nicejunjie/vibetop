@@ -28,7 +28,7 @@ test('module mapping freezes graph identity across relay renewal and CDN origins
  registry.relayCapability='original.relay';
  const owner=registry.map('https://a.example');
  const windowId=owner.windowId.replace('~~','~tab-a~');
- const resourceType=require('./engine.cjs').hammerhead('utils/url').getResourceTypeString({isScript:true,isWorkerModule:true});
+ const resourceType='sm';
  const results=await Promise.all(['renewed-a.relay','renewed-b.relay'].map(vtRelayCapability=>registry.scope.run({req:{vtRealm:owner,vtWindowId:windowId,vtRelayCapability}},async()=>{
   await new Promise(resolve=>setImmediate(resolve));
   return [registry.map('https://cdn.example/dependency.js',{resourceType}),registry.map('https://a.example/redirect.js',{resourceType})];
@@ -43,7 +43,7 @@ test('invalid module tuples leave no registry records and classic mapping renews
  const registry=new RealmOrigins({uid:1000,profile:'a'.repeat(32),secret:'test',domain:'proxy.example.com'});
  registry.relayCapability='old.relay';const owner=registry.map('https://a.example');
  const context=owner.windowId.split('~')[0],incoming=context+'~tab-a~old.relay';
- const kind=require('./engine.cjs').hammerhead('utils/url').getResourceTypeString({isScript:true,isWorkerModule:true});
+ const kind='sm';
  registry.scope.run({req:{vtRealm:owner,vtWindowId:incoming,vtRelayCapability:'new.relay'}},()=>{
   const before=registry.realms.records.size;
   for(const windowId of [context+'~tab-a~',context+'~tab!bad~relay',context+'~tab-a~bad/relay'])

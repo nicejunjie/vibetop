@@ -5,27 +5,18 @@
   'use strict';
   // Browser Lite's proxy URL, written by hand.
   //
-  // The wire format predates this directory — it is the one the URL-rewriting
-  // engine Browser Lite grew up on — and it is kept byte-for-byte, because a
-  // proxy URL is not an internal detail: it is what a tab's address bar history,
-  // an already-rewritten script sitting in a page's cache, a bookmark, a test
-  // probe and the client bridge all carry around. Changing it would mean changing
-  // them at the same time, for no user-visible gain.
-  // proxy/url-codec-parity.test.cjs therefore drives this file and the old
-  // engine's own implementation with the same corpus and requires the same answer
-  // from both, until that engine is deleted.
+  // The wire format is kept byte-for-byte, because a proxy URL is not an internal
+  // detail: it is what a tab's address bar history, a page's cache, a bookmark and
+  // the client bridge all carry around. Changing it would mean changing them at the
+  // same time, for no user-visible gain.
   //
   // WHY THIS FILE IS A UMD FACTORY
   //
-  // It was plain CommonJS for as long as only the door required it. The page needs
-  // the same codec — the client bundle rewrites URLs synchronously and cannot stop
-  // to ask the server — and with no build step the only way to hand one file to
-  // both runtimes is the shape the bundle's other files use: `require` still gets
-  // `module.exports`, and a page gets `window.vibetopUrlCodec`. One implementation
-  // of the wire format, two runtimes, so a descriptor change cannot reach the door
-  // and miss the page. The file does not move: the door's requires all point here,
-  // and `adapter.cjs`'s `CLIENT_BUNDLE` names it as `../url-codec.cjs` — the one
-  // entry that lives outside `engine/client/`, on purpose.
+  // The page needs the same codec: the client bundle rewrites URLs synchronously and
+  // cannot ask the server. With no build step, one file serves both runtimes: `require`
+  // gets `module.exports`, and a page gets `window.vibetopUrlCodec`. So a descriptor
+  // change cannot reach the door and miss the page. The file lives here, not in
+  // `engine/client/`, because the door and the page share it.
   //
   //   https://<realm-host>:<port>/<sessionId>[*<windowId>][!<resourceType>][!<charset>][!<credentials>][!<origin>]/<destination>
   //
@@ -53,10 +44,8 @@
   // from the URL alone, and upstream CORS answers depend on it).
   //
   // Both directions, because both are used: the descriptor writes the number, and
-  // `origin-policy.cjs` and the old engine's own pipeline read a name back from it.
-  // The numbers are therefore wire values shared with the engine being replaced —
-  // `engine-choice.test.cjs` pins that the two engines agree on the whole table,
-  // in both directions, rather than on the four names that happen to be convenient.
+  // `origin-policy.cjs` reads a name back from it. The numbers are wire values, so
+  // they must not change.
   const CREDENTIAL_MODES = ['include', 'sameOrigin', 'omit', 'unknown'];
   const Credentials = Object.freeze(Object.fromEntries([
     ...CREDENTIAL_MODES.map((name, value) => [name, value]),
@@ -66,7 +55,7 @@
   // `http://` disappears, and a null origin disappears entirely.
   const SHORT_ORIGIN_RE = /^http(s)?:\/\//;
   const IS_SECURE_ORIGIN_RE = /^s\*/;
-  // Same shape the old engine matched with, kept deliberately: it accepts a URL
+  // Kept as it is, because existing URLs depend on it: it accepts a URL
   // with or without a scheme, splits the userinfo, host and port off, and treats
   // everything else as the path. It is not a validator — an unsupported scheme is
   // caught when the destination is parsed back.

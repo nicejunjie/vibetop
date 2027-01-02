@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {serverSyncCookies,clientSyncCopies,parseMirrorPair,encodeMirrorValue,decodeMirrorValue}
   =require('./native-cookie.cjs');
-const {toughCookie}=require('./engine-choice.cjs');
+const {toughCookie}=require('./door-codec.cjs');
 const {createCookieShim,encodeMirrorValue:shimEncode,decodeMirrorValue:shimDecode}
   =require('./engine/client/cookie.js');
 const {createRealm}=require('./engine/client/realm.js');
@@ -176,8 +176,7 @@ test('a write beside the site\'s own news of that cookie is the older one, and i
 test('a malformed sibling is ignored rather than folded',()=>{
   // A realm can hold anything: Lite's own session cookie, a probe leftover, a copy written by a
   // shim from a release with a different field count. None of them may throw on the way to the
-  // jar — the old engine's parser ignores what it cannot parse (`cookie-wire.test.cjs`), and a
-  // page must not lose its request to one bad pair sitting beside a good one.
+  // jar, and a page must not lose its request to one bad pair sitting beside a good one.
   const good='__Host-cw|sess1|theme|site.example|%2F||'+b36(NOW)+'||'+FLAGS+'=dark';
   assert.equal(clientSyncCopies(good+'; vt-session-cookie=keep',{sid:'sess1',now:()=>NOW}).length,1);
   for(const bad of ['vt-session-cookie=keep','no-equals-sign',

@@ -5,13 +5,8 @@ The gateway and UI use ancestor-context realms and one-use navigation
 transactions. Installer, privacy and broader compatibility release gates remain
 open; passing these tests does not declare the product ready.
 
-The runtime dependencies are pinned in
-`apps/everyday/browser-lite/proxy/pnpm-lock.yaml`: Rammerhead commit
-`ee5fbb7837f5fe752c4b82c18184f42449678d5b`, Hammerhead 31.6.2, pnpm 10.18.3.
-After installing frozen dependencies, run `node build-engine.cjs` from that
-proxy directory. It verifies upstream patch anchors and builds the patched engine.
-Do not modify generated node_modules artifacts directly. Preserve dependency
-license notices in any runtime bundle.
+The runtime dependencies (a cookie jar and an address parser) are pinned in
+`apps/everyday/browser-lite/proxy/pnpm-lock.yaml`, pnpm 10.18.3. There is no build step.
 
 ## Controlled integration tests
 
@@ -29,21 +24,19 @@ VT_REALM_TEST=1 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-pro
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-ui.py webkit --drop-responses
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history.py chromium --slow
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history.py webkit
-VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-back.py chromium
-VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-back.py webkit
-VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-refresh.py chromium
-VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-refresh.py webkit
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-back.py chromium
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-back.py webkit
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-refresh.py chromium
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-refresh.py webkit
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-boundaries.py chromium
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-boundaries.py webkit
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-retry.py chromium
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-retry.py webkit
-~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-optional-chain.py chromium
-~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-optional-chain.py webkit
-VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-frames.py chromium
-VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-frames.py webkit
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-frames.py chromium
+~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-frames.py webkit
 ```
 
-`check-frames.py` (native engine) opens one page twice, through Lite and in the same browser without it,
+`check-frames.py` opens one page twice, through Lite and in the same browser without it,
 and compares what 30 kinds of embedded frame see. Chromium logs three 401s there: a sandboxed frame may
 not load its first script tags with a cookie, and then loads the same files itself.
 
@@ -63,15 +56,6 @@ rapid Back/Forward, scroll and fragments, Reload, and Retry while an HTML respon
 is held. Cross-document Back currently reopens a GET and loses the previous
 document's live state; this remains a compatibility gate. These WebKit UI/history
 tests use iPhone 13 emulation, not a physical iOS device.
-
-The optional-chain corpus compares native evaluation with server rewriting,
-client dynamic evaluation, and a dedicated worker. It also requires identical
-server/client generated source, module-local `window` bindings, and actual
-cross-origin postMessage and Location.replace routing (including grouped calls,
-tags and call/apply/bind). The pinned WebKit has native grouped-call/tag behavior
-that differs from Chromium and standard reference semantics. Three exact native
-deviations are checked and reported separately; the rewritten results must match
-the standard results. This is not a claim of physical Safari certification.
 
 ## Actual root/nginx/systemd integration
 
@@ -120,9 +104,7 @@ controlled regression fixtures instead. No actual accounts are used.
 module worker that renders, a canvas SPA, a sandboxed editor, a WASM calculator, and two
 mostly-plain pages as the baseline an engine fails when it breaks something simple. It is
 a **probe, not a gate**: it never exits nonzero, and the interesting column is usually
-`page_errors` rather than `status`. Run it once per engine (`VT_BROWSER_ENGINE=…`, harness
-restarted between) and read the two outputs side by side — an engine's verdict only means
-something next to the other one's. `--plain` drops the proxy and shows what the site does
+`page_errors` rather than `status`. `--plain` drops the proxy and shows what the site does
 to a real browser, which is how you avoid blaming Lite for a stale expectation. On this
 host use `webkit`: Playwright's Chromium cannot sandbox here.
 
@@ -187,22 +169,17 @@ Worker network and module coverage:
 ```
 
 The default includes module-worker startup, eval/Function-created imports and
-WorkerLocation. It passes on the native engine; the old engine fails some of it. A case that throws or
+WorkerLocation. A case that throws or
 gets no answer is recorded as that case's result and the run continues.
-`VT_BROWSER_ENGINE=native` runs the same checks on Lite's own engine: its behaviour is
-held to the unrewritten baseline's, and the checks of hammerhead's internals are
-listed under `skipped` in the printed JSON. `--network-only` explicitly limits the scope to the classic-worker network
+Lite is held to the unrewritten baseline's behaviour. `--network-only` explicitly limits the scope to the classic-worker network
 subset (excluding generated code and WorkerLocation): fetch/XHR, cookies/credentials, allowed and denied CORS, relative and
 cross-origin/nested dynamic imports, typed-array Blob sources and binary transfer.
-Both engines pass that subset. Context-level request observation includes worker
+Context-level request observation includes worker
 requests; an escaped request fails the check. Fixtures share ports with the other
 gateway checks: run them sequentially, or give each its own `VT_FIXTURE_PORT`.
 
 Use `check-workers.py chromium --native` (or `webkit --native`) for the matching
-unrewritten baseline — `--native` here means *the browser talking to the site with no
-rewriting at all*, which is a different native from `VT_BROWSER_ENGINE=native` (Lite's own
-engine, still behind the proxy). Read the env line of that script, not the flag, when you
-want to know which of the two ran. Its opt-in HTTP resolver allows only the three owned
+unrewritten baseline. Its opt-in HTTP resolver allows only the three owned
 fixture hostnames. The baseline itself fails `inlineDataSandbox` in both engines (the
 fixture's sandboxed import gets no CORS header), so read that case against the baseline. This baseline does not count as proxy acceptance.
 

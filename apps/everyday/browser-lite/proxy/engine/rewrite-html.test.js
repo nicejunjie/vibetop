@@ -161,11 +161,10 @@ test('a template is rewritten, which is the one thing a scanner gets for free th
   assert.equal(run('<template><div style="background:url(bg.png)"></div></template>'),
     '<template><div style="background:url(bg.png{style/css})"></div></template>',
     'and an inline stylesheet inside one is still an inline stylesheet');
-  // parse5 keeps a template's children in `content` rather than `childNodes`, so the old
-  // engine's HTML walk skipped them until `template-patch.cjs` taught it to look — and the
-  // bug that patch exists for was ad markup cloned in with native DOM methods, every image
-  // in it then loading straight from the ad server. A scanner reads the bytes as they come
-  // and does not need to know a template exists.
+  // parse5 keeps a template's children in `content` rather than `childNodes`, so a walk that
+  // only reads `childNodes` skips them. Ad markup cloned in with native DOM methods was the
+  // bug this guards against: every image in it loaded straight from the ad server. A scanner
+  // reads the bytes as they come and does not need to know a template exists.
 });
 
 test('srcdoc is a document: handed over unescaped, and left alone when nobody takes it', () => {
@@ -209,8 +208,7 @@ test('integrity is renamed on the two tags whose bytes the door rewrites', () =>
   // SRI hashes the bytes the browser receives, and the JS and CSS passes change them — an
   // `integrity` that survives refuses the script it describes (measured on cloudflare.com and
   // epicgames.com as `Cannot load script due to integrity mismatch`). Renamed rather than
-  // deleted, so the page can still read its hash back; the engine being replaced does the same
-  // under its own stored name.
+  // deleted, so the page can still read its hash back.
   assert.equal(run('<script integrity="sha384-a" src="a.js">'),
     '<script data-vt-integrity="sha384-a" src="a.js{src}">');
   assert.equal(run('<link rel=stylesheet href="a.css" integrity=\'sha256-b\'>'),

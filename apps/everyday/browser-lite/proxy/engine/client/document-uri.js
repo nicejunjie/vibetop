@@ -11,10 +11,9 @@
   // A realm document sits on a proxy URL, so the three reads a browser answers from the document —
   // `document.URL`, `document.documentURI` and `Node.baseURI` — answer the *proxy* URL: a `bl-…`
   // host, the session and the signed relay capability in the path, and the site address tucked into
-  // it as a string. Measured on YouTube 2026-12-30: `document.baseURI` is
-  // `https://bl-u1000-77a1….vt-proxy.example.com/<token>/https://www.youtube.com/watch?v=aqz-KE-bpKQ`
-  // on the native engine where the engine being replaced answers
-  // `https://www.youtube.com/watch?v=aqz-KE-bpKQ`.
+  // it as a string. Measured on YouTube 2026-12-30, `document.baseURI` was
+  // `https://bl-u1000-77a1….vt-proxy.example.com/<token>/https://www.youtube.com/watch?v=aqz-KE-bpKQ`,
+  // where a page expects `https://www.youtube.com/watch?v=aqz-KE-bpKQ`.
   //
   // WHY THAT COSTS A REQUEST RATHER THAN JUST LOOKING WRONG
   //
@@ -212,8 +211,8 @@
     // is a new shim, which is the only thing that clears it.
     let siteDomain = null;
 
-    // WebKit's own words and its own error name, measured 2026-12-30 — a page that catches this reads
-    // `e.name`, and both engines agree on that much of it.
+    // WebKit's own words and its own error name, measured 2026-12-30: a page that catches this reads
+    // `e.name`.
     function nonRegistrable() {
       const message = 'Attempted to use a non-registrable domain.';
       const DOMException = globals && globals.DOMException;

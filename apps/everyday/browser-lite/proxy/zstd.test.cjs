@@ -2,9 +2,9 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const zlib=require('node:zlib');
-const {zstdSupported}=require('./zstd-patch.cjs');
+const {zstdSupported}=require('./zstd.cjs');
 // Its own file: the gateway allows one browser profile per process.
-test('a zstd-compressed page is decoded, rewritten and re-encoded',{timeout:15000,skip:!zstdSupported()},async()=>{
+test('a zstd-compressed page is decoded and rewritten',{timeout:15000,skip:!zstdSupported()},async()=>{
   const http=require('node:http'),net=require('node:net'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
   const {BrowserGateway}=require('./gateway.cjs');const {RealmOrigins}=require('./realm-origins.cjs');const {EgressProxy}=require('./egress.cjs');
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'vt-zstd-'));
@@ -29,9 +29,9 @@ test('a zstd-compressed page is decoded, rewritten and re-encoded',{timeout:1500
     const page=await get(new URL(entry.headers.location),nav);
     assert.equal(page.status,200);
     assert.equal(accepts.at(-1),'gzip, deflate, br, zstd','the browser\'s Accept-Encoding reaches the site unchanged');
-    assert.equal(page.headers['content-encoding'],'zstd');
-    const text=zlib.zstdDecompressSync(page.body).toString();
-    assert.ok(text.includes('zstd page') && text.includes('hammerhead'),'decoded, rewritten, re-encoded: '+text.slice(0,200));
+    assert.equal(page.headers['content-encoding'],undefined,'too small a page to be worth compressing again');
+    const text=page.body.toString();
+    assert.ok(text.includes('zstd page') && text.includes('/__vt/engine/client.js'),'decoded, rewritten: '+text.slice(0,200));
   } finally {
     await gateway.close();await egress.close();await new Promise(r=>source.close(r));fs.rmSync(temporary,{recursive:true,force:true});
   }

@@ -13,22 +13,18 @@
   // URL, signed capability included. Analytics code reads it as the page's *entry* address and
   // validates it against the site's own origin. Measured 2026-12-30 on ChatGPT:
   // `unauth-mweb/events/page-view` posts `entryUrl` from this entry, the site answers
-  // `400 Invalid app entry URL` to the realm host, and the event is dropped — while the engine
-  // being replaced, whose page records the site address there, posts the same event with a
-  // 204.
+  // `400 Invalid app entry URL` to the realm host, and the event is dropped.
   //
   // WHY ONLY THE NAVIGATION ENTRY
   //
-  // Resource entries are left exactly as the browser wrote them, because that is what the
-  // engine being replaced does too — measured on Wikipedia, both columns answer resource
-  // timings with proxy URLs, and only the navigation entry differs. Translating the rest would
-  // be a third answer nobody has, and a perf pipeline that groups by URL does not care whose
-  // host it groups under.
+  // Resource entries are left exactly as the browser wrote them. Measured on Wikipedia, they
+  // answer resource timings with proxy URLs, and only the navigation entry differs. Translating
+  // the rest would be a rule of our own, and a perf pipeline that groups by URL does not care
+  // whose host it groups under.
   //
   // WHY THE ENTRY'S OWN GETTER AND NOT A COPY
   //
-  // The entry and the observer's list used to be replaced by look-alikes that answered the site
-  // address. A script that kept the browser's own functions calls them on what it was handed
+  // A script that keeps the browser's own functions calls them on what it was handed
   // (`getEntries.call(list)`, `name.call(entry)` — Transcend's consent script on grammarly.com), and
   // those refuse a look-alike: `Illegal invocation`. So the page keeps the browser's objects, and
   // the two places that say the address are what differs: the `name` getter and `toJSON`.

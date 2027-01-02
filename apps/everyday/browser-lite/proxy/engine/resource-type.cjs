@@ -13,13 +13,10 @@
 //
 // WHY THIS IS MEASURED AND NOT READ
 //
-// The old engine's rule is written for a DOM node and depends on what the *browser*
-// knows — whether a named `target` exists, whether this document is itself in a frame.
-// The server-side pass has a parse5 adapter whose answers to those are constant, so the
-// rule the server actually applies is much shorter than the rule in the source. Reading
-// the source would have produced the long one; `proxy/resource-type-parity.test.cjs`
-// runs the old engine's server pass over each construct and records what it asked for,
-// which is the thing the native engine has to agree with.
+// The browser's rule depends on what the browser knows: whether a named `target` exists,
+// whether this document is in a frame. On the server those answers are constant, so the
+// rule that applies is much shorter than the source's. Each construct was measured, and
+// this table is the result.
 //
 // WHAT IS NOT HERE
 //
@@ -32,7 +29,7 @@
 
 const {resourceTypeString} = require('./url-codec.cjs');
 
-// The two `link` rels the old engine types as scripts, measured: `rel=modulepreload` and
+// The two `link` rels that count as scripts, measured: `rel=modulepreload` and
 // `rel=preload` carrying `as=script`. A `rel=preload as=image` is a document's image and
 // asks for nothing, so the check is on `as`, not on the presence of `preload`.
 const SCRIPT_PRELOAD_REL = 'modulepreload';
@@ -42,7 +39,7 @@ const HTML_IMPORT_REL = 'import';
 const attribute = value => String(value === undefined || value === null ? '' : value).toLowerCase();
 
 /**
- * The flags a construct asks for, in the old engine's vocabulary.
+ * The flags a construct asks for.
  *
  * `where` is what a rewriting pass knows about the place a URL was found:
  * `{tag, attribute}` for an HTML attribute, plus `rel`/`as`/`target` where the caller

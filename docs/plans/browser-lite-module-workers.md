@@ -1,5 +1,7 @@
 # Browser Lite: dedicated module-worker compatibility repair
 
+**Historical:** about the engine removed on 2027-01-02.
+
 Status: reviewed design, not implemented by this document. Claude's revised review conditionally agrees to the bounded network-module increment once the three corrections below are written; this revision incorporates all three (redirect serialization, registered resource flag, hoisted helper delegates), plus its hashbang/runtime-host clarifications. The independent constructor repair is agreed. Implementation still requires its acceptance gates; later worker features retain separate review gates. No implementation or deployment is authorized by this document. Scope is dedicated Worker; do not infer SharedWorker or ServiceWorker support from a shared library implementation.
 
 ## Confirmed behavior and release gates

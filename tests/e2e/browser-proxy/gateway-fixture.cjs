@@ -13,7 +13,7 @@ const {OriginRegistry} = require(path.join(root,'origin-policy.cjs'));
 const {RealmOrigins} = require(path.join(root,'realm-origins.cjs'));
 const {Capabilities} = require(path.join(root,'capability.cjs'));
 const {EgressProxy} = require(path.join(root,'egress.cjs'));
-const {WebSocketServer} = require(path.join(root,'engine.cjs')).engineRequire('ws');
+const {WebSocketServer} = require(path.join(root,'websocket-peer.test.cjs'));
 const sites = ['a.source-one.test','b.source-two.test','c.source-three.test',
   // `.test` has no sites two hosts could share a cookie in. Served here like the rest, never looked up.
   'www.vt-fixture-shop.com','api.vt-fixture-shop.com'];
@@ -601,11 +601,10 @@ async function main() {
   }
   const socketPath = path.join(temporary,'proxy.sock');
   await gateway.listen(socketPath);
-  let rejectWorkerPreparation=false;const workerCounts={uploads:0,invalidMaps:0,forbiddenImportScriptsMaps:0,trustedRequests:0};
+  let rejectWorkerPreparation=false;const workerCounts={invalidMaps:0,forbiddenImportScriptsMaps:0,trustedRequests:0};
   const fixtureDelay=Math.min(1000,Math.max(0,Number(process.env.VT_FIXTURE_DELAY_MS)||0));
   const ingress = https.createServer(tls,async(req,res)=>{
     if(fixtureDelay)await new Promise(resolve=>setTimeout(resolve,fixtureDelay));
-    if(req.url==='/__vt/worker' && req.method==='POST')workerCounts.uploads++;
     if(req.url.startsWith('/__vt/map?') && req.url.includes('invalid-options.source.test'))workerCounts.invalidMaps++;
     if(req.url.startsWith('/__vt/map?') && req.url.includes('worker-import-only.source.test'))workerCounts.forbiddenImportScriptsMaps++;
     if(rejectWorkerPreparation && (req.url==='/__vt/worker'||req.url.startsWith('/__vt/map?'))){res.writeHead(503);res.end('fixture unavailable');req.resume();return;}

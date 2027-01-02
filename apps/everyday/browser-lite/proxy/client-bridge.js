@@ -16,10 +16,8 @@
   if(config.navigation?.referrer && window.__vtClient?.referrer)window.__vtClient.referrer.arrived=config.navigation.referrer;
   if(config.messageParent && window.__vtClient?.referrer)window.__vtClient.referrer.embedder=config.messageParent;
   // The engine seam (docs/plans/browser-lite-engine.md, "Decoupling the page code"):
-  // the hammerhead path aliases it to the engine object (extra-url-attrs.js, the file
-  // just before this one in the bridge bundle), the native client bundle defines its
-  // own (engine/client/engine-api.js). The surface is exactly what this file reads —
-  // pinned against both engines by engine-seam.test.cjs.
+  // the client bundle defines it (engine/client/engine-api.js), with what this file reads
+  // and no more, which engine-seam.test.cjs pins.
   const engine = window.__vtEngine;
   const native = engine.nativeMethods;
   // Where the shim hands a stand-in instead of a raw window (WebKit — see message-shim.js),
@@ -29,7 +27,7 @@
   const physicalOrigin = window.location.origin;
   const messageOrigins = new Map();
   // The browser's native MessageEvent.origin is the authority. A sender can
-  // forge every field in Hammerhead's message envelope, including originUrl.
+  // forge anything it writes in the message itself.
   window.vibetopMessageOrigin = function (physical) {
     if (messageOrigins.has(physical)) return messageOrigins.get(physical);
     let origin = physical;
@@ -179,115 +177,7 @@
       // A popup this document opened, or the window that opened it: a main
       // document of that origin (see start(): popups).
       top:config.realmMode && (popups.has(target) || ((target===window.opener||target===unwrap(window.opener)) && target!==window))?origin=>messageTarget(origin,'top'):null});
-    // Where the message is going, written into the message itself. On the old engine this always
-    // lands on an envelope: it wraps every message in `{message, originUrl, targetUrl, type}`
-    // before this runs, and its receiving half refuses a message whose `targetUrl` does not match,
-    // so the field it rewrites is its own. The native engine sends the page's message as written,
-    // so what is being stamped here is the page's value — and a page sends a *string* as often as
-    // an object, which a property cannot be assigned to. Measured on YouTube: two `postMessage`s
-    // per load with a string message, both lost, because the assignment threw (`Attempted to
-    // assign to readonly property`) before the one native send below it. A message that cannot
-    // carry the hint is sent without it, which is what an unproxied browser sends; the `new URL`
-    // stays outside the guard, because a malformed `targetOrigin` is the page's own SyntaxError to
-    // get, exactly as the browser gives it.
-    // The base is what makes a relative `targetOrigin` parseable here as it is in the
-    // browser; without it the hint line threw before the resolver below ever ran.
-    const stamp=args[0],hint=targetOrigin==='*'?'*':new URL(targetOrigin==='/'?config.documentOrigin:targetOrigin,config.documentOrigin).origin;
-    // The native engine has no envelope and nothing that reads the hint, so the page's own object is
-    // left alone there: a receiver that validates its message is not handed a field nobody sent.
-    if(!window.vibetopUnwrapWindow && stamp===Object(stamp))try{stamp.targetUrl=hint;}catch{}   // a frozen message is the page's, not ours to rewrite
-    return send?send(native.postMessage,target,stamp,destination,transfer):native.postMessage.call(target,stamp,destination,transfer);
-  };
-  window.vibetopNativeOriginStorage = true;
-  window.rammerheadDisableLocalStorageImplementation = true;
-  const WorkerURL=native.URL, WorkerException=window.DOMException;
-  const createWorkerBlob=WorkerURL.createObjectURL.bind(WorkerURL);
-  const revokeWorkerBlob=WorkerURL.revokeObjectURL.bind(WorkerURL);
-  const workerDiagnostic=window.console.warn.bind(window.console);
-  const workerString=String;
-  function workerDOMString(value) {
-    if(typeof value==='symbol')throw new TypeError('Worker argument cannot be a Symbol');
-    return workerString(value);
-  }
-  const workerRandom=window.crypto.getRandomValues.bind(window.crypto), workerBase64=window.btoa.bind(window);
-  function workerId() {
-    const bytes=workerRandom(new Uint8Array(32));let text='';
-    for(const byte of bytes)text+=String.fromCharCode(byte);
-    return workerBase64(text).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-  }
-  // The script text inside a data: URL, as a browser would read it.
-  const workerDecoder=new window.TextDecoder('utf-8'), workerBase64Decode=window.atob.bind(window);
-  function dataWorkerSource(href) {
-    const text=href.slice(5).split('#')[0],comma=text.indexOf(',');
-    if(comma<0)throw new Error('Worker source unavailable');
-    const body=text.slice(comma+1);
-    const binary=/;\s*base64\s*$/i.test(text.slice(0,comma))?workerBase64Decode(decodeURIComponent(body)):body.replace(/%([0-9a-f]{2})/gi,(_match,hex)=>String.fromCharCode(parseInt(hex,16)));
-    const bytes=new Uint8Array(binary.length);
-    for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
-    return workerDecoder.decode(bytes);
-  }
-  function uploadWorker(id,blobUrl,source,moduleTarget) {
-    const upload=new native.XMLHttpRequest();
-    native.xhrOpen.call(upload,'POST',physicalOrigin+'/__vt/worker',true);
-    native.xhrSetRequestHeader.call(upload,'X-Browser-Worker-URL',blobUrl);
-    native.xhrSetRequestHeader.call(upload,'X-Browser-Worker-Id',id);
-    if(moduleTarget)native.xhrSetRequestHeader.call(upload,'X-Browser-Worker-Module',moduleTarget);
-    native.addEventListener.call(upload,'loadend',()=>{
-      if(upload.status!==200)workerDiagnostic('Browser Lite worker preparation failed','uploading',blobUrl.split(':')[0]+':',config.documentOrigin);
-    });
-    native.xhrSend.call(upload,source);
-  }
-  window.vibetopCreateWorker=function(input,options,base,map) {
-    const original=workerDOMString(input);
-    if(options!=null && typeof options!=='object' && typeof options!=='function')
-      throw new TypeError('Worker options must be a dictionary');
-    const normalized={credentials:'same-origin',name:'',type:'classic'};
-    for(const key of ['credentials','name','type']) {
-      const value=options==null?undefined:options[key];
-      if(value!==undefined)normalized[key]=workerDOMString(value);
-      if(key==='credentials' && !['omit','same-origin','include'].includes(normalized[key]))throw new TypeError('Invalid Worker credentials');
-      if(key==='type' && !['classic','module'].includes(normalized[key]))throw new TypeError('Invalid Worker type');
-    }
-    let destination;
-    try{destination=new WorkerURL(original,base);}catch{throw new WorkerException('Invalid Worker URL','SyntaxError');}
-    let url,stage='mapping';
-    try {
-      const inData=destination.protocol==='data:',inline=inData || destination.protocol==='blob:';
-      url=map(original,config.realmMode && !inline?normalized.type:'classic');
-      if(config.realmMode && inline) {
-        stage='reading';
-        let source;
-        if(inData)source=dataWorkerSource(destination.href);
-        else {
-          const read=new native.XMLHttpRequest();
-          native.xhrOpen.call(read,'GET',destination.href,false);
-          native.xhrOverrideMimeType.call(read,'text/javascript; charset=utf-8');
-          native.xhrSend.call(read);
-          if(read.status!==200)throw new Error('Worker source unavailable');
-          source=read.responseText;
-        }
-        // Upload asynchronously: a synchronous upload held Yahoo Finance's
-        // thread for 10 s while the server rewrote the source. The worker
-        // starts now, and the server holds its script request until the
-        // upload arrives. The blob itself is read synchronously above, since
-        // pages often revoke the blob URL right after new Worker().
-        stage='uploading';
-        const id=workerId();
-        // A module worker needs the address of a module of this site: its
-        // runtime reads the session and window from there, and the server
-        // answers that address with the uploaded source.
-        const module=normalized.type==='module';
-        url=module?map(config.documentOrigin+'/.vibetop-worker/'+id,'module'):physicalOrigin+'/__vt/worker?id='+id;
-        uploadWorker(id,inData?'data:':destination.href,source,module?url:'');
-      }
-    } catch {
-      workerDiagnostic('Browser Lite worker preparation failed',stage,destination.protocol,config.documentOrigin);
-      // A dead, empty native Blob preserves the browser's asynchronous error
-      // and termination behavior without ever executing unprocessed site code.
-      url=createWorkerBlob(new native.Blob([],{type:'text/javascript'}));
-      revokeWorkerBlob(url);
-    }
-    return new native.Worker(url,normalized);
+    return send?send(native.postMessage,target,args[0],destination,transfer):native.postMessage.call(target,args[0],destination,transfer);
   };
   const realmHost = window.vibetopRealmHost;
   // new Audio(url) sets src natively, so the sound loaded straight from the
@@ -339,11 +229,7 @@
   // them straight from the site (img/source srcset set by lazy loaders and Vue,
   // video posters, captions, responsive preloads; ping beacons).
   (function hookExtraUrls() {
-    const extra = window.vibetopExtraUrlAttrs, url = engine.utils.url;
-    const proxied = value => { try { return !!url.parseProxyUrl(String(value)); } catch { return false; } };
-    const rewrite = value => url.getProxyUrl(url.resolveUrlAsDest(String(value).trim()));
-    const rewriteSet = value => url.handleUrlsSet ? url.handleUrlsSet(rewrite, String(value)) : String(value).split(',').map(part => {
-      const [first, ...rest] = part.trim().split(/\s+/); return [first && rewrite(first), ...rest].filter(Boolean).join(' '); }).join(', ');
+    const url = engine.utils.url;
     const createBlobFrames = window.vibetopCreateBlobFrames;
     delete window.vibetopCreateBlobFrames;
     const blobFrames = createBlobFrames({
@@ -357,38 +243,6 @@
     });
     window.vibetopFrameAttribute = (el, name, value) => blobFrames.attribute(el, name, value);
     window.vibetopFramePage = address => blobFrames.page(address);
-    if (extra && engine.processors && engine.processors.domProcessor) {
-      const processor = engine.processors.domProcessor, processElement = processor.processElement;
-      processor.processElement = function (el, replacer) {
-        try { blobFrames.element(this.adapter, el); } catch {}
-        const result = processElement.apply(this, arguments);
-        try { extra.processExtraUrlAttrs(this.adapter, el, {rewrite, rewriteSet, isProxied: proxied}); } catch {}
-        return result;
-      };
-    }
-    // SVG paint servers, masks and <use> are often referenced as
-    // url(<location.href>#id). location.href is the site's address, but this
-    // document lives on the realm host, so the browser fetched the site's page
-    // as an external resource (Google Finance's chart masks): restore the
-    // same-document reference.
-    const sameDocument = value => {
-      let here;
-      try { here = String(url.parseProxyUrl(window.location.href).destUrl).split('#')[0]; } catch { return value; }
-      return here && value.indexOf(here + '#') >= 0 ? value.split(here + '#').join('#') : value;
-    };
-    // Called by the engine's setAttribute before its own handling
-    // (modern-script-patch.cjs): its override replaces any wrapper here.
-    window.vibetopAttributeValue = function (el, name, value) {
-      const attr = String(name).toLowerCase(), tag = String(el && el.tagName || '').toLowerCase();
-      if ((tag === 'a' || tag === 'area') && attr === 'ping') return '';
-      if (tag === 'iframe') blobFrames.attribute(el, attr, value);
-      if (tag === 'link' && attr === 'imagesrcset' && value) return rewriteSet(value);
-      // Captions: <track src> is not a URL attribute to the engine.
-      if (tag === 'track' && attr === 'src' && value && !/^\s*(data|blob|about|javascript):/i.test(value) && !proxied(value)) return rewrite(value);
-      if (el && el.namespaceURI === 'http://www.w3.org/2000/svg' && value.indexOf('#') >= 0
-        && (value.indexOf('url(') >= 0 || attr === 'href' || attr === 'xlink:href')) return sameDocument(value);
-      return value;
-    };
     const hook = (proto, prop, attr, read) => {
       if (!proto) return;
       const desc = Object.getOwnPropertyDescriptor(proto, prop);
@@ -432,7 +286,7 @@
   }
   window.overrideGetProxyUrl(original => function (url, options) {
     // Scripts may pass a URL already rewritten on another physical origin.
-    // Hammerhead only recognizes its own two ports and otherwise nests it.
+    // Unwrap it first so it is not rewritten twice.
     try {
       const prior=engine.utils.url.parseProxyUrl(url);
       if (prior && prior.sessionId === config.sessionId) url=prior.destUrl;
@@ -489,8 +343,7 @@
       const go=url=>navigatePopup(w,url);
       return {get href(){return '';},set href(url){go(url);},assign:go,replace:go,reload(){},toString(){return '';}};
     }
-    // The native engine hands the page a stand-in that answers with these; the old one has its
-    // helpers hooked below and hands out the window itself.
+    // On WebKit the page gets a stand-in for the window, which answers with these.
     const manage=window.vibetopManageWindow;delete window.vibetopManageWindow;
     const handOut=w=>manage?manage(w,{location:popupLocation(w),close(){closePopup(w);},focus(){},blur(){}}):w;
     const open = function (url,name,features) {
@@ -517,28 +370,6 @@
       return handOut(w);
     };
     window.open = open;
-    // w.close()/w.focus() and w.location on a popup: the engine routes method
-    // calls and location access through these helpers.
-    // Every property a page reads passes here, also while a script (Taobao's bot
-    // check) has put a function of its own in Function.prototype.apply.
-    const pass=Reflect.apply;
-    const hook=(name,replacement)=>{
-      const original=window[name];
-      if(typeof original!=='function')return;
-      try{Object.defineProperty(window,name,{configurable:true,writable:true,value:replacement(original)});}catch{}
-    };
-    hook('__call$',original=>function(owner,method,args){
-      if(popups.has(owner)) {
-        if(method==='close'){closePopup(owner);return undefined;}
-        if(method==='focus'||method==='blur')return undefined;
-      }
-      return pass(original,this,arguments);
-    });
-    hook('__get$Loc',original=>function(owner){return popups.has(owner)?popupLocation(owner):pass(original,this,arguments);});
-    // w.location.href = url arrives as __set$(__get$(w,"location"),"href",url).
-    hook('__get$',original=>function(owner,property){return property==='location' && popups.has(owner)?popupLocation(owner):pass(original,this,arguments);});
-    hook('__set$',original=>function(owner,property,value){if(property==='location' && popups.has(owner)){navigatePopup(owner,value);return value;}return pass(original,this,arguments);});
-    hook('__set$Loc',original=>function(owner,value){if(popups.has(owner)){navigatePopup(owner,value);return value;}return pass(original,this,arguments);});
     // This document is a popup tab: the UI sent the opener's frame number with
     // the open command and it arrives in this config. Give the page a real
     // opener and a close() that closes the tab.
@@ -664,5 +495,5 @@
     setInterval(update,750);
     update();
   };
-  (window.rammerheadStartListeners || (window.rammerheadStartListeners=[])).push(start);
+  (window.vibetopStartListeners || (window.vibetopStartListeners=[])).push(start);
 })();

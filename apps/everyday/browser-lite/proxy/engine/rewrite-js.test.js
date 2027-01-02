@@ -44,8 +44,8 @@ test('storing into a variable called location is no navigation, whatever it hold
 });
 
 test('top and parent are wrapped reads, and the weather.com loop is the fixture', () => {
-  // The LiveIntent loop that grew an array until the tab ran out of memory
-  // (top-level-patch.cjs): only the bare `top` is a free identifier here.
+  // The LiveIntent loop that grew an array until the tab ran out of memory:
+  // only the bare `top` is a free identifier here.
   assert.equal(run('for (o = window; o !== top; o = o.parent) a.push(o);'),
     'for (o = window; o !== __vt$top(top); o = __vt$parent(o.parent)) a.push(o);',
     'the member spelling is wrapped too, so the walk upward stops at the tab root either way');
@@ -87,7 +87,7 @@ test('a .top or .parent read is the same family as .location, because a window c
   // `Location`'s attributes — there is no accessor for the realm shim to install and the read itself
   // has to be edited. What that costs when it is not: pdf.js decides whether it may rename the
   // document with `isViewerEmbedded: window.parent !== window`, so a PDF kept the viewer's own title
-  // while the engine being replaced and a plain browser both showed the file's name (2026-12-30).
+  // while a plain browser shows the file's name (2026-12-30).
   assert.equal(run('window.parent === window;'), '__vt$parent(window.parent) === window;');
   assert.equal(run('if (window.top !== window.self) embed();'),
     'if (__vt$top(window.top) !== window.self) embed();', 'only the frame read is a candidate');
@@ -233,7 +233,8 @@ test('a destructuring target binds on its value side, renamed or not', () => {
 // The names of `Object.prototype` are the ones a page's own code is most likely to use for
 // something else — `hasOwnProperty.call(obj, prop)` and `toString.call(e)` are how a polyfill and a
 // type check are written — and a table consulted with `table[name]` answers *truthy* for all of
-// them. The emitted text was then the stringified function, `[native code]` included, so the file
+// them. Had it happened, the emitted text would have been the stringified function, `[native code]`
+// included, so the file
 // stopped parsing: w3schools' `main.v1.0.24.js` and sparteo's `crossfire.js` both went out of the
 // page this way, on scripts whose HTML and URLs were otherwise fine.
 test('a name the table inherits is not a name in the table', () => {
@@ -364,7 +365,7 @@ test('Function takes its body at the sink, and nothing else', () => {
 
 test('the new-syntax tax is paid as a miss, not a break', () => {
   // The frozen-parser failure the plan names: pdf.js shipped a v-flag regex
-  // worker and the old engine 500ed. Here it is a script that parses and an
+  // worker, which a frozen parser cannot read. Here it is a script that parses and an
   // edit that lands.
   assert.equal(run('var re = /\\p{L}+/v; var h = location.href;'),
     'var re = /\\p{L}+/v; var h = __vt$loc(location).href;');

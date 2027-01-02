@@ -3,7 +3,7 @@ const crypto=require('node:crypto');
 const fs=require('node:fs');
 const net=require('node:net');
 const {upstreamUrl}=require('./origin-policy.cjs');
-const toughCookie=require('./engine-choice.cjs').toughCookie();
+const toughCookie=require('./door-codec.cjs').toughCookie();
 function site(input) {
  const url=upstreamUrl(input);
  // An IP address is its own site. The suffix list would read 192.168.68.43

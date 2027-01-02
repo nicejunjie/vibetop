@@ -329,9 +329,9 @@ test('the bundle loads in a page, and installs itself', () => {
     assert.equal(typeof (page[namespace] || {})[factoryName], 'function', namespace + '.' + factoryName + ' did not reach the global object');
   // The seam is not a namespace a caller has to ask: a page that loads the bundle has
   // `__vtEngine` on it before its first script runs, which is the whole claim a bridge
-  // written against either engine rests on.
+  // rests on.
   assert.ok(page.__vtEngine, 'the engine seam installed itself, unprompted, on a page');
-  for (const part of ['nativeMethods', 'utils', 'processors'])
+  for (const part of ['nativeMethods', 'utils'])
     assert.ok(page.__vtEngine[part], 'and carries the surface the bridge reads: no ' + part);
   // The installer is the same claim, and the one the real fixture page could not make:
   // its bundle loaded, `__vtEngine` existed, and `fetch` was still `[native code]`,
@@ -381,7 +381,7 @@ test('the installed bundle answers the URL questions Lite\'s own page code asks'
   // The bridge registers its start listener through the window global, after the runtime has
   // installed — the order the seam has to serve. Nothing runs it here but the seam itself.
   let ran = 0;
-  page.rammerheadStartListeners.push(() => { ran++; });
+  page.vibetopStartListeners.push(() => { ran++; });
   assert.equal(ran, 1, 'the bridge would run, on a page that only loaded the bundle');
   page.overrideGetProxyUrl(original => address => 'wrapped:' + original(address));
   assert.match(url.getProxyUrl('https://cdn.example/c.png'), /^wrapped:/,
@@ -425,7 +425,7 @@ test('a candidate list the page assigns is translated in the page, not only in t
   // The wiring a unit test cannot make: `dom-urls.js` splits a list with a module the bundle has
   // to have loaded *before* the installer ran, and hands it over itself. Without it a page that
   // renders in JavaScript leaves every thumbnail a raw site address — Figma's Community grid,
-  // 403 by the dozen, measured 2026-12-30 on the engine this one is replacing.
+  // 403 by the dozen, measured 2026-12-30.
   const page = asAPage();
   assert.ok(page.__vtClient.installed.includes('HTMLImageElement.srcset'),
     'the list property is installed, which it is only if the splitter was already loaded: '
@@ -448,8 +448,8 @@ test('markup the page assigns at runtime is rewritten by the door\'s own pass, i
   // The bundle-level claim behind task #42: the scanner that rewrites the served bytes is
   // *in* the page, so `el.innerHTML = markdown(text)` cannot hand the parser a URL the door
   // never saw. Measured on GitHub's repo root before this existed: one 24 KB `innerHTML`
-  // assignment, four images fetched from the open internet, and 0 on the engine being
-  // replaced. What is under test is the concatenation — that the page build has the scanner,
+  // assignment, four images fetched from the open internet.
+  // What is under test is the concatenation — that the page build has the scanner,
   // that the sink found it, and that the pair agrees with the attribute pair above.
   const page = asAPage();
   const bundle = page.__vtClient;
@@ -471,8 +471,7 @@ test('CSS the page hands the browser is rewritten by the door\'s own pass, in a 
   // The same rule as the markup above, one format over: the door rewrote the sheets it fetched,
   // and everything the page hands the CSS engine afterwards goes through the same scanner.
   // Measured on Excalidraw before this existed: 230 `new FontFace` calls naming a font on the
-  // site's own CDN, none of them reaching the door, while the engine being replaced answered
-  // zero escapes on the same page.
+  // site's own CDN, none of them reaching the door.
   const page = asAPage();
   const bundle = page.__vtClient;
   assert.ok(page.vibetopRewriteCss && typeof page.vibetopRewriteCss.rewriteCss === 'function',
@@ -505,8 +504,7 @@ test('CSS the page hands the browser is rewritten by the door\'s own pass, in a 
 test('a frame the page makes for itself asks the door, in a page', () => {
   // The published bundle, not the module: the claim is that the *page's* install reaches a frame
   // the door never served, because Sentry reads `fetch` off such a frame and its envelopes were
-  // walking out of the door (3 per load on Excalidraw, `DIRECT`) while the engine being replaced —
-  // whose client runs in every frame — sent none.
+  // walking out of the door (3 per load on Excalidraw, `DIRECT`).
   const page = asAPage();
   const frame = page.innerFrame;
   assert.equal(frame.fetch, frame.nativeFetch, 'before the frame is reached, its fetch is its own');
@@ -557,8 +555,7 @@ test('a window with a document gets `document.cookie`, decoded out of the mirror
   // The wiring, not the shim: `cookie.test.js` proves the shim reads and writes the mirror,
   // and this proves the self-installing bundle actually installs it and that a page
   // therefore never sees a `__Host-…` name. The name below is the wire format the door
-  // already sends — nine `|`-fields after `__Host-`, the same shape
-  // `cookie-wire.test.cjs` pins for the old engine.
+  // already sends — nine `|`-fields after `__Host-`.
   const page = asAPage();
   assert.ok(page.__vtClient.installed.includes('document.cookie'),
     'the bundle installs it: ' + JSON.stringify(page.__vtClient.installed));
@@ -613,7 +610,7 @@ test('a page reads its own address and origin as the site\'s, and composes endpo
   for (const name of ['Document.URL', 'Document.documentURI', 'Node.baseURI', 'Window.origin', 'Document.domain'])
     assert.ok(bundle.installed.includes(name), name + ' should be installed: ' + JSON.stringify(bundle.installed));
   // The host a page *writes cookies with*: GitHub takes the `Domain=` of every cookie it sets out of this
-  // read, and on the native engine the answer was the realm's host, so every one of those writes was
+  // read, and the answer was the realm's host, so every one of those writes was
   // discarded. Through the installed bundle — concatenation order and all — it is the site's.
   assert.equal(page.document.domain, 'site.example', 'the site host, in a page: ' + page.document.domain);
   assert.throws(() => { page.document.domain = 'vt-proxy.example'; }, /non-registrable/,
@@ -646,7 +643,7 @@ test('a page handed its realm config asks a stranger for the stranger\'s bytes',
   // `realm-host.test.cjs` proves the digest agrees with the registry's; this proves the
   // bundle *uses* them — that a cross-origin `fetch` from a configured page is addressed at
   // the realm whose bytes it wants. That is the one thing the door refuses otherwise:
-  // `recover()`'s `Wrong realm host`, measured as the native column's CORS 403.
+  // `recover()`'s `Wrong realm host`, measured as a CORS 403.
   const realmHost = require('../realm-host.js');
   const key = Buffer.from('a sixteen byte context key').toString('base64url');
   const affixes = { prefix: 'https://bl-u1000-', suffix: '.vt-proxy.example:8080' };

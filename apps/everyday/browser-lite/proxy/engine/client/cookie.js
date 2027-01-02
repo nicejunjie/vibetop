@@ -3,7 +3,7 @@
   else root.vibetopCookie=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // `document.cookie`, seen from inside a realm page on the native engine.
+  // `document.cookie`, seen from inside a realm page.
   //
   // WHAT THIS IS FOR
   //
@@ -21,9 +21,9 @@
   // `__Host-<type>|<session>|<name>|<domain>|<path>|<expires>|<lastAccessed>|<maxAge>|<flags>`
   // — nine `|`-separated fields after `__Host-`, the names URI-encoded (so a name can
   // never contain `|` or `=`), the times base-36, the flags the JSON
-  // `{secure,sameSite,hostOnly}` hammerhead's patched sync format carries. That is the
-  // format the door already filters (`sync-cookie-policy.cjs`) and the jar already
-  // answers, so this shim reads and writes it rather than inventing one. The types:
+  // `{secure,sameSite,hostOnly}` JSON. That is the format the door already filters
+  // (`sync-cookie-policy.cjs`) and the jar already answers, so this shim reads and writes it
+  // rather than inventing one. The types:
   // `s` is the server's one-shot mirror copy, `w` a window copy of a folded server
   // cookie, `c`/`cw` a copy the page set, meant for the door to read off the outgoing
   // `Cookie` header. Values are stored percent-encoded for `%` and `;` — a raw `;`
@@ -62,14 +62,9 @@
   //
   // SameSite and Partitioned (a realm
   // is same-site by construction), `HttpOnly` (the server's filter, not the page's),
-  // and live cross-window notification (a `w` copy lands on the next read, which is
-  // what hammerhead does too). Workers get no `document` and are the caller's problem:
-  // `patch` reports `document.cookie` as skipped rather than faking it.
-  //
-  // And one thing the *server* still owes this shim: the native path drops `Set-Cookie`
-  // entirely (`native-request.cjs`), so no mirror arrives yet and the door does not yet
-  // read the tab's `Cookie` header. The page semantics below hold either way — that is
-  // the point of keeping the visible jar in memory.
+  // and live cross-window notification (a `w` copy lands on the next read). Workers get no
+  // `document` and are the caller's problem: `patch` reports `document.cookie` as skipped
+  // rather than faking it.
 
   const MIRROR=/^__Host-([scw]+)\|/;
   const FIELDS=9;
@@ -224,9 +219,8 @@
     }
 
     // The mirror name for a cookie. `flags` is carried through verbatim when a copy is
-    // re-written (an `s` copy re-spelled as `w` keeps the server's own flags), and
-    // built in hammerhead's exact field order otherwise, so the same write always
-    // produces the same name.
+    // re-written (an `s` copy re-spelled as `w` keeps the server's own flags), and built
+    // in the fixed field order otherwise, so the same write always produces the same name.
     function keyFor(name,options={}) {
       const cookie=Object.assign({domain:host,hostOnly:true,path:'/',expires:Infinity,maxAge:null,
         lastAccessed:now(),secure:false,sameSite:'',flags:undefined},options);
@@ -253,7 +247,7 @@
 
     // Fold the physical jar into the page's view. The raw string is remembered because
     // a page may poll `document.cookie` in a loop, and re-walking forty mirror copies
-    // on every poll is the freeze the old engine needed a patch for.
+    // on every poll would freeze the page.
     function sync() {
       const raw=nativeGet();
       if(raw===lastRaw)return;

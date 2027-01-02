@@ -116,7 +116,7 @@ test('a plain-HTTP policy refusal is an error, not a page',async()=>{
 });
 
 test('both engines\' error names are the ones page-error.cjs reads',()=>{
-  // The HTTPS voice (a refused CONNECT, tunnel-pool-patch.cjs) and the plain-HTTP
+  // The HTTPS voice (a refused CONNECT, tunnel-pool.cjs) and the plain-HTTP
   // voice (the egress answering the request itself) have to land on the same page.
   assert.equal(pageErrorBlock(new Error('Destination blocked (VT-BLOCKED:port)')),'port',
     'a block is not a failure to retry: the renderer picks its own text from this, not from the reason');
@@ -219,10 +219,9 @@ test('a body that is not read keeps its bytes, its encoding and its status',{tim
 
 // THE VERSION OF HTTP THE SITE IS DIALED IN
 //
-// Measured through Lite's own `/cdn-cgi/trace`, the two engines were identical on ip,
-// `tls=`, `kex=` and user agent and differed on one line — `http=http/2` for the engine
-// being replaced, `http=http/1.1` for this door — and that one line decided whether
-// Cloudflare answers a page or its managed challenge. So these tests pin the version, the
+// Measured through Lite's own `/cdn-cgi/trace`, one line decided whether Cloudflare answers a
+// page or its managed challenge: the HTTP version there (`http=http/2` or `http=http/1.1`).
+// So these tests pin the version, the
 // header block the version allows, and the two ways the answer comes back as HTTP/1.1: a
 // site that will not do h2 at the ALPN, and a stream refused before it was answered.
 //

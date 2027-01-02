@@ -198,8 +198,8 @@ test('the table holds URL properties and nothing else', () => {
 //
 // `img.srcset` is the URL a JavaScript-rendered page writes and the server's HTML pass never
 // saw. Left as the browser's own, every candidate in it is a raw site address: the door answers
-// 403 to a request it never admitted, which is what Figma's Community thumbnails did on the
-// native engine while the engine being replaced served them (measured 2026-12-30).
+// 403 to a request it never admitted, which is what Figma's Community thumbnails did
+// (measured 2026-12-30).
 const LISTS = table => table.filter(([, names]) => names.includes('srcset'));
 
 test('a candidate list the page assigns is translated candidate by candidate', () => {
@@ -220,8 +220,7 @@ test('a candidate list the page assigns is translated candidate by candidate', (
 test('a candidate URL that contains a comma stays one candidate', () => {
   // Why the splitter is the door's own module and not a `split(',')`: a CDN URL carries its own
   // commas (`/cdn-cgi/image/w=100,h=50,c_fill/…`), and cutting on each one turned a single
-  // thumbnail into three URLs the door had never heard of — the lesson `srcset-patch.cjs`
-  // records the vendored engine learning the hard way.
+  // thumbnail into three URLs the door had never heard of.
   const { shim, proto, attrs, element } = harness();
   shim.patchAll({ HTMLImageElement: { prototype: proto } }, LISTS(shim.table));
   const cdn = 'https://cdn.example/cdn-cgi/image/w=100,h=50,c_fill/https://site.example/x.png';
@@ -273,8 +272,8 @@ test('the URL-taking constructors go through the door too', () => {
   // `new EventSource(url)` and `new Audio(src)` are read by the browser's constructor
   // itself — no patched setter runs first — and on 2026-12-30 the sweep measured the
   // consequence: LaunchDarkly's stream asked `clientstream.launchdarkly.com` directly and
-  // its wall answered 403, where the engine being replaced (which overrides the same
-  // constructor and types the URL `e`) carries it through.
+  // its wall answered 403. Overriding the same constructor and typing the URL `e` carries it
+  // through.
   const realm = createRealm({ physical: HOST, destination: 'https://site.example/a/b', proxy: url });
   const EVENTSOURCE = codec.resourceTypeString({ isEventSource: true });
   const shim = createDomUrls({ realm, url, parse, eventsourceType: EVENTSOURCE });

@@ -151,7 +151,7 @@ test('a popstate to an address that is not ours leaves the realm alone', () => {
 });
 
 test('another frame\'s history is passed through untouched', () => {
-  // The shape `frame-history-guard.test.cjs` pins for the old engine: a history that
+  // The shape `frame-history-guard.test.cjs` pins: a history that
   // is not this window's own belongs to that frame's realm, so the site spelling
   // reaches the native method exactly as the page wrote it.
   const { realm, globals, calls } = harness();

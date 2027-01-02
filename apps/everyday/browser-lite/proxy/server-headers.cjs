@@ -2,10 +2,8 @@
 // The response headers Lite decides for every answer it gives the browser — a
 // proxied page, one of its own routes, or a refusal at the gate.
 //
-// This used to be Rammerhead's own header map, which meant the rewrite engine
-// decided what a Browser Lite response looks like. Both engines have to answer
-// with the same headers (a tab must not behave differently depending on which
-// one served it), so the gateway owns the map and applies it at its own door.
+// The gateway owns this map, so the rewrite engine does not decide what a Browser Lite
+// response looks like. A tab sees the same headers whatever served it.
 //
 // A policy is called with the value the response carried and returns what it
 // should carry; `undefined` removes the header.
@@ -15,12 +13,8 @@ const SERVER_HEADERS = {
   // wrong twice: it can name the realm host in a Referer, and a policy written
   // for the site's origin does not describe this one.
   'referrer-policy': () => 'strict-origin-when-cross-origin',
-  // Dropped rather than rewritten. Rammerhead's intent was to keep synchronous
-  // XHR alive (it rewrote the `sync-xhr` feature name), but the branch that
-  // serves the pipeline's header form called the policy without the value, so a
-  // proxied page has never carried a Permissions-Policy at all. Keeping it
-  // dropped is also the safer reading: `self`-scoped entries would deny features
-  // to an origin that is not the site's own.
+  // Dropped rather than rewritten. Keeping it would be the wrong reading:
+  // `self`-scoped entries would deny features to an origin that is not the site's own.
   'permissions-policy': () => undefined,
   'feature-policy': () => undefined,
   'cross-origin-embedder-policy': () => undefined,

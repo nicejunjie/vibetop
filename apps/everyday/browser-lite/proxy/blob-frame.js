@@ -8,7 +8,7 @@
   // scripts ran without the engine, its addresses went nowhere and its messages
   // were dropped. Give the frame the same page as srcdoc, which the engine
   // knows. A srcdoc wins over src, so src keeps the address the page reads back.
-  // The native engine rewrites markup as text: it asks `page` and marks the frame `vt-blob`.
+  // The engine rewrites markup as text: it asks `page` and marks the frame `vt-blob`.
   // `read(url)` gives {type,text} or null; `remove(el)` drops a srcdoc of ours.
   return function createBlobFrames({read,remove}) {
     const ours=new WeakSet(),isFrame=el=>/^iframe$/i.test(el&&el.tagName||'');

@@ -347,7 +347,7 @@
 
     // `document.referrer`, which the browser answers in realm currency: the referring page's whole
     // proxy address, session and signed capability included. The rule is Lite's own and the same on
-    // both engines — a proxied referrer reads as the page it stands for, anything else as nothing,
+    // a proxied referrer reads as the page it stands for, anything else as nothing,
     // so a tab opened from Lite's UI reads like a typed address (`engine/client/referrer-shim.js`).
     // Like the cookie shim it needs a `document`, and a worker is a skipped line rather than a throw.
     const referrer = globals.document ? createReferrerShim({document: globals.document, parse: codec.parseProxyUrl}) : null;
@@ -366,7 +366,7 @@
     // whole proxy URL for a realm document — and analytics code validates it as the site's entry
     // address: measured 2026-12-30, ChatGPT's `page-view` telemetry answered `400 Invalid app entry
     // URL` to the realm host where the engine being replaced, recording the site address, got a 204.
-    // Only the navigation entry is translated; resource entries answer proxy URLs on both engines.
+    // Only the navigation entry is translated; resource entries answer proxy URLs.
     const performanceShim = createPerformanceShim({resolve: readAsDestination});
 
     // Subresource Integrity (`engine/client/sri-shim.js`). The door's HTML pass has already renamed
@@ -648,13 +648,10 @@
     // The builder handed over is the bundle's own `url`, not `codec.proxyUrl`: a URL the bridge
     // builds then carries this document's session, window and realm exactly as a rewritten
     // `<img src>` does. The bridge's own wrapper (`window.overrideGetProxyUrl`) is applied on
-    // top of it at call time, which is what the old engine does to the same read — its
-    // `utils.url.getProxyUrl` is a getter over a function whose last step is the very binding
-    // that global reassigns — so the two engines answer a wrapped call the same way.
+    // top of it at call time.
     const seam = parent ? null : globals.__vtEngine;
     if (seam && typeof seam.bindUrl === 'function') seam.bindUrl({
-      // Resolved first, because the old engine's builder resolves too: the codec reads a
-      // destination as written, and `/x/y` handed to it would come out as a proxy URL whose
+      // Resolved first: the codec reads a destination as written, and `/x/y` handed to it would come out as a proxy URL whose
       // destination is `/x/y` — a URL the door would refuse rather than a mistake.
       getProxyUrl: (destination, options) => url(resolveUrlAsDest(destination), options),
       parseProxyUrl: codec.parseProxyUrl,
@@ -685,7 +682,7 @@
     };
 
     // The engine has started, which on the path this replaces is the moment that engine's
-    // client drains `window.rammerheadStartListeners` — after its own runtime is in place,
+    // client drains `window.vibetopStartListeners` — after its own runtime is in place,
     // before the page's first script. Lite's page code waits for exactly this to install the
     // tab's history journal, hook link targets and report the first `{action:'ready'}`, so an
     // installer that installed everything and never said so left a page that worked and told

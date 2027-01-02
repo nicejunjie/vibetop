@@ -9,30 +9,23 @@
 //                        text, or bytes to pass through?
 //   charsetOf(...)     — which encoding do the bytes claim, and by whose authority?
 //
-// The answers are the old engine's, reproduced deliberately (see the parity test):
-// a page that one engine decodes as UTF-8 and the other as ISO-8859-1 is a page
-// with mojibake on one realm, and a response one engine treats as a document and
-// the other as bytes is a page that never renders.
+// Changing an answer changes what a page looks like: a wrong charset is mojibake, and a
+// response read as bytes instead of a document never renders.
 //
-// WHAT IS DELIBERATELY DIFFERENT
-//
-// `resourceKind` returns one answer. The old engine keeps a bag of independent
-// booleans (`isCSS`, `isScript`, `isManifest`, `isHls`, `isPage`), which is fine for
-// a pipeline that asks each processor separately, and awkward for everything else:
-// a `text/css` body that was requested by a `<script>` tag satisfies two of them.
-// The precedence below is stated once, in order, so the answer is a fact rather
+// `resourceKind` returns one answer. A bag of independent booleans (`isCSS`, `isScript`,
+// `isManifest`, `isHls`, `isPage`) would be fine for a pipeline that asks each processor
+// separately, and awkward here: a `text/css` body requested by a `<script>` tag satisfies
+// two of them. The precedence below is stated once, in order, so the answer is a fact rather
 // than a question of which processor asks first.
 //
-// The MIME lists are the old engine's, including the parts of it that are
-// surprising: `text/xml` and `application/xml` count as *pages* (so an XML feed is
+// The MIME lists keep some surprising entries on purpose: `text/xml` and `application/xml` count as *pages* (so an XML feed is
 // parsed and rewritten rather than shown as text), `text/javascript1.4` counts as a
 // script, and a response with no `Content-Type` at all counts as text.
 //
-// `charsetOf` keeps the old engine's priority ladder — a BOM beats the header, the header beats a
-// `<meta>` — but not its decoder: Node's `TextDecoder` speaks the WHATWG label table, so
-// `normalizeLabel`/`decoderFor` accept what a site writes (`UTF-8`, `utf8`, `x-sjis`) and fall back
-// to UTF-8 on a label no browser knows either. The old engine shipped a label table and a
-// conversion library for the same reason. Where *nothing* speaks, the ladder ends in two answers
+// `charsetOf` ranks its answers: a BOM beats the header, and the header beats a `<meta>`.
+// Decoding uses Node's `TextDecoder`, which speaks the WHATWG label table, so
+// `normalizeLabel`/`decoderFor` accept what a site writes (`UTF-8`, `utf8`, `x-sjis`) and fall
+// back to UTF-8 on a label no browser knows either. Where *nothing* speaks, the ladder ends in two answers
 // rather than one, because a script and a document have different defaults (`DEFAULT_CHARSET`
 // below says why).
 
@@ -42,9 +35,7 @@ const SCRIPT_MIMES = ['application/ecmascript', 'application/javascript', 'appli
   'text/javascript1.3', 'text/javascript1.4', 'text/javascript1.5', 'text/jscript', 'text/livescript',
   'text/x-ecmascript', 'text/x-javascript'];
 const HLS_MIME = /^\s*(application|audio)\/(vnd\.apple\.mpegurl|x-mpegurl|mpegurl)\s*(;|$)/i;
-// The value is the parameter, so it ends at the next `;`. The engine being replaced
-// matches `(.+)(?:;|$)`, which is greedy: `charset=UTF-8; foo=bar` answers
-// `UTF-8; foo=bar` there, and this is one of the differences the parity test pins.
+// The value is the parameter, so it ends at the next `;`: `charset=UTF-8; foo=bar` gives `UTF-8`.
 const CONTENT_TYPE_CHARSET = /(?:^|;)\s*charset=([^;]+)/i;
 // Unquoted, the value ends at the tag's own `>` (docs.docker.com, as minifiers write it).
 const META_CHARSET = /charset\s*=\s*['"]?\s*([^\s;"'>]*?)\s*(?:\/?>|[\s;"'])/i;
@@ -55,15 +46,11 @@ const BOMS = [['utf-8', [0xEF, 0xBB, 0xBF]], ['utf-16le', [0xFF, 0xFE]], ['utf-1
 //
 // And it is a *markup* rule, which is why the ladder ends in two answers rather than one. A
 // script, a stylesheet or a playlist that declares nothing is read as UTF-8 by every current
-// browser, because the language says so — and the cost of guessing ISO-8859-1 there is not a
-// garbled comment: the pipeline decodes with the guessed label and re-encodes as UTF-8, so a
-// UTF-8 file comes back double-encoded, and any non-ASCII byte outside a string becomes a
-// different character. GitHub's `96683-*.js` is the measured case — a Mac keymap whose keys are
-// bare non-ASCII identifiers, one of them the ligature `ﬂ` — where the double-encode wrote that
-// identifier as `ï¬‚`, `¬` being no one's identifier character, and the browser answered
-// `Invalid character '¬'`: a 467 KB chunk lost, on a page whose HTML and URLs were fine. The
-// engine this replaces reads a script as UTF-8 (`ctx.payload.toString()`), so the guess is a
-// divergence, not a parity.
+// browser, because the language says so. Guessing ISO-8859-1 there garbles the file: the
+// pipeline decodes with the guessed label and re-encodes as UTF-8, so a UTF-8 file comes back
+// double-encoded. GitHub's `96683-*.js` is the measured case: a keymap whose keys are bare
+// non-ASCII identifiers, one of them the ligature `ﬂ`. It was written as `ï¬‚`, and the browser
+// answered `Invalid character '¬'`: a 467 KB chunk lost, on a page whose HTML and URLs were fine.
 const DEFAULT_CHARSET = 'iso-8859-1';
 const UTF8_KINDS = new Set(['script', 'css', 'hls']);
 const PRIORITY = {bom: 3, contentType: 2, url: 1, meta: 1, none: 0};
@@ -95,17 +82,15 @@ function resourceKind({contentType = '', accept = '', requested = null, isAjax =
   return 'raw';
 }
 
-// True when the body is worth reading as text at all — the old engine's
-// `requireProcessing` for the parts of it that classification decides.
+// True when the body is worth reading as text at all.
 function isTextual(kind) {
   return kind !== 'raw';
 }
 
 // A label is case-insensitive and has a canonical name, and the platform already
 // keeps the table: `TextDecoder` rejects what a browser could not honour and names
-// what it can (`utf8` and `UTF-8` are `utf-8`, `x-sjis` is `shift_jis`). The engine
-// being replaced ships a label table of its own for the same job, and rejects a
-// quoted value with it — `charset="UTF-8"` is no declaration there.
+// what it can (`utf8` and `UTF-8` are `utf-8`, `x-sjis` is `shift_jis`). Quotes are stripped
+// first, so `charset="UTF-8"` is a declaration.
 function normalizeLabel(label) {
   const value = String(label === null || label === undefined ? '' : label).trim().replace(/^"(.*)"$/,'$1').replace(/^'(.*)'$/,'$1').trim();
   if (!value) return null;
@@ -165,9 +150,8 @@ function charsetOf({contentType = '', url = '', meta = null, bytes = null, reque
   }
   const declared = charsetFromContentType(contentType);
   if (declared) return {charset: declared, priority: PRIORITY.contentType};
-  // A `?charset=` on the destination URL is the old engine's escape hatch for a
-  // site that lies about its encoding, and it outranks a `<meta>` for the same
-  // reason the header does: it was written by whoever knows the truth.
+  // A `?charset=` on the destination URL is the escape hatch for a site that lies about its
+  // encoding. It outranks a `<meta>` for the same reason the header does: whoever wrote it knows the truth.
   const fromUrl = normalizeLabel(url ? new URL(url, 'http://placeholder.test').searchParams.get('charset') : null);
   if (fromUrl) return {charset: fromUrl, priority: PRIORITY.url};
   const declaredMeta = normalizeLabel(meta);

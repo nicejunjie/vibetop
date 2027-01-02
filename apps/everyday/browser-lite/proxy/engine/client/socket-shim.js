@@ -12,12 +12,10 @@
   // door is both a privacy hole and a dead request on the links Lite exists for. So a raw
   // `new WebSocket('wss://site/socket')` on a realm page does not escape — it dies at the
   // wall, silently to the page's `onerror`. That is not a hypothetical: on 2026-12-30 the
-  // operator could not chat in ChatGPT on the native engine, and the log showed the door
+  // operator could not chat in ChatGPT, and the log showed the door
   // *delivering* the conversation's `200 text/event-stream` while the page aborted its own
   // read four seconds later — with `wss://ws.chatgpt.com` refused by that CSP within the
   // second before it. The site's conduit is a socket; a browser without it has no chat.
-  // The engine being replaced answers this by overriding the same constructor and typing the
-  // URL `w`, and its sockets carry through.
   //
   // THE WIRE FORMAT (measured, not invented — see the design decision "a native WebSocket is
   // dialled from a URL whose destination says `http`")
@@ -28,10 +26,9 @@
   // destination (`wss:`→`https:`, `ws:`→`http:`) plus the codec's `w` type flag, and the
   // scheme is re-derived where it is acted on: the door's `upgrade()` maps `https:` to
   // CONNECT-then-talk and `http:` to an absolute-form `ws://` request line. `reqOrigin` rides
-  // the descriptor's positional slot for a socket, as the old engine's own upgrade line shows
-  // (`…!w!a.source-one.test/http://a.source-one.test/socket`); nothing on the native door
+  // the descriptor's positional slot for a socket, ; nothing on the door
   // reads it today — the gate demands the browser's native `Origin` — but it is what the
-  // format says a socket carries, and the parity tests read URLs, not intentions.
+  // format says a socket carries.
   //
   // WHY THE READS COME BACK AS SOCKETS
   //

@@ -6,7 +6,7 @@
       (root.vibetopSrcset||{}).splitCandidates,(root.vibetopSrcset||{}).handleRefresh);
 })(typeof window==='object'?window:globalThis,function(rewriteCss,rewriteJs,splitCandidates,handleRefresh){
   'use strict';
-  // HTML rewriting for the native engine: the URL-bearing attributes of a document,
+  // HTML rewriting for the engine: the URL-bearing attributes of a document,
   // the URLs inside `style` attributes and `<style>` bodies, and nothing else.
   //
   // `rewriteHtml(html, {url, style, script, baseUrl})`
@@ -34,14 +34,11 @@
   // It is a scanner over the author's bytes, not a parser: it does not re-serialise,
   // so a page keeps its unquoted attributes, its omitted quotes, its case and its
   // whitespace, and the diff between fetched and served HTML stays small enough to
-  // read. It adds nothing to the document — no second attribute per URL, no injected
-  // bootstrap nodes — because those are the old engine's way of remembering what the
-  // author wrote, and a proxy whose URLs carry their own destination can decode it
-  // in the client instead. That is the payload this engine exists to remove; the
-  // trade it makes is `getAttribute('href')`: the client's attribute shim answers the
-  // destination — the site address — rather than the author's relative spelling. That is
-  // settled now, not pending: `engine/client/dom-urls.js` virtualises the pair, and its
-  // not-a-request guard is why a `javascript:` href stays as written.
+  // read. It adds nothing to the document: no second attribute per URL, no injected
+  // bootstrap nodes. A proxy URL already carries its own destination, so the client can
+  // decode it instead. The trade: `getAttribute('href')` answers the destination (the site
+  // address), not the author's relative spelling. `engine/client/dom-urls.js` virtualises the
+  // pair, and its not-a-request guard is why a `javascript:` href stays as written.
   //
   // A `<script>` **body** is this pass's, and hands it to `rewrite-js` rather than reading it as
   // markup: a document's inline module is not a request the door could rewrite on its own way out,
@@ -53,22 +50,15 @@
   // and rewriting it would parse JSON as JavaScript and edit a string the page compares against.
   //
   // `srcdoc` is a nested document, handed whole to the caller's `srcdoc` (unescaped, and escaped again
-  // on the way back). An importmap's values are URLs the browser
-  // fetches, so they now have a pass of their own (`rewriteImportMap`) rather than a gap.
-  // `<template>` is *not* on that list,
-  // which is the one place this design beats the one it replaces: parse5 keeps a template's
-  // children in `content` rather than `childNodes`, so the old engine had to be patched to walk
-  // them at all (`template-patch.cjs`, whose reason for existing was ad markup cloned in with
-  // native DOM methods), while a scanner reads them as the markup they are in the bytes.
-  // `rewrite-html.test.js` pins both halves of that sentence.
+  // on the way back). An importmap's values are URLs the browser fetches, so they have a pass of their
+  // own (`rewriteImportMap`). `<template>` content is markup in the bytes, so it is rewritten like the rest.
   //
   // THE ATTRIBUTE TABLE
   //
-  // Is the set the deployed engine rewrites, including what Browser Lite patched on
-  // top of it: `poster` (a video's poster is a URL the engine did not know),
+  // The attributes whose value is a URL: also `poster` (a video's poster),
   // `imagesrcset` on `<link rel=preload>` (responsive preloads), `src` on `<track>`
   // (captions), and `href` on the SVG elements that use it as a resource reference.
-  // `ping` is deliberately absent: it is a beacon, and the deployed engine drops it.
+  // `ping` is deliberately absent: it is a beacon, and it is not proxied.
   //
   // WHAT THE AUTHOR WROTE
   //
@@ -78,20 +68,17 @@
   // `/next` and `https://site.example/next` are the same address. So a changed value keeps its
   // original beside it (`vt-href="/next"`), and the page's reads and selectors go there
   // (`dom-urls.js`, `rewriteSelector` in `rewrite-css.cjs`, and `restore` here for markup read back).
-  // The engine being replaced keeps `href-hammerhead-stored-value` for the same reason.
   //
   // WHY IT IS A UMD FACTORY, AND WHY ITS THREE HELPERS ARRIVE AS ARGUMENTS
   //
-  // The door requires this file; a page needs the same scanner, because a document's HTML
-  // is not the only markup a browser is handed — `el.innerHTML = markdownToHtml(text)` runs
-  // the parser at runtime, and a URL the door never saw is fetched before any script can
-  // notice (`engine/client/html-sink.js`). With no build step, one file for both runtimes
-  // means this shape, and it means the helpers cannot `require` themselves in: the page has
-  // no module system, so the concatenation order hands them over as arguments instead.
+  // The door requires this file, and so does a page: `el.innerHTML = markdownToHtml(text)` runs
+  // the parser at runtime, and a URL the door never saw is fetched before any script can notice
+  // (`engine/client/html-sink.js`). With no build step, one file serves both runtimes. The helpers
+  // arrive as arguments, because the page has no module system to `require` them from.
   //
-  // `rewriteJs` is the one the page build does not ship: the JS pass carries a parser, and the
-  // payload this engine exists to remove is exactly that kind of bundle. The page's sink hands in
-  // `js-helpers.js`'s `code` instead, which fetches the pass the first time a string needs it.
+  // The page does not ship `rewriteJs`: the JS pass carries a parser, too heavy for every page.
+  // The page's sink hands in `js-helpers.js`'s `code` instead, which fetches the pass the first
+  // time a string needs it.
 
 
 
@@ -111,15 +98,14 @@
     embed: ['src'],
     video: ['src', 'poster'],
     audio: ['src'],
-    // `formaction` on a submit button *or* an image input — the old engine treats both
-    // as URLs, and `dom-attribute-parity.test.cjs` is what caught the second one here.
+    // `formaction` on a submit button *or* an image input: both are URLs.
     input: ['src', 'formaction'],
     object: ['data'],
     form: ['action'],
     button: ['formaction'],
     html: ['manifest'],
-    // SVG resource references: `<use href="/icons.svg#x">` is how React and ChatGPT
-    // render icons, and leaving it as the site path asked the realm itself.
+    // SVG resource references. `<use href="/icons.svg#x">` is how React and ChatGPT draw icons;
+    // left alone, it would ask the realm itself.
     use: ['href', 'xlink:href'],
     svg: ['href', 'xlink:href'],
   };
@@ -136,9 +122,7 @@
   // measured 2026-12-30 on cloudflare.com, epicgames.com and centinel-analytica.com,
   // whose page errors read `Cannot load script due to integrity mismatch` and whose
   // pages never title themselves. The value is kept under a name the browser does not
-  // enforce so the page can still read it back; the engine being replaced makes the
-  // same move (`_processIntegrityAttr` removes `integrity` and stores it as
-  // `data-hammerhead-integrity`, for these same two tags).
+  // enforce so the page can still read it back.
   const RENAME_ATTRIBUTES = {
     script: {integrity: 'data-vt-integrity'},
     link: {integrity: 'data-vt-integrity'},
@@ -177,8 +161,7 @@
    * `decodeEntities` runs on the way in, so a value handed to the scanner is decoded text and
    * a value spliced back out has to be re-encoded or the markup means something else than it
    * did: a destination's `&` serialises as `&amp;` (which is what the browser's own
-   * serialisation writes, and what the engine being replaced answers — measured on GitHub,
-   * whose badge URL carries one). Four characters, because those are the four that can end an
+   * serialisation writes; measured on GitHub, whose badge URL carries one). Four characters, because those are the four that can end an
    * attribute value or open a tag; everything else a URL can hold is inert here.
    */
   function encodeAttributeValue(value) {
@@ -216,15 +199,13 @@
     return {name: html.slice(nameStart, nameEnd), value: html.slice(i, stop), valueStart: i, valueEnd: stop, end: stop};
   }
 
-  // A srcset candidate list is split by `engine/srcset.cjs`, the same parser the old engine is
-  // patched with (see `srcset-patch.cjs`): one browser rule, one implementation, so the two
-  // engines cannot disagree about which commas are inside a URL.
+  // A srcset candidate list is split by `engine/srcset.cjs`: one browser rule, one implementation,
+  // shared with the page, so the two cannot disagree about which commas are inside a URL.
 
 
   function rewriteAttributeValue(value, where, url) {
     if (CANDIDATE_LIST_ATTRIBUTES.has(where.attribute)) {
-      // Rejoined the way the deployed engine rejoins it — `url descriptors, url2` —
-      // because a page that asks for a candidate list gets one back.
+      // Rejoined as `url descriptors, url2`, because a page that asks for a candidate list gets one back.
       return splitCandidates(decodeEntities(value))
         .map(([candidate, descriptors]) => url(candidate, {...where, candidate: true}) + (descriptors ? ` ${descriptors}` : ''))
         .join(', ');
@@ -336,8 +317,6 @@
   // base *before* it rewrites, which is what this pre-scan is for. It walks the same scanner
   // `rewriteHtml` walks (a comment is text, a doctype ends at `>`, a raw-text element runs to
   // its close tag) because a `<base>` inside a comment, or inside a `<textarea>`, is not a
-  // base. The engine being replaced pre-scans the parsed tree for the same fact
-  // (`PageProcessor` takes the first base element's href as the page's baseUrl).
   function firstBaseHref(html) {
     if (!html || typeof html !== 'string') return null;
     let i = 0;

@@ -267,11 +267,10 @@ test('the real vt-chrometls splices TLS with the engine\'s ALPN',{timeout:30000}
 });
 test('a site that cannot be reached is reported by what happened',async()=>{
  const http=require('node:http'),{EventEmitter}=require('node:events'),{pageErrorReason}=require('./page-error.cjs');
- const {engineRequire}=require('./engine.cjs');
- const {vtTunnelAgentFor}=engineRequire('testcafe-hammerhead/lib/request-pipeline/destination-request/agent.js');
+ const {createTunnelPool,BROWSER_TLS}=require('./tunnel-pool.cjs'),agentFor=createTunnelPool(BROWSER_TLS);
  const reason=async options=>{const p=new EgressProxy({interfaces:()=>({}),...options}),url=new URL(await p.listen());
   const proxy={hostname:url.hostname,port:url.port,authHeader:'Basic '+Buffer.from(url.username+':'+url.password).toString('base64')};
-  try {return pageErrorReason(await new Promise((resolve,reject)=>require('node:https').request({host:'public.example',port:443,agent:vtTunnelAgentFor(proxy,'public.example:443')},reject).on('error',resolve).end()));}
+  try {return pageErrorReason(await new Promise((resolve,reject)=>require('node:https').request({host:'public.example',port:443,agent:agentFor(proxy,'public.example:443')},reject).on('error',resolve).end()));}
   finally {await p.close();}};
  const refuse=()=>{const s=new EventEmitter();s.setTimeout=()=>{};s.destroy=()=>{};queueMicrotask(()=>s.emit('error',Object.assign(new Error('x'),{code:'ECONNREFUSED'})));return s;};
  assert.equal(await reason({resolve:async()=>[{address:'8.8.8.8',family:4}],connect:refuse}),'The site refused the connection.');

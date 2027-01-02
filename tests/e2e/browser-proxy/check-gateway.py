@@ -15,9 +15,6 @@ from playwright.async_api import async_playwright, expect
 # model was under test. It is now this file's own decision, and `VT_REALM_TEST=0` is how a caller
 # asks for the legacy model (the fixture's own truthiness would read `0` as on, hence `''`).
 REALM = os.environ.get('VT_REALM_TEST', '1') == '1'
-# Which engine answers the door, reported in the verdict so a two-engine parity run says which
-# column it printed. Not `check-workers.py --native`, which means *no rewriting at all*.
-PROXY_ENGINE = os.environ.get('VT_BROWSER_ENGINE', 'hammerhead')
 
 async def main():
     engine = sys.argv[1]
@@ -27,8 +24,8 @@ async def main():
     browser = None
     # Collected before the try so the `finally` below can report them even when the run died
     # early — which is exactly when they matter. A failed assertion says what the page did not
-    # show; only the page errors say *why*, and under VT_BROWSER_ENGINE=native the first failure
-    # is a missing rewrite whose cause is a throw three frames away from the assertion.
+    # show; only the page errors say *why*: the first failure
+    # is often a missing rewrite whose cause is a throw three frames away from the assertion.
     errors, outbound, passed = [], [], False
     try:
         config = json.loads(await asyncio.wait_for(proc.stdout.readline(), 15))
@@ -66,12 +63,8 @@ async def main():
                 print('NATIVE PROBE', await frame.locator('body').evaluate('''()=>{const n=window.__vtEngine.nativeMethods; n.documentCookieSetter.call(document,'vt_probe=one;Path=/;SameSite=None;Secure');return n.documentCookieGetter.call(document);}'''), flush=True)
             await expect(frame.locator('#data')).to_contain_text('visible_a=value_a')
             # The engine's own client script: content-versioned so an already-open tab picks up a
-            # new one, and admitted by the door without document proof. One assertion covers both
-            # engines on purpose — the old one serves hammerhead.js/rammerhead.js, ours serves its
-            # single bundle at `/__vt/engine/client.js?v=<etag>` — because that shape is a
-            # requirement on any engine, not a habit of one of them.
-            engine_scripts=[url for url in outbound if '/hammerhead.js?' in url or '/rammerhead.js?' in url
-                            or '/__vt/engine/client.js?' in url]
+            # new one, and admitted by the door without document proof.
+            engine_scripts=[url for url in outbound if '/__vt/engine/client.js?' in url]
             assert engine_scripts and all('?v=' in url and 'document=' not in url for url in engine_scripts), engine_scripts
             assert await frame.locator('#image').evaluate('(e)=>e.complete && e.naturalWidth') == 80
             assert await frame.locator('#cross-image').evaluate('(e)=>e.complete && e.naturalWidth') == 80
@@ -191,14 +184,10 @@ async def main():
             }''')
             await child.locator('body').evaluate('''()=>{
                 const native=window.__vtEngine.nativeMethods;
-                native.postMessage.call((window.vibetopUnwrapWindow||(w=>w))(window.parent),window.vibetopUnwrapWindow?'forged-origin':{
-                    type:'hammerhead|user-msg',message:'forged-origin',
-                    originUrl:'http://a.source-one.test',targetUrl:'*'
-                },'*');
+                native.postMessage.call((window.vibetopUnwrapWindow||(w=>w))(window.parent),'forged-origin','*');
             }''')
             await expect(frame.locator('#message')).to_have_text('http://b.source-two.test')
-            # Observe the native envelope, bypassing the receiving engine's
-            # voluntary target filtering. Wrong-origin data must never arrive.
+            # Observe what the browser itself delivers. Wrong-origin data must never arrive.
             if os.environ.get('VT_BROWSER_DIAGNOSTICS'):
                 for target in [frame,child]:
                     await target.locator('body').evaluate('''()=>{
@@ -210,9 +199,7 @@ async def main():
             await child.locator('body').evaluate('''()=>{
                 const n=window.__vtEngine.nativeMethods;window.nativePayloads=[];
                 n.addEventListener.call(window,'message',event=>{
-                    const data=n.messageEventDataGetter.call(event);
-                    // The native engine sends the page's own message, with no envelope around it.
-                    const sent=window.vibetopUnwrapWindow?data:data?.type==='hammerhead|user-msg'&&data.message;
+                    const sent=n.messageEventDataGetter.call(event);
                     if(typeof sent==='string') {
                         window.nativePayloads.push(sent);
                         document.getElementById('message').textContent=JSON.stringify(window.nativePayloads);
@@ -300,33 +287,17 @@ async def main():
                 assert [r['origin'] for r in chain[:2]]==['http://a.source-one.test','null'],chain
                 assert 'private_a=secret_a' in chain[-1]['cookie'],chain
                 assert 'strict_a=' not in chain[-1]['cookie'],chain
-            # Two page errors are the engine's, not the page's, and every message
-            # assertion above still passed for both:
-            #  - WebKit emits the deliberately denied CORS request as a page error
-            #    even though the fixture catches its rejection;
-            #  - WebKit denies a cross-realm frame read, and hammerhead walks
-            #    `window.parent` unguarded (getTopSameDomainWindow) when a message
-            #    arrives from another realm, so its own listener throws.
-            # Both are tolerated only while every JavaScript frame of the throw is
-            # inside hammerhead.js: the moment page code is on the stack, a lost
-            # message would look exactly like this, so it fails. (design-decisions)
-            # `__vt/engine/client.js` is named beside hammerhead.js because it is the same fact for
-            # the other engine: its own frame, not the page's. It is not a free pass — under
-            # VT_BROWSER_ENGINE=native a throw inside the realm shim is still this suite's own bug,
-            # and the tolerance exists so a browser's own quirk cannot fail a message assertion.
-            def engine_only(error):
-                frames=[part.split(' (')[-1].rstrip(')') for part in error.split('    at ')[1:]]
-                return bool(frames) and all('hammerhead.js' in frame or '__vt/engine/client.js' in frame for frame in frames)
+            # WebKit emits the deliberately denied CORS request as a page error even though the
+            # fixture catches its rejection.
             def tolerated(error):
-                if '/cors-deny' in error and 'access control checks' in error: return True
-                return 'Blocked a frame with origin' in error and engine_only(error)
+                return '/cors-deny' in error and 'access control checks' in error
             unexpected = [error for error in errors if not tolerated(error)]
             assert not unexpected, unexpected
             escaped = [url for url in outbound if urlsplit(url).scheme in ('http','https','ws','wss')
                        and not urlsplit(url).hostname.endswith('.vt-proxy.example.com')]
             assert not escaped, escaped
             passed = True
-            print(json.dumps({'engine':engine,'proxyEngine':PROXY_ENGINE,'status':'PASS','checks':['interaction','images','cookie isolation','CORS','anonymous modules','storage isolation','nested and blank frames','transferable messages','classic and blob workers','upload','download','navigation']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['interaction','images','cookie isolation','CORS','anonymous modules','storage isolation','nested and blank frames','transferable messages','classic and blob workers','upload','download','navigation']}))
             await browser.close()
             browser = None
     finally:

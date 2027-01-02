@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {clientBundleSource,clientBundlePath,CLIENT_BUNDLE,UMD}=require('./native-client.cjs');
 
-// The gateway serves the native engine's client bundle as one script, built at boot from
+// The gateway serves Lite's client bundle as one script, built at boot from
 // the files the engine names. These are the three things that can go wrong with that: a
 // file missing from the deploy, a file that is not a UMD factory (so concatenation leaks
 // its variables into the page), and the route and the bundle's own list disagreeing about

@@ -1,14 +1,13 @@
 'use strict';
-// The native engine's request pipeline: fetch a destination, find out what came back,
+// The engine's request pipeline: fetch a destination, find out what came back,
 // read it in the encoding it claims, rewrite its URLs, and hand the gateway something
 // it can answer with.
 //
 // WHAT THIS IS NOT
 //
 // Not the door. Admission, realm mapping, the `/__vt/*` routes and the response-header
-// policy stayed at the gateway in Milestone 0 precisely so that an engine swap could not
-// change what a tab sees (`server-headers.cjs` is applied there, to both engines), and
-// the cookie jar is the gateway's too. This is the part between the door and the wire:
+// policy stay at the gateway, so nothing the engine does can change what a tab sees
+// (`server-headers.cjs` is applied there), and the cookie jar is the gateway's too. This is the part between the door and the wire:
 // three of the engine's four jobs, in the order they have to happen.
 //
 // THE ORDER, AND WHY
@@ -19,16 +18,14 @@
 // matters at all (bytes have none); `charset` before `decode`, because decoding is the
 // one step that cannot be undone; `decode` before `rewrite`, because a URL in a body
 // read as the wrong encoding is not a URL. The last step is a decision rather than a
-// consequence: everything the native engine rewrites leaves as UTF-8, with the header
+// consequence: everything the engine rewrites leaves as UTF-8, with the header
 // saying so, so a tab never depends on a `<meta>` surviving a rewrite it did not write.
 //
 // THE ONE TWO-PASS STEP
 //
-// A `<meta charset>` can outrank nothing having said anything, but it can only be read
-// after decoding — which is why the old engine restarts its page pass when it finds one
-// (`RESTART_PROCESSING`). This does the cheaper version of the same trick: decode with
-// what the header and the bytes said, look at the head of *that*, and re-decode only if
-// a meta outbids it. A page whose declared encoding is wrong is rare; a page that
+// A `<meta charset>` can only be read once the text is decoded. So the pipeline decodes with
+// what the header and the bytes said, looks at the head of *that*, and re-decodes only if a
+// meta outbids it. A page whose declared encoding is wrong is rare; a page that
 // declares its encoding only in a meta is not.
 
 const {isUtf8} = require('node:buffer');
@@ -37,7 +34,7 @@ const {injectScripts, dropMetaPolicy, stopChallenge} = require('./engine/inject.
 const {decodeBody, DECODERS} = require('./native-upstream.cjs');
 const {WORKLET_PRELUDE} = require('./engine/rewrite-js.cjs');
 const {viewerKind, textPage, mediaPage} = require('./viewer.cjs');
-const {rewritePlaylist} = require('./hls-patch.cjs');
+const {rewritePlaylist} = require('./hls.cjs');
 const {handleRefresh} = require('./engine/srcset.cjs');
 
 // One turn of the event loop, as a promise.
@@ -219,9 +216,8 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
     // decoder for but cannot undo is a failure — rewriting corrupt bytes as if they were
     // text would call the result a page. An encoding it has never *heard* of is something
     // else: `Content-Encoding: none` is a real server's spelling of "not encoded", a plain
-    // browser ignores the word and reads the bytes, and the engine being replaced delivers
-    // such a body today — refusing it here answered Desmos's telemetry beacon with a 500
-    // (measured 2026-12-30) while the old column was silent. So an unknown token passes
+    // browser ignores the word and reads the bytes. Refusing such a body answered Desmos's
+    // telemetry beacon with a 500 (measured 2026-12-30). So an unknown token passes
     // through with its header and its bytes, and only a body that was actually undone loses
     // them.
     const undone = DECODERS[transfer] ? transfer : '';

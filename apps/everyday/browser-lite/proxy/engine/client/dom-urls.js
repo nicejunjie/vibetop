@@ -4,7 +4,7 @@
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
   // The URL properties of the elements that have them: `a.href`, `img.src`,
-  // `form.action`, `video.poster` — the client half of the native engine's URL story.
+  // `form.action`, `video.poster` — the client half of the engine's URL story.
   //
   // WHAT THIS IS FOR
   //
@@ -45,8 +45,7 @@
   // the try page builds its sandbox with `document.createElement('iframe')` and
   // `frame.src = 'sandbox.html'`, so its document was served with `nested=0`, believed
   // it owned the tab, and answered for itself to Lite instead of to the page that
-  // created it. The engine being replaced has the token on its client-side `src` setter,
-  // which is why the same page works there.
+  // created it.
   //
   // The rule therefore lives in `table`, next to the interface it belongs to, as
   // `{iframe: true}` — a fact about the construct, in the same words
@@ -82,8 +81,7 @@
   // the same one-line entry once it is measured, and each changes what the door believes
   // a request is, so none is added on the strength of the iframe measurement. The
   // mechanism is here for them: `where` reaches `attributeFor` from all three write
-  // paths, and `dom-attribute-parity.test.cjs` is where a table that has drifted from
-  // the server's rule starts failing.
+  // paths.
   //
   // THE ATTRIBUTE *METHODS* RIDE THE SAME TRANSLATION
   //
@@ -91,10 +89,7 @@
   // `getAttribute`, because `a.setAttribute('href','/next')` is what frameworks and
   // hand-written code actually do, and an attribute pair that disagreed with the
   // property pair is exactly the bug this module exists to kill. It patches the
-  // prototype directly — the indirection the old path needs (`window.vibetopAttributeValue`
-  // called from hammerhead's `setAttributeCore`, because that engine installs its own
-  // `setAttribute` after the page code) is a hammerhead fact, not a native one: on
-  // this path the bundle is the only thing that patches the window, and
+  // prototype directly , with no indirection: the bundle is the only thing that patches the window, and
   // `engine/inject.cjs` runs it before the page's first script, so the bundle owns
   // the pair outright. A value that is not
   // a request at all — empty, a bare `#fragment`, a `javascript:` or `data:` scheme —
@@ -115,13 +110,12 @@
   // patch on a prototype, element class by element class. The server's table
   // (`engine/rewrite-html.cjs`, `URL_ATTRIBUTES`) is tag by tag and wider, because a
   // document can carry an attribute on a tag the browser will not give an interface
-  // for. `proxy/dom-attribute-parity.test.cjs` pins that nothing the server rewrites
-  // is missing from what the client translates — a drift between the two is a page
+  // for. A drift between the two is a page
   // that reads back the address it was served.
   // An entry's optional third element is what a construct's URL has to *say* — see the
   // header: `{iframe: true}` for a frame, `{srcset: true}` for a candidate list — and
-  // `dom-attribute-parity.test.cjs` pins that a tag the server types is a tag this table
-  // types too. The marker covers a whole entry, which is why `HTMLImageElement` and friends
+  // A tag the server types should be typed
+  // here too. The marker covers a whole entry, which is why `HTMLImageElement` and friends
   // appear twice: their `src` is one URL and their `srcset` is a list of them.
   const PROTOTYPE_URL_PROPERTIES = [
     ['HTMLAnchorElement', ['href']],
@@ -207,7 +201,7 @@
    *               Optional: without it a value is only ever resolved, never read
    *               back, which is enough for a page that only writes URLs.
    * - `iframeType` — the codec's type string for a frame (`'i'`). Optional: without it
-   *               nothing is typed, which is the old behaviour rather than a wrong one.
+   *               nothing is typed.
    * - `eventsourceType` — the codec's type string for a stream (`'e'`), used only by the
    *               `EventSource` constructor in `patchConstructors`. Optional, same shape.
    * - `scriptType` — the codec's type string for a script (`'s'`). A browser knows a module by its
@@ -501,8 +495,7 @@
      * `<div data="x">` stays a string while `<object data>` becomes a request, and a
      * custom element that defines no `href` keeps its attribute as text. Names are
      * matched case-insensitively because HTML attributes are (`setAttribute('SRC')`
-     * sets the one `src` the table knows — the lesson `srcset-patch.cjs` records the
-     * old engine learning late); the name handed to the native call stays the page's.
+     * sets the one `src` the table knows); the name handed to the native call stays the page's.
      */
     function patchAttributes(globals) {
       const proto = globals && globals.Element && globals.Element.prototype;
@@ -750,9 +743,8 @@
      * own address and asks the network before any patched setter runs, so the property table
      * and the attribute pair never see these values. Two exist on a realm page —
      * `new EventSource(url)` (LaunchDarkly's stream, measured escaping to
-     * `clientstream.launchdarkly.com` and answered 403 by the site's own wall on 2026-12-30,
-     * where the engine being replaced carries the request through the door: it overrides the
-     * same constructor and types the URL `e`) and `new Audio(src)`. Media asks for no type
+     * `clientstream.launchdarkly.com` and answered 403 by the site's own wall on 2026-12-30) and
+     * `new Audio(src)`. Media asks for no type
      * segment, which is what the server's pass gives an `<audio src>` (`resource-type.cjs`:
      * media requests nothing), and EventSource asks for the codec's `e`.
      *

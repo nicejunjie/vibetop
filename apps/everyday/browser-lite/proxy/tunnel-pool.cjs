@@ -1,13 +1,12 @@
 'use strict';
-// With an upstream proxy (Lite's egress), Hammerhead built a new tunnel-agent
+// With an upstream proxy (Lite's egress), a new tunnel agent used to be built
 // for every HTTPS request, so each request paid a fresh CONNECT, TCP and TLS
 // handshake and nothing was reused. claude.ai's ~160 module scripts became
 // ~160 simultaneous connections to one host, and Anthropic's asset CDN started
 // resetting them ("Can't reach Claude"). Browsers send these over one HTTP/2
-// connection, or at most 6 HTTP/1.1 ones. Use one keep-alive agent per proxy
+// connection, or at most 6 HTTP/1.1 ones. So there is one keep-alive agent per proxy
 // that opens each connection through a CONNECT tunnel and reuses it, at most 8
 // per host.
-const fs=require('node:fs');
 // Node's default TLS ClientHello does not look like a browser's, and some
 // origins refuse it: Yahoo Finance's data API answered every chart and crumb
 // request with 429, so charts never loaded, while real Chrome on the same IP
@@ -58,7 +57,7 @@ function createTunnelPool(browserTls) {
         if (res.statusCode !== 200) {
           socket.destroy();
           // The egress refused this destination by policy (X-VT-Blocked):
-          // say so, under a code Hammerhead won't report as a DNS failure.
+          // say so, under a code that is not reported as a DNS failure.
           var kind = res.headers['x-vt-blocked'];
           if (kind === 'local' || kind === 'port') {
             var denied = new Error('Destination blocked (VT-BLOCKED:' + kind + ')'); denied.code = 'EVTBLOCKED';
@@ -169,8 +168,8 @@ function createHttp2Pool(browserTls) {
   // slow GETs, 0 ms after). A browser never shares one connection between a script flood and its
   // XHRs; it keeps separate connections, and h2's one-connection-per-host is the whole reason the
   // queue exists. So the door asks for a second lane for non-GET traffic: same host, same browser
-  // TLS, its own 100 slots, so a POST never queues behind the bundle storm. The old engine's
-  // patched agent calls this with three arguments and stays on the one shared lane it always had.
+  // TLS, its own 100 slots, so a POST never queues behind the bundle storm. A call with no lane
+  // stays on the one shared lane.
   return function sessionFor(proxy, host, port, lane) {
     port = Number(port) || 443;
     var destination = host + ':' + port, key = proxy.hostname + ':' + proxy.port + ':' + (proxy.authHeader || '') + '|' + destination + (lane ? '#' + lane : '');
@@ -195,61 +194,4 @@ function createHttp2Pool(browserTls) {
     return promise;
   };
 }
-const SEND_FROM=`        const http2Session = !this.opts.disableHttp2 && this.opts.isHttps && !this.opts.isWebSocket && !this.opts.proxy &&
-            await (0, http2_1.getHttp2Session)(this.opts.requestId, this.opts.protocol + '//' + this.opts.host);`;
-const SEND_TO=`        const http2Session = this.opts.proxy && this.opts.isHttps && !this.opts.isWebSocket && !this.vtHttp1
-            ? await requestAgent.vtHttp2SessionFor(this.opts.proxy, this.opts.hostname, this.opts.port)
-            : !this.opts.disableHttp2 && this.opts.isHttps && !this.opts.isWebSocket && !this.opts.proxy &&
-            await (0, http2_1.getHttp2Session)(this.opts.requestId, this.opts.protocol + '//' + this.opts.host);`;
-// A stream refused before any response (GOAWAY, REFUSED_STREAM, a session
-// that just closed) was never processed upstream: resend it over HTTP/1.1.
-const RETRY_FROM=`            if (DestinationRequest._isHttp2ProtocolError(err)) {
-                session.destroy();
-                this._sendReal();
-            }`;
-const RETRY_TO=`            if (DestinationRequest._isHttp2ProtocolError(err) || (!this.vtHttp2Responded && /REFUSED_STREAM|ENHANCE_YOUR_CALM|GOAWAY|ERR_HTTP2_INVALID_SESSION|ERR_HTTP2_STREAM_CANCEL|ERR_HTTP2_SESSION_ERROR/.test(String(err.code) + ' ' + err.message))) {
-                if (DestinationRequest._isHttp2ProtocolError(err)) session.destroy();
-                this.vtHttp1 = true;
-                this._sendReal();
-            }`;
-const RESPONSE_FROM=`        stream.on('response', headers => {
-            const http2res`;
-const RESPONSE_TO=`        stream.on('response', headers => {
-            this.vtHttp2Responded = true;
-            const http2res`;
-const FROM=`        reqOpts.agent = tunnel_agent_1.default.httpsOverHttp({
-            proxy,
-            rejectUnauthorized: true,
-        });
-        return;`;
-function patchTunnelPool(engineRequire) {
-  const file=engineRequire.resolve('testcafe-hammerhead/lib/request-pipeline/destination-request/agent.js');
-  let code=fs.readFileSync(file,'utf8');
-  if(!code.includes('vtTunnelAgentFor(proxy')) {
-    if(code.split(FROM).length!==2)throw new Error('Tunnel pool patch anchor changed: '+file);
-    code=code.replace(FROM,()=>"        reqOpts.agent = vtTunnelAgentFor(proxy, reqOpts.hostname + ':' + (reqOpts.port || 443));\n        return;");
-  }
-  if(!code.includes('/* vt-tunnel-pool-v6 */')) {
-    // A reused engine tree may carry earlier pool versions: replace them.
-    const prior=code.indexOf('\n/* vt-tunnel-pool');
-    if(prior>=0)code=code.slice(0,prior);
-    const tlsLook=JSON.stringify(BROWSER_TLS);
-    code+='\n/* vt-tunnel-pool-v6 */ var vtTunnelAgentFor = ('+createTunnelPool.toString()+')('+tlsLook+');\nexports.vtTunnelAgentFor = vtTunnelAgentFor;\n';
-    code+='/* vt-http2-pool-v6 */ var vtHttp2SessionFor = ('+createHttp2Pool.toString()+')('+tlsLook+');\nexports.vtHttp2SessionFor = vtHttp2SessionFor;\n';
-  }
-  fs.writeFileSync(file,code);
-  const sender=engineRequire.resolve('testcafe-hammerhead/lib/request-pipeline/destination-request/index.js');
-  let send=fs.readFileSync(sender,'utf8');
-  if(send.includes('vtHttp2SessionFor')) {
-    // Upgrade an earlier version of the retry list in a reused engine tree.
-    const prior='/REFUSED_STREAM|GOAWAY|ERR_HTTP2_INVALID_SESSION|';
-    if(send.includes(prior))fs.writeFileSync(sender,send.replace(prior,'/REFUSED_STREAM|ENHANCE_YOUR_CALM|GOAWAY|ERR_HTTP2_INVALID_SESSION|'));
-    return;
-  }
-  for(const [from,to] of [[SEND_FROM,SEND_TO],[RETRY_FROM,RETRY_TO],[RESPONSE_FROM,RESPONSE_TO]]) {
-    if(send.split(from).length!==2)throw new Error('HTTP/2 tunnel patch anchor changed: '+from.slice(0,60));
-    send=send.replace(from,()=>to);
-  }
-  fs.writeFileSync(sender,send);
-}
-module.exports={patchTunnelPool,createTunnelPool,createHttp2Pool,BROWSER_TLS};
+module.exports={createTunnelPool,createHttp2Pool,BROWSER_TLS};

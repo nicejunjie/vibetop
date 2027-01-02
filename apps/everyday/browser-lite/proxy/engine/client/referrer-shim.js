@@ -3,16 +3,16 @@
   else root.vibetopReferrer=factory();
 })(typeof window==='object'?window:globalThis,function(){
   'use strict';
-  // `document.referrer`, seen from inside a realm page on the native engine.
+  // `document.referrer`, seen from inside a realm page.
   //
   // WHAT THE BROWSER ANSWERS, MEASURED
   //
   // A realm page's referrer is the browser's own answer, and the browser is sitting on a proxy
   // URL, so it answers in realm currency. Measured through the door on Wikipedia 2026-12-30: after
-  // a same-site link click the native value is the referring page's whole proxy address —
+  // a same-site link click the browser's value is the referring page's whole proxy address —
   // `https://bl-u1000-31d6….vt-proxy.example.com/<session>*<window~tab~relay>~<capability>/https://en.wikipedia.org/wiki/Ada_Lovelace`,
   // five hundred-odd characters because the session and the signed relay capability live in the
-  // path — where the engine being replaced answers `https://en.wikipedia.org/wiki/Ada_Lovelace`.
+  // path. The site's own address is `https://en.wikipedia.org/wiki/Ada_Lovelace`.
   // And the document opened from Lite's own toolbar answers `https://ui.vt-proxy.example.com/`
   // here, `''` there.
   //
@@ -21,17 +21,15 @@
   // `location.origin` answers the **site** (the location read is edited — `rewrite-js.cjs`, and the
   // entry `docs/design-decisions.md` records why it has to be), so the one test a page can do with a
   // referrer, `new URL(document.referrer).origin === location.origin` — "did I come from inside?" —
-  // answers **false** on native for every internal link, and the page that branches on it treats a
+  // answers **false** for every internal link, and the page that branches on it treats a
   // reader arriving from the article next door as a stranger. The second cost is the token: a page
   // that logs the referrer, puts it in a query string, or truncates it to 256 characters is handling
   // a value that is mostly Lite's own session.
   //
-  // THE RULE, WHICH IS LITE'S AND NOT THE ENGINE'S
+  // THE RULE
   //
   // Read a proxied referrer as the page it stands for, and answer the empty string for anything
-  // else. That is what Lite patched into the engine being replaced (`top-level-patch.cjs`:
-  // `''` when the native referrer is not a proxied page, else its destination) and the reason there
-  // is a patch to copy is a product decision: a tab is *top-level*, it was not embedded in anything,
+  // else. The reason is a product decision: a tab is *top-level*, it was not embedded in anything,
   // and it was opened by Lite's UI rather than by a page — so it should read like a typed address.
   // Sites that read a foreign referrer as "embedded" change their chrome over it (claude.ai drops its
   // sidebar), which is a UI defect caused by an address the user never typed.
@@ -43,8 +41,7 @@
   // `strict-origin-when-cross-origin` as a bare realm *origin* with no destination in it at all, and
   // the reader refuses it, so the answer is `''`. Reversing a realm host back to its origin needs the
   // registry's table (the page can digest origin→host, not host→origin), which is why this answers
-  // "not one of ours, so no page" rather than guessing at the site behind it — and the old engine,
-  // which has the same reader in front of the same bytes, gives the same `''`.
+  // "not one of ours, so no page" rather than guessing at the site behind it.
   //
   // WHAT IS DELIBERATELY NOT HERE
   //

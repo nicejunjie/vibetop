@@ -128,8 +128,8 @@ No production activation or release approval.
 
 The install entry is `apps/everyday/browser-lite/install.sh`. An ordinary Update
 uses `INSTALL_DEPS=0`: it skips an absent/disabled optional installation and
-otherwise builds against the installed verified dependency tree. A changed lock
-file fails explicitly and requires an intentional dependency upgrade.
+otherwise builds against the installed verified dependency tree. A new or changed
+dependency fails explicitly and requires an intentional upgrade; a dropped one does not.
 
 Production uses single-label realms (see Live deployment); a dedicated `*.realms` subtree remains supported. The UI and main
 Vibetop hosts must sit outside that wildcard; startup rejects overlapping trusted
@@ -159,10 +159,10 @@ Lite updates patch only their managed parts of the actual installed nginx site;
 all other bytes must remain identical. OnlyOffice callback hosts remain allowed.
 The normal installer uses the same generator and deployment lock.
 
-An ordinary update **reuses** the installed release's `node_modules`, and the builder
-refuses to do that when `package.json` or `pnpm-lock.yaml` differ from the installed
-release ("Dependencies changed; explicitly build with --download"). So the first update
-after a dependency change must be an explicit `INSTALL_DEPS=1 PNPM_JS=/path/to/pnpm.cjs
+An ordinary update **reuses** the installed release's `node_modules`: the packages the new
+`pnpm-lock.yaml` names, and no others. The builder refuses when that file names a package, version or
+integrity hash the installed release does not have ("Dependencies changed; explicitly build with --download"). So the first update
+after adding or changing a dependency must be an explicit `INSTALL_DEPS=1 PNPM_JS=/path/to/pnpm.cjs
 ./install-proxy.py`, which installs into a throwaway store and lays down the
 `node_modules` later updates reuse.
 

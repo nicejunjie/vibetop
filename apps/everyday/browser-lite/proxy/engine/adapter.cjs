@@ -1,6 +1,5 @@
 'use strict';
-// The native engine, seen from the gateway: one object with the four jobs an engine
-// has, so the gateway can hold either this or the old one without knowing which.
+// The engine, seen from the gateway: one object with the four jobs an engine has.
 //
 //   url(destination, options)            — the proxy URL a page should be sent to
 //   kind(headers) / charsetOf(...) /     — what a response is, and how to read it
@@ -8,14 +7,13 @@
 //   rewrite({kind, text, baseUrl})       — the body, with its URLs rewritten
 //   injectables() / fetch(request)       — the client bundle, and the upstream call
 //
-// All four have a real answer now: `gateway.cjs`'s `serveNative()` binds the URL builder,
-// hands the engine `native-upstream.cjs` for `fetch`, and takes `clientBundle()` as the
-// script to splice into a document. What is thin rather than missing is the *content* of
-// two of them: `rewrite` reaches a named list of JavaScript constructs rather than the whole
-// grammar (see `rewrite-js.cjs`), and the bundle virtualises `location`, the DOM URL
-// properties and their attribute pair, `fetch`, `document.cookie` and
-// `pushState`/`replaceState`, not workers and not the tab's history journal. A caller that
-// supplies no `fetch` still gets a failure by name rather than a silent empty body.
+// All four are real. `gateway.cjs`'s `serveNative()` binds the URL builder, hands the engine
+// `native-upstream.cjs` for `fetch`, and takes `clientBundle()` as the script to splice into a
+// document. Two are deliberately partial: `rewrite` reaches a named list of JavaScript
+// constructs rather than the whole grammar (see `rewrite-js.cjs`), and the bundle virtualises
+// `location`, the DOM URL properties and their attribute pair, `fetch`, `document.cookie` and
+// `pushState`/`replaceState`. A caller that supplies no `fetch` still gets a failure by name
+// rather than a silent empty body.
 //
 // WHAT THIS FILE OWNS
 //
@@ -31,12 +29,9 @@
 //   * everything else is resolved against the document's own destination and handed
 //     to the codec.
 //
-// That policy is one place where the native engine differs from the one it replaces,
-// and the difference is in CSS: the old pass proxies `url(data:…)` and `url(#blur)`,
-// so an inline icon becomes a request and an SVG filter becomes a cross-document URL
-// that silently stops applying. Both are left alone here. For HTML attributes the
-// answer matches the old engine except for `about:`, which is no longer proxied — see
-// `PROXIED_SCHEME` below for what measuring it found.
+// In CSS, `url(data:…)` and `url(#blur)` are left alone. Proxying them would turn an inline icon
+// into a request, and an SVG filter into a cross-document URL that silently stops applying. For
+// HTML attributes the one exception is `about:`, which is not proxied: see `PROXIED_SCHEME`.
 
 const codec = require('./url-codec.cjs');
 const {spliceFirst} = require('./client/frame-runtime.js');
@@ -47,23 +42,18 @@ const {rewriteJs} = require('./rewrite-js.cjs');
 const {resourceKind, charsetOf, decoderFor, isTextual} = require('./request-path.cjs');
 
 const ABSOLUTE = /^[a-z][a-z0-9+.-]*:/i;
-// The schemes this proxy will take a body for. `about:` is not one of them, though this
-// table used to carry it in order to match the engine being replaced, and the fixture
-// that was waiting for has arrived:
+// The schemes this proxy will take a body for. `about:` is not one of them:
 //
-//   * the door cannot *serve* one in realm mode. `realm-url.cjs` already declines to map
-//     an `about:` destination (it hands it to the codec on the caller's own host), and
-//     the gate then asks the realm registry to recover an origin out of the URL — which
-//     `about:` has none of — so the frame's document comes back as the 27-byte
-//     `Browser request unavailable`. Measured 2026-12-30 on the same request,
-//     `<realm>/…/about:blank`: 403 on both engines, so proxying it bought a page of
-//     refusal text rather than a blank frame;
-//   * the engine being replaced does not *ask* for one at runtime. A page that writes
-//     `iframe.src = 'about:blank'` to have a frame to write into was measured on the
-//     same site: no request at all, `contentWindow.location.href === 'about:blank'`,
-//     same-origin with its creator. Wrapping it put the frame on a realm host of its
-//     own, and a cross-origin `contentWindow` is a SecurityError for exactly the
-//     read-the-native-`fetch`-off-a-blank-frame pattern this client exists to support.
+//   * the door cannot *serve* one in realm mode. `realm-url.cjs` hands an `about:`
+//     destination to the codec on the caller's own host, and the gate then cannot recover
+//     an origin from it, so the frame's document is the 27-byte `Browser request
+//     unavailable`. Measured 2026-12-30 on `<realm>/…/about:blank`: 403, a page of refusal
+//     text rather than a blank frame;
+//   * a page that writes `iframe.src = 'about:blank'` to get a frame to write into makes no
+//     request at all, and is same-origin with its creator (measured on the same site).
+//     Wrapping it puts the frame on a realm host of its own, and a cross-origin
+//     `contentWindow` is a SecurityError for the read-the-`fetch`-off-a-blank-frame pattern
+//     this client exists to support.
 const PROXIED_SCHEME = /^https?:/i;
 
 // True when a URL as written needs no proxy: the document itself, a place in it, or
@@ -76,9 +66,8 @@ function isNonRequest(value) {
 
 // A URL found in an HTML attribute says what it is (`<iframe src>` is a frame, `<script
 // src>` is a script) and the proxy URL has to carry that; a URL found in a style, an HLS
-// playlist or a `Location` header does not, and takes the document's own type. That is
-// what the old engine's style and playlist passes do too, and `resource-type.cjs` is the
-// measured table behind it.
+// playlist or a `Location` header does not, and takes the document's own type.
+// `resource-type.cjs` is the measured table behind it.
 function typeFor(where) {
   if (!where || where.css || !where.tag) return {};
   const resourceType = resourceTypeFor(where);
@@ -143,8 +132,7 @@ function rewrite({kind, text, baseUrl, url, style, frameStarter = ''}) {
   };
   if (kind === 'page') {
     // A `<base href>` moves where every relative in the document lands: a browser resolves them
-    // against the base URL, and the engine being replaced resolves a served page the same way
-    // (`PageProcessor` takes the first base element's href as the page's `baseUrl`). Measured on
+    // against the base URL, so a served page must too. Measured on
     // angular.dev — `<base href="/">` at `/guide/components` — a served relative rewritten
     // against the document asked the door for `/guide/x.png` where the site means `/x.png`.
     // Inline *scripts* stay on the document: an inline module's own address is the document's
@@ -224,7 +212,7 @@ function createNativeEngine({url, injectables, fetch} = {}) {
     name: 'native',
     // The address every import of this module is given, so the module is one wherever it is named.
     moduleUrl: destination => url(destination, {where: MODULE, ...typeFor(MODULE)}),
-    // Part 1 of the four: the wire format, so a caller can also read a proxy URL
+    // The wire format, so a caller can also read a proxy URL
     // back (a tab's address, a probe, a URL a page handed back to us).
     codec,
     url,
@@ -235,14 +223,11 @@ function createNativeEngine({url, injectables, fetch} = {}) {
     // The client bundle that has to exist before a page can run: the realm shim that
     // virtualises `location`, the URL properties and their attribute pair,
     // `fetch`/`XMLHttpRequest`, `document.cookie`, `pushState`/`replaceState`, worker
-    // construction and both ends of `postMessage` in place of the old engine's in-page
-    // sandbox. A classic worker gets
-    // the bundle by a banner the door puts in front of its bytes (`native-serve.cjs`), a
-    // blob worker by one the construction shim puts in front of its source; the module
-    // worker's runtime is still the door's old coupling.
+    // construction and both ends of `postMessage`. A classic worker gets the bundle by a
+    // banner the door puts in front of its bytes (`native-serve.cjs`), a blob worker by one
+    // the construction shim puts in front of its source.
     injectables: injectables ?? (() => clientBundle()),
-    // Upstream I/O through Lite's own guarded egress, which is the other half of
-    // request-path.cjs and lands with the adapter that owns a connection.
+    // Upstream I/O through Lite's own guarded egress.
     fetch: fetch ?? (request => {
       throw new Error(`the native engine cannot fetch ${request && request.url} yet (engine/adapter.cjs)`);
     }),

@@ -1,5 +1,5 @@
 'use strict';
-// The native engine's client bundle, as one script: the files named by
+// The engine's client bundle, as one script: the files named by
 // `engine/adapter.cjs`'s `CLIENT_BUNDLE`, concatenated in that order.
 //
 // WHY ONE FILE

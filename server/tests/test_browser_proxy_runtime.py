@@ -177,28 +177,6 @@ def test_open_recovers_a_runtime_that_tripped_the_start_limit(tmp_path):
     assert start[0][2:] == [names["egress"] + ".socket", names["rewrite"] + ".socket", names["rewrite"] + ".service"]
 
 
-def test_an_engine_switch_restarts_the_door_and_nothing_else(tmp_path):
-    # The door picks its engine when the process starts, so the toolbar switch saves a
-    # preference and asks for this. The guard is not restarted: it holds pooled tunnels,
-    # knows nothing about engines, and stopping it would drop every tab's live
-    # connections for nothing.
-    manager, claims, commands = runtime(tmp_path)
-    manager.restart(claims)
-    names = manager.names(claims["uid"])
-    assert [command[:2] for command in commands] == [["systemctl", "reset-failed"], ["systemctl", "restart"]]
-    assert commands[0][2] == commands[1][2] == names["rewrite"] + ".service"
-    assert not any(unit.endswith(".socket") for command in commands for unit in command[2:]), \
-        "restarting the listeners would recreate the root-owned ingress the door is standing on"
-
-
-def test_a_revoked_session_cannot_restart_a_door(tmp_path):
-    manager, claims, commands = runtime(tmp_path)
-    manager.auth.revoke_user(claims["uid"])
-    with pytest.raises(ValueError, match="expired|revoked"):
-        manager.restart(claims)
-    assert commands == []
-
-
 def test_commands_sent_together_wait_their_turn(tmp_path):
     # A heartbeat and a save of the tabs were enough to have the page opened beside them refused.
     manager, claims, _ = runtime(tmp_path)
