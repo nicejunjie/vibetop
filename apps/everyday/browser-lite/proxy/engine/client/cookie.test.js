@@ -323,3 +323,14 @@ test('a page that takes the accessor from Document.prototype takes the page\'s v
   assert.equal(document.cookie.split('; ').sort().join('; '), 'choice=all; sid=abc');
   assert.ok(!/(^|; )choice=/.test(store.get()), 'nothing is filed under the site\'s bare name');
 });
+
+test('copies for the page that is starting are not taken by the one it replaces', () => {
+  const { shim, store, jar } = harness({ seed: mirror('mine', { type: 'ss' }) + '=1' });
+  assert.equal(shim.read(), 'mine=1');
+  const next = mirror('next', { type: 'ss' });
+  store.put(next + '=2');                       // the next page's, arriving while this one says goodbye
+  assert.equal(shim.read(), 'mine=1');
+  assert.ok(jar.has(next), 'left for the page it is for');
+  shim.write('next=; Max-Age=0');
+  assert.ok(!jar.has(next), 'but not past a removal');
+});

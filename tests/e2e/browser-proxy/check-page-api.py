@@ -110,8 +110,14 @@ async def main():
               document.cookie='told=; Domain=vt-fixture-shop.com; Max-Age=0';out.removed=seen();
               return out}""")
             assert told=={'script':['told=1',True],'after':'told=1','fetch':'told=2','xhr':'told=3','load':'told=4','removed':''},told
+            await page.goto(config['parent']+'/app?url='+quote('http://www.vt-fixture-shop.com/farewell',safe=''))
+            await expect(inside.locator('#kept')).to_contain_text('start',timeout=10000)
+            for turn in range(3):
+                leaving=next(f for f in page.frames if f!=page.main_frame and '/farewell' in f.url)
+                await leaving.evaluate("n=>{document.cookie='answered='+n+'; Max-Age=999';setTimeout(()=>location.reload(),50)}",turn)
+                await expect(inside.locator('#kept')).to_contain_text('answered='+str(turn),timeout=10000)
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookie accessor','fragment while loading']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookies past a farewell','cookie accessor','fragment while loading']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

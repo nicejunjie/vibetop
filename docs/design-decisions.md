@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_775 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_776 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -798,6 +798,7 @@ _775 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a page's own HTML cleaner put the site's addresses back](#browser-lite-a-pages-own-html-cleaner-put-the-sites-addresses-back)
 - [Browser Lite: a cookie set by a site's API host never reached the page that asked](#browser-lite-a-cookie-set-by-a-sites-api-host-never-reached-the-page-that-asked)
 - [Browser Lite: `a[k] = v` could navigate around Lite](#browser-lite-ak-v-could-navigate-around-lite)
+- [Browser Lite: the page being left took the cookies of the page coming](#browser-lite-the-page-being-left-took-the-cookies-of-the-page-coming)
 
 <!-- END TOC -->
 
@@ -28891,3 +28892,18 @@ starts with `(` would go on from a line before it that has no semicolon. `m[i][j
 and we do not work around those.
 
 Check: `engine/rewrite-js.test.js`, `engine/rewrite-js-behaviour.test.js`.
+
+## Browser Lite: the page being left took the cookies of the page coming
+
+**Symptom.** On ups.com the cookie banner came back after every answer, and what one had typed was gone: OneTrust reloads the page
+after the choice, and the reloaded page knew nothing of it.
+
+**Cause.** The door hands a page its site's cookies with the document (`__Host-ss|…` copies, `cookie.js` takes them in and deletes
+them). On a reload, or a link to the same host, those copies reach the browser while the page before is still running its farewells.
+One that read `document.cookie` in `pagehide`, as measuring scripts do, took them in and deleted them, and the page they were for
+began with none.
+
+**Fix.** Only a page that is starting takes `ss` copies: the first look of its cookie shim, before any script of the site. Later
+looks leave them alone; a removal still deletes them.
+
+Check: `engine/client/cookie.test.js`, `check-page-api.py` (cookies past a farewell), shown to fail without the fix in both engines.

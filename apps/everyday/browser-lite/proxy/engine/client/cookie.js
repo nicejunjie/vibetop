@@ -230,6 +230,10 @@
     const memory=new Map();
     let beforeRead=null;   // answers that have arrived and were not looked at yet (`fetch-shim.js`)
     let lastRaw=null;
+    // `ss` copies are for the page that is starting. They arrive with its document, while the page before
+    // it still runs its farewells: one that read `document.cookie` there took them, and the new page began
+    // without its site's cookies (ups.com's banner came back after every answer).
+    let started=false;
 
     // Fold the physical jar into the page's view. The raw string is remembered because
     // a page may poll `document.cookie` in a loop, and re-walking forty mirror copies
@@ -242,7 +246,9 @@
       // rest are deleted. This is what keeps a tombstone from outliving the cookie it
       // tombstones and a re-write from answering twice.
       const survivors=new Map();
+      const first=!started;started=true;
       for(const entry of jarEntries()) {
+        if(entry.type==='ss'&&!first)continue;
         const identity=entry.sid+'|'+entry.name+'|'+entry.domain+'|'+entry.path;
         const held=survivors.get(identity);
         if(!held||entry.lastAccessed>=held.lastAccessed){if(held)expire(held);survivors.set(identity,entry);}

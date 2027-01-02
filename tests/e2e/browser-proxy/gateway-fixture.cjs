@@ -72,6 +72,12 @@ const source = http.createServer(async (req,res) => {
   if(req.url.startsWith('/chain-child')){
     res.setHeader('Content-Type','text/html');res.end(`<!doctype html><h1>Chain child</h1><script>parent.postMessage({ready:location.href},'http://a.source-one.test');addEventListener('message',e=>{e.source.postMessage({kind:Array.isArray(e.data)?'tag':e.data.kind},e.origin);});</script>`);return;
   }
+  // A page whose farewell reads `document.cookie`, as measuring scripts do (ups.com).
+  if (req.url === '/farewell') {
+    res.setHeader('Content-Type','text/html');
+    res.end(`<!doctype html><h1 id="kept"></h1><script>kept.textContent='start '+document.cookie;
+      for(const last of ['pagehide','unload','beforeunload'])addEventListener(last,()=>document.cookie);</script>`);return;
+  }
   // An API host that signs the page's next call with a cookie it sets on this one (aliexpress.com).
   if (req.url.startsWith('/token')) {
     const n=new URL(req.url,'http://x').searchParams.get('n');
