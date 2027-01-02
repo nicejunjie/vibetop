@@ -23,6 +23,8 @@
   // whose "originals" would then be this one's wrappers, calling each other for ever.
 
   const KEY='__vt$frame';
+  // Before `js-helpers.js` hides Lite's own names from it: those are what has to be taken back.
+  const allKeys=Reflect.ownKeys;
   // Every interface a shim patches; `check-frames.py` compares a window that was given a runtime and
   // had it taken back with an untouched one, so a missing name fails there.
   const INTERFACES=['Window','EventTarget','Node','Element','Document','DocumentFragment','ShadowRoot','Attr','NamedNodeMap','Range','DOMParser',
@@ -46,7 +48,7 @@
     const made=[];
     before.forEach(([target,held],at)=>{
       const now=after[at][1];
-      for(const key of Reflect.ownKeys(now))if(!same(now[key],held[key]))made.push([target,key,held[key],now[key]]);
+      for(const key of allKeys(now))if(!same(now[key],held[key]))made.push([target,key,held[key],now[key]]);
     });
     return made;
   }

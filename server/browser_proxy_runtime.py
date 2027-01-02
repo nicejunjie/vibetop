@@ -52,6 +52,10 @@ def root_write(path, value):
             temporary.unlink()
 
 
+# What a door answers to (`proxy/runtime.cjs` has the same list, and `revoke-lease`).
+CONTROL_COMMANDS = ("open", "approve", "close", "heartbeat", "logins", "tabs", "shortcuts", "prefs", "clear")
+
+
 class Runtime:
     def __init__(self, authority, *, code="/opt/vibetop/browser-proxy",
                  run="/run/vibetop-browser-proxy", profiles="/var/lib/vibetop/browser-proxy-profiles",
@@ -292,7 +296,7 @@ TimeoutStopSec=10
             self._systemctl("restart", name)
 
     def call(self, claims, command, body):
-        if command not in ("open", "approve", "close", "heartbeat", "logins", "tabs", "shortcuts", "prefs") or not isinstance(body, dict):
+        if command not in CONTROL_COMMANDS or not isinstance(body, dict):
             raise ValueError("Invalid browser control")
         uid = claims["uid"]
         slot = self.user_slots[uid]

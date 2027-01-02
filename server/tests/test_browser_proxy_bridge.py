@@ -444,3 +444,16 @@ def test_logins_check_is_a_ui_command_that_never_reaches_the_runtime(monkeypatch
     bridge.handle(handler)
     assert outgoing == [200]
     assert len(json.loads(written.getvalue())["digest"]) == 32
+
+
+def test_every_command_the_toolbar_may_send_is_one_the_door_knows():
+    """Each layer has a list of its own, and "clear" was missing from the middle one: it ended the session."""
+    import re
+    from browser_proxy import UI_COMMANDS
+    from browser_proxy_runtime import CONTROL_COMMANDS
+    proxy = Path(__file__).resolve().parents[2] / "apps/everyday/browser-lite/proxy"
+    door = re.search(r"!\[('/open'[^\]]*)\]\.includes\(req\.url\)", (proxy / "runtime.cjs").read_text()).group(1)
+    assert set(re.findall(r"'/([a-z-]+)'", door)) == {*CONTROL_COMMANDS, "revoke-lease"}
+    asked = set(re.findall(r"request\('([a-z-]+)'", (proxy / "wrapper.js").read_text()))
+    assert "clear" in asked and asked <= UI_COMMANDS
+    assert "logins" not in UI_COMMANDS

@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_784 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_786 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -807,6 +807,8 @@ _784 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: esri.com loaded itself without end](#browser-lite-esricom-loaded-itself-without-end)
 - [Browser Lite: a Google sign-in done in the full Browser did not bring the user back](#browser-lite-a-google-sign-in-done-in-the-full-browser-did-not-bring-the-user-back)
 - [Browser Lite: settings, and clearing a site's cookies and sign-ins](#browser-lite-settings-and-clearing-a-sites-cookies-and-sign-ins)
+- [Browser Lite: Salesforce's sandbox called Lite's helpers without end (help.disneyplus.com)](#browser-lite-salesforces-sandbox-called-lites-helpers-without-end-helpdisneypluscom)
+- [Browser Lite: "Clear" ended the session on production](#browser-lite-clear-ended-the-session-on-production)
 
 <!-- END TOC -->
 
@@ -29030,3 +29032,22 @@ Tabs of the site are emptied first, or the page still there writes everything ba
 **Rejected.** `Clear-Site-Data`: its cookies part covers the whole domain, Vibetop's own sign-in included.
 
 Check: `check-settings.py`, `clear-data.test.cjs`.
+
+## Browser Lite: Salesforce's sandbox called Lite's helpers without end (help.disneyplus.com)
+
+**Symptom.** "Oops! Something went wrong" in place of the whole help centre, and "Maximum call stack size exceeded".
+
+**Cause.** Lightning Web Security runs a site's code in a frame it makes, and first puts a stand-in of the page's own property in place of
+every property of the frame's window. It lists them with `Reflect.ownKeys`, and the list had `__vt$get` and the others in it. The
+sandbox's own code is rewritten too, so to make a stand-in it called `__vt$get`, which was now one: each call needed a new stand-in.
+
+**Fix.** A page's list of a window's properties leaves Lite's names out (`hideNames` in `js-helpers.js`), as a worker's already did.
+
+**Rejected.** Helpers that cannot be redefined: a frame keeps its window object when its first document is loaded, and that
+document has to put its own in. Helpers on the prototype only: Safari looks those up the slow way on every call.
+
+## Browser Lite: "Clear" ended the session on production
+
+A toolbar command passes three lists: the manager's, its runtime's and the door's. `clear` was missing from the second, whose refusal reads
+as a lost sign-in; the browser checks talk to the door directly and passed. The first is now made from the second, and
+`test_every_command_the_toolbar_may_send_is_one_the_door_knows` compares all with what `wrapper.js` sends.

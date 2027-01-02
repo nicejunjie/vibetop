@@ -16,6 +16,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from browser_proxy_auth import unique_cookie
+from browser_proxy_runtime import CONTROL_COMMANDS
+
+# What the toolbar may ask. `logins` carries cookies, which only the manager supplies.
+UI_COMMANDS = {*CONTROL_COMMANDS, "restart", "logins-check"} - {"logins"}
 
 
 UI_COOKIE = "__Host-vt_bl_ui"
@@ -377,7 +381,7 @@ class Bridge:
                 return self.reply(handler, 200, content, mime)
             self.check_post_origin(handler.headers)
             command = target.path.removeprefix("/api/")
-            if command not in ("open", "approve", "close", "heartbeat", "tabs", "shortcuts", "prefs", "clear", "restart", "logins-check"):
+            if command not in UI_COMMANDS:
                 return self.reply(handler, 404)
             # Saved tabs (with back/forward lists) outgrow a control command;
             # the welcome-screen shortcut list is small but still over the base.

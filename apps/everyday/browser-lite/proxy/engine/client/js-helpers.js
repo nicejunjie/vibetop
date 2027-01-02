@@ -389,7 +389,25 @@
           patched.push(name);
         } catch { skipped.push(name); }
       }
+      hideNames(target);
       return{patched,skipped,shared:share(target),frames:adoptFrames(target,onAdopt)};
+    }
+
+    /**
+     * Keep Lite's names out of a page's lists of a window's properties, its own or a frame's. Salesforce's sandbox
+     * (help.disneyplus.com and many other help centres) lists the window of a frame it made and puts a stand-in of
+     * the page's in place of each: its own code, rewritten too, then called a helper whose stand-in calls the helper.
+     */
+    function hideNames(target) {
+      const owners=[[target.Reflect,'ownKeys'],[target.Object,'getOwnPropertyNames']];
+      for(const [owner,name] of owners)try {
+        const native=owner[name];
+        Object.defineProperty(owner,name,{configurable:true,writable:true,enumerable:false,value:{[name](object) {
+          const found=native.apply(this,arguments);
+          // Only a window has this many, so an ordinary object costs one comparison.
+          return found.length>500&&found.includes('__vt$loc')?found.filter(key=>typeof key!=='string'||!key.startsWith('__vt')):found;
+        }}[name]});
+      } catch { /* no such thing here, as in a test's stand-in for a window */ }
     }
 
     /** The same names on the window's prototype, for a frame that shares this realm. */

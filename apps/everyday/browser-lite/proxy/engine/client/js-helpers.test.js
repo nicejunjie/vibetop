@@ -318,3 +318,15 @@ test('import.meta.resolve looks the proxied name up and answers with the site ad
   assert.deepEqual(asked, ['https://' + REALM_HOST + '/s/https://site.example/a/old.js'], 'the map is keyed by proxy addresses');
   assert.equal(helpers.moduleUrl('react', 'https://site.example/'), 'react', 'a bare name stays the map\'s key');
 });
+
+test('a page that lists the properties of a window does not find the helpers, in its own or in a frame', () => {
+  const { leaf, helpers } = harness();
+  leaf.Reflect = { ownKeys: Reflect.ownKeys }; leaf.Object = { getOwnPropertyNames: Object.getOwnPropertyNames };
+  helpers.patch(leaf);
+  const win = Object.fromEntries(Array.from({ length: 600 }, (_, n) => ['p' + n, n]));
+  for (const name of JS_HELPERS) win[name] = 1;
+  win[Symbol.iterator] = 1;
+  assert.equal(leaf.Reflect.ownKeys(win).length, 601);
+  assert.equal(leaf.Object.getOwnPropertyNames(win).length, 600);
+  assert.deepEqual(leaf.Reflect.ownKeys({ __vt$loc: 1, a: 1 }), ['__vt$loc', 'a'], 'no window');
+});
