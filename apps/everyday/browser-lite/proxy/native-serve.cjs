@@ -31,6 +31,7 @@
 // a meta outbids it. A page whose declared encoding is wrong is rare; a page that
 // declares its encoding only in a meta is not.
 
+const {isUtf8} = require('node:buffer');
 const {charsetFromMeta, PRIORITY} = require('./engine/request-path.cjs');
 const {injectScripts, dropMetaPolicy} = require('./engine/inject.cjs');
 const {decodeBody, DECODERS} = require('./native-upstream.cjs');
@@ -214,6 +215,11 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
     result.bytes = bytes;
 
     const declared = engine.charsetOf({contentType: utf8 ? '' : contentType, url: destination, bytes, requested: utf8 ? 'worker-module' : requested, kind});
+    // Data a page asks for under a script's type, and no script: Framer's sites keep theirs in binary files
+    // called `application/javascript`, and count the bytes (mixpanel.com).
+    if (ajax && kind !== 'page' && declared.priority < PRIORITY.contentType && (bytes.includes(0) || !isUtf8(bytes))) {
+      return Object.assign(result, {body: bytes, headers: {...result.headers, 'content-length': String(bytes.length)}});
+    }
     let text = engine.decode(bytes, declared.charset);
     result.charset = declared.charset;
     // A module is UTF-8 whatever its header says, and nothing in a request tells one from a script.

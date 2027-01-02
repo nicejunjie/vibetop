@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_787 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_788 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -810,6 +810,7 @@ _787 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: Salesforce's sandbox called Lite's helpers without end (help.disneyplus.com)](#browser-lite-salesforces-sandbox-called-lites-helpers-without-end-helpdisneypluscom)
 - [Browser Lite: "Clear" ended the session on production](#browser-lite-clear-ended-the-session-on-production)
 - [Browser Lite: a page froze because an empty frame did not know its `top` (theverge.com)](#browser-lite-a-page-froze-because-an-empty-frame-did-not-know-its-top-thevergecom)
+- [Browser Lite: a link on a Framer site changed the address and not the page (mixpanel.com)](#browser-lite-a-link-on-a-framer-site-changed-the-address-and-not-the-page-mixpanelcom)
 
 <!-- END TOC -->
 
@@ -29063,3 +29064,12 @@ the frame, `page.parent` was the window of Browser Lite, where the climb went on
 
 **Fix.** A frame without a host takes the realm's from its ancestor origins, and the root's `parent` is the root whoever reads it
 (`findTabRoot`, `parent` and `get` in `js-helpers.js`). `check-frames.py` runs the climb in an empty frame.
+
+## Browser Lite: a link on a Framer site changed the address and not the page (mixpanel.com)
+
+**Symptom.** "Pricing" put `/pricing/` in the address bar over the home page; a reload showed the right one.
+
+**Cause.** Framer keeps its page data in binary files served as `application/javascript` and asks for ranges of them. The door read a range as
+text to rewrite it, each byte that is no UTF-8 became three, and Framer refuses an answer of another length.
+
+**Fix.** What a page *fetches* under a script's or style's type, with no charset named, and which is not UTF-8 or has a zero byte, is passed on as it came (`native-serve.cjs`).

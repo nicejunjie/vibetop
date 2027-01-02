@@ -1,4 +1,5 @@
 'use strict';
+const zlib=require('node:zlib');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const http=require('node:http'),net=require('node:net');
@@ -322,7 +323,7 @@ test('a worklet has no window and no bundle, so its script brings the names it w
 });
 
 test('a page whose body breaks off is asked for once more over HTTP/1.1, and a write is not',async()=>{
-  const {Readable}=require('node:stream'),zlib=require('node:zlib');
+  const {Readable}=require('node:stream');
   const {createNativeEngine}=require('./engine/adapter.cjs');
   const whole=zlib.gzipSync('<p>hello</p>'),asked=[];
   const fetch=async({method,http1})=>{asked.push([method,http1]);
@@ -348,6 +349,17 @@ test('bytes served as text/plain, or as nothing at all, arrive as the bytes they
       assert.equal(answer.headers['content-type'],headers['content-type'],'and are described as they were');
     } finally {await site.close();}
   }
+});
+
+test('bytes a page fetches under the type of a script arrive as they were, and a script is still rewritten',async()=>{
+  const bytes=Buffer.from([0,0,0,0x0a,0x7b,0x7d,1,0,0,0x82,0x81]);
+  const site=await up((req,res)=>{res.writeHead(200,{'content-type':'application/javascript','content-encoding':'gzip'});res.end(zlib.gzipSync(req.url==='/data'?bytes:'top.location.href'));});
+  try {
+    const data=await site.serve({url:'http://site.example/data',ajax:true});
+    assert.deepEqual(data.body,bytes);
+    assert.deepEqual([data.headers['content-type'],data.headers['content-length'],data.headers['content-encoding']],['application/javascript','11',undefined]);
+    assert.equal((await site.serve({url:'http://site.example/code',ajax:true})).rewritten,true);
+  } finally {await site.close();}
 });
 
 test('an answer without a body is passed on, and a 304 does not undo the type of the copy kept',async()=>{
