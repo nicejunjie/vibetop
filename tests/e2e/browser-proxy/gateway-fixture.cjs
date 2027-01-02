@@ -407,8 +407,11 @@ const source = http.createServer(async (req,res) => {
     res.end('<!doctype html><title>came</title><p id="came">'+[req.url,req.headers.referer||'-',req.headers['sec-fetch-site']||'-'].join(' ')+' </p>'
       +'<script>came.append(document.referrer||"-")</script><a id="near" href="/came?near">near</a> <a id="far" href="http://b.source-two.test/came?far">far</a>'
       +' <a id="hush" rel="noreferrer" href="http://b.source-two.test/came?hush">hush</a> <a id="quiet" href="http://b.source-two.test/came?quiet">quiet</a>'
-      +' <a id="hop" href="http://a.source-one.test/hop-came">hop</a>');
+      +' <a id="hop" href="http://a.source-one.test/hop-came">hop</a> <a id="via" href="http://b.source-two.test/via">via</a>');
     return;
+  }
+  if (req.url==='/via') { // A click counter: forwards by script, once it is loaded.
+    res.writeHead(200,{'Content-Type':'text/html'});res.end('<title>via</title><script>onload=()=>setTimeout(()=>{location.href="http://a.source-one.test/came?past"},1200)</script>');return;
   }
   if (req.url==='/hop-came') {res.writeHead(302,{Location:'http://b.source-two.test/came?hop'});res.end();return;}
   if (req.url.startsWith('/refreshed')) {res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>there</title><p id="there">'+req.headers.host+req.url.replace('&','&amp;')+'</p>');return;}

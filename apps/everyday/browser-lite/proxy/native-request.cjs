@@ -213,7 +213,9 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   // the offer can never ask a site for bytes this process cannot read.
   if (!iframe && header(headers, 'sec-fetch-mode') === 'navigate'
     && /text\/html/i.test(String(header(headers, 'accept') || ''))) {
-    out['accept-encoding'] = DOCUMENT_ENCODINGS;
+    // Safari offers no zstd; a Safari that does is refused as an impostor (linktr.ee: 403).
+    const safari = /AppleWebKit/.test(out['user-agent'] || '') && !/Chrom(e|ium)\//.test(out['user-agent']);
+    out['accept-encoding'] = safari ? DOCUMENT_ENCODINGS.replace(', zstd', '') : DOCUMENT_ENCODINGS;
   }
   if (cookie) out.cookie = cookie;
   // A playlist asked for with a byte range is a playlist read as text, and Lite already

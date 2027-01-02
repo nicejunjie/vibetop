@@ -653,7 +653,11 @@
       let settle=0;
       const scrolled=()=>{settle=0;if(nonce)send({action:'scroll',nonce,documentId:journal.documentId,...journal.position()});};
       native.addEventListener.call(window,'scroll',()=>{if(!settle)settle=native.setTimeout.call(window,scrolled,250);},{passive:true});
-      native.addEventListener.call(window,'beforeunload',()=>{if(nonce){scrolled();send({action:'navigating',nonce});}});
+      // Not `userActivation.hasBeenActive`: Chrome carries that over to the next page of a site, and
+      // here every page is of one site.
+      let untouched=true;
+      for(const type of ['pointerdown','mousedown','touchend','keydown'])native.addEventListener.call(window,type,event=>{if(event.isTrusted)untouched=false;},{capture:true,passive:true});
+      native.addEventListener.call(window,'beforeunload',()=>{if(nonce){scrolled();send({action:'navigating',nonce,untouched});}});
       send({action:'ready'});
     }
     native.addEventListener.call(window,'load',update);

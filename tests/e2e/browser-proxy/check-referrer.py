@@ -27,7 +27,7 @@ async def main():
             inside=page.frame_locator('#stage > iframe:not([hidden])')
             async def told(path,referer,site):
                 await expect(inside.locator('#came')).to_have_text(' '.join(['/came?'+path,referer,site,referer]),timeout=10000)
-            async def press(name):await inside.locator('#'+name).evaluate('a=>a.click()')
+            async def press(name):await inside.locator('#'+name).click()
             await told('start','-','none')
             await press('near');await told('near',a+'came?start','same-origin')
             await press('far');await told('far',a,'cross-site')
@@ -44,10 +44,12 @@ async def main():
             await press('hush');await told('hush','-','cross-site')
             await page.locator('#back').click();await told('start','-','none')
             await press('quiet');await told('quiet',a,'cross-site')
-            await inside.locator('#far').evaluate('a=>{a.href="http://a.source-one.test/came?start";a.click()}')
+            await inside.locator('#far').evaluate('a=>{a.href="http://a.source-one.test/came?start";}');await press('far')
             await told('start','-','cross-site')
+            await press('via');await told('past',b,'cross-site')
+            await page.locator('#back').click();await told('start','-','none')
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['same site','other site','back','forward','reload','typed','redirect','noreferrer','policy']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['same site','other site','back','forward','reload','typed','redirect','noreferrer','policy','forwarding page']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

@@ -171,6 +171,9 @@
           const target=tab.targetPosition;
           const replacing=target && target.sequence===tab.controller.sequence && target.epoch===state.epoch && target.tabId===state.tabId;
           start=Math.min(replacing?target.position:tab.position+1,tab.history.length);
+          const passed=tab.controller.passedThrough;tab.controller.passedThrough=null;
+          if(!replacing && passed && tab.history[tab.position]?.documentId===passed)
+            while(start>0 && tab.history[start-1].documentId===passed)start--;
           if(!replacing)tab.history.splice(start);
           tab.history.splice(start,replacing?1:0,...replacement);delete tab.targetPosition;
           if(replacing && target.scroll){

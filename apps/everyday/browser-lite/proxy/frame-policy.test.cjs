@@ -19,3 +19,13 @@ test('wildcard original hosts do not permit unrelated proxy siblings',()=>{
  const r=registry(),allowed=r.register('https://child.allowed.example');r.register('https://evil.example');
  assert.deepEqual(framePolicies({'content-security-policy':'frame-ancestors https://*.allowed.example'},site,r,chrome),['frame-ancestors '+chrome+' '+allowed]);
 });
+test('sources are read as CSP reads them: no scheme means the page\'s own',()=>{
+ const r=registry();
+ const site='https://time.example',at=Object.fromEntries(['https://www.nist.example','https://nist.example','http://old.nist.example','https://www.nist.example:8443','https://notnist.example'].map(u=>[u,r.register(u)]));
+ const allowed=sources=>{const line=framePolicies({'content-security-policy':'frame-ancestors '+sources},site,r,'https://ui.vt.example')[0];return Object.keys(at).filter(u=>line.split(' ').includes(at[u]));};
+ assert.deepEqual(allowed('*.nist.example localhost'),['https://www.nist.example']);
+ assert.deepEqual(allowed('nist.example'),['https://nist.example']);
+ assert.deepEqual(allowed('www.nist.example:*'),['https://www.nist.example','https://www.nist.example:8443']);
+ assert.deepEqual(allowed('http://*.nist.example'),['https://www.nist.example','http://old.nist.example']);
+ assert.deepEqual(allowed("'none'"),[]);
+});

@@ -148,6 +148,7 @@ test('a page is asked for in the encodings a browser would offer',()=>{
     'and so does a fetch, whatever it fetches');
   assert.equal(page({accept:'*/*'})['accept-encoding'],'gzip, br',
     'a navigation that names no html may answer with bytes the door will not read');
+  assert.equal(page({'user-agent':'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1'})['accept-encoding'],'gzip, deflate, br','Safari has no zstd');
   assert.equal(page({'accept-encoding':undefined})['accept-encoding'],'gzip, deflate, br, zstd',
     'and a client that named no encoding is still asked in the browser\'s list');
 });

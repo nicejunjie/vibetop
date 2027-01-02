@@ -47,7 +47,7 @@
     }
     // `revisit`: Back, Forward and Reload, which tell the site what led here the first time.
     async open(url,{revisit=false}={}) {
-      this.lastRequestedUrl=url;
+      this.lastRequestedUrl=url;this.passedThrough=null;
       const sequence=++this.sequence;
       return this.enqueue(async()=>{
         if(sequence!==this.sequence)return;
@@ -157,6 +157,9 @@
         }catch{}
       } else if(data.type==='vibetop-browser' && data.action==='navigating') {
         // The page is leaving for another document: show progress now.
+        if(data.tabId===state.tabId && data.epoch===state.epoch && this.nonce && data.nonce===this.nonce)
+          // A page that forwards before the user touched it is no stop on the way back.
+          this.passedThrough=data.untouched===true?this.documentId:null;
         if(data.tabId===state.tabId && data.epoch===state.epoch && this.nonce && data.nonce===this.nonce && this.state && !this.state.loading)
           this.onState({...this.state,loading:true});
       } else if(data.type==='vibetop-browser' && data.action==='traversed') {

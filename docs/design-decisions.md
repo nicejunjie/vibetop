@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_766 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_767 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -789,6 +789,7 @@ _766 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: nine faults found by using the top 100 sites instead of loading them](#browser-lite-nine-faults-found-by-using-the-top-100-sites-instead-of-loading-them)
 - [Browser Lite: the helper made for ChatGPT got us refused elsewhere, and its crash switched certificate checks off](#browser-lite-the-helper-made-for-chatgpt-got-us-refused-elsewhere-and-its-crash-switched-certificate-checks-off)
 - [Browser Lite: no referrer on Back, a dead `noreferrer` link, and sites our own ad blocker closed](#browser-lite-no-referrer-on-back-a-dead-noreferrer-link-and-sites-our-own-ad-blocker-closed)
+- [Browser Lite: Back stuck on a forwarding page, embeds refused by `*.site`, and a Safari that offered zstd](#browser-lite-back-stuck-on-a-forwarding-page-embeds-refused-by-site-and-a-safari-that-offered-zstd)
 
 <!-- END TOC -->
 
@@ -28706,3 +28707,18 @@ blank. Tumblr blogs threw `__vt$loc is not defined`.
 goes by the address's own type and spares a site's own files on its own pages. Checks: `check-referrer.py`.
 
 **Rejected.** Storing the referrer in the page's history entry: the page writes that, and could name any site it likes.
+
+## Browser Lite: Back stuck on a forwarding page, embeds refused by `*.site`, and a Safari that offered zstd
+
+**Symptom (2027-01-02, sweep).** snapchat.com: a link goes through `click.snapchat.com`, which forwards by script; Back from the
+target opened the forwarding page, which forwarded again. nist.gov's clock (time.gov in a frame) stayed empty.
+
+**Cause and fix.**
+- The toolbar's list kept every page. Browsers pass over a page that moved on before the user touched it, so the page now says
+  so when it leaves (`untouched`) and the next one takes its place. Its own listener, not `userActivation.hasBeenActive`: Chrome
+  carries that over to the next page of the same site, and in Lite all pages are one site.
+- `frame-ancestors *.nist.gov` has no scheme, and only sources with one were understood (`frame-policy.cjs`, `matches`).
+- Lite offered every site `zstd`. Safari has none, so an iPhone's request named a browser that does not exist.
+
+**Lesson for tests.** The same Node version is not the same TLS greeting: nodejs.org's build was refused by linktr.ee and ft.com
+where Ubuntu's (shared OpenSSL, what production runs) was let in. Test hosts need production's own Node.

@@ -2,6 +2,17 @@
 // Keep the trusted browser chrome as an allowed ancestor while preserving the
 // original site's restrictions on other websites framing it. Separate CSP
 // policies remain separate: the browser applies their intersection.
+// One source of the site's list against one page's address, as CSP reads it: a source without a
+// scheme (`*.nist.gov`, the usual spelling) means the policy's own, and http also covers https.
+function matches(source, page, scheme) {
+  if (/^https?:$/i.test(source)) return page.protocol === source.toLowerCase() || source.toLowerCase() === 'http:';
+  const parts = /^(?:(https?):\/\/)?(\*\.)?([^/:*]+)(?::(\d+|\*))?(?:\/.*)?$/i.exec(source);
+  if (!parts) return false;
+  const wanted = parts[1] ? parts[1].toLowerCase()+':' : scheme, host = parts[3].toLowerCase();
+  if (page.protocol !== wanted && !(wanted === 'http:' && page.protocol === 'https:')) return false;
+  if (parts[2] ? !page.hostname.endsWith('.'+host) : page.hostname !== host) return false;
+  return parts[4] ? parts[4] === '*' || parts[4] === (page.port || (page.protocol === 'https:' ? '443' : '80')) : page.port === '';
+}
 function framePolicies(headers, destination, registry, parentOrigin, trustedAncestors=[]) {
   const origin = new URL(destination).origin;
   const documents=()=>registry.isRealm
@@ -29,18 +40,11 @@ function framePolicies(headers, destination, registry, parentOrigin, trustedAnce
     for (const source of sources) {
       if (source === "'self'") addOrigin(allowed,origin);
       else if (source === '*') allowed.add(wildcard);
-      else if (/^https?:\/\/[^*]+$/i.test(source)) {
-        try { addOrigin(allowed,source); } catch {}
-      } else {
-        // Scheme / wildcard-host sources only match upstream origins, never
-        // physical sibling names. Every actual ancestor was registered first.
-        for (const [upstream,physical] of documents()) {
-          const candidate = new URL(upstream);
-          if (/^https?:$/.test(source) && candidate.protocol === source) allowed.add(physical);
-          const match = /^(https?):\/\/\*\.([^/:]+)(?::(\d+|\*))?$/.exec(source);
-          if (match && candidate.protocol === match[1]+':' && candidate.hostname.endsWith('.'+match[2])
-              && (match[3] === '*' || (candidate.port || (candidate.protocol==='https:'?'443':'80')) === (match[3] || (match[1]==='https'?'443':'80')))) allowed.add(physical);
-        }
+      else {
+        // Everything else only matches upstream origins, never physical sibling
+        // names. Every actual ancestor was registered first.
+        if (/^https?:\/\/[^*]+$/i.test(source)) { try { addOrigin(allowed,source); } catch {} }
+        for (const [upstream,physical] of documents()) if (matches(source,new URL(upstream),new URL(destination).protocol)) allowed.add(physical);
       }
     }
     return 'frame-ancestors '+[...allowed].join(' ');

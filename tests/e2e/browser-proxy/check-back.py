@@ -36,7 +36,7 @@ async def main():
                 assert abs(seen-y)<2,f'at {seen}, not {y}'
             page,frame=await start('/feed')
             await frame.locator('body').evaluate('()=>scrollTo(0,1500)');await page.wait_for_timeout(500)
-            await frame.locator('#a30').evaluate('a=>a.click()');await expect(frame.locator('#item')).to_be_visible()
+            await frame.locator('body').evaluate('b=>{b.tabIndex=-1;b.focus({preventScroll:true})}');await frame.locator('body').press('Shift');await frame.locator('#a30').evaluate('a=>a.click()');await expect(frame.locator('#item')).to_be_visible()
             await page.locator('#back').click();await expect(frame.locator('#a59')).to_be_attached()
             await at(frame,1500)
             await page.locator('#reload').click();await page.wait_for_timeout(600);await expect(frame.locator('#a59')).to_be_attached()
@@ -49,7 +49,7 @@ async def main():
             # A page that places its reader itself is left alone.
             page,frame=await start('/feed?own')
             await frame.locator('body').evaluate('()=>scrollTo(0,1500)');await page.wait_for_timeout(500)
-            await frame.locator('#a30').evaluate('a=>a.click()');await expect(frame.locator('#item')).to_be_visible()
+            await frame.locator('body').evaluate('b=>{b.tabIndex=-1;b.focus({preventScroll:true})}');await frame.locator('body').press('Shift');await frame.locator('#a30').evaluate('a=>a.click()');await expect(frame.locator('#item')).to_be_visible()
             await page.locator('#back').click();await expect(frame.locator('#a59')).to_be_attached()
             await page.wait_for_timeout(1000);await at(frame,0)
             await page.close()
