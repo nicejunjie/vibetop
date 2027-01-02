@@ -2,28 +2,14 @@
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
-const {PrefsStore, DEFAULTS} = require('./prefs-store.cjs');
 const {engineChoice} = require('./engine-choice.cjs');
-// Which engine this door runs, decided before `gateway.cjs` is loaded — that module reads
-// the choice at require time (`nativeDoor`), so a door that decided later would build half
-// of itself for the other engine.
-//
-// An explicit `VT_BROWSER_ENGINE` in the unit's environment wins: that is how an operator
-// pins a host, and how the test harness boots one engine's column. Otherwise the user's
-// saved preference says, which is what the toolbar switch writes. It takes effect when this
-// unit starts, not while it runs: the codec is memoised per choice for the life of the
-// process, so switching engines means a new process — the manager restarts this unit.
-function chooseEngine(configPath) {
-  if (process.env.VT_BROWSER_ENGINE === undefined) {
-    try {
-      const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      const prefsFile = config.cookieFile ? path.join(path.dirname(config.cookieFile), 'prefs.json') : null;
-      process.env.VT_BROWSER_ENGINE = new PrefsStore(prefsFile).load().engine;
-    } catch { process.env.VT_BROWSER_ENGINE = DEFAULTS.engine; /* no config to read: the default engine still boots */ }
-  }
+// Before `gateway.cjs` is loaded, which reads the choice at require time. `VT_BROWSER_ENGINE` is for the
+// tests: nobody can choose the old engine any more.
+function chooseEngine() {
+  process.env.VT_BROWSER_ENGINE ??= 'native';
   return engineChoice();
 }
-const engine = chooseEngine(process.argv[2]);
+const engine = chooseEngine();
 const {BrowserGateway} = require('./gateway.cjs');
 const {OriginRegistry} = require('./origin-policy.cjs');
 const {RealmOrigins} = require('./realm-origins.cjs');
@@ -96,7 +82,7 @@ async function main(config) {
     res.setHeader('Content-Type','application/json');
     let body;
     try {
-      if (req.method !== 'POST' || !['/open','/approve','/close','/heartbeat','/revoke-lease','/logins','/tabs','/shortcuts','/prefs'].includes(req.url)) { res.writeHead(404);res.end('{}');return; }
+      if (req.method !== 'POST' || !['/open','/approve','/close','/heartbeat','/revoke-lease','/logins','/tabs','/shortcuts','/prefs','/clear'].includes(req.url)) { res.writeHead(404);res.end('{}');return; }
       let size=0;const chunks=[];
       for await (const chunk of req) {
         size+=chunk.length;

@@ -50,6 +50,13 @@ class CookieStore {
   },this.saveDelay);
  }
  close() {if(this.timer)this.save();}
+ /** Remove the cookies `which(jar key, cookie domain)` picks, in every partition, and save at once. */
+ clear(which) {
+  for(const key of [...this.saved.keys()])this.get(key);
+  for(const [key,jar] of this.jars)for(const cookie of jar._getAllCookiesSync())
+   if(which(key,cookie.domain))jar._removeCookieSync(cookie.domain,cookie.path,cookie.key);
+  this.save();
+ }
  save() {
   clearTimeout(this.timer);this.timer=null;
   // Load saved partitions before enforcing a profile-wide limit, so inactive

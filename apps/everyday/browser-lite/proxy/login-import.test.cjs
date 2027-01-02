@@ -52,3 +52,12 @@ test("a cookie Lite earned since the last sync survives a runtime restart",()=>{
     assert.equal((fs.statSync(file).mode&0o777),0o600);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
+test('a forgotten site is borrowed anew, and that outlives the door',()=>{
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{SyncTimes}=require('./login-import.cjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vt-sync-')),file=path.join(dir,'s.json'),times=new SyncTimes(file);
+  try {
+    times.set('https://a.example',1);times.set('https://b.example',2);times.forget('https://a.example');
+    assert.deepEqual([new SyncTimes(file).get('https://a.example'),new SyncTimes(file).get('https://b.example')],[0,2]);
+    times.forget(null);assert.equal(new SyncTimes(file).get('https://b.example'),0);
+  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});

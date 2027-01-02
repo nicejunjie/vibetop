@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_783 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_784 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -806,6 +806,7 @@ _783 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: Akamai's check page is named as one](#browser-lite-akamais-check-page-is-named-as-one)
 - [Browser Lite: esri.com loaded itself without end](#browser-lite-esricom-loaded-itself-without-end)
 - [Browser Lite: a Google sign-in done in the full Browser did not bring the user back](#browser-lite-a-google-sign-in-done-in-the-full-browser-did-not-bring-the-user-back)
+- [Browser Lite: settings, and clearing a site's cookies and sign-ins](#browser-lite-settings-and-clearing-a-sites-cookies-and-sign-ins)
 
 <!-- END TOC -->
 
@@ -28600,7 +28601,7 @@ still means the old engine, which the unit tests run on.
 **The switch** was a chip between the tabs and `+`. It looked like a tab, showed a code name, and one tap restarted the door and
 reloaded every tab. It is now a button at the end of the strip that opens a menu: Standard or Compatibility, one line on each,
 and what a change does. A dot on the button says the fallback is in use. Arrow keys move without choosing, because choosing
-restarts. `check-engine-menu.py` covers it.
+restarts. (Gone since: see "settings, and clearing".)
 
 ## A long address is refused by nginx's default server, not by the site's own block
 
@@ -29009,3 +29010,23 @@ switches back to Lite (`vibetop-browser-return`, `show-browser-lite`), unless th
 uses "I've signed in".
 
 Check: `check-handoff.py`.
+
+## Browser Lite: settings, and clearing a site's cookies and sign-ins
+
+**What.** A gear at the end of the tab strip, in place of the page-engine menu: ad blocking, "Use sign-ins from the full Browser", and
+clearing cookies and sign-ins for the site in front or for all. The old engine can no longer be chosen: what a user saved is ignored and
+only a test's `VT_BROWSER_ENGINE` still starts it.
+
+**Why clearing is not one step.** A site's state is in four places. The jar and its partitions are the door's and go at once. Each browser
+also holds mirror copies of cookies and the site's storage, on the site's own host, which Lite's page cannot reach. So the door keeps the
+time of each clearing (`cleared.json`): copies older than it are dropped from requests and expired with the answer (`dropCleared`), and the
+first script of a page empties its storage once (`clearStorage`), on whatever device the site is next opened. The fourth is the full
+Browser: with its sign-ins in use, a site signed in there is signed in again here, so the question says that and where to turn it off.
+
+**Details that were chosen.** The mark for "done" is a cookie, as sites empty their own storage and would take it along. A database is
+deleted right before the page's first `open` of it; later, the deletion would wait for the page to leave and take its new sign-in along.
+Tabs of the site are emptied first, or the page still there writes everything back.
+
+**Rejected.** `Clear-Site-Data`: its cookies part covers the whole domain, Vibetop's own sign-in included.
+
+Check: `check-settings.py`, `clear-data.test.cjs`.

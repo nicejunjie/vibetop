@@ -58,9 +58,14 @@ class SyncTimes {
     } catch {}
   }
   get(site){return this.times.get(site)||0;}
+  /** Forget one site, or all of them: its next open borrows its logins as if for the first time. */
+  forget(site){if(site===null)this.times.clear();else this.times.delete(site);this.save();}
   set(site,time){
     this.times.delete(site);this.times.set(site,time);
     while(this.times.size>MAX_SITES)this.times.delete(this.times.keys().next().value);
+    this.save();
+  }
+  save(){
     if(!this.file)return;
     const temporary=this.file+'.tmp';
     try{fs.writeFileSync(temporary,JSON.stringify(Object.fromEntries(this.times)),{mode:0o600});fs.renameSync(temporary,this.file);}catch{}

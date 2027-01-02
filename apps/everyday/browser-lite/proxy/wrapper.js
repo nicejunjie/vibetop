@@ -121,7 +121,8 @@
     // non-web port): only the full Browser can open it.
     const refused=!signIn && !!state?.failure && !state.loading;
     $('handoff').hidden=!(session&&(signIn||blocked||refused));
-    $('handoff-text').textContent=signIn?"If Google won't sign in here, sign in with the full Browser. This tab then continues on its own, up to half a minute later."
+    $('handoff-text').textContent=signIn&&!$('logins-toggle').checked?'Google won\'t sign in here. In Settings, turn on "Use sign-ins from the full Browser", then sign in there.'
+      :signIn?"If Google won't sign in here, sign in with the full Browser. This tab then continues on its own, up to half a minute later."
       :refused?"Browser Lite doesn't open this address. Open it in the full Browser instead."
       :"This site's bot check doesn't accept Browser Lite. Open it in the full Browser instead.";
     $('continue-here').hidden=!signIn;
@@ -483,77 +484,50 @@
   // device. Takes effect on the next page load, not retroactively.
   const ADBLOCK_KEY=profile?'vt-lite-adblock:'+profile:'';
   let adblockOn=(()=>{try{const v=ADBLOCK_KEY?localStorage.getItem(ADBLOCK_KEY):null;return v===null?true:v==='1';}catch{return true;}})();
-  const setAdblockUI=on=>{if($('adblock-toggle'))$('adblock-toggle').checked=on;};
-  setAdblockUI(adblockOn);
-  function persistAdblock(){
-    try{if(ADBLOCK_KEY)localStorage.setItem(ADBLOCK_KEY,adblockOn?'1':'0');}catch{}
-    if(ADBLOCK_KEY&&!LOCAL_ONLY)request('prefs',{save:{adblock:adblockOn}}).catch(()=>{});
+  // Settings: what the door keeps for this user on every device, and clearing what sites have stored.
+  const switches={adblock:$('adblock-toggle'),browserLogins:$('logins-toggle')};
+  switches.adblock.checked=adblockOn;
+  function showPrefs(prefs){
+    for(const name in switches)if(typeof prefs?.[name]==='boolean')switches[name].checked=prefs[name];
+    try{if(ADBLOCK_KEY)localStorage.setItem(ADBLOCK_KEY,switches.adblock.checked?'1':'0');}catch{}
   }
-  if($('adblock-toggle'))$('adblock-toggle').onchange=event=>{adblockOn=!!event.target.checked;persistAdblock();status(adblockOn?'Ad blocker on — reload a page to apply.':'Ad blocker off — reload a page to apply.');};
-  if(ADBLOCK_KEY&&!LOCAL_ONLY)request('prefs',{}).then(result=>{
-    const prefs=result&&result.prefs;
-    if(prefs&&typeof prefs.adblock==='boolean'){adblockOn=prefs.adblock;setAdblockUI(adblockOn);try{localStorage.setItem(ADBLOCK_KEY,adblockOn?'1':'0');}catch{}}
-  }).catch(()=>{});
-  // Which engine the door runs, and the menu that changes it. The choice is per process (the codec is
-  // built once), so switching means: save the preference, ask the manager for a new door, reload the
-  // tabs. That is why one tap only opens the menu. The mark is on the engine that is RUNNING, not the
-  // one last asked for: a control that shows what you wanted hides that nothing happened yet.
-  const ENGINES={native:'Standard',hammerhead:'Compatibility'},NOTE=$('engine-note').textContent;
-  let engineRunning=null,engineSaved=null,engineTarget=null;
-  const engineChoices=[...document.querySelectorAll('#engine-menu [data-engine]')];
-  function setEngineUI(){
-    for(const choice of engineChoices){
-      const name=choice.dataset.engine;
-      choice.setAttribute('aria-checked',String(name===engineRunning));
-      choice.tabIndex=name===(engineRunning||'native')?0:-1;
-      choice.disabled=!engineRunning||!!engineTarget;
-      choice.classList.toggle('busy',name===engineTarget);
-    }
-    const pending=engineRunning&&engineSaved!==engineRunning;
-    $('engine-note').textContent=engineTarget?'Restarting the browser…'
-      :pending?ENGINES[engineSaved]+' is chosen but not running yet. Select it again to start it.':NOTE;
-    const button=$('engine-button'),label='Page engine'+(engineRunning?': '+ENGINES[engineRunning]:'');
-    button.classList.toggle('fallback',engineRunning==='hammerhead');button.title=label;button.setAttribute('aria-label',label);
+  const PREFS_ON=!!ADBLOCK_KEY&&!LOCAL_ONLY;
+  for(const name in switches)switches[name].onchange=()=>{
+    const on=switches[name].checked;showPrefs({});
+    if(PREFS_ON)request('prefs',{save:{[name]:on}}).catch(error=>{switches[name].checked=!on;showPrefs({});status('The setting was not saved. '+error.message,true);});
+  };
+  if(PREFS_ON)request('prefs',{}).then(result=>showPrefs(result?.prefs)).catch(()=>{});
+  const hostOf=tab=>{try{const url=new URL(tab.state?.url||tab.pendingUrl);return /^https?:$/.test(url.protocol)?url.hostname.replace(/^www\./,''):'';}catch{return '';}};
+  let clearing=null;
+  function askClear(what){
+    clearing=what;$('clear-choices').hidden=!!what;$('clear-confirm').hidden=!what;
+    if(!what)return;
+    const from=what.host||'every site';
+    $('clear-text').textContent='Signs you out of '+from+' here and deletes the data '+(what.host?'it':'they')+' stored. Your tabs stay open.'
+      +(switches.browserLogins.checked?' If you are signed in to '+(what.host?'it':'a site')+' in the full Browser, it opens signed in again. Turn that off above to stay signed out.':'');
+    $('clear-cancel').focus({preventScroll:true});
   }
-  function showEngineMenu(open){
-    $('engine-menu').hidden=$('engine-backdrop').hidden=!open;$('engine-button').setAttribute('aria-expanded',String(open));
-    if(open)(engineChoices.find(choice=>choice.tabIndex===0&&!choice.disabled)||$('engine-button')).focus({preventScroll:true});
+  function showSettings(open){
+    $('settings').hidden=$('settings-backdrop').hidden=!open;$('settings-button').setAttribute('aria-expanded',String(open));askClear(null);
+    const host=active?hostOf(active):'';$('clear-site').hidden=!host;$('clear-site').textContent='Clear for '+host+'…';
+    if(open)switches.adblock.focus({preventScroll:true});
   }
-  async function chooseEngine(next){
-    if(engineTarget)return;
-    if(next===engineRunning&&next===engineSaved){showEngineMenu(false);return;}
-    engineTarget=next;setEngineUI();
-    try{
-      // One key is enough: the door keeps the value of any key a save leaves out.
-      if(next!==engineSaved){await request('prefs',{save:{engine:next}});engineSaved=next;}
-      if(next!==engineRunning){
-        await request('restart',{});
-        engineRunning=next;
-        // The new door has no memory of these tabs, so each one reloads: now if it is showing,
-        // otherwise when it is next shown, which is how a discarded tab comes back.
-        for(const tab of [...tabs.values()])reopen(tab);
-      }
-      status('Page engine: '+ENGINES[next]);
-    }catch(error){status('The page engine could not be changed. '+error.message,true);}
-    finally{engineTarget=null;setEngineUI();showEngineMenu(false);$('engine-button').focus({preventScroll:true});}
+  async function clearData({host,url}){
+    // A page that is still there would write its cookies and sign-in back.
+    const label=name=>name.split('.').slice(-2).join('.'),hit=[...tabs.values()].filter(tab=>tab.state&&(!host||label(hostOf(tab))===label(host)));
+    for(const tab of hit)tab.frame.src='about:blank';
+    $('clear-go').disabled=true;
+    try{await request('clear',host?{url}:{all:true});status('Cleared '+(host||'all sites')+'.');}
+    catch(error){status('Nothing was cleared. '+error.message,true);}
+    finally{$('clear-go').disabled=false;showSettings(false);for(const tab of hit)reopen(tab);}
   }
-  $('engine-button').onclick=()=>showEngineMenu($('engine-menu').hidden);
-  $('engine-backdrop').onclick=()=>showEngineMenu(false);
-  for(const choice of engineChoices)choice.onclick=()=>chooseEngine(choice.dataset.engine);
-  $('engine-menu').addEventListener('keydown',event=>{
-    if(event.key==='Escape'){event.preventDefault();showEngineMenu(false);$('engine-button').focus();}
-    // Arrows only move: choosing restarts, so it takes Enter or Space.
-    else if(/^Arrow/.test(event.key)){event.preventDefault();engineChoices[(engineChoices.indexOf(document.activeElement)+1)%2].focus();}
-  });
-  setEngineUI();
-  if(!LOCAL_ONLY)request('prefs',{}).then(result=>{
-    const running=result&&result.engine;
-    if(ENGINES[running]){
-      engineRunning=running;
-      engineSaved=ENGINES[result.prefs&&result.prefs.engine]?result.prefs.engine:running;
-      setEngineUI();
-    }
-  }).catch(()=>{});
+  $('settings-button').onclick=()=>showSettings($('settings').hidden);
+  $('settings-backdrop').onclick=()=>showSettings(false);
+  $('clear-site').onclick=()=>askClear({host:hostOf(active),url:active.state?.url||active.pendingUrl});
+  $('clear-all').onclick=()=>askClear({});
+  $('clear-cancel').onclick=()=>{askClear(null);$('clear-all').focus({preventScroll:true});};
+  $('clear-go').onclick=()=>clearData(clearing);
+  $('settings').addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();showSettings(false);$('settings-button').focus();}});
   document.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='l'){event.preventDefault();$('address').focus();$('address').select();}});
   const heartbeat=()=>request('heartbeat',{clients:[...tabs.values()].filter(tab=>tab.controller.serverState).map(tab=>tab.controller.clientId)}).then(result=>{
     for(const tab of tabs.values())if(result.expired?.includes(tab.controller.clientId))reopen(tab);

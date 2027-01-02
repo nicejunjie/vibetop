@@ -377,7 +377,7 @@ class Bridge:
                 return self.reply(handler, 200, content, mime)
             self.check_post_origin(handler.headers)
             command = target.path.removeprefix("/api/")
-            if command not in ("open", "approve", "close", "heartbeat", "tabs", "shortcuts", "prefs", "restart", "logins-check"):
+            if command not in ("open", "approve", "close", "heartbeat", "tabs", "shortcuts", "prefs", "clear", "restart", "logins-check"):
                 return self.reply(handler, 404)
             # Saved tabs (with back/forward lists) outgrow a control command;
             # the welcome-screen shortcut list is small but still over the base.

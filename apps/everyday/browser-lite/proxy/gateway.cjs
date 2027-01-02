@@ -77,6 +77,7 @@ const {CookieStore} = require('./cookie-store.cjs');
 const {TabStore} = require('./tab-store.cjs');
 const {ShortcutStore} = require('./shortcut-store.cjs');
 const {PrefsStore} = require('./prefs-store.cjs');
+const {ClearTimes,clearScript} = require('./clear-data.cjs');
 const adblock = require('./adblock-list.cjs');
 const youtubeAdblock = require('./youtube-adblock.cjs');
 const {redirectTaint,navigationFetchSite,mainFrameFetchDest} = require('./redirect-policy.cjs');
@@ -102,7 +103,7 @@ const {upstreamHeaders, responseHeaders, requestDescriptor} = require('./native-
 // Both directions of the cookie mirror for the native path: the `__Host-s|…` copies the jar's
 // new cookies become on their way to the tab, and the `__Host-c|`/`__Host-cw|` copies the page
 // wrote become a fold on their way to the jar (`native-cookie.cjs`).
-const {serverSyncCookies, clientSyncCopies, cookiesForAsker, scriptWithCookies} = require('./native-cookie.cjs');
+const {serverSyncCookies, clientSyncCopies, cookiesForAsker, scriptWithCookies, parseMirrorPair} = require('./native-cookie.cjs');
 // The native door's own WebSocket answer: dial the site, hand the tab its `101`, then pipe.
 // Not the request path — a socket has no body to rewrite (`native-websocket.cjs`).
 const {relayUpgrade} = require('./native-websocket.cjs');
@@ -194,6 +195,8 @@ function uploadedModuleId(url,origin) {
   const prefix=origin+'/.vibetop-worker/';
   return String(url).startsWith(prefix)?String(url).slice(prefix.length):null;
 }
+/** `example.com` for a host of it; a host that belongs to nobody else is its own. */
+const siteName = host => registrableDomain(host) || host;
 class BrowserGateway {
   constructor({registry, authority, externalProxy, parentOrigin,cookieFile,engineSessionId,relayCapability,ingressIdentity,trustedAncestors=[],
     // `VT_BROWSER_ENGINE`, unless a caller names one: a test says which engine it is testing
@@ -270,6 +273,7 @@ class BrowserGateway {
     // flag drives both the display-ad host block in gate() and (via the session)
     // the YouTube in-stream ad strip the engine runs.
     this.loginSync=new SyncTimes(cookieFile?path.join(path.dirname(cookieFile),'login-sync.json'):null);
+    this.clearTimes=new ClearTimes(cookieFile?path.join(path.dirname(cookieFile),'cleared.json'):null);
     this.prefsStore=new PrefsStore(cookieFile?path.join(path.dirname(cookieFile),'prefs.json'):null);
     this.applyPrefs(this.prefsStore.load());
     if(!nativeDoor) {
@@ -401,6 +405,7 @@ class BrowserGateway {
       // throw on the worker's first statement, before its own code ran. `self` is the window on
       // a page and the worker's global scope in a worker, which is the same root every file in
       // the client bundle publishes its namespace on.
+      if(realm)res.write(clearScript(this.clearedAt(realm,new URL(realm.origin).hostname)));
       res.end('self.__vtClientConfig='+JSON.stringify(config).replace(/</g,'\\u003c')+';\n');
     });
     this.routes.GET('/__vt/client.js',(req,res) => {
@@ -970,6 +975,7 @@ class BrowserGateway {
   }
   applyPrefs(prefs) {
     this.adblock=!!(prefs&&prefs.adblock);
+    this.browserLogins=!prefs||prefs.browserLogins!==false;
     // The engine reads this off the session to decide whether to strip YouTube
     // in-stream ads from the player API response.
     if(this.session)this.session.vtAdblock=this.adblock;
@@ -998,13 +1004,12 @@ class BrowserGateway {
       return {shortcuts:this.shortcutStore.load()};
     }
     if(command==='prefs') {
-      // `engine` is the engine this process is actually running, which after a save of the
-      // `engine` pref is not yet what was just saved: the switch writes the file, then the
-      // manager restarts this unit for it to take effect. The UI shows the running one and
-      // can say "pending" when the two disagree — a settings screen that shows what it
-      // *wanted* is how a user ends up debugging the engine they thought they turned off.
-      if(body.save!==undefined){const prefs=this.prefsStore.save(body.save);if(prefs)this.applyPrefs(prefs);return {saved:!!prefs,prefs:prefs||this.prefsStore.load(),engine:this.engine};}
-      return {prefs:this.prefsStore.load(),engine:this.engine};
+      if(body.save!==undefined){const prefs=this.prefsStore.save(body.save);if(prefs)this.applyPrefs(prefs);return {saved:!!prefs,prefs:prefs||this.prefsStore.load()};}
+      return {prefs:this.prefsStore.load()};
+    }
+    if(command==='clear') {
+      if(body.all!==true && typeof body.url!=='string')throw new Error('Nothing to clear');
+      return this.clearData(body.all===true?undefined:body.url);
     }
     if(command==='heartbeat') {
       if(!Array.isArray(body.clients)||body.clients.length>128)throw new Error('Invalid browser heartbeat');
@@ -1013,7 +1018,32 @@ class BrowserGateway {
     }
     return this.registry.isRealm?this.registry.scope.run({authorization},()=>this.controls.run(command,body,owner)):this.controls.run(command,body);
   }
+  /** Cookies and sign-ins of one site, or of all (`url` left out). See `clear-data.cjs` for what is not here. */
+  clearData(url) {
+    const which=url===undefined?null:siteName(new URL(url).hostname),schemes=['https://'+which,'http://'+which];
+    this.cookieStore.clear((jar,domain)=>which===null||schemes.some(top=>jar==='partition:'+top)||siteName(domain)===which);
+    for(const key of which===null?[null]:schemes)this.loginSync.forget(key);
+    this.clearTimes.set(which,Date.now());
+    return {cleared:true};
+  }
+  /** When what this host of a browser holds for `host` was last cleared: with its site, or with the site it is embedded in. */
+  clearedAt(realm,host) {
+    const top=realm.context?.topSite;
+    return this.clearTimes.at(siteName(host),top && siteName(new URL(top).hostname));
+  }
+  // The user's browser still holds its copies of what was cleared; the page's own writes among them would
+  // go straight back into the jar.
+  dropCleared(req) {
+    const kept=[];
+    for(const pair of String(req.headers.cookie||'').split(/; */)) {
+      const copy=parseMirrorPair(pair);
+      if(copy && copy.lastAccessed<=this.clearedAt(req.vtRealm,copy.domain))(req.vtRemovals||=[]).push(copy.syncKey);
+      else if(pair)kept.push(pair);
+    }
+    if(req.vtRemovals)req.headers.cookie=kept.join('; ');
+  }
   syncLogins(url,cookies) {
+    if(!this.browserLogins)return;
     let key;try{key=site(url);}catch{return;}
     const now=Date.now(),changed=importLogins(this.session.cookies,url,cookies,{lastSync:this.loginSync.get(key),now});
     this.loginSync.set(key,now);
@@ -1342,6 +1372,7 @@ if(r.ok)setTimeout(()=>parent.postMessage({type:'vibetop-browser-kept',tabId:${J
         try{this.registry.recover(req.headers.host,webUrl(parsed.destUrl),parsed.windowId);}catch{return deny(res);}
       }
       req.vtRealm=this.registry.realm(physical);
+      if(req.vtRealm && this.clearTimes.any)this.dropCleared(req);
       req.vtWindowId=parsed?.windowId || urls.parseProxyUrl(req.headers.referer)?.windowId || location.searchParams.get('windowId');
       if(!req.vtRealm)return deny(res,421);
     }

@@ -587,7 +587,7 @@ async function main() {
     if (!sites.includes(hostname)) throw new Error('Unknown fixture');
     return [{address:'1.1.1.1',family:4}];
   },connect:()=>net.createConnection({host:'127.0.0.1',port:source.address().port})});
-  const gateway = new BrowserGateway({registry,authority,externalProxy:await egress.listen(),parentOrigin:'https://ui.vt-proxy.example.com:'+parentPort});
+  const gateway = new BrowserGateway({...(process.env.VT_FIXTURE_PROFILE?{cookieFile:path.join(process.env.VT_FIXTURE_PROFILE,'cookies.json')}:{}),registry,authority,externalProxy:await egress.listen(),parentOrigin:'https://ui.vt-proxy.example.com:'+parentPort});
   if(process.env.VT_BROWSER_DIAGNOSTICS) {
     const gate=gateway.gate.bind(gateway);
     gateway.gate=(req,res,...rest)=>{
@@ -645,7 +645,7 @@ async function main() {
       for(const lane of gateway.controls.lanes.values())lane.expires=0;
       gateway.controls.collect();res.end('{}');return;
     }
-    if(['/approve','/open','/close','/heartbeat'].includes(req.url) && req.method==='POST') {
+    if(['/approve','/open','/close','/heartbeat','/prefs','/clear'].includes(req.url) && req.method==='POST') {
       if(req.headers.origin!=='https://ui.vt-proxy.example.com:'+parentPort){res.writeHead(403);res.end();return;}
       let body;
       try {
