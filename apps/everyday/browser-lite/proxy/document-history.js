@@ -46,6 +46,8 @@
     const scroll=window.scrollTo.bind(window),raf=window.requestAnimationFrame.bind(window);
     const documentId=uuid();let entries=[],index=0,sequence=0,restoreGeneration=0,touched=0;
     const maxEntries=50;let extraDepth=0;
+    // A page that reloads itself stays the same stop in the list (`wrapper.js`).
+    let reloaded=false;try{reloaded=performance.getEntriesByType('navigation')[0].type==='reload';}catch{}
     function read(id=uuid()) {return {id,url:originalUrl(location.href),physical:location.href,state:clone(history.state),x:scrollX,y:scrollY,restoration:history.scrollRestoration};}
     entries.push(read());
     function saveScroll(){const entry=entries[index];entry.x=scrollX;entry.y=scrollY;entry.restoration=history.scrollRestoration;}
@@ -123,7 +125,7 @@
         };
         step();
       },
-      snapshot(){reconcile();return {documentId,sequence,index,entries:entries.map(({id,url})=>({id,url}))};},
+      snapshot(){reconcile();return {documentId,sequence,index,reloaded,entries:entries.map(({id,url})=>({id,url}))};},
       traverse({basisEntryId,targetEntryId}) {
         reconcile();
         if(entries[index].id!==basisEntryId){announce('sync');return;}

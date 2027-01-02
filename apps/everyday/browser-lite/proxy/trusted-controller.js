@@ -10,8 +10,8 @@
     }catch{return false;}
   }
   class BrowserProxyController {
-    constructor({frame,request,onState=()=>{},onError=()=>{},onOpen=null,onHistory=()=>{},onScroll=()=>{},allowPopup=()=>false,onFrame=()=>{},onClose=()=>{},openerIndex=()=>undefined}) {
-      Object.assign(this,{frame,request,onState,onError,onOpen,onHistory,onScroll,allowPopup,onFrame,onClose,openerIndex});this.state=null;this.serverState=null;this.sequence=0;this.approving=false;this.operations=Promise.resolve();
+    constructor({frame,request,onState=()=>{},onError=()=>{},onOpen=null,onHistory=()=>{},onScroll=()=>{},allowPopup=()=>false,onFrame=()=>{},onClose=()=>{},onKept=()=>{},openerIndex=()=>undefined}) {
+      Object.assign(this,{frame,request,onState,onError,onOpen,onHistory,onScroll,allowPopup,onFrame,onClose,onKept,openerIndex});this.state=null;this.serverState=null;this.sequence=0;this.approving=false;this.operations=Promise.resolve();
       this.clientId=window.crypto.randomUUID();this.tabId=window.crypto.randomUUID();this.operation=0;this.pending=null;
       this.listener=event=>this.message(event);window.addEventListener('message',this.listener);
       this.loadListener=()=>{if(this.readyBeforeLoad)this.readyBeforeLoad=false;else this.attach();};this.frame.addEventListener?.('load',this.loadListener);
@@ -119,8 +119,11 @@
       if(this.expired||!state||event.source!==this.frame.contentWindow||!data||typeof data!=='object')return;
       // A navigation challenge is answered on the destination's realm (one
       // round trip less); every other message must come from the tab's own.
-      if(event.origin!==state.origin && !(data.type==='vibetop-browser-navigation' && siblingRealm(event.origin,state.origin)))return;
-      if(data.type==='vibetop-browser-navigation') {
+      if(event.origin!==state.origin && !(['vibetop-browser-navigation','vibetop-browser-kept'].includes(data.type) && siblingRealm(event.origin,state.origin)))return;
+      if(data.type==='vibetop-browser-kept') {
+        // The link was a download: nothing came in place of the page it was on.
+        if(data.tabId===state.tabId && data.epoch===state.epoch && !this.nonce)this.onKept();
+      } else if(data.type==='vibetop-browser-navigation') {
         if(this.approving||data.tabId!==state.tabId||data.epoch!==state.epoch||typeof data.challenge!=='string')return;
         const sequence=this.sequence;this.approving=true;
         try {

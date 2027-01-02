@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_767 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_768 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -790,6 +790,7 @@ _767 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: the helper made for ChatGPT got us refused elsewhere, and its crash switched certificate checks off](#browser-lite-the-helper-made-for-chatgpt-got-us-refused-elsewhere-and-its-crash-switched-certificate-checks-off)
 - [Browser Lite: no referrer on Back, a dead `noreferrer` link, and sites our own ad blocker closed](#browser-lite-no-referrer-on-back-a-dead-noreferrer-link-and-sites-our-own-ad-blocker-closed)
 - [Browser Lite: Back stuck on a forwarding page, embeds refused by `*.site`, and a Safari that offered zstd](#browser-lite-back-stuck-on-a-forwarding-page-embeds-refused-by-site-and-a-safari-that-offered-zstd)
+- [Browser Lite: a download from another site took the page away](#browser-lite-a-download-from-another-site-took-the-page-away)
 
 <!-- END TOC -->
 
@@ -28722,3 +28723,21 @@ target opened the forwarding page, which forwarded again. nist.gov's clock (time
 
 **Lesson for tests.** The same Node version is not the same TLS greeting: nodejs.org's build was refused by linktr.ee and ft.com
 where Ubuntu's (shared OpenSSL, what production runs) was let in. Test hosts need production's own Node.
+
+## Browser Lite: a download from another site took the page away
+
+**Symptom (2027-01-02, sweep).** debian.org, Download: the file arrives and the page is gone, blank with "taking longer than
+expected". espn.com: Back from the Stats tab needed two presses.
+
+**Cause.**
+- A link to another site first loads a small challenge page in the tab, and the toolbar then approves it. A file or an empty
+  answer (204) replaces nothing, so the challenge page is what stayed.
+- ESPN adds the address with `pushState` and then reloads itself. The reloaded document was entered as a new stop.
+- WebKit saves an unknown type when it is the page itself and drops it when it is a frame.
+
+**Fix.** The challenge page asks the door whether the answer left the browser where it was (`awaitKept`). If so, the toolbar
+reopens the page the link was on, with its scroll position. If a page did arrive, the asker is gone. The door marks such types
+`Content-Disposition: attachment`. A document that was reloaded takes its own place in the list (`reloaded`).
+
+**Rejected.** Answering the first request with 204, which would keep the page itself: the toolbar learns of the link only from
+a page that loads. Guessing by time: a slow site looks the same as a download.

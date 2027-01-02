@@ -407,9 +407,13 @@ const source = http.createServer(async (req,res) => {
     res.end('<!doctype html><title>came</title><p id="came">'+[req.url,req.headers.referer||'-',req.headers['sec-fetch-site']||'-'].join(' ')+' </p>'
       +'<script>came.append(document.referrer||"-")</script><a id="near" href="/came?near">near</a> <a id="far" href="http://b.source-two.test/came?far">far</a>'
       +' <a id="hush" rel="noreferrer" href="http://b.source-two.test/came?hush">hush</a> <a id="quiet" href="http://b.source-two.test/came?quiet">quiet</a>'
+      +' <a id="file" href="http://b.source-two.test/file-hop">file</a> <button id="again" onclick="history.pushState({},0,\'/came?pushed\');location.reload()">again</button> <a id="nothing" href="http://b.source-two.test/nothing">nothing</a>'
       +' <a id="hop" href="http://a.source-one.test/hop-came">hop</a> <a id="via" href="http://b.source-two.test/via">via</a>');
     return;
   }
+  if (req.url==='/file-hop') {res.writeHead(302,{Location:'http://c.source-three.test/file'});res.end();return;}
+  if (req.url==='/file') {res.writeHead(200,{'Content-Type':'application/x-iso9660-image'});res.end('x'.repeat(5000));return;}
+  if (req.url==='/nothing') {res.writeHead(204);res.end();return;}
   if (req.url==='/via') { // A click counter: forwards by script, once it is loaded.
     res.writeHead(200,{'Content-Type':'text/html'});res.end('<title>via</title><script>onload=()=>setTimeout(()=>{location.href="http://a.source-one.test/came?past"},1200)</script>');return;
   }

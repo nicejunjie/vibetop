@@ -179,6 +179,11 @@ function answerOriginCors(req, res) {
 }
 // A page's address without its fragment, which neither a request nor a referrer carries.
 const pageKey = address => String(address).replace(/#.*/, '');
+// An answer a browser does not show: it saves the file, or does nothing, and the page stays. A type
+// listed here that it does show after all costs nothing (`awaitKept`).
+const staysPut = ({statusCode, headers = {}}) => statusCode === 204 || statusCode === 205
+  || statusCode < 300 && (/^\s*attachment/i.test(String(headers['content-disposition'] || ''))
+    || /^\s*application\/(octet-stream|zip|gzip|java-archive|vnd\.(?!apple\.mpegurl)|x-(?!javascript|httpd|php|sh\b|json|yaml|mpegurl))/i.test(String(headers['content-type'] || '')));
 function deny(res, code = 403) {
   if(process.env.VT_BROWSER_DIAGNOSTICS==='1')console.error('Browser request denied',code,new Error().stack.split('\n')[2]?.trim());
   if (res.writeHead) { res.writeHead(code, {'Cache-Control':'no-store'}); res.end('Browser request unavailable'); }
@@ -219,6 +224,7 @@ class BrowserGateway {
     this.tickets = new Map();
     this.admissions = new Map();
     this.partitionJars = new Map();
+    this.kept = new Map();   // link -> did the browser stay where it was (`awaitKept`)
     this.workers = new WorkerStore();
     this.navigations=new NavigationTransactions();this.tabs=new Map();this.tabTokens=new Map();this.frameGrants=new Map();
     this.controls=new ControlLedger({perform:(command,body)=>{
@@ -754,6 +760,11 @@ class BrowserGateway {
         {sid:this.session.id});
     }
     syncCookies = realmSyncCookies(syncCookies,this.registry.isRealm?req.vtRealm:null,req.headers.cookie);
+    if (tab && !challenge && staysPut(result)) {
+      // WebKit saves such a file when it is the page itself, and drops it when it is a frame, as all are here.
+      if (result.statusCode === 200 && !result.headers['content-disposition']) result.headers['content-disposition'] = 'attachment';
+      if (req.vtChallenge) this.keep(req.vtChallenge);
+    }
     const headers = responseHeaders(result,{
       registry:this.registry,parentOrigin:this.parentOrigin,trustedAncestors:this.trustedAncestors,
       reqOrigin,reqRealmOrigin,
@@ -1093,12 +1104,32 @@ class BrowserGateway {
     return true;
   }
   challengePage(res,challenge,tab) {
-    const nonce=crypto.randomBytes(20).toString('base64url');
+    const nonce=crypto.randomBytes(20).toString('base64url'),now=Date.now();
+    for(const [id,entry] of this.kept)if(entry.expires<now)this.kept.delete(id);
+    this.kept.set(challenge,{lease:tab.lease??undefined,expires:now+300000,done:false,answer:null});
     const message=JSON.stringify({type:'vibetop-browser-navigation',challenge,tabId:tab.tabId,epoch:tab.epoch}).replace(/</g,'\\u003c');
     res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',
-      'Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors ${[this.parentOrigin,...this.trustedAncestors].join(' ')}`});
-    res.end(`<meta charset="utf-8"><title>Opening page</title><script nonce="${nonce}">parent.postMessage(${message},${JSON.stringify(this.parentOrigin)})</script>`);
+      'Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors ${[this.parentOrigin,...this.trustedAncestors].join(' ')}`});
+    res.end(`<meta charset="utf-8"><title>Opening page</title><script nonce="${nonce}">parent.postMessage(${message},${JSON.stringify(this.parentOrigin)});
+(async()=>{for(let i=0;i<8;i++){const r=await fetch('/__vt/navigation-kept?id=${challenge}').catch(()=>null);
+if(!r){await new Promise(f=>setTimeout(f,400));continue;}if(r.status===204)continue;
+
+if(r.ok)setTimeout(()=>parent.postMessage({type:'vibetop-browser-kept',tabId:${JSON.stringify(tab.tabId)},epoch:${tab.epoch+1}},${JSON.stringify(this.parentOrigin)}),700);return;}})().catch(()=>{})</script>`);
   }
+  // A link that turned out to be a file, or an empty answer, leaves the browser where it was: on the
+  // challenge page, which stands in for the page the link was on. So that page asks, and the toolbar
+  // then brings the real one back. A page that did arrive has replaced the asker, and no one hears.
+  // It asks again when the request fails: WebKit drops a page's requests as soon as it starts to leave.
+  awaitKept(res,id,lease) {
+    const entry=this.kept.get(id);
+    if(!entry||entry.lease!==lease)return deny(res);
+    const answer=()=>{clearTimeout(timer);if(!res.destroyed){res.writeHead(200,{'Content-Type':'text/plain','Cache-Control':'no-store'});res.end('kept');}};
+    const timer=setTimeout(()=>{entry.answer=null;if(!res.destroyed){res.writeHead(204,{'Cache-Control':'no-store'});res.end();}},25000);timer.unref();
+    res.once('close',()=>{clearTimeout(timer);if(entry.answer===answer)entry.answer=null;});
+    if(entry.done)answer();else entry.answer=answer;
+    return true;
+  }
+  keep(id) {const entry=this.kept.get(id);if(entry){entry.done=true;entry.answer?.();}}
   installHooks() {
     const registry = this.registry, gateway = this;
     // The door's proxy-URL policy, installed over the codec's name so that everything which
@@ -1343,6 +1374,10 @@ class BrowserGateway {
     if (String(req.headers.cookie || '').split(';').filter(x=>x.trim().startsWith(this.cookieName+'=')).length > 1) return deny(res);
     req.vtRole = auth ? 'auth' : 'relay';
     if(location.pathname==='/__vt/navigation-error')return deny(res,502);
+    if(location.pathname==='/__vt/navigation-kept') {
+      if(!auth||req.method!=='GET'||req.headers['sec-fetch-site']!=='same-origin')return deny(res);
+      return this.awaitKept(res,location.searchParams.get('id'),req.vtLease);
+    }
     if(location.pathname==='/__vt/navigation') {
       const record=this.navigations.pending.get(location.searchParams.get('id')),tab=record&&this.tabs.get(record.tabId);
       if(!auth||req.method!=='GET'||req.headers['sec-fetch-dest']!=='iframe'||req.headers['sec-fetch-mode']!=='navigate'
@@ -1459,7 +1494,7 @@ class BrowserGateway {
           if(!items.length)this.admissions.delete(key);
           if(candidate.execution) {
             let replay;try{replay=this.navigations.dispatch(candidate.execution.ticket,candidate.execution.owner);}catch{return deny(res);}
-            req.method=replay.method;
+            req.method=replay.method;req.vtChallenge=replay.id;
             if(replay.contentType)req.headers['content-type']=replay.contentType;
             req.headers['content-length']=String(replay.body.length);
             this.replayBodies.set(req,replay.body);

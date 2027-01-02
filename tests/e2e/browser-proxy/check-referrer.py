@@ -41,6 +41,8 @@ async def main():
             await told('start','-','none')
             await press('hop');await told('hop',a,'cross-site')
             await page.locator('#back').click();await told('start','-','none')
+            await press('again');await expect(inside.locator('#came')).to_contain_text('/came?pushed')
+            await asyncio.sleep(1);await page.locator('#back').click();await told('start','-','none')
             await press('hush');await told('hush','-','cross-site')
             await page.locator('#back').click();await told('start','-','none')
             await press('quiet');await told('quiet',a,'cross-site')

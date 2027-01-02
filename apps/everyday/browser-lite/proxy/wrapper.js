@@ -174,6 +174,7 @@
           const passed=tab.controller.passedThrough;tab.controller.passedThrough=null;
           if(!replacing && passed && tab.history[tab.position]?.documentId===passed)
             while(start>0 && tab.history[start-1].documentId===passed)start--;
+          if(!replacing && !passed && journal.reloaded===true && tab.history[tab.position]?.url===journal.entries[0].url)start=tab.position;
           if(!replacing)tab.history.splice(start);
           tab.history.splice(start,replacing?1:0,...replacement);delete tab.targetPosition;
           if(replacing && target.scroll){
@@ -316,6 +317,7 @@
     tab.controller=new BrowserProxyController({frame,request,onFrame:fresh=>{const focused=document.activeElement===tab.frame;detachFrame(tab.frame);tab.frame=fresh;frameOrder.push(fresh);ensureSpare();if(focused)fresh.focus();},onState:state=>update(tab,state),openerIndex:()=>openerIndex(tab),
       onOpen:(target,popup)=>{if(popup)openPopup(tab,target,popup);else newTab(target);},onHistory:delta=>history(delta,tab),onScroll:(id,x,y)=>rememberScroll(tab,id,x,y),
       allowPopup:()=>{if(active!==tab||document.activeElement!==tab.frame||!navigator.userActivation?.isActive||popupUsed>=3)return false;popupUsed++;return true;},
+      onKept:()=>{if(tab.history[tab.position]){history(0,tab,tab.history[tab.position].url);if(active===tab)status('Download started');}else if(tab.opener)closeTab(tab);},
       onClose:index=>{if(index===undefined){if(tab.opener)closeTab(tab);return;}const target=tabAtFrame(index);if(target&&target.opener===tab)closeTab(target);},
       onError:error=>{if(error.reset&&tab.state?.url){reopen(tab);return;}if(active===tab)status(error.message,true);}});
     select.onclick=()=>activate(tab);close.onclick=()=>closeTab(tab);dragTab(tab);
@@ -361,7 +363,7 @@
       if(active===tab)status(error.message,true);
     }
   }
-  function history(delta,tab=active){
+  function history(delta,tab=active,again=tab.state?.url){
     tab.historyQueue ||= [];tab.historyQueue.push(delta);
     if(tab.historyBusy)return;
     tab.historyBusy=true;const generation=tab.historyGeneration||0;
@@ -375,7 +377,7 @@
     (async()=>{
       while(tab.historyQueue.length && tabs.has(tab.id) && generation===(tab.historyGeneration||0)) {
         const step=tab.historyQueue.shift();
-        if(step===0){tab.targetPosition={position:tab.position,scroll:scrollOf(tab,tab.position),url:tab.state.url,sequence:tab.controller.sequence+1};await openTarget(tab.state.url);tab.historyQueue=[];break;}
+        if(step===0){tab.targetPosition={position:tab.position,scroll:scrollOf(tab,tab.position),url:again,sequence:tab.controller.sequence+1};await openTarget(again);tab.historyQueue=[];break;}
         const index=tab.position+step;if(index<0||index>=tab.history.length)continue;
         const target=tab.history[index];
         if(target.documentId===tab.controller.documentId)await tab.controller.traverse(target.id);
