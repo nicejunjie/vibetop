@@ -576,7 +576,7 @@
     // Frames without an address have the engine but no bridge (blank-frame.cjs).
     engine.vtChildFrame=child=>watchLinks(child,{...linkActions,named:linkActions.tab,top:tabTop?go:linkActions.top,parent:go});
     let previous='',nonce=null,journal=null,lastKind='sync',queuedHistory=[];
-    // Bot walls (Cloudflare, DataDome, PerimeterX, Imperva) refuse a rewriting
+    // Bot walls (Cloudflare, DataDome, PerimeterX, Imperva, Akamai) refuse a rewriting
     // proxy by design. Report one so the UI can offer the full Browser instead
     // of a blank or looping page; Browser Lite never tries to pass them.
     const BOT_TITLE=/^(just a moment|attention required! \| cloudflare|pardon our interruption|human verification)/i;
@@ -592,7 +592,7 @@
       ||(/(^|\.)google\.[a-z.]+$/.test(u.hostname)&&u.pathname.startsWith('/sorry/'))
       ||(/(^|\.)reddit\.com$/.test(u.hostname)&&document.title==='Blocked');}catch{return false;}};
     const botWall=()=>!!(BOT_TITLE.test(document.title||'')||challengeLoaded()||captchaPage()
-      ||document.querySelector('iframe[src*="captcha-delivery.com"],#px-captcha,iframe[src*="challenges.cloudflare.com"],iframe[src*="/websitecaptcha/"],meta[name^="aliyun_waf"]'));
+      ||document.querySelector('iframe[src*="captcha-delivery.com"],#px-captcha,#sec-if-cpt-container,iframe[src*="challenges.cloudflare.com"],iframe[src*="/websitecaptcha/"],meta[name^="aliyun_waf"]'));
     const update = function () {
       if(config.navigation && !nonce)return;
       const state={url:originalUrl(window.location.href),title:document.title,nonce,blocked:botWall(),

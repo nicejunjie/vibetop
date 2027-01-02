@@ -58,6 +58,12 @@ async def main():
               try{await fetch(u);out.push('fetched '+u)}catch(e){if(e.name!=='TypeError')out.push(e.name)}
               const a=document.createElement('a');a.href=u;if(a.href!==u)out.push(u+' reads '+a.href)}return out}""")
             assert refused==[],refused
+            # A site's address that holds another one is the site's, not one of ours.
+            nested='http://b.source-two.test/400x,sig=/https://main.example/cover.jpg'
+            async with page.expect_request(lambda r:r.url.endswith('cover.jpg'),timeout=5000) as asked:
+                held=await frame.evaluate("u=>{const i=new Image;i.src=u;return [i.src,i.getAttribute('src')]}",nested)
+            assert held==[nested,nested],held
+            assert (await asked.value).url.endswith('/'+nested) and '//bl-' in (await asked.value).url,(await asked.value).url
             waited=await frame.evaluate("""()=>['cors-allow','cors-deny'].map(path=>{const x=new XMLHttpRequest;
               try{x.open('GET','http://b.source-two.test/'+path,false);x.send();return x.status}catch(e){return e.name}})""")
             assert waited==[200,'NetworkError'],waited
@@ -129,7 +135,7 @@ async def main():
             after=await now.evaluate('document.cookie')
             assert 'both=site' in after and 'answered' not in after,after
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookies past a farewell','removed cookies stay removed','cookie accessor','fragment while loading']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','an address within an address','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookies past a farewell','removed cookies stay removed','cookie accessor','fragment while loading']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

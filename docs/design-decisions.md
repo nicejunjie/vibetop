@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_779 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_781 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -802,6 +802,8 @@ _779 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a page could not remove a cookie, nor hold two of one name](#browser-lite-a-page-could-not-remove-a-cookie-nor-hold-two-of-one-name)
 - [Browser Lite: a WebSocket was told the wrong origin](#browser-lite-a-websocket-was-told-the-wrong-origin)
 - [Browser Lite: a link that becomes a new-tab link while it is clicked](#browser-lite-a-link-that-becomes-a-new-tab-link-while-it-is-clicked)
+- [Browser Lite: a site's address with another address in it was taken for one of ours](#browser-lite-a-sites-address-with-another-address-in-it-was-taken-for-one-of-ours)
+- [Browser Lite: Akamai's check page is named as one](#browser-lite-akamais-check-page-is-named-as-one)
 
 <!-- END TOC -->
 
@@ -28955,3 +28957,21 @@ after it.
 **Fix.** Read both after the page's handlers, as the browser does.
 
 Check: `link-target.test.cjs`.
+
+## Browser Lite: a site's address with another address in it was taken for one of ours
+
+**Symptom.** The podcast box on welt.de had no cover picture. Any page whose script sets such an address was affected.
+
+**Cause.** Picture services write `https://images.example/400x,sig=/https://main.example/cover.jpg`. That is the shape of Lite's own
+addresses too, `<realm host>/<session>/<destination>`, and the page's side read it as one: it left the address alone, so the picture
+was asked for around Lite, and told the page that it was `https://main.example/cover.jpg`.
+
+**Fix.** On the page's side an address is ours only if the session in it is this page's (`engine/client/bootstrap.js`). The door
+already asked that (`realm-url.cjs`).
+
+Check: `check-page-api.py` (an address within an address).
+
+## Browser Lite: Akamai's check page is named as one
+
+A page with `#sec-if-cpt-container` is Akamai's check, mostly blank in Lite. The toolbar says so and offers the full Browser, as for
+the other bot walls; Lite does not try to pass it.

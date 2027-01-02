@@ -149,6 +149,13 @@
     if (!parsed || !parsed.destUrl)
       throw new Error('the client bundle needs a proxied document address, not ' + physical);
     const session = sessionId || parsed.sessionId;
+    // An address is ours only with our session in it. Picture services write others the same way,
+    // `https://images.example/400x,sig=/https://main.example/cover.jpg`, and those are a site's own.
+    const readAny = codec.parseProxyUrl;
+    codec = Object.assign({}, codec, {parseProxyUrl: value => {
+      const read = readAny(value);
+      return read && read.sessionId === session ? read : null;
+    }});
     const window = windowId || parsed.windowId;
     const proxy = parsed.proxy || {};
     // The type string a frame's `src` carries (`dom-urls.js` passes it, `url` below reads it).
