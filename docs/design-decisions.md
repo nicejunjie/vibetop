@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_772 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_773 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -795,6 +795,7 @@ _772 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a cookie banner that came back every time, and Back caught on a `#` the page added itself](#browser-lite-a-cookie-banner-that-came-back-every-time-and-back-caught-on-a-the-page-added-itself)
 - [Browser Lite: a busy page lost requests to the home router, garbled `<meta charset=utf-8>`, and a live stream taken for an ad](#browser-lite-a-busy-page-lost-requests-to-the-home-router-garbled-meta-charsetutf-8-and-a-live-stream-taken-for-an-ad)
 - [Browser Lite: the ad blocker's empty answer held pages for 30 seconds](#browser-lite-the-ad-blockers-empty-answer-held-pages-for-30-seconds)
+- [Browser Lite: a page's own HTML cleaner put the site's addresses back](#browser-lite-a-pages-own-html-cleaner-put-the-sites-addresses-back)
 
 <!-- END TOC -->
 
@@ -28834,3 +28835,22 @@ pictures, where a failure is what "turn off your ad blocker" walls look for.
 `play()` of its autoplay test stays pending. Chromium plays it. Not tried on an iPhone.
 
 Check: `gateway-native.test.cjs`.
+
+## Browser Lite: a page's own HTML cleaner put the site's addresses back
+
+**Symptom.** Two pictures in a deviantart.com description were broken. The browser had asked `a.deviantart.net` directly, past
+Lite: a picture missing, and on a network that lets it through, the user's own address shown to the site.
+
+**Cause.** The description is set as a `TrustedHTML`. `html-sink.js` rewrote it and wrapped the result with the site's *default*
+Trusted Types policy. DeviantArt's default policy is a cleaner (DOMPurify): it parses the markup and reads it back with
+`innerHTML`, which answers a page with the site's own addresses, as it must. So the cleaner undid the rewriting.
+
+**Fix.** The result is wrapped with a policy of our own that changes nothing. The site's markup has been through its policy
+already. Its default policy is used only where the site allows no other.
+
+**Found on the way.** Trying every way to bring markup into a page showed more that went straight out, now all closed in
+`dom-urls.js`: `DOMParser` with an XML type, `Document.parseHTMLUnsafe`, an XHR with `responseType='document'`, and
+`setAttributeNode` / `setNamedItem` with an attribute made on its own. Documents parsed aside are rewritten as elements when the
+page receives them, not as text: XML is not HTML, and its text pass would have to be a second one.
+
+Check: `html-sink.test.js`, `check-page-api.py` (markup parsed aside), shown to fail without the fix.

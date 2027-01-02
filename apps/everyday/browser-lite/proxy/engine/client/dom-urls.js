@@ -654,6 +654,7 @@
       });
       replace(proto, 'Element', 'attributes', native => ({get() {
         const list = native.call(this);
+        if (list && !mapOwner.has(list)) mapOwner.set(list, this);
         for (let i = 0; list && i < list.length; i++) if (isKept(list[i].name)) return visible(list);
         return list;
       }}));
@@ -677,6 +678,46 @@
         return view;
       }
       const attr = globals.Attr && globals.Attr.prototype;
+      // An attribute made on its own (`createAttribute`) learns its element when it is attached, and a
+      // picture is fetched at that moment: what it holds is settled just before.
+      const rawValue = attr && nativeAccessor(attr, 'value');
+      const mapOwner = new WeakMap();   // `attributes` -> its element, which the list does not tell
+      const settle = (element, node) => {
+        if (!element || !rawValue || !node || node.nodeType !== 2 || node.ownerElement) return;
+        const name = spelled(node.namespaceURI, node.name);
+        if (name === null || !tracked(name)) return;
+        const value = rawValue.get.call(node), held = heldFor(element, name, value);
+        keepWritten(element, name, value, held === value ? value : held);
+        if (held !== value) rawValue.set.call(node, held);
+      };
+      for (const name of ['setAttributeNode', 'setAttributeNodeNS'])
+        replace(proto, 'Element', name, native => ({[name](node) { settle(this, node); return native.apply(this, arguments); }})[name]);
+      const map = globals.NamedNodeMap && globals.NamedNodeMap.prototype;
+      for (const name of ['setNamedItem', 'setNamedItemNS'])
+        replace(map, 'NamedNodeMap', name, native => ({[name](node) { settle(mapOwner.get(this), node); return native.apply(this, arguments); }})[name]);
+
+      // Documents the browser parsed for the page beside this one. A page moves their nodes over
+      // (deviantart.com's descriptions, cleaned as XHTML), and by then nobody asks what is in them.
+      const claimed = new WeakSet();
+      const claim = root => {
+        if (!root || claimed.has(root) || typeof root.querySelectorAll !== 'function') return root;
+        claimed.add(root);
+        for (const element of root.querySelectorAll('*')) {
+          if (!/^http:\/\/www\.w3\.org\/(?:1999\/xhtml|2000\/svg)$/.test(element.namespaceURI)) continue;
+          for (const name of proto.getAttributeNames ? element.getAttributeNames() : [])
+            if (tracked(name.toLowerCase())) element.setAttribute(name, nativeGet.call(element, name));
+          if (element.content && element.content.nodeType === 11) claim(element.content);
+        }
+        return root;
+      };
+      replace(globals.DOMParser && globals.DOMParser.prototype, 'DOMParser', 'parseFromString', native => function parseFromString(text, type) {
+        const made = native.apply(this, arguments);
+        return /^text\/html$/i.test(String(type)) ? made : claim(made);   // `html-sink.js` has done that text
+      });
+      replace(globals.Document, 'Document', 'parseHTMLUnsafe', native => function parseHTMLUnsafe() { return claim(native.apply(this, arguments)); });
+      for (const name of ['response', 'responseXML'])
+        replace(globals.XMLHttpRequest && globals.XMLHttpRequest.prototype, 'XMLHttpRequest', name, (native, found) => ({
+          get() { const made = native.call(this); return made && made.nodeType === 9 ? claim(made) : made; }, set: found.set}));
       replace(attr, 'Attr', 'value', (native, found) => ({
         get() {
           const raw = native.call(this), element = this.ownerElement, name = String(this.name).toLowerCase();

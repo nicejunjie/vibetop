@@ -25,7 +25,7 @@
   const KEY='__vt$frame';
   // Every interface a shim patches; `check-frames.py` compares a window that was given a runtime and
   // had it taken back with an untouched one, so a missing name fails there.
-  const INTERFACES=['Window','EventTarget','Node','Element','Document','DocumentFragment','ShadowRoot','Attr','Range','DOMParser',
+  const INTERFACES=['Window','EventTarget','Node','Element','Document','DocumentFragment','ShadowRoot','Attr','NamedNodeMap','Range','DOMParser',
     'XMLSerializer','History','Navigator','XMLHttpRequest','XMLHttpRequestEventTarget','Request','Response','MessageEvent','HashChangeEvent',
     'PerformanceEntry','PerformanceResourceTiming','PerformanceNavigationTiming','PerformanceObserverEntryList','Performance','StyleSheet','CSSStyleSheet','CSSStyleDeclaration','CharacterData','CSSRule','CSSStyleRule',
     'CSSGroupingRule','FontFace','EventSource','WebSocket','Worker','SharedWorker','HTMLElement','SVGElement','SVGAnimatedString','URL',
@@ -36,7 +36,7 @@
   function snapshot(win) {
     const saved=[];
     const keep=target=>{if(target)saved.push([target,Object.getOwnPropertyDescriptors(target)]);};
-    keep(win);keep(win.document);
+    keep(win);keep(win.document);keep(win.Document);
     for(const name of INTERFACES)keep(win[name]&&win[name].prototype);
     return saved;
   }

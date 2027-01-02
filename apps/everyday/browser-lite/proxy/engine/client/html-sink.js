@@ -116,22 +116,24 @@
       try { return String(value); } catch { return null; }
     }
 
+    const trusted = win && win.trustedTypes;
+    let ownPolicy = null;
+    try { ownPolicy = trusted.createPolicy('vibetop-lite', {createHTML: text => text}); } catch { /* none here, or not allowed */ }
+
     /**
      * Hand the native setter something it accepts.
      *
      * Nothing changed → the page's own value, so a `TrustedHTML` carrying no URL is passed
      * through without being rebuilt. A string → the rewritten string. Anything else → wrap the
-     * rewritten text in the realm's own policy, because a site that *enforces* Trusted Types
-     * (`require-trusted-types-for 'script'`) throws a TypeError at a plain string, and Lite
-     * would be the thing that broke the page. `defaultPolicy` first (that is what the browser
-     * would have applied to a string, transformers and all), `emptyPolicy` otherwise (it exists
-     * wherever `trustedTypes` does and transforms nothing).
+     * rewritten text in a policy of our own that changes nothing, because a site that *enforces*
+     * Trusted Types throws a TypeError at a plain string. Not in the site's default policy, unless
+     * it allows no other: deviantart.com's cleans the markup, reading it back through `innerHTML`
+     * as the page would, and hands over the addresses this module had just replaced.
      */
     function forSetter(original, rewritten, text) {
       if (rewritten === text) return original;
       if (typeof original === 'string') return rewritten;
-      const types = win && win.trustedTypes;
-      const policy = types && (types.defaultPolicy || types.emptyPolicy);
+      const policy = ownPolicy || (trusted && trusted.defaultPolicy);
       if (policy && typeof policy.createHTML === 'function') {
         try { return policy.createHTML(rewritten); } catch { /* the site's own policy declined it */ }
       }

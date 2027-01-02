@@ -64,6 +64,27 @@ async def main():
             hopped=await frame.evaluate('''()=>new Promise(done=>{const x=new XMLHttpRequest;x.open('GET','http://b.source-two.test/cors-hop');
               x.onload=()=>done(x.status);x.onerror=()=>done('error');x.send()})''')
             assert hopped==200,hopped
+            moved=await frame.evaluate("""async()=>{
+              const at='http://b.source-two.test/pixel.png',box=document.createElement('div'),out=[];document.body.append(box);
+              const html=()=>`<p><img src="${at}"/></p>`,xhtml=()=>`<div xmlns="http://www.w3.org/1999/xhtml">${html()}</div>`;
+              const named=()=>{const a=document.createAttribute('src');a.value=at;return a},img=()=>document.createElement('img');
+              const from={html:()=>new DOMParser().parseFromString(html(),'text/html').querySelector('img'),
+                xhtml:()=>document.importNode(new DOMParser().parseFromString(xhtml(),'application/xhtml+xml').documentElement,true),
+                xml:()=>new DOMParser().parseFromString(xhtml(),'text/xml').documentElement,
+                template:()=>document.importNode(new DOMParser().parseFromString(xhtml().replace('<p>','<template>').replace('</p>','</template>'),'application/xhtml+xml').querySelector('template').content,true),
+                unsafe:()=>Document.parseHTMLUnsafe?Document.parseHTMLUnsafe(html()).querySelector('img'):img(),
+                attributeNode:()=>{const i=img();i.setAttributeNode(named());return i},namedItem:()=>{const i=img();i.attributes.setNamedItem(named());return i},
+                request:()=>new Promise((done,no)=>{const x=new XMLHttpRequest;x.open('GET',URL.createObjectURL(new Blob([html()],{type:'text/html'})));
+                  x.responseType='document';x.onload=()=>done(x.response.querySelector('img'));x.onerror=no;x.send()})};
+              for(const name in from){if(name==='unsafe'&&!Document.parseHTMLUnsafe)continue;
+                box.replaceChildren(await from[name]());const i=box.querySelector('img');
+                if(!i.complete)await new Promise(done=>{i.onload=i.onerror=done});
+                if(!i.naturalWidth)out.push(name+' straight out');if(i.getAttribute('src')!==at)out.push(name+' reads '+i.getAttribute('src'))}
+              if(window.trustedTypes){const T=trustedTypes,clean=h=>{const d=document.createElement('template');d.innerHTML=String(h);return d.innerHTML};
+                T.createPolicy('default',{createHTML:clean});box.innerHTML=T.createPolicy('page',{createHTML:h=>h}).createHTML(html());
+                const i=box.querySelector('img');if(!i.complete)await new Promise(done=>{i.onload=i.onerror=done});if(!i.naturalWidth)out.push('trusted straight out')}
+              box.remove();return out}""")
+            assert moved==[],moved
             jar=await frame.evaluate("""()=>{document.cookie='first=1';const d=Object.getOwnPropertyDescriptor(Document.prototype,'cookie');
               Object.defineProperty(document,'cookie',{configurable:true,get:()=>d.get.call(document),set:v=>d.set.call(document,v)});
               document.cookie='second=2';return document.cookie}""")
@@ -76,7 +97,7 @@ async def main():
             await page.locator('#back').click();await expect(address).to_have_value('http://a.source-one.test/came?marked#pc')
             await page.locator('#back').click();await expect(address).to_have_value('http://a.source-one.test/came?start',timeout=10000)
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','cookie accessor','fragment while loading']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','markup parsed aside','cookie accessor','fragment while loading']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

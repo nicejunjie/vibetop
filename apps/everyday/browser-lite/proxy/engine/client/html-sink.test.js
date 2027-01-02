@@ -41,25 +41,22 @@ test('a TrustedHTML is read as markup, not skipped as an object', () => {
   assert.equal(page.rewrite(untouched), untouched, 'markup with nothing to change is handed back as it came');
 });
 
-test('a rewritten TrustedHTML goes back through the site\'s own policy', () => {
-  // A page that enforces Trusted Types throws a TypeError at a plain string assignment, so
-  // wrapping is what keeps Lite from being the thing that broke the page.
+test('a rewritten TrustedHTML is wrapped by our own policy, and by the site\'s only where no other is allowed', () => {
   const calls = [];
-  const policy = name => ({ createHTML: text => { calls.push(name); return { toString: () => text }; } });
-  const page = sink({ globals: { trustedTypes: { defaultPolicy: policy('default'), emptyPolicy: policy('empty') } } });
-  const out = String(page.rewrite(trusted('<img src="https://cdn.example/a.png">')));
-  assert.deepEqual(calls, ['default'], 'the default policy is what the browser would have applied');
-  assert.match(out, / src="https:\/\/bl-u1000-3f/);
-
-  calls.length = 0;
-  const empty = sink({ globals: { trustedTypes: { emptyPolicy: policy('empty') } } });
-  String(empty.rewrite(trusted('<img src="https://cdn.example/a.png">')));
-  assert.deepEqual(calls, ['empty'], 'and with no default policy, the one that transforms nothing');
-
-  calls.length = 0;
-  const declining = sink({ globals: { trustedTypes: { emptyPolicy: { createHTML: () => { throw new Error('declined'); } } } } });
-  assert.match(String(declining.rewrite(trusted('<img src="https://cdn.example/a.png">'))), / src="https:\/\/bl-u1000-3f/,
-    'a policy that refuses our string costs the wrapper, not the rewrite');
+  const markup = trusted('<img src="https://cdn.example/a.png">');
+  // deviantart.com: the default policy cleans the markup and gives back the site's addresses.
+  const defaultPolicy = { createHTML: () => { calls.push('site'); return { toString: () => '<img src="https://cdn.example/a.png">' }; } };
+  const createPolicy = (name, rules) => ({ createHTML: text => { calls.push(name); return { toString: () => rules.createHTML(text) }; } });
+  const out = sink({ globals: { trustedTypes: { defaultPolicy, createPolicy } } }).rewrite(markup);
+  assert.equal(typeof out, 'object');
+  assert.match(String(out), /src="https:\/\/bl-u1000/);
+  assert.deepEqual(calls, ['vibetop-lite']);
+  sink({ globals: { trustedTypes: { defaultPolicy, createPolicy: () => { throw new TypeError('policy not allowed'); } } } }).rewrite(markup);
+  assert.deepEqual(calls, ['vibetop-lite', 'site']);
+  // Nothing to wrap with: the text goes over as it is, and a browser that enforces nothing takes it.
+  const declined = { createPolicy: () => ({ createHTML: () => { throw new Error('declined'); } }) };
+  assert.equal(typeof sink({ globals: { trustedTypes: declined } }).rewrite(markup), 'string');
+  assert.equal(typeof sink().rewrite(markup), 'string');
 });
 
 const destinationOf = value => (codec.parseProxyUrl(value) || {}).destUrl;
@@ -166,7 +163,7 @@ test('a page assigning a TrustedHTML gets it proxied at the setter too', () => {
   // The GitHub case end to end: the value arrives as an object, the parser must be handed the
   // proxy address, and the page must read back the site's markup.
   const globals = fakeWindow();
-  sink({ globals: { trustedTypes: { emptyPolicy: { createHTML: text => ({ toString: () => text }) } } } })
+  sink({ globals: { trustedTypes: { createPolicy: () => ({ createHTML: text => ({ toString: () => text }) }) } } })
     .patch(globals);
   const host = Object.create(globals.Element.prototype);
   host.innerHTML = trusted('<img src="https://cdn.example/a.png">');
