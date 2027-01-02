@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {realmSyncCookies}=require('./sync-cookie-policy.cjs');
+const {realmSyncCookies,askedFromElsewhere}=require('./sync-cookie-policy.cjs');
 const sync=(domain,key='k')=>'__Host-s|sid|'+key+'|'+encodeURIComponent(domain)+'|%2F|||';
 const {mainContext:mainCtx}=require('./realm-policy.cjs');
 const doc={origin:'https://www.shop.example',resourceOnly:false,context:mainCtx('https://www.shop.example')};
@@ -78,4 +78,10 @@ test('a cross-site iframe gets no sync cookies, as Safari blocks third-party coo
   const own=sync('ads.example')+'=1;path=/;Secure';
   assert.deepEqual(realmSyncCookies([own],adFrame,''),[]);
   assert.deepEqual(realmSyncCookies(undefined,adFrame,sync('ads.example','old')+'=x'),[sync('ads.example','old')+'=;path=/;Secure;expires=Thu, 01 Jan 1970 00:00:01 GMT']);
+});
+test('a reply to a page on another address leaves no copies there; a page opened there gets them',()=>{
+  const from=(mode,site)=>askedFromElsewhere({'sec-fetch-mode':mode,'sec-fetch-site':site});
+  assert.equal(from('cors','same-site'),true);assert.equal(from('no-cors','cross-site'),true);
+  assert.equal(from('cors','same-origin'),false);assert.equal(from('navigate','same-site'),false);
+  assert.equal(askedFromElsewhere({}),false,'a browser that does not say');
 });

@@ -326,15 +326,11 @@ test('the browser\'s own record of how the document arrived answers the site add
   // Give the shim the plain resolver and every entry still reads as the realm — ChatGPT's
   // telemetry validator, measured 2026-12-30, answers that `400 Invalid app entry URL`.
   const globals = fakeWindow();
-  globals.performance = {
-    entries: [{name: PHYSICAL, entryType: 'navigation',
-      toJSON() { return {name: this.name, entryType: this.entryType}; }}],
-    getEntriesByType(type) { return this.entries.filter(entry => entry.entryType === type); },
-    getEntries() { return this.entries.slice(); },
-    getEntriesByName(name) { return this.entries.filter(entry => entry.name === name); },
-  };
+  globals.PerformanceEntry = class { get name() { return PHYSICAL; } get entryType() { return 'navigation'; } };
+  const entry = new globals.PerformanceEntry();
+  globals.performance = { getEntriesByType: () => [entry] };
   const report = createClientBundle({globals, codec});
-  assert.ok(report.installed.includes('performance.getEntriesByType'),
+  assert.ok(report.installed.includes('PerformanceEntry.name'),
     'the performance shim is part of the install: ' + report.installed.join(', '));
   assert.equal(globals.performance.getEntriesByType('navigation')[0].name, 'https://site.example/a/b?x=1',
     'the entry the browser recorded in realm currency reads to the page in site currency');

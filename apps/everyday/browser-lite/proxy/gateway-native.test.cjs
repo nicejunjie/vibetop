@@ -385,7 +385,7 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     const mirrors=second.page.headers['set-cookie'];
     assert.ok(Array.isArray(mirrors)&&mirrors.length===1,
       'the cookie the jar holds travels to a document that set none: '+JSON.stringify(mirrors));
-    assert.match(mirrors[0],/^__Host-s\|stableTestEngine\|sid\|shop\.example\|%2F\|/,
+    assert.match(mirrors[0],/^__Host-ss\|stableTestEngine\|sid\|shop\.example\|%2F\|/,
       'in the shim\'s own key, so the page reads it as its own: '+mirrors[0]);
     const upstream=seen.filter(entry=>entry.url==='/again').pop();
     assert.equal(upstream.headers.cookie,'sid=1','and the site was asked with it, in its own terms: '+upstream.headers.cookie);

@@ -8,7 +8,7 @@
 // Lite's own credentials. Only send sync cookies a document on this realm can
 // read, and expire stale ones the browser still carries.
 const {cookieContext}=require('./realm-policy.cjs');
-const SYNC_NAME=/^__Host-[sc]\|/;
+const SYNC_NAME=/^__Host-[sc]+\|/;
 const EXPIRED='=;path=/;Secure;expires=Thu, 01 Jan 1970 00:00:01 GMT';
 function domainMatches(host,domain) {
   domain=String(domain||'').replace(/^\./,'').toLowerCase();
@@ -42,4 +42,7 @@ function realmSyncCookies(output,realm,cookieHeader) {
   // returns undefined, which sent sites' raw Set-Cookie lines to the browser.
   return kept;
 }
-module.exports={realmSyncCookies};
+// A page on another address asked (www for its api host): these copies would lie where no page reads
+// them, and a page opened there later is handed the whole jar anyway. autodesk.com left 110.
+const askedFromElsewhere=headers=>headers['sec-fetch-mode']!=='navigate' && ['same-site','cross-site'].includes(headers['sec-fetch-site']);
+module.exports={realmSyncCookies,askedFromElsewhere};

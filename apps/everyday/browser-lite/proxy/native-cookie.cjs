@@ -112,7 +112,9 @@ function expiryOf(entry) {
  * lines, false)` returned for a subresource, or what `jar.getCookiesSync(destUrl)` answers for a
  * document. HttpOnly cookies get no copy — a page that cannot read one must not be told it exists.
  */
-function serverSyncCookies(stored, { sid = '', now = Date.now } = {}) {
+// Type `s` is news: this response set it, and other open pages of the site hear of it too. `ss` is
+// what the jar held already, for the page being loaded alone.
+function serverSyncCookies(stored, { sid = '', now = Date.now, type = 's' } = {}) {
   const stamp = typeof now === 'function' ? now() : now;
   return [].concat(stored || []).filter(cookie => cookie && !cookie.httpOnly && cookie.key).map(cookie => {
     const expires = cookie.expires === undefined || cookie.expires === null || cookie.expires === 'Infinity'
@@ -122,7 +124,7 @@ function serverSyncCookies(stored, { sid = '', now = Date.now } = {}) {
     const lastAccessed = cookie.lastAccessed ? +new Date(cookie.lastAccessed) : stamp;
     const flags = JSON.stringify({ secure: !!cookie.secure, sameSite: sameSiteName(cookie.sameSite),
       hostOnly: !!cookie.hostOnly });
-    return '__Host-s|' + sid + '|' + enc(cookie.key) + '|' + enc(cookie.domain || '') + '|' + enc(cookie.path || '/') +
+    return '__Host-' + type + '|' + sid + '|' + enc(cookie.key) + '|' + enc(cookie.domain || '') + '|' + enc(cookie.path || '/') +
       '|' + b36(expires) + '|' + b36(lastAccessed) + '|' + b36(maxAge) + '|' + enc(flags) +
       '=' + encodeMirrorValue(cookie.value || '') + SERVER_AGE;
   });
@@ -145,7 +147,7 @@ function clientSyncCopies(header, { sid = '', now = Date.now } = {}) {
     const entry = parseMirrorPair(part);
     // `c` and `cw` are the copies the page set; `w` is the page's own window transport and
     // `s` a server copy the page has not consumed yet — neither is a write the jar lacks.
-    if (!entry || entry.type === 's' || entry.type === 'w') continue;
+    if (!entry || /^s/.test(entry.type) || entry.type === 'w') continue;
     if (sid && entry.sid !== sid) continue;
     const flags = parseMirrorFlags(entry);
     if (!flags) continue;

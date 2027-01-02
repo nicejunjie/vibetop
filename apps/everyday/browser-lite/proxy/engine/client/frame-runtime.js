@@ -27,7 +27,7 @@
   // had it taken back with an untouched one, so a missing name fails there.
   const INTERFACES=['Window','EventTarget','Node','Element','Document','DocumentFragment','ShadowRoot','Attr','Range','DOMParser',
     'XMLSerializer','History','Navigator','XMLHttpRequest','XMLHttpRequestEventTarget','Request','Response','MessageEvent','HashChangeEvent',
-    'PerformanceEntry','PerformanceResourceTiming','PerformanceNavigationTiming','Performance','StyleSheet','CSSStyleSheet','CSSStyleDeclaration','CSSRule','CSSStyleRule',
+    'PerformanceEntry','PerformanceResourceTiming','PerformanceNavigationTiming','PerformanceObserverEntryList','Performance','StyleSheet','CSSStyleSheet','CSSStyleDeclaration','CharacterData','CSSRule','CSSStyleRule',
     'CSSGroupingRule','FontFace','EventSource','WebSocket','Worker','SharedWorker','HTMLElement','SVGElement','SVGAnimatedString','URL',
     'HTMLAnchorElement','HTMLAreaElement','HTMLBaseElement','HTMLLinkElement','HTMLImageElement','HTMLSourceElement','HTMLTrackElement',
     'HTMLScriptElement','HTMLStyleElement','HTMLFrameElement','HTMLIFrameElement','HTMLEmbedElement','HTMLObjectElement','HTMLMediaElement',

@@ -69,6 +69,7 @@ function cssWindow() {
   });
   globals.CSSStyleDeclaration.prototype = declaration;
   globals.Node.prototype = {
+    get nodeValue() { return this.held; }, set nodeValue(value) { this.held = value; },
     get textContent() { return box.textContent === undefined ? '' : box.textContent; },
     set textContent(value) { box.textContent = String(value); },
     // The child-list calls, in the shape a browser has them: the node comes back from the native
@@ -76,22 +77,23 @@ function cssWindow() {
     appendChild(child, reference) { seen.push(['appendChild', child, reference]); return child; },
     insertBefore(child, reference) { seen.push(['insertBefore', child, reference]); return child; },
   };
-  // `append`/`prepend` live on the `ParentNode` mixin in a browser, one level above `Element`, so
-  // the fixture chains them the same way: an element built from `Element.prototype` has to answer
-  // all four calls, or the sink's report would be a story about the fixture.
-  globals.ParentNode = function ParentNode() {};
-  globals.ParentNode.prototype = Object.create(globals.Node.prototype);
-  Object.assign(globals.ParentNode.prototype, {
-    append(...children) { seen.push(['append', ...children]); },
-    prepend(...children) { seen.push(['prepend', ...children]); },
-  });
   globals.Element = function Element() {};
-  globals.Element.prototype = Object.create(globals.ParentNode.prototype);
+  globals.Element.prototype = Object.create(globals.Node.prototype);
+  // On `Element` itself, as in a browser: there is no `ParentNode` a page can reach.
+  for (const name of ['append', 'prepend', 'replaceChildren', 'insertAdjacentText'])
+    globals.Element.prototype[name] = (...args) => { seen.push([name, ...args]); };
   Object.assign(globals.Element.prototype, {
     setAttribute(name, value) { box['attr:' + name] = String(value); },
     setAttributeNS(ns, name, value) { box['attr:' + name] = String(value); },
     getAttribute(name) { const value = box['attr:' + name]; return value === undefined ? null : value; },
   });
+  globals.CharacterData = { prototype: Object.assign(Object.create(globals.Node.prototype), {
+    appendData(text) { seen.push(['appendData', text]); }, insertData(at, text) { seen.push(['insertData', at, text]); },
+    replaceData(at, count, text) { seen.push(['replaceData', at, count, text]); } }) };
+  Object.defineProperty(globals.CharacterData.prototype, 'data', { configurable: true, enumerable: true,
+    get() { return this.held; }, set(value) { this.held = value; } });
+  globals.HTMLElement = { prototype: Object.create(globals.Element.prototype, { innerText: { configurable: true,
+    enumerable: true, get() { return box.innerText; }, set(value) { box.innerText = value; } } }) };
   return globals;
 }
 
@@ -295,7 +297,7 @@ test('the same call on anything else is the page\'s own text', () => {
   assert.equal(last(globals, 'appendChild')[1].data, 'url(/x.png)', 'nor is a comment');
 });
 
-test('insertBefore and the two mixin calls answer a stylesheet the same way', () => {
+test('insertBefore, append and prepend answer a stylesheet the same way', () => {
   const globals = cssWindow();
   sink({ globals }).patch();
   const style = Object.create(globals.Element.prototype);
@@ -323,7 +325,8 @@ test('every surface is reported, patched or skipped', () => {
     'CSSStyleDeclaration.cssText', 'CSSStyleDeclaration.getPropertyValue', 'CSSStyleDeclaration.setProperty',
     'Element.setAttribute(style)', 'Element.setAttributeNS(style)', 'Element.getAttribute(style)',
     'Node.textContent', 'Node.appendChild(<style> text)', 'Node.insertBefore(<style> text)',
-    'ParentNode.append(<style> text)', 'ParentNode.prepend(<style> text)'])
+    'Element.append(<style> text)', 'Element.prepend(<style> text)', 'CharacterData.data(<style> text)',
+    'Node.nodeValue(<style> text)', 'HTMLElement.innerText(<style>)'])
     assert.ok(report.patched.includes(label), label + ' should be patched: ' + report.patched.join(', '));
   for (const name of URL_PROPS)
     assert.ok(report.patched.includes('CSSStyleDeclaration.' + name) || report.skipped.includes('CSSStyleDeclaration.' + name),

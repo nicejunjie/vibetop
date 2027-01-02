@@ -264,6 +264,7 @@
           const windowKey=keyFor(entry.name,{type:'w',sid:entry.sid,domain:entry.domain,path:entry.path,
             expires:entry.expires,maxAge:entry.maxAge,lastAccessed:entry.lastAccessed,flags:entry.flags});
           memory.set(entry.name,memoryOf(entry,windowKey));
+          if(entry.type==='ss'){dirty=true;continue;}   // for this page alone
           nativeSet(windowKey+'='+encodeMirrorValue(entry.value)+LIVE+';max-age=600');
           dirty=true;
         }
@@ -338,6 +339,9 @@
         configurable:native.configurable!==false,enumerable:native.enumerable!==false,
         get(){return read();},set(value){write(String(value));},
       });
+      // Take the copies in now. Left for the first read they stay for ten minutes on a page that never
+      // reads, and Chrome allows all of Lite's sites together 180 cookies.
+      try{sync();}catch{/* a document with no cookies says so again on the first read */}
       return{patched:['document.cookie'],skipped:[]};
     }
 

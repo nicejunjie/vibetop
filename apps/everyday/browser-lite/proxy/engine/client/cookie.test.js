@@ -305,3 +305,11 @@ test('a claim wider than the site is refused, as a browser refuses it: that is h
   unknown.shim.write('e=1; domain=; path=/');
   assert.equal(unknown.shim.read(), 'e=1', 'an empty domain says nothing');
 });
+
+test('what the jar held already is taken in on load and leaves no copy behind', () => {
+  const { shim, jar } = harness({ seed: mirror('held', { type: 'ss' }) + '=old; ' + mirror('news') + '=new' });
+  shim.sync();
+  const kinds = [...jar.keys()].map(key => key.split('|')[0]);
+  assert.deepEqual(kinds, ['__Host-w'], 'only the news is passed on to other pages of the site');
+  assert.equal(shim.read().split('; ').sort().join('; '), 'held=old; news=new');
+});

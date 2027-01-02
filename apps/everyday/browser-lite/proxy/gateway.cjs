@@ -72,7 +72,7 @@ const {WorkerStore} = require('./worker-store.cjs');
 const {NavigationTransactions} = require('./navigation.cjs');
 const {BodyBudget} = require('./body-budget.cjs');
 const {playlistRange} = require('./hls-patch.cjs');
-const {realmSyncCookies} = require('./sync-cookie-policy.cjs');
+const {realmSyncCookies,askedFromElsewhere} = require('./sync-cookie-policy.cjs');
 const {CookieStore} = require('./cookie-store.cjs');
 const {TabStore} = require('./tab-store.cjs');
 const {ShortcutStore} = require('./shortcut-store.cjs');
@@ -756,9 +756,12 @@ class BrowserGateway {
       // plain browser sees three, and where the engine being replaced sees three. A subresource keeps
       // the narrow answer — it is the same document asking again, and a page's hundred images are
       // not each owed a copy of the jar.
-      syncCookies = serverSyncCookies(result.kind === 'page' ? cookies.readable(parsed.destUrl,{hostname:jarHost}) : stored,
-        {sid:this.session.id});
+      const news = new Set([].concat(stored || []).map(cookie => cookie?.key)), sid = this.session.id;
+      const held = result.kind === 'page' ? cookies.readable(parsed.destUrl,{hostname:jarHost}) : stored;
+      syncCookies = [...serverSyncCookies(held.filter(cookie => news.has(cookie?.key)),{sid}),
+        ...serverSyncCookies(held.filter(cookie => !news.has(cookie?.key)),{sid,type:'ss'})];
     }
+    if (this.registry.isRealm && askedFromElsewhere(req.headers)) syncCookies = [];
     syncCookies = realmSyncCookies(syncCookies,this.registry.isRealm?req.vtRealm:null,req.headers.cookie);
     if (tab && !challenge && staysPut(result)) {
       // WebKit saves such a file when it is the page itself, and drops it when it is a frame, as all are here.
@@ -1362,7 +1365,7 @@ if(r.ok)setTimeout(()=>parent.postMessage({type:'vibetop-browser-kept',tabId:${J
         this.admissions.set(key,[...(this.admissions.get(key)||[]),{referer:entry.referer,revisit:entry.revisit,sourceOrigin:entry.sourceOrigin,execution:entry.execution,tabId:entry.tabId,epoch:entry.epoch,crossSiteRedirect:entry.crossSiteRedirect,redirectCount:entry.redirectCount,originTaint:entry.originTaint,expires:Date.now()+120000}]);
       }
       const headers={'Location':entry.url,'Cache-Control':'no-store','Referrer-Policy':'strict-origin-when-cross-origin'};
-      if(!this.ingressIdentity)headers['Set-Cookie']=`${this.cookieName}=${this.authority.sign('auth',86400)}; Domain=${this.registry.domain}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${this.registry.protocol === 'https:' ? '; Secure' : ''}`;
+      if(!this.ingressIdentity)headers['Set-Cookie']=`${this.cookieName}=${this.authority.sign('auth',86400)}; Domain=${this.registry.domain}; Path=/; HttpOnly; SameSite=Lax; Priority=High; Max-Age=86400${this.registry.protocol === 'https:' ? '; Secure' : ''}`;
       res.writeHead(303,headers);
       res.end();return true;
     }

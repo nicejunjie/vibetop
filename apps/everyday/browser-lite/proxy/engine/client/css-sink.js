@@ -359,8 +359,7 @@
 
       // A `<style>` the page fills itself. `textContent` lives on `Node.prototype`, so the patch
       // is on the hot path of every text update in the page and the work is a `tagName` test
-      // that only a stylesheet answers to. `innerHTML` on the same element needs no hook: the
-      // HTML sink runs the CSS pass over a `<style>` body inside markup already.
+      // that only a stylesheet answers to. `innerHTML` on the same element is the HTML sink's.
       const text = (win.Node && win.Node.prototype) || (win.Element && win.Element.prototype);
       const textContent = text && Object.getOwnPropertyDescriptor(text, 'textContent');
       if (textContent && typeof textContent.get === 'function' && typeof textContent.set === 'function') {
@@ -414,29 +413,50 @@
       childInto(text, 'appendChild', 'Node.appendChild(<style> text)');
       childInto(text, 'insertBefore', 'Node.insertBefore(<style> text)');
 
-      // `append` and `prepend` take strings, which the browser turns into text nodes itself, so the
-      // string is what has to be rewritten here. They are variadic, and a page does not build a
-      // stylesheet in a loop, so the argument walk costs what the pair above does not.
-      const parent = win.ParentNode && win.ParentNode.prototype;
-      const stringsInto = (name, label) => {
-        const found = parent && Object.getOwnPropertyDescriptor(parent, name);
+      // The methods below take strings, which the browser turns into text nodes itself. They belong to
+      // `Element`: `ParentNode` is a mixin and no browser has it as an interface, so the hooks that
+      // were asked for there never existed in a page.
+      const isStyle = node => !!node && String(node.tagName || '').toUpperCase() === 'STYLE';
+      const strings = (owner, name, label, inStyle) => {
+        const found = owner && Object.getOwnPropertyDescriptor(owner, name);
         if (!found || typeof found.value !== 'function') return skipped.push(label);
         const native = found.value;
         try {
-          Object.defineProperty(parent, name, {
+          Object.defineProperty(owner, name, {
             configurable: true, enumerable: found.enumerable, writable: found.writable,
-            value: function (...children) {
-              if (this && String(this.tagName || '').toUpperCase() === 'STYLE')
-                for (let i = 0; i < children.length; i++)
-                  children[i] = typeof children[i] === 'string' ? rewrite(children[i]) : children[i];
-              return native.apply(this, children);
+            value: function (...args) {
+              if (inStyle(this)) for (let i = 0; i < args.length; i++) {
+                if (typeof args[i] === 'string') args[i] = rewrite(args[i]);
+                else if (args[i] && args[i].nodeType === 3) args[i].data = rewrite(args[i].data);
+              }
+              return native.apply(this, args);
             },
           });
           patched.push(label);
         } catch { skipped.push(label); }
       };
-      stringsInto('append', 'ParentNode.append(<style> text)');
-      stringsInto('prepend', 'ParentNode.prepend(<style> text)');
+      for (const name of ['append', 'prepend', 'replaceChildren', 'insertAdjacentText'])
+        strings(element, name, 'Element.' + name + '(<style> text)', isStyle);
+
+      // And the text node already in the sheet, given new text.
+      const characters = win.CharacterData && win.CharacterData.prototype;
+      const inSheet = node => isStyle(node && node.parentNode);
+      for (const name of ['appendData', 'insertData', 'replaceData'])
+        strings(characters, name, 'CharacterData.' + name + '(<style> text)', inSheet);
+      const setter = (owner, name, label, inStyle) => {
+        const found = owner && Object.getOwnPropertyDescriptor(owner, name);
+        if (!found || typeof found.get !== 'function' || typeof found.set !== 'function') return skipped.push(label);
+        try {
+          Object.defineProperty(owner, name, {
+            configurable: true, enumerable: found.enumerable, get: found.get,
+            set: function (value) { found.set.call(this, inStyle(this) ? rewrite(value) : value); },
+          });
+          patched.push(label);
+        } catch { skipped.push(label); }
+      };
+      setter(characters, 'data', 'CharacterData.data(<style> text)', inSheet);
+      setter(win.Node && win.Node.prototype, 'nodeValue', 'Node.nodeValue(<style> text)', inSheet);
+      setter(win.HTMLElement && win.HTMLElement.prototype, 'innerText', 'HTMLElement.innerText(<style>)', isStyle);
 
       return {patched, skipped};
     }

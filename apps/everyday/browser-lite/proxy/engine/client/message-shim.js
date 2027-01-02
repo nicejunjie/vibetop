@@ -249,14 +249,26 @@
       postTo = value => {
         const real = unwrapWindow(value);
         if (real === windowObject || managed.has(real)) return null;
-        try { if (real.window !== real || !real.document) return null; } catch { return null; }
+        // One handed out as itself may have gone to another site since; its caller is still ours.
+        if (!bare.has(real)) try { if (real.window !== real || !real.document) return null; } catch { return null; }
         if (!addressed.has(real)) addressed.set(real, { postMessage: posterFor(real) });
         return addressed.get(real);
       };
+      // A frame with no address of its own is where a page goes for clean builtins, and it calls them
+      // on that window (`documentGetter.call(frame.contentWindow)`): a stand-in is an illegal receiver,
+      // and Transcend's consent script stopped there. That window is handed out as itself, always.
+      const bare = new WeakSet();
+      function throwaway(element, real) {
+        if (!real || real === windowObject || issued.has(real) || bare.has(real)) return;
+        try {
+          if (/^\s*(?!about:|javascript:)\S/i.test(element.getAttribute('src') || '')) return;
+          if (real.document) bare.add(real);
+        } catch { /* sandboxed, or already another site's */ }
+      }
       const isWindow = value => { try { return value.window === value; } catch { return false; } };
       handOut = value => standIn(value);
       function standIn(real) {
-        if (!standIns || real === null || typeof real !== 'object' || real === windowObject) return real;
+        if (!standIns || real === null || typeof real !== 'object' || real === windowObject || bare.has(real)) return real;
         // Idempotent: a value we already handed out as a stand-in stays itself. One `MessageEvent`
         // is dispatched to every message listener, and the seam-3 wrapper rewrites `event.source`
         // to a stand-in on the shared event — so the second listener's wrapper used to wrap the
@@ -405,7 +417,9 @@
         Object.defineProperty(frameProto, name, {
           configurable: true, enumerable: accessor.enumerable,
           get: function () {
-            return standIn(read.call(this));
+            const real = read.call(this);
+            if (standIns) throwaway(this, real);
+            return standIn(real);
           },
         });
         patched.push('HTMLIFrameElement.' + name);

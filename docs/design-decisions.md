@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_768 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_769 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -791,6 +791,7 @@ _768 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: no referrer on Back, a dead `noreferrer` link, and sites our own ad blocker closed](#browser-lite-no-referrer-on-back-a-dead-noreferrer-link-and-sites-our-own-ad-blocker-closed)
 - [Browser Lite: Back stuck on a forwarding page, embeds refused by `*.site`, and a Safari that offered zstd](#browser-lite-back-stuck-on-a-forwarding-page-embeds-refused-by-site-and-a-safari-that-offered-zstd)
 - [Browser Lite: a download from another site took the page away](#browser-lite-a-download-from-another-site-took-the-page-away)
+- [Browser Lite: 180 cookies pushed our own login out, and look-alike objects that native functions refuse](#browser-lite-180-cookies-pushed-our-own-login-out-and-look-alike-objects-that-native-functions-refuse)
 
 <!-- END TOC -->
 
@@ -28741,3 +28742,31 @@ reopens the page the link was on, with its scroll position. If a page did arrive
 
 **Rejected.** Answering the first request with 204, which would keep the page itself: the toolbar learns of the link only from
 a page that loads. Guessing by time: a slow site looks the same as a download.
+
+## Browser Lite: 180 cookies pushed our own login out, and look-alike objects that native functions refuse
+
+**Symptom (2027-01-01, top 500 sweep).** autodesk.com: a search in the support pages opened "Browser request unavailable".
+grammarly.com: text in a fallback font, `Illegal invocation` in the console, consent banner script dead.
+
+**Cause.**
+- Chrome keeps about 180 cookies per registrable domain, and in Lite every site lives under one. The jar's copies for a page
+  are read and deleted by the page they are for; 173 had piled up, and the door's own cookie went (403 at the gate). Two
+  sources: answers from `api.site` to a page on `www.site` left copies on `api.site`'s address, where no page reads; and a page that
+  never asks for `document.cookie` never took its copies in.
+- CSS put into a `<style>` by `innerHTML`, `append`, `nodeValue` and the like was not rewritten. The `append` hook was on
+  `ParentNode`, which no browser has; the unit test's made-up window had one, so it passed.
+- A frame's `contentWindow`, the performance observer's list and the navigation entry were stand-ins. A script that took a clean
+  native function and called it on one got `Illegal invocation`.
+
+**Fix.** No copies for a page on another address (`askedFromElsewhere`; a page opened there gets the whole jar anyway); the page
+takes its copies in on load; what the jar held already travels as type `ss`, for that page alone, and is not passed on. The
+session cookie now has `Priority=High` on the door itself too. All ways of filling a `<style>` go through the CSS pass, on
+`Element` and `CharacterData`. A frame with no `src` hands out its real window (`throwaway`), and `w.postMessage` is still
+translated, by `__vt$to`. The navigation entry stays the browser's, only its `name` getter and `toJSON` say the site's address.
+Check: `check-page-api.py`, in real browsers.
+
+**Rejected.** Real windows for every frame of the same origin: one with a `src` is blank when first asked for and another site's a
+moment later, and its `postMessage` must be translated however the page calls it.
+
+**Lesson.** A made-up window in a unit test proves a hook works, not that it is on something that exists. And `node --test
+--test-force-exit` with many files cuts its own report short (999 to 1100 tests, same code): go by each file's exit code.

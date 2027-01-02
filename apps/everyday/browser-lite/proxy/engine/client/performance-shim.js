@@ -25,97 +25,58 @@
   // be a third answer nobody has, and a perf pipeline that groups by URL does not care whose
   // host it groups under.
   //
-  // WHY A COPY AND NOT AN EDIT
+  // WHY THE ENTRY'S OWN GETTER AND NOT A COPY
   //
-  // `PerformanceEntry.name` is a getter on the prototype: assigning to an entry would throw in
-  // strict mode and silently do nothing in sloppy code. The translated entry is a new object
-  // over the same prototype — `toJSON()` supplies every field, `name` is overridden — so
-  // `instanceof PerformanceNavigationTiming` and the entry's methods survive while the address
-  // changes.
+  // The entry and the observer's list used to be replaced by look-alikes that answered the site
+  // address. A script that kept the browser's own functions calls them on what it was handed
+  // (`getEntries.call(list)`, `name.call(entry)` — Transcend's consent script on grammarly.com), and
+  // those refuse a look-alike: `Illegal invocation`. So the page keeps the browser's objects, and
+  // the two places that say the address are what differs: the `name` getter and `toJSON`.
 
   function createPerformanceShim({resolve} = {}) {
     if (typeof resolve !== 'function') throw new Error('the performance shim needs the address reader');
-
-    function translate(entry) {
-      try {
-        if (!entry || entry.entryType !== 'navigation') return entry;
-        const name = resolve(entry.name);
-        if (!name || name === entry.name) return entry;
-        // Defined, not assigned: every field of a real entry is a getter on the prototype, and
-        // assigning to a getter with no setter throws in strict code — which the catch below
-        // would answer with the untranslated entry, the exact bug this file exists for.
-        const copy = Object.create(Object.getPrototypeOf(entry));
-        const fields = Object.assign({}, typeof entry.toJSON === 'function' ? entry.toJSON() : {}, {name});
-        for (const key of Object.keys(fields))
-          Object.defineProperty(copy, key, {value: fields[key], enumerable: true, writable: true, configurable: true});
-        // The copy wears the entry's prototype but is not one, and WebKit's `toJSON` brand-checks
-        // its `this`: `JSON.stringify(performance.getEntriesByType('navigation'))` — which is what
-        // analytics pipelines do before they POST timings — calls `entry.toJSON()` and the impostor
-        // answered `TypeError: Can only call PerformanceNavigationTiming.toJSON on instances of
-        // PerformanceNavigationTiming` (measured 2026-12-30 on linkedin.com and the Microsoft site
-        // behind fastly.net, both untitled). An own `toJSON` answering the same fields is what the
-        // prototype method would have said about the real entry, in the one field that matters.
-        Object.defineProperty(copy, 'toJSON',
-          {value: () => Object.assign({}, fields), enumerable: false, writable: true, configurable: true});
-        return copy;
-      } catch {
-        return entry;
-      }
-    }
 
     function patch(globals) {
       const patched = [];
       const skipped = [];
       const performance = globals && globals.performance;
-      if (!performance || typeof performance.getEntriesByType !== 'function')
-        return {patched, skipped: ['performance']};
-      const byType = performance.getEntriesByType;
-      performance.getEntriesByType = function (type) {
-        return Array.prototype.map.call(byType.call(this, type), translate);
+      const base = globals && globals.PerformanceEntry && globals.PerformanceEntry.prototype;
+      if (!performance || !base) return {patched, skipped: ['performance']};
+      const typeOf = Object.getOwnPropertyDescriptor(base, 'entryType');
+      const site = (entry, name) => {
+        try { return typeOf.get.call(entry) === 'navigation' && resolve(name) || name; } catch { return name; }
       };
-      patched.push('performance.getEntriesByType');
-      if (typeof performance.getEntries === 'function') {
-        const all = performance.getEntries;
-        performance.getEntries = function () {
-          return Array.prototype.map.call(all.call(this), translate);
-        };
-        patched.push('performance.getEntries');
+      const wrap = (owner, name, label, part, make) => {
+        const found = owner && Object.getOwnPropertyDescriptor(owner, name);
+        if (!found || typeof found[part] !== 'function' || !found.configurable) return skipped.push(label);
+        Object.defineProperty(owner, name, Object.assign({}, found, {[part]: make(found[part])}));
+        patched.push(label);
+      };
+      wrap(base, 'name', 'PerformanceEntry.name', 'get',
+        native => function () { return site(this, native.call(this)); });
+      for (const kind of ['PerformanceEntry', 'PerformanceResourceTiming', 'PerformanceNavigationTiming']) {
+        const proto = globals[kind] && globals[kind].prototype;
+        if (proto && Object.prototype.hasOwnProperty.call(proto, 'toJSON'))
+          wrap(proto, 'toJSON', kind + '.toJSON', 'value', native => function () {
+            const fields = native.call(this);
+            if (fields && typeof fields.name === 'string') fields.name = site(this, fields.name);
+            return fields;
+          });
       }
-      if (typeof performance.getEntriesByName === 'function') {
-        const byName = performance.getEntriesByName;
-        performance.getEntriesByName = function (name, type) {
-          const found = byName.call(this, name, type);
-          const translated = found.map(translate);
-          // A page that was served the site address asks for its own entry by that address, and
-          // the browser — which recorded the realm address — answers with nothing. The
-          // translated navigation entries are the same records read the other way.
-          if (!translated.length && (!type || type === 'navigation'))
-            return performance.getEntriesByType('navigation').filter(entry => entry.name === name);
-          return translated;
-        };
-        patched.push('performance.getEntriesByName');
-      }
-      // Buffered delivery, so an observer registered for `navigation` sees the same address a
-      // synchronous read does. Resource observers (`largest-contentful-paint`, LCP, CLS) see
-      // their entries unchanged — `translate` only touches navigation entries.
-      const Native = globals.PerformanceObserver;
-      if (typeof Native === 'function') {
-        function VtPerformanceObserver(callback) {
-          return new Native((list, observer) => callback({
-            getEntries: () => list.getEntries().map(translate),
-            getEntriesByName: (name, type) => list.getEntriesByName(name, type).map(translate),
-            getEntriesByType: type => list.getEntriesByType(type).map(translate),
-          }, observer));
-        }
-        VtPerformanceObserver.prototype = Native.prototype;
-        Object.setPrototypeOf(VtPerformanceObserver, Native);
-        globals.PerformanceObserver = VtPerformanceObserver;
-        patched.push('PerformanceObserver');
-      } else skipped.push('PerformanceObserver');
+      // The browser looks a name up in its own record, which has the realm address: a page asking for
+      // its entry by the address it was served is answered from the navigation entries.
+      const named = native => function (name, type) {
+        const found = native.apply(this, arguments);
+        if (found.length || (type !== undefined && type !== 'navigation')) return found;
+        return Array.prototype.filter.call(this.getEntriesByType('navigation'), entry => entry.name === String(name));
+      };
+      wrap(globals.Performance && globals.Performance.prototype, 'getEntriesByName', 'Performance.getEntriesByName', 'value', named);
+      wrap(globals.PerformanceObserverEntryList && globals.PerformanceObserverEntryList.prototype, 'getEntriesByName',
+        'PerformanceObserverEntryList.getEntriesByName', 'value', named);
       return {patched, skipped};
     }
 
-    return {translate, patch};
+    return {patch};
   }
 
   return {createPerformanceShim};

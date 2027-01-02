@@ -163,6 +163,21 @@
         script: (js, where) => code(js, {module: where.sourceType === 'module'})})), text);
     }
 
+    /**
+     * Markup for inside `element`. Inside a `<style>` it is the sheet's text and nothing is parsed:
+     * Next.js fills its `@font-face` rules this way, and grammarly.com's fonts went out unproxied.
+     */
+    const isStyle = element => !!element && String(element.tagName || '').toUpperCase() === 'STYLE';
+    function rewriteInside(element, html) {
+      if (!rewriteCss || !isStyle(element)) return rewrite(html);
+      const text = textOf(html);
+      return text === null ? html : forSetter(html, rewriteCss(text, value => url(value, {css: true})), text);
+    }
+    function restoreInside(element, html) {
+      return !rewriteCss || !isStyle(element) ? restore(html)
+        : rewriteCss(html, value => (read(value) || {}).destUrl || value, {restore: true});
+    }
+
     function toSiteAddress(value) {
       const ours = read(value);
       return ours && ours.destUrl ? encodeAttributeValue(ours.destUrl) : value;
@@ -184,14 +199,14 @@
     function patch(globals) {
       const patched = [], skipped = [];
 
-      const pair = (proto, name, label) => {
+      const pair = (proto, name, label, inside = false) => {
         const found = proto && Object.getOwnPropertyDescriptor(proto, name);
         if (!found || typeof found.get !== 'function' || typeof found.set !== 'function')
           return skipped.push(label);
         Object.defineProperty(proto, name, {
           configurable: true, enumerable: found.enumerable,
-          get: function () { return restore(found.get.call(this)); },
-          set: function (html) { found.set.call(this, rewrite(html)); },
+          get: function () { const html = found.get.call(this); return inside ? restoreInside(this, html) : restore(html); },
+          set: function (html) { found.set.call(this, inside ? rewriteInside(this, html) : rewrite(html)); },
         });
         patched.push(label);
       };
@@ -202,21 +217,21 @@
         const native = found.value;
         Object.defineProperty(proto, name, {
           configurable: true, enumerable: found.enumerable, writable: found.writable,
-          value: function (...args) { return native.apply(this, rewriteArguments(args)); },
+          value: function (...args) { return native.apply(this, rewriteArguments(args, this)); },
         });
         patched.push(label);
       };
 
       const element = globals.Element && globals.Element.prototype;
-      pair(element, 'innerHTML', 'Element.innerHTML');
+      pair(element, 'innerHTML', 'Element.innerHTML', true);
       pair(element, 'outerHTML', 'Element.outerHTML');
       method(element, 'insertAdjacentHTML', 'Element.insertAdjacentHTML',
-        args => [args[0], rewrite(args[1])]);
+        (args, self) => [args[0], /^(?:afterbegin|beforeend)$/i.test(args[0]) ? rewriteInside(self, args[1]) : rewrite(args[1])]);
       // The modern spelling of the same job, where the browser has it: `setHTMLUnsafe` takes
       // a *string* the parser is about to run, so it needs the same treatment under a name a
       // page is starting to use.
       if (element && element.setHTMLUnsafe)
-        method(element, 'setHTMLUnsafe', 'Element.setHTMLUnsafe', args => [rewrite(args[0])]);
+        method(element, 'setHTMLUnsafe', 'Element.setHTMLUnsafe', (args, self) => [rewriteInside(self, args[0]), ...args.slice(1)]);
 
       // Markup parsed on the side and moved into the page afterwards: Turbo swaps whole bodies
       // that way, and jQuery builds fragments. The nodes arrive already parsed, so this is the
