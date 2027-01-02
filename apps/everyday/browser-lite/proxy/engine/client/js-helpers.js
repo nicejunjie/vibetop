@@ -98,7 +98,10 @@
       if(tabRoot!==undefined)return tabRoot;
       let root=null;
       try {
-        const here=nativeLocation,ancestors=here&&here.ancestorOrigins,realm=realmHost(here&&here.host);
+        const here=nativeLocation,ancestors=here&&here.ancestorOrigins;
+        let realm=realmHost(here&&here.host);
+        // An empty frame (about:blank, srcdoc) has no host; the pages above it have.
+        if(!realm&&ancestors&&!(here&&here.host))for(let i=0;i<ancestors.length&&!realm;i++)realm=realmHost(String(ancestors[i]).replace(/^https?:\/\//,''));
         if(ancestors&&realm) {
           // Counting the realm-hosted ancestors rather than stopping at the first non-realm one
           // is deliberate: it is the same answer when Lite's frames are contiguous (they are),
@@ -255,10 +258,10 @@
         const root=findTabRoot();
         return root&&value===globals['top']?root:value;
       },
-      /** A bare `parent` read, but only from the root — below it the native parent is honest. */
+      /** A `parent` read: the root's own, whoever asks. Below the root the native parent is honest. */
       parent(value) {
         const root=findTabRoot();
-        return root&&globals===root&&value===globals['parent']?root:value;
+        return root&&value===root['parent']?root:value;
       },
       /**
        * A read whose name is only known at run time (`w[k]`): whichever of the three it was, the
@@ -277,6 +280,8 @@
         let isWindow=false;
         try { isWindow=value.window===value; } catch { /* a location or a document of another site */ }
         if(!isWindow)return value;
+        const up=helpers.parent(value);   // a frame asked the tab root for its parent
+        if(up!==value)return up;
         adopt(value);
         return handOut(value);
       },

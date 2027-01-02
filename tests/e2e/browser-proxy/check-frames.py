@@ -14,6 +14,12 @@ FRAMES = ['served', 'served-sandboxed', 'sandboxed', 'property', 'attribute', 'p
           'frameset', 'frameset-away', 'object', 'object-away', 'embed', 'object-set']
 # Lite shows the page in a `blob:` as `srcdoc`, whose address and base are the page's around it.
 BLOB = {'name', 'self', 'parentHref', 'pingFrom', 'sender', 'missing'}
+# A consent script's search, run in an empty frame: up from the page until its `top` (theverge.com never got there).
+CLIMB = '''()=>{
+    const f=document.createElement('iframe');document.body.appendChild(f);const s=f.contentDocument.createElement('script');
+    s.textContent='const page=parent,key="parent";let at=page,steps=0;while(steps++<20){if(!page.top||page.top===at)break;at=at.parent}'+
+        'page.climbed=[steps,top===page.top,page.parent===page,page[key]===page,parent===page,self.parent===page].join()';
+    f.contentDocument.body.appendChild(s);f.remove();return window.climbed}'''
 READ = '()=>({reports:window.reports,senders:window.senders,markup:window.markupRead})'
 
 
@@ -42,6 +48,8 @@ async def main():
             await plain.goto('http://a.source-one.test/frames')
             expected = await collect(plain)
             pictures = await plain.evaluate('()=>window.pictures')
+            climbed = await plain.evaluate(CLIMB)
+            assert climbed == '1,true,true,true,true,true', climbed
             page = await context.new_page()
             page.on('pageerror', lambda e: print('PAGE ERROR', str(e)[-200:], flush=True))
             page.on('response', lambda r: print('HTTP', r.status, r.url[:200], flush=True) if r.status >= 400 else None)
@@ -53,6 +61,7 @@ async def main():
             await stage.wait_for_function("()=>document.title==='Frames'", timeout=15000)
             seen = await collect(stage)
             shown = await stage.evaluate('()=>window.pictures')
+            assert await stage.evaluate(CLIMB) == climbed, await stage.evaluate(CLIMB)
             clean_markup = (await stage.evaluate(READ))['markup']
             # A blank window whose runtime is taken back is the browser's own again, whatever a shim patches.
             # (Playwright's WebKit gives every window a GestureEvent of its own, so the untouched one is asked too.)

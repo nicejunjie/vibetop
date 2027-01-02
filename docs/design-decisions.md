@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_786 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_787 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -809,6 +809,7 @@ _786 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: settings, and clearing a site's cookies and sign-ins](#browser-lite-settings-and-clearing-a-sites-cookies-and-sign-ins)
 - [Browser Lite: Salesforce's sandbox called Lite's helpers without end (help.disneyplus.com)](#browser-lite-salesforces-sandbox-called-lites-helpers-without-end-helpdisneypluscom)
 - [Browser Lite: "Clear" ended the session on production](#browser-lite-clear-ended-the-session-on-production)
+- [Browser Lite: a page froze because an empty frame did not know its `top` (theverge.com)](#browser-lite-a-page-froze-because-an-empty-frame-did-not-know-its-top-thevergecom)
 
 <!-- END TOC -->
 
@@ -29051,3 +29052,14 @@ document has to put its own in. Helpers on the prototype only: Safari looks thos
 A toolbar command passes three lists: the manager's, its runtime's and the door's. `clear` was missing from the second, whose refusal reads
 as a lost sign-in; the browser checks talk to the door directly and passed. The first is now made from the second, and
 `test_every_command_the_toolbar_may_send_is_one_the_door_knows` compares all with what `wrapper.js` sends.
+
+## Browser Lite: a page froze because an empty frame did not know its `top` (theverge.com)
+
+**Symptom.** A section opened by a link never finished: the tab used a whole processor and answered nothing.
+
+**Cause.** A consent script in an empty frame climbs from the page with `n = n.parent` until `page.top === n`. An `about:blank` frame has no
+host, by which Lite finds the tab root among the windows above, so `top` was the browser's own. And only the root itself was told that it is its own parent: asked by
+the frame, `page.parent` was the window of Browser Lite, where the climb went on for ever.
+
+**Fix.** A frame without a host takes the realm's from its ancestor origins, and the root's `parent` is the root whoever reads it
+(`findTabRoot`, `parent` and `get` in `js-helpers.js`). `check-frames.py` runs the climb in an empty frame.

@@ -330,3 +330,13 @@ test('a page that lists the properties of a window does not find the helpers, in
   assert.equal(leaf.Object.getOwnPropertyNames(win).length, 600);
   assert.deepEqual(leaf.Reflect.ownKeys({ __vt$loc: 1, a: 1 }), ['__vt$loc', 'a'], 'no window');
 });
+
+test('an empty frame, which has no host of its own, finds the tab root, and the root is its own parent', () => {
+  const { leaf, root, shell, helpers } = harness({ depth: 1 });
+  leaf.location.host = leaf.location.hostname = '';
+  assert.equal(helpers.top(leaf.top), root);
+  assert.equal(helpers.parent(leaf.parent), root, 'its parent is the root');
+  assert.equal(helpers.parent(root.parent), root, 'not the window of Browser Lite');
+  shell.window = shell;
+  assert.equal(helpers.get(root.parent), root, 'also under a name known only at run time');
+});
