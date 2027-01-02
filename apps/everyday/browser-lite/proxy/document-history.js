@@ -52,9 +52,12 @@
     entries.push(read());
     function saveScroll(){const entry=entries[index];entry.x=scrollX;entry.y=scrollY;entry.restoration=history.scrollRestoration;}
     function announce(kind){sequence++;changed(kind);}
-    function reconcile() {
+    function reconcile(loading=document.readyState!=='complete') {
       // Fragment changes (including script location.hash) bypass History methods.
       if(location.href===entries[index].physical)return false;
+      // One a page gives itself while it loads (avast.com: `#pc`) takes the place of the address it
+      // had, and the browser adds no step for it.
+      if(loading&&!touched){entries[index]=read(entries[index].id);announce('replace');return true;}
       entries.splice(index+1);entries.push(read());index=entries.length-1;
       if(entries.length>maxEntries){entries.shift();index--;}
       announce('push');return true;
@@ -107,6 +110,7 @@
       scroll({left:x,top:y,behavior:'instant'});
     }
     native.addEventListener.call(window,'hashchange',()=>reconcile());
+    native.addEventListener.call(window,'load',()=>reconcile(true),true);
     native.addEventListener.call(window,'scroll',()=>{if(location.href===entries[index].physical)saveScroll();},{passive:true});
     for(const event of ['wheel','touchstart','pointerdown','keydown'])native.addEventListener.call(window,event,()=>{restoreGeneration++;touched++;},{passive:true,capture:true});
     return {

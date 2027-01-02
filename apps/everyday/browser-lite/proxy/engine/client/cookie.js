@@ -115,10 +115,10 @@
     // The native pair, read off the prototype chain before `patch` shadows it — the
     // rule `dom-urls.js` follows: stand on what the browser has, and where the browser
     // has nothing, say so rather than defining an accessor over thin air.
-    let native=null;
+    let native=null,home=document;
     for(let target=document;target&&!native;target=Object.getPrototypeOf(target)) {
       const found=Object.getOwnPropertyDescriptor(target,'cookie');
-      if(found&&typeof found.get==='function'&&typeof found.set==='function')native=found;
+      if(found&&typeof found.get==='function'&&typeof found.set==='function'){native=found;home=target;}
     }
     if(!native)throw new Error('the cookie shim needs a document with a cookie accessor');
     const nativeGet=()=>native.get.call(document);
@@ -335,9 +335,12 @@
 
     function patch(globals) {
       if(!globals||globals.document!==document)return{patched:[],skipped:['document.cookie']};
-      Object.defineProperty(document,'cookie',{
+      // Where the browser keeps it (`Document.prototype`), not on the document: a consent tool takes
+      // the accessor from there and puts its own on top (weebly.com), and what it took must be this one.
+      Object.defineProperty(home,'cookie',{
         configurable:native.configurable!==false,enumerable:native.enumerable!==false,
-        get(){return read();},set(value){write(String(value));},
+        get(){return this===document?read():native.get.call(this);},
+        set(value){if(this===document)write(String(value));else native.set.call(this,value);},
       });
       // Take the copies in now. Left for the first read they stay for ten minutes on a page that never
       // reads, and Chrome allows all of Lite's sites together 180 cookies.

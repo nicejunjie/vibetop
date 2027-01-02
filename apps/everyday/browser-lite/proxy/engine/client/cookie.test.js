@@ -262,14 +262,14 @@ test('a cookie written without `=` has the empty value a browser gives it', () =
   assert.equal(shim.read(), 'flag=');
 });
 
-test('patch installs over the document and leaves the browser\'s accessor underneath', () => {
+test('patch installs where the browser keeps the accessor, and the jar holds the mirror', () => {
   const { shim, document, proto, store } = harness();
   assert.deepEqual(shim.patch({ document }).patched, ['document.cookie']);
   document.cookie = 'a=1';
   assert.equal(document.cookie, 'a=1', 'the page reads its own write back synchronously');
-  assert.ok(Object.getOwnPropertyDescriptor(proto, 'cookie').get.call(document).includes('__Host-cw|'),
+  assert.ok(store.get().includes('__Host-cw|'),
     'the native jar holds the mirror, which is what the transport reads');
-  assert.ok(!Object.getOwnPropertyDescriptor(proto, 'cookie').get.call(document).includes('a=1'),
+  assert.ok(!store.get().includes('a=1'),
     'and holds no bare site cookie of its own');
   assert.deepEqual(shim.patch({}).skipped, ['document.cookie'], 'a window without this document says so');
 });
@@ -312,4 +312,14 @@ test('what the jar held already is taken in on load and leaves no copy behind', 
   const kinds = [...jar.keys()].map(key => key.split('|')[0]);
   assert.deepEqual(kinds, ['__Host-w'], 'only the news is passed on to other pages of the site');
   assert.equal(shim.read().split('; ').sort().join('; '), 'held=old; news=new');
+});
+
+test('a page that takes the accessor from Document.prototype takes the page\'s view with it', () => {
+  const { shim, document, proto, store } = harness({ seed: mirror('sid') + '=abc' });
+  shim.patch({ document });
+  const taken = Object.getOwnPropertyDescriptor(proto, 'cookie');
+  Object.defineProperty(document, 'cookie', { get() { return taken.get.call(document); }, set(v) { taken.set.call(document, v); } });
+  document.cookie = 'choice=all';
+  assert.equal(document.cookie.split('; ').sort().join('; '), 'choice=all; sid=abc');
+  assert.ok(!/(^|; )choice=/.test(store.get()), 'nothing is filed under the site\'s bare name');
 });

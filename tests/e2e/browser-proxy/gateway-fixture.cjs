@@ -405,7 +405,7 @@ const source = http.createServer(async (req,res) => {
     const quiet=req.url.includes('quiet');
     res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store',...(quiet?{'Referrer-Policy':'same-origin'}:{})});
     res.end('<!doctype html><title>came</title><p id="came">'+[req.url,req.headers.referer||'-',req.headers['sec-fetch-site']||'-'].join(' ')+' </p>'
-      +'<script>came.append(document.referrer||"-")</script><a id="near" href="/came?near">near</a> <a id="far" href="http://b.source-two.test/came?far">far</a>'
+      +'<script>came.append(document.referrer||"-");if(location.search==="?marked")location.hash="pc"</script><a id="marked" href="/came?marked">marked</a> <a id="below" href="#below">below</a> <a id="near" href="/came?near">near</a> <a id="far" href="http://b.source-two.test/came?far">far</a>'
       +' <a id="hush" rel="noreferrer" href="http://b.source-two.test/came?hush">hush</a> <a id="quiet" href="http://b.source-two.test/came?quiet">quiet</a>'
       +' <a id="file" href="http://b.source-two.test/file-hop">file</a> <button id="again" onclick="history.pushState({},0,\'/came?pushed\');location.reload()">again</button> <a id="nothing" href="http://b.source-two.test/nothing">nothing</a>'
       +' <a id="hop" href="http://a.source-one.test/hop-came">hop</a> <a id="via" href="http://b.source-two.test/via">via</a>');

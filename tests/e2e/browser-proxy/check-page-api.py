@@ -53,8 +53,19 @@ async def main():
               new PerformanceObserver(list=>{try{const e=list.getEntries()[0];done([clean.call(list).length,type.call(e),e.name,performance.getEntriesByName(e.name).length])}catch(e){done([String(e)])}}).observe({type:'navigation',buffered:true});
               setTimeout(()=>done(['nothing came']),3000)})""")
             assert timing==[1,'navigation','http://a.source-one.test/came?start',1],timing
+            jar=await frame.evaluate("""()=>{document.cookie='first=1';const d=Object.getOwnPropertyDescriptor(Document.prototype,'cookie');
+              Object.defineProperty(document,'cookie',{configurable:true,get:()=>d.get.call(document),set:v=>d.set.call(document,v)});
+              document.cookie='second=2';return document.cookie}""")
+            assert sorted(jar.split('; '))==['first=1','second=2'],jar
+            # An address a page marks while it loads is one stop; a fragment the reader goes to is another.
+            address=page.locator('#address')
+            await inside.locator('#marked').click();await expect(address).to_have_value('http://a.source-one.test/came?marked#pc',timeout=10000)
+            await asyncio.sleep(.6);await inside.locator('#below').click()
+            await expect(address).to_have_value('http://a.source-one.test/came?marked#below')
+            await page.locator('#back').click();await expect(address).to_have_value('http://a.source-one.test/came?marked#pc')
+            await page.locator('#back').click();await expect(address).to_have_value('http://a.source-one.test/came?start',timeout=10000)
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','cookie accessor','fragment while loading']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

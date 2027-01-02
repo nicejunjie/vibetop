@@ -229,7 +229,7 @@
   // to call enumerateDevices"), which broke linkedin, twitter and ebay, and a
   // site that only enumerates never prompts at all. browser-lite.html has to
   // list the same features, or they stop there.
-  const ALLOW=['fullscreen','clipboard-write','autoplay','picture-in-picture','encrypted-media','screen-wake-lock','web-share','camera','microphone'].map(name=>name+' *').join('; ');
+  const ALLOW=['fullscreen','clipboard-write','autoplay','picture-in-picture','encrypted-media','screen-wake-lock','web-share','keyboard-map','camera','microphone'].map(name=>name+' *').join('; ');
   function pageFrame(){const frame=document.createElement('iframe');frame.title='Webpage';frame.setAttribute('referrerpolicy','origin');frame.setAttribute('allow',ALLOW);frame.setAttribute('allowfullscreen','');frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-downloads allow-modals allow-pointer-lock');return frame;}
   function attachFrame(frame){$('stage').append(frame);frameOrder.push(frame);}
   function detachFrame(frame){const at=frameOrder.indexOf(frame);if(at>=0)frameOrder.splice(at,1);}

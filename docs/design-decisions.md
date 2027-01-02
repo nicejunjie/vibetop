@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_769 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_770 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -792,6 +792,7 @@ _769 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: Back stuck on a forwarding page, embeds refused by `*.site`, and a Safari that offered zstd](#browser-lite-back-stuck-on-a-forwarding-page-embeds-refused-by-site-and-a-safari-that-offered-zstd)
 - [Browser Lite: a download from another site took the page away](#browser-lite-a-download-from-another-site-took-the-page-away)
 - [Browser Lite: 180 cookies pushed our own login out, and look-alike objects that native functions refuse](#browser-lite-180-cookies-pushed-our-own-login-out-and-look-alike-objects-that-native-functions-refuse)
+- [Browser Lite: a cookie banner that came back every time, and Back caught on a `#` the page added itself](#browser-lite-a-cookie-banner-that-came-back-every-time-and-back-caught-on-a-the-page-added-itself)
 
 <!-- END TOC -->
 
@@ -28770,3 +28771,19 @@ moment later, and its `postMessage` must be translated however the page calls it
 
 **Lesson.** A made-up window in a unit test proves a hook works, not that it is on something that exists. And `node --test
 --test-force-exit` with many files cuts its own report short (999 to 1100 tests, same code): go by each file's exit code.
+
+## Browser Lite: a cookie banner that came back every time, and Back caught on a `#` the page added itself
+
+**Symptom (2027-01-01, top 500 sweep).** weebly.com: "Accept all cookies" did nothing. avast.com: Back needed two presses.
+
+**Cause and fix.**
+- Lite's `document.cookie` sat on the document. Consent tools take the accessor from `Document.prototype` and put their own in
+  front; what they took was the browser's raw one, so the page saw Lite's internal names and its own writes were lost. The hook
+  is now where the browser keeps it (`cookie.js`, `patch`).
+- avast.com writes `location.hash='pc'` while it loads. A browser counts that as the same stop; the toolbar's list added one.
+  A fragment that changed before `load` and before any touch now takes the entry's place (`document-history.js`, `reconcile`).
+
+**Rejected.** Reading it off the browser's `history.length` (a replacement does not grow it): removing a frame shrinks it a
+moment later, and a real step then looked like none (`check-history-boundaries.py` caught it).
+
+Check: `check-page-api.py`.
