@@ -21,10 +21,9 @@ const SHELL_ORIGIN = 'https://service.example.com';
 /**
  * A realm frame, its parent chain, and the ancestor origins a Chrome would report.
  * `depth` is how many realm frames Lite put above this one, so `depth: 0` is the tab root.
- * `reversed` hands `ancestorOrigins` back-to-front, which is the other browser convention and
- * must not change the answer.
+ * The parent comes first. `sandboxed` makes that one a sandboxed frame, whose origin is `null`.
  */
-function frame({ depth = 0, ancestors = true, reversed = false } = {}) {
+function frame({ depth = 0, ancestors = true, sandboxed = false } = {}) {
   // A window is not a plain object: it has a prototype (`Window.prototype`), and the helpers are
   // defined on that too — `patch` shares them one level up so a frame the bundle never ran in
   // still resolves the names. A fixture whose windows were plain objects would define them on
@@ -43,8 +42,9 @@ function frame({ depth = 0, ancestors = true, reversed = false } = {}) {
     win.top = shell;
   });
   const leaf = chain[chain.length - 1];
-  const origins = [SHELL_ORIGIN, ...Array.from({ length: depth }, () => 'https://' + REALM_HOST)];
-  if (ancestors) leaf.location.ancestorOrigins = reversed ? origins.slice().reverse() : origins;
+  const origins = [...Array.from({ length: depth }, () => 'https://' + REALM_HOST), SHELL_ORIGIN];
+  if (sandboxed) origins[0] = 'null';
+  if (ancestors) leaf.location.ancestorOrigins = origins;
   return { leaf, root: chain[0], shell };
 }
 
@@ -88,13 +88,28 @@ test('a bare `top` read is the tab root, found by counting realm ancestors', () 
   assert.equal(nested.helpers.top('something else'), 'something else', 'a bound `top` survives untouched');
 });
 
-test('the answer does not depend on which end `ancestorOrigins` starts at', () => {
-  const forwards = harness({ depth: 2 });
-  const backwards = harness({ depth: 2, reversed: true });
-  assert.equal(backwards.helpers.top(backwards.leaf.top), backwards.root,
-    'the two browser conventions order the list differently, and a page should not notice');
-  assert.equal(backwards.helpers.findTabRoot(), backwards.root);
-  assert.equal(forwards.helpers.findTabRoot(), forwards.root);
+test('a sandboxed frame on the way up is counted', () => {
+  const { leaf, root, helpers } = harness({ depth: 2, sandboxed: true });
+  assert.equal(helpers.top(leaf.top), root);
+});
+
+test('the climb of Google\'s video ads ends, from a frame of another site', () => {
+  // There every window above is met through its stand-in, the one of Lite's own window too.
+  const { leaf, root, shell, helpers } = harness({ depth: 1 });
+  const made = new Map(), behind = new Map();
+  const standIn = real => {
+    if (!made.has(real)) {
+      const proxy = new Proxy(real, { get: (target, name) => name === 'top' || name === 'parent' ? standIn(target[name]) : target[name] });
+      made.set(real, proxy); behind.set(proxy, real);
+    }
+    return made.get(real);
+  };
+  leaf.vibetopUnwrapWindow = window => behind.get(window) || window;
+  helpers.handWindowsOut(standIn, () => false, null, standIn);
+  let at = leaf, steps = 0;
+  do { at = helpers.parent(at === leaf ? standIn(leaf.parent) : at.parent); steps++; } while (at !== helpers.top(at === leaf ? leaf.top : at.top) && steps < 9);
+  assert.equal(steps, 1);
+  assert.equal(at, standIn(root)); assert.equal(at, helpers.top(shell), 'the same window however it was reached');
 });
 
 test('a bare `parent` read is only answered from the tab root', () => {

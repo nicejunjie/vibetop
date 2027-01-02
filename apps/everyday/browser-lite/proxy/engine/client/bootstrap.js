@@ -632,7 +632,7 @@
     const styles = cssSink.patch(globals);
     const code = codeSink.patch(globals);   // after both: its accessors shadow theirs on a script element
     const messages = messageShim.patch(globals);
-    jsHelpers.handWindowsOut(messageShim.window, messageShim.managed, messageShim.to);
+    jsHelpers.handWindowsOut(messageShim.window, messageShim.managed, messageShim.to, messageShim.ancestor);
     const refs = referrer ? referrer.patch(globals) : {patched: [], skipped: ['document.referrer']};
     const uris = documentUri.patch(globals);
     const timings = performanceShim.patch(globals);

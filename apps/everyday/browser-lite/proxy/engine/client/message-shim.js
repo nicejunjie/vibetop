@@ -98,7 +98,7 @@
     const win = globals;   // the window this shim was built for — the one `patch` installs on
 
     // Set by `patch` where windows are handed out as stand-ins: the one for a window found otherwise.
-    let handOut = value => value, isManaged = () => false, postTo = () => null;
+    let handOut = value => value, isManaged = () => false, postTo = () => null, ancestorOf = value => value;
     // `event.source` is the window whose function called the browser. In a frame its parent gave a
     // runtime every function here is the parent's, so the last step is one of the frame's own.
     let send;
@@ -289,7 +289,7 @@
             const value = Reflect.get(target, prop, target);
             // `parent.frames['ad'].postMessage`: a window read off a stand-in is posted to as well.
             if (value !== null && typeof value === 'object') return value === target ? proxy : isWindow(value)
-              ? ((prop === 'parent' || prop === 'top') && ownRealm(value) ? value : standIn(value)) : value;
+              ? (prop === 'parent' || prop === 'top' ? ancestorOf(value) : standIn(value)) : value;
             if (typeof value !== 'function' || !needsWindow(prop, value)) return value;
             // A method read off the stand-in stays callable: bound to the window it came from,
             // once per property, so `parent.addEventListener === parent.addEventListener`.
@@ -335,6 +335,7 @@
         }
         return ownRealms.get(real);
       }
+      ancestorOf = value => ownRealm(value) ? value : standIn(value);
       if (standIns) for (const name of ['parent', 'top', 'opener']) {
         const host = ownerOf(name);
         const accessor = host && Object.getOwnPropertyDescriptor(host, name);
@@ -350,7 +351,7 @@
         // in — which the native setter gives us for free: it drops this accessor entirely.
         Object.defineProperty(host, name, {
           configurable: true, enumerable: accessor.enumerable,
-          get: function () { const real = read.call(this); return name !== 'opener' && ownRealm(real) ? real : standIn(real); },
+          get: function () { const real = read.call(this); return name === 'opener' ? standIn(real) : ancestorOf(real); },
           set: accessor.set,
         });
         patched.push('Window.' + name);
@@ -451,7 +452,7 @@
       return {patched, skipped};
     }
 
-    return {patch, invoke, hook, window: value => handOut(value), managed: value => isManaged(value), to: value => postTo(value)};
+    return {patch, invoke, hook, window: value => handOut(value), managed: value => isManaged(value), to: value => postTo(value), ancestor: value => ancestorOf(value)};
   }
 
   return {createMessageShim};

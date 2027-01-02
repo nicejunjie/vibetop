@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_790 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_793 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -813,6 +813,9 @@ _790 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a link on a Framer site changed the address and not the page (mixpanel.com)](#browser-lite-a-link-on-a-framer-site-changed-the-address-and-not-the-page-mixpanelcom)
 - [Browser Lite: what only the old engine still did (error page, files in a tab, two page killers)](#browser-lite-what-only-the-old-engine-still-did-error-page-files-in-a-tab-two-page-killers)
 - [Browser Lite: one site stays "took too long to respond" while every other works](#browser-lite-one-site-stays-took-too-long-to-respond-while-every-other-works)
+- [Browser Lite: pages freeze when a video ad starts (ouest-france.fr)](#browser-lite-pages-freeze-when-a-video-ad-starts-ouest-francefr)
+- [Browser Lite: half a page is not rewritten (warnerbros.com)](#browser-lite-half-a-page-is-not-rewritten-warnerbroscom)
+- [Browser Lite: pictures and scripts refused by a policy the site does not send (costco.com)](#browser-lite-pictures-and-scripts-refused-by-a-policy-the-site-does-not-send-costcocom)
 
 <!-- END TOC -->
 
@@ -29100,3 +29103,28 @@ kept the 60 s idle close from ever firing.
 as well. If not a single byte came back in 5 s it is dropped, and its unanswered requests go out once more on a new one. A site that is only slow answers the PING and is waited for.
 
 **Rejected.** Closing a connection on the first stream timeout: 30 s is still long, and one slow endpoint would take the site's other requests with it.
+
+## Browser Lite: pages freeze when a video ad starts (ouest-france.fr)
+
+**Symptom.** Seconds after the cookie question the page stops for good, one core at 100 %.
+
+**Cause.** Google's video ads (`ima3.js`) climb from their frame to the page's top: `do a = a.parent while (a !== a.top)`. In a frame of another site every window above is
+met through its stand-in, and so is Lite's own window, which the helpers knew only by its real self: `a.top` stayed a stand-in of Lite's, equal to nothing. Beside it, a
+frame inside a *sandboxed* frame counted only the ancestors of Lite's realm, and a sandboxed one says `null`.
+
+**Fix.** `top()` and `parent()` in `js-helpers.js` compare what is behind the stand-ins and answer with the one form the page meets that window in everywhere else
+(`ancestorOf`); the tab's root is the outermost realm in `ancestorOrigins`, whatever lies between. `check-frames.py` now makes every kind of frame climb.
+
+## Browser Lite: half a page is not rewritten (warnerbros.com)
+
+**Cause.** `<noscript><iframe … /></noscript>`, a spelling of Google Tag Manager's. An `<iframe>` holds raw text up to `</iframe>`; there was none, so the rewriter took the whole rest of the
+page for it. To a browser the `<noscript>` is itself text, and ends where it ends.
+
+**Fix.** Nothing inside a `<noscript>` runs past its end (`fence` in `rewrite-html.cjs`).
+
+## Browser Lite: pictures and scripts refused by a policy the site does not send (costco.com)
+
+**Cause.** Transcend's consent script puts a `<meta http-equiv="Content-Security-Policy">` with the site's hosts into the page, and takes it out again; the policy stays. In Lite everything comes from Lite's host. The
+door drops such a policy from markup it serves, but this one is made by script.
+
+**Fix.** The value a page gives `http-equiv`, by property, attribute or markup, is held as `x-policy` and reads back as written.

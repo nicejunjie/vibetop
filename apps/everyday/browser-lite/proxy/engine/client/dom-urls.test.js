@@ -604,3 +604,20 @@ test('a script the page adds, and a link that preloads one, are spelled as an im
   const sheet = make('LINK'); sheet.rel = 'stylesheet'; sheet.href = 'm.css';
   assert.equal(kindOf(sheet.held.href), '');
 });
+
+test('a policy the page puts in itself does not take hold, and reads back as written', () => {
+  const element = { setAttribute(name, value) { this.held[String(name).toLowerCase()] = String(value); },
+    getAttribute(name) { const value = this.held[String(name).toLowerCase()]; return value === undefined ? null : value; },
+    removeAttribute(name) { delete this.held[String(name).toLowerCase()]; } };
+  const realm = createRealm({ physical: HOST, destination: 'https://site.example/a/', proxy: url });
+  const shim = createDomUrls({ realm, url, parse, srcset: SRCSET });
+  shim.patchAttributes({ Element: { prototype: element } });
+  const make = tagName => Object.assign(Object.create(element), { held: {}, tagName });
+  const meta = make('META');
+  meta.setAttribute('http-equiv', 'Content-Security-Policy');
+  assert.equal(meta.held['http-equiv'], 'x-policy');
+  assert.equal(meta.getAttribute('http-equiv'), 'Content-Security-Policy');
+  meta.setAttribute('http-equiv', 'Content-Type');
+  assert.equal(meta.held['http-equiv'], 'Content-Type');
+  assert.equal(meta.getAttribute('http-equiv'), 'Content-Type');
+});

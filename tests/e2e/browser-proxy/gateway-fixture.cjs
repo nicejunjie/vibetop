@@ -397,6 +397,8 @@ const source = http.createServer(async (req,res) => {
     try{r.own=(await fetch('/frame-own')).status}catch(e){r.own='refused'}
     r.mode=document.compatMode;
     try{document.cookie='frame_cookie=1;path=/';r.cookie=document.cookie.includes('frame_cookie=1');document.cookie='frame_cookie=;path=/;max-age=0'}catch(e){r.cookie=e.name}
+    // Google's video ads look for the page's top like this, from a frame of another site.
+    let at=window,up=0;do{at=at.parent;up++}while(at!==at.top&&up<9);r.climb=[up,at===window.top,at===self['top'],at.parent===at,window.parent===window.top,parent===self['parent']].join();
     try{r.parentHref=parent.location.href}catch(e){r.parentHref=e.name}
     const img=new Image();img.src='/image.svg';r.image=await new Promise(done=>{img.onload=()=>done(img.src);img.onerror=()=>done('failed')});
     addEventListener('message',e=>{if(e.data==='ping '+r.name){r.pingFrom=e.origin;e.source.postMessage({report:r},'*')}});

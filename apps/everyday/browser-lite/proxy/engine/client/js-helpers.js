@@ -92,6 +92,22 @@
         &&text.slice(8).indexOf('/')===-1;
     }
 
+    // The browser's own window behind what stands in for it: here, or in an ancestor of this origin,
+    // whose `parent` is a stand-in of its making.
+    function bare(window) {
+      const own=unwrap(window);
+      if(own!==window)return own;
+      for(const made of makers) { const real=made(window);if(real!==window)return real; }
+      return window;
+    }
+    const makers=new Set();
+    function windowAbove(window) {
+      const up=window===globals?nativeParent:window['parent'];
+      try { if(window!==globals&&window.vibetopUnwrapWindow)makers.add(window.vibetopUnwrapWindow); } catch { /* another origin */ }
+      return bare(up);
+    }
+
+    let aboveRoot;   // Lite's own window, which no page is to meet
     let tabRoot;   // memoised: `null` is an answer, not a missing cache entry
     /** The outermost window of this tab's own frame tree, or null when it cannot be known. */
     function findTabRoot() {
@@ -103,13 +119,12 @@
         // An empty frame (about:blank, srcdoc) has no host; the pages above it have.
         if(!realm&&ancestors&&!(here&&here.host))for(let i=0;i<ancestors.length&&!realm;i++)realm=realmHost(String(ancestors[i]).replace(/^https?:\/\//,''));
         if(ancestors&&realm) {
-          // Counting the realm-hosted ancestors rather than stopping at the first non-realm one
-          // is deliberate: it is the same answer when Lite's frames are contiguous (they are),
-          // and it does not bet the page on which end of the tree `ancestorOrigins` starts at.
+          // `ancestorOrigins` starts at the parent. Up to the outermost page of ours: a sandboxed
+          // frame on the way says `null`, and is the tab's all the same.
           let above=0;
-          for(let i=0;i<ancestors.length;i++) if(isRealmOrigin(ancestors[i],realm))above++;
+          for(let i=0;i<ancestors.length;i++) if(isRealmOrigin(ancestors[i],realm))above=i+1;
           let w=globals;
-          for(let i=0;i<above&&w;i++)w=w['parent'];
+          for(let i=0;i<above&&w;i++)w=windowAbove(w);
           root=w||globals;
         }
       } catch { root=null; }
@@ -255,13 +270,17 @@
       },
       /** A bare `top` read: this tab's root, because the native one is Lite's shell. */
       top(value) {
+        if(typeof value!=='object'||!value)return value;   // most are a number: `rect.top`
         const root=findTabRoot();
-        return root&&value===globals['top']?root:value;
+        return root&&bare(value)===bare(nativeTop)?ancestor(root):value;
       },
       /** A `parent` read: the root's own, whoever asks. Below the root the native parent is honest. */
       parent(value) {
+        if(typeof value!=='object'||!value)return value;
         const root=findTabRoot();
-        return root&&value===root['parent']?root:value;
+        if(!root)return value;
+        if(aboveRoot===undefined)aboveRoot=windowAbove(root);
+        return bare(value)===aboveRoot?ancestor(root):value;
       },
       /**
        * A read whose name is only known at run time (`w[k]`): whichever of the three it was, the
@@ -447,7 +466,7 @@
 
     /** Give a window the names, leaving any it already has — including its own realm's. */
     // `message-shim.js`'s: the window as this document is to hold it, and whether Lite drives it.
-    let handOut=value=>value,managed=()=>false,postTo=()=>null;
+    let handOut=value=>value,managed=()=>false,postTo=()=>null,ancestor=value=>value;
     function adopt(target) {
       if(!target||typeof target!=='object')return target;
       if(refused&&refused.has(target))return target;
@@ -507,7 +526,7 @@
       return patched;
     }
 
-    return Object.assign({patch,adopt,handWindowsOut(fn,isManaged,to) { handOut=fn;managed=isManaged;if(to)postTo=to; },findTabRoot,nativeLocation,named},helpers);
+    return Object.assign({patch,adopt,handWindowsOut(fn,isManaged,to,up) { handOut=fn;managed=isManaged;if(to)postTo=to;if(up)ancestor=up; },findTabRoot,nativeLocation,named},helpers);
   }
 
   const ADOPTED='__vt$adopted';

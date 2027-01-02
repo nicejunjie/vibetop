@@ -518,6 +518,9 @@
       const heldFor = (element, attr, value) => {
         if (attr === 'srcdoc') return isFrameDocument(element, attr) ? frameDocument(value) : value;
         if (HANDLER_NAME.test(attr)) return code(String(value));
+        // A policy names the site's hosts, and here everything comes from Lite's: Transcend's consent script puts
+        // one in itself, and Costco lost its pictures. The door drops those the site serves (`dropMetaPolicy`).
+        if (attr === 'http-equiv') return isMeta(element) && /^\s*content-security-policy\s*$/i.test(value) ? 'x-policy' : value;
         if (attr === 'content') return refresh && isMeta(element) && /^\s*refresh\s*$/i.test(nativeGet.call(element, 'http-equiv') || '')
           ? refresh(address => attributeFor(address, {tag: 'a'}), value) : value;
         if (attr === 'xlink:href') return attributeFor(value, {tag: element.tagName});
@@ -527,7 +530,7 @@
       };
       // `content` is an address in one element only, and only once it says `http-equiv=refresh`.
       const isMeta = element => String(element.tagName).toLowerCase() === 'meta';
-      const tracked = attr => attr === 'content' || URL_ATTRIBUTE_NAMES.has(attr) || URL_LIST_ATTRIBUTE_NAMES.has(attr)
+      const tracked = attr => attr === 'content' || attr === 'http-equiv' || URL_ATTRIBUTE_NAMES.has(attr) || URL_LIST_ATTRIBUTE_NAMES.has(attr)
         || attr === 'xlink:href' || attr === 'srcdoc' || HANDLER_NAME.test(attr);
       // What the page wrote for `attr`, given what the attribute holds.
       const writtenFor = (element, attr, raw) => {
@@ -549,9 +552,9 @@
           // word the server's pass reads, so `iframe.setAttribute('src', x)` and a
           // `<iframe src=x>` in served markup reach the door saying the same thing.
           const attr = String(name).toLowerCase();
+          // Before the browser learns it is a refresh: it reads the address at that moment.
+          if (arguments.length > 1 && attr === 'http-equiv' && /^\s*refresh\s*$/i.test(value) && isMeta(this)) becomeRefresh(this);
           if (arguments.length < 2 || !tracked(attr)) {
-            // Before the browser learns it is a refresh: it reads the address at that moment.
-            if (arguments.length > 1 && attr === 'http-equiv' && /^\s*refresh\s*$/i.test(value) && isMeta(this)) becomeRefresh(this);
             const set = nativeSet.apply(this, arguments);
             if (attr === 'rel' || attr === 'as') retypeLink(this);
             return set;

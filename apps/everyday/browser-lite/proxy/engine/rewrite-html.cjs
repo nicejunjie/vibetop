@@ -366,7 +366,7 @@
       }
       i = end;
       if (tag === 'base') return href === null ? null : decodeEntities(href);
-      if (RAW_TEXT_ELEMENTS.has(tag)) {
+      if (RAW_TEXT_ELEMENTS.has(tag) || tag === 'noscript') {
         const close = new RegExp(`</${tag}\\s*>`, 'i');
         const rest = html.slice(i);
         const found = close.exec(rest);
@@ -439,6 +439,9 @@
     if (!html || typeof html !== 'string') return html;
     let out = '';
     let i = 0;
+    // The end of the `<noscript>` this is in. Nothing inside runs past it: an `<iframe …/>` of Google
+    // Tag Manager's, which has no end tag, made text of the whole page behind it (warnerbros.com).
+    let fence = 0;
     while (i < html.length) {
       const character = html[i];
       if (character !== '<') { out += character; i++; continue; }
@@ -546,6 +549,11 @@
           body += html.slice(cursor, k) + renamed + html.slice(k + attribute.name.length, after);
           cursor = scan = after; continue;
         }
+        // A policy the page writes into itself, as in `dom-urls.js`.
+        if (keep && tag === 'meta' && name === 'http-equiv' && attribute.value !== null && /^\s*content-security-policy\s*$/i.test(attribute.value)) {
+          body += html.slice(cursor, k) + original(k, attribute) + 'http-equiv="x-policy"';
+          cursor = scan = after; continue;
+        }
         // An attribute this pass has no business changing leaves `cursor` where it
         // is, so the bytes around the next rewrite carry it out verbatim.
         if (attribute.value === null || (!isStyle && !urlAttributes.includes(name))) {
@@ -560,13 +568,17 @@
       }
       out += body + html.slice(cursor, end);
       i = end;
+      if (tag === 'noscript') {
+        const found = /<\/noscript\s*>/i.exec(html.slice(i));
+        fence = found ? i + found.index : 0;
+      }
 
       if (RAW_TEXT_ELEMENTS.has(tag)) {
         // The content runs to the matching close tag, and two kinds of content are read as
         // something: a stylesheet for its URLs, a script body for its constructs.
         // `textarea`/`title` are text, whatever a `<script>` inside a `<title>` looks like.
         const close = new RegExp(`</${tag}\\s*>`, 'i');
-        const rest = html.slice(i);
+        const rest = html.slice(i, i <= fence ? fence : undefined);
         const found = close.exec(rest);
         const end = i + (found ? found.index : rest.length);
         const content = html.slice(i, end);

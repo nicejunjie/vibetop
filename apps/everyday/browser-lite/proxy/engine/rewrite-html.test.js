@@ -281,3 +281,18 @@ test('a refresh is a navigation, whichever order its attributes come in', () => 
   const kept = rewriteHtml('<meta http-equiv="refresh" content="0;url=/a">', {url, keep: true});
   assert.equal(rewriteHtml(kept, {url: value => value, restore: true}), '<meta http-equiv="refresh" content="0;url=/a">');
 });
+
+test('a frame without an end tag inside a noscript does not make text of the page behind it', () => {
+  const url = value => 'P(' + value + ')';
+  assert.equal(rewriteHtml('<noscript><iframe src="/f" /></noscript><img src="/a"><iframe src="/g">x<img src="/b"></iframe>', {url}),
+    '<noscript><iframe src="P(/f)" /></noscript><img src="P(/a)"><iframe src="P(/g)">x<img src="/b"></iframe>');
+  assert.equal(firstBaseHref('<noscript><iframe src="/f" /><base href="/no/"></noscript><base href="/yes/">'), '/yes/');
+});
+
+test('a policy in markup the page writes does not take hold, and comes back as written', () => {
+  const url = value => value, written = '<meta http-equiv="Content-Security-Policy" content="default-src x"><meta http-equiv="Content-Type" content="text/html">';
+  const kept = rewriteHtml(written, {url, keep: true});
+  assert.match(kept, / http-equiv="x-policy" content="default-src x">/);
+  assert.ok(kept.endsWith('<meta http-equiv="Content-Type" content="text/html">'));
+  assert.equal(rewriteHtml(kept, {url, restore: true}), written);
+});
