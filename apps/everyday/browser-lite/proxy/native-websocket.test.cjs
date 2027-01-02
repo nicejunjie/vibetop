@@ -32,13 +32,13 @@ function collect(socket){
 const settled=(ms=25)=>new Promise(resolve=>setTimeout(resolve,ms));
 
 test('the site is given its own Host, Origin and cookie space, and none of the tab\'s connection pair',()=>{
-  const sent=upgradeHeaders({destination:'ws://shop.example/socket',cookie:'sid=1',headers:{
+  const sent=upgradeHeaders({destination:'ws://live.shop.example/socket',origin:'http://www.shop.example',cookie:'sid=1',headers:{
     host:'bl-u0-realm.example:7681',origin:'https://bl-u0-realm.example:7681',cookie:'__Host-s|sid|one',
     referer:'https://bl-u0-realm.example:7681/s/!/ws://shop.example/',
     connection:'keep-alive, Upgrade',upgrade:'websocket','sec-websocket-version':'13','sec-websocket-key':'dGhlIHNhbXBsZQ==',
     'sec-websocket-extensions':'permessage-deflate','user-agent':'Mozilla/5.0','x-vt-left-by-the-gate':'no',via:'stale'}});
-  assert.equal(sent.host,'shop.example','the socket goes to the egress, so the site must be named: '+sent.host);
-  assert.equal(sent.origin,'ws://shop.example','a site checks the handshake against the page it thinks opened it: '+sent.origin);
+  assert.equal(sent.host,'live.shop.example','the socket goes to the egress, so the site must be named: '+sent.host);
+  assert.equal(sent.origin,'http://www.shop.example','a site checks the handshake against the page that opened it: '+sent.origin);
   assert.equal(sent.cookie,'sid=1','the jar\'s answer, not the realm\'s mirror copy: '+sent.cookie);
   assert.equal(sent.connection,undefined,'the tab wrote `keep-alive, Upgrade`; the dial writes the real pair: '+sent.connection);
   assert.equal(sent.upgrade,undefined,'and the same for `Upgrade`');
@@ -51,10 +51,9 @@ test('the site is given its own Host, Origin and cookie space, and none of the t
   assert.equal(sent['x-vt-left-by-the-gate'],'no','a Lite header is the gate\'s to delete, not this policy\'s');
 });
 
-test('a secure destination keeps its port in Host and its own scheme in Origin',()=>{
+test('a secure destination keeps its port in Host',()=>{
   const sent=upgradeHeaders({destination:'wss://chat.example:8443/live?t=2',headers:{host:'bl.example'}});
   assert.equal(sent.host,'chat.example:8443','a site on a port is dialled on it: '+sent.host);
-  assert.equal(sent.origin,'wss://chat.example:8443','and a wss page is a different origin to a ws one: '+sent.origin);
   assert.equal(sent.cookie,undefined,'a jar with nothing to send sends no header at all');
   assert.equal(sent.referer,undefined,'and a handshake with no referer is not given one');
 });
@@ -100,10 +99,10 @@ test('an upgrade is relayed both ways, and either end hanging up ends the other'
   // must arrive after the switch rather than being lost to a socket nobody was reading.
   tab.peer.write('first frame');
   const state=await relayUpgrade({upstream,req:{headers:{host:'bl.example',origin:'https://bl.example','sec-websocket-key':'k'}},
-    socket:tab.socket,head:Buffer.from(''),destination:'ws://shop.example/socket',cookie:'sid=1'});
+    socket:tab.socket,head:Buffer.from(''),destination:'ws://shop.example/socket',origin:'http://shop.example',cookie:'sid=1'});
   assert.equal(state,'upgraded');
   assert.equal(upstream.calls.length,1,'one dial per upgrade: '+upstream.calls.length);
-  assert.equal(upstream.calls[0].headers.origin,'ws://shop.example','the dial is made with the site\'s own handshake');
+  assert.equal(upstream.calls[0].headers.origin,'http://shop.example','the dial is made with the site\'s own handshake');
   assert.equal(upstream.calls[0].headers['sec-websocket-key'],'k','and with the key the page wrote, so its accept verifies');
   await settled();
   assert.match(toTab.text(),/^HTTP\/1\.1 101 /,'the tab was answered before any frame: '+toTab.text().split('\r\n')[0]);

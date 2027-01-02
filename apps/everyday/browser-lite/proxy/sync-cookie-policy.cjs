@@ -45,4 +45,5 @@ function realmSyncCookies(output,realm,cookieHeader) {
 // A page on another address asked (www for its api host): these copies would lie where no page reads
 // them, and a page opened there later is handed the whole jar anyway. autodesk.com left 110.
 const askedFromElsewhere=headers=>headers['sec-fetch-mode']!=='navigate' && ['same-site','cross-site'].includes(headers['sec-fetch-site']);
-module.exports={realmSyncCookies,askedFromElsewhere};
+const expiredCopy=name=>name+EXPIRED;
+module.exports={realmSyncCookies,expiredCopy,askedFromElsewhere};

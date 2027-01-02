@@ -116,8 +116,20 @@ async def main():
                 leaving=next(f for f in page.frames if f!=page.main_frame and '/farewell' in f.url)
                 await leaving.evaluate("n=>{document.cookie='answered='+n+'; Max-Age=999';setTimeout(()=>location.reload(),50)}",turn)
                 await expect(inside.locator('#kept')).to_contain_text('answered='+str(turn),timeout=10000)
+            # A removal the page reads past, then a reload: gone at the site too. And one name in two scopes.
+            leaving=next(f for f in page.frames if f!=page.main_frame and '/farewell' in f.url)
+            before=await leaving.evaluate("()=>{document.cookie='start=; Max-Age=0; Path=/';document.cookie='start=; Max-Age=0';document.cookie='answered=; Max-Age=0';document.cookie='both=site; Domain=vt-fixture-shop.com; Path=/';document.cookie='both=; Path=/; Max-Age=0';const now=document.cookie;document.title='old';setTimeout(()=>location.reload(),300);return now}")
+            assert 'both=site' in before and 'answered' not in before,before
+            for _ in range(50):
+                await asyncio.sleep(.1)
+                try:
+                    now=next(f for f in page.frames if f!=page.main_frame and '/farewell' in f.url)
+                    if await now.evaluate("document.title!=='old'&&!!document.getElementById('kept')"):break
+                except Exception:pass
+            after=await now.evaluate('document.cookie')
+            assert 'both=site' in after and 'answered' not in after,after
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookies past a farewell','cookie accessor','fragment while loading']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookies past a farewell','removed cookies stay removed','cookie accessor','fragment while loading']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

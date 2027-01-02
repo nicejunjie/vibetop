@@ -399,7 +399,7 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     // cookie the page deleted. A `Domain=` equal to the host shows nothing, because there the two
     // spellings name the same domain.
     const WIDE_ORIGIN='http://www.shop.example';
-    const mirrored=headers=>[].concat(headers['set-cookie']||[])
+    const mirrored=headers=>[].concat(headers['set-cookie']||[]).filter(line => !/expires=Thu, 01 Jan 1970/.test(line))
       .map(pair => decodeURIComponent(String(pair).split('|')[2]||''));
     const wide=await door.open('/wide',WIDE_ORIGIN);
     assert.equal(wide.page.status,200,wide.page.text);
@@ -442,6 +442,8 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.ok(!mirrored(deleted.page.headers).includes('wide'),
       'and the document that carried the delete is already without it — folded before the jar was asked: '+
       JSON.stringify(deleted.page.headers['set-cookie']));
+    assert.ok([].concat(deleted.page.headers['set-cookie']).some(line => line.startsWith(tombstone+'=;')&&/expires=Thu, 01 Jan 1970/.test(line)),
+      'and the removal, now done, is taken from the tab: said again it would undo a later login');
     const asked=seen.filter(entry=>entry.url==='/again').pop();
     assert.ok(!/(^|; )wide=/.test(asked.headers.cookie||''),'the site was not sent it either: '+asked.headers.cookie);
     const next=await door.open('/again',WIDE_ORIGIN);

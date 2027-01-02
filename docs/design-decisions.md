@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_776 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_779 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -799,6 +799,9 @@ _776 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a cookie set by a site's API host never reached the page that asked](#browser-lite-a-cookie-set-by-a-sites-api-host-never-reached-the-page-that-asked)
 - [Browser Lite: `a[k] = v` could navigate around Lite](#browser-lite-ak-v-could-navigate-around-lite)
 - [Browser Lite: the page being left took the cookies of the page coming](#browser-lite-the-page-being-left-took-the-cookies-of-the-page-coming)
+- [Browser Lite: a page could not remove a cookie, nor hold two of one name](#browser-lite-a-page-could-not-remove-a-cookie-nor-hold-two-of-one-name)
+- [Browser Lite: a WebSocket was told the wrong origin](#browser-lite-a-websocket-was-told-the-wrong-origin)
+- [Browser Lite: a link that becomes a new-tab link while it is clicked](#browser-lite-a-link-that-becomes-a-new-tab-link-while-it-is-clicked)
 
 <!-- END TOC -->
 
@@ -28907,3 +28910,48 @@ began with none.
 looks leave them alone; a removal still deletes them.
 
 Check: `engine/client/cookie.test.js`, `check-page-api.py` (cookies past a farewell), shown to fail without the fix in both engines.
+
+## Browser Lite: a page could not remove a cookie, nor hold two of one name
+
+**Symptom.** The chat on optimizely.com and okta.com never appeared: `Qualified: invalid visitor state`. Looking into it showed more:
+a cookie that a page's script removed was back after the next load.
+
+**Cause.** Three things in `engine/client/cookie.js`:
+- The page's view was filed by name alone. A browser files by name, domain and path. Qualified writes its state for the whole site
+  and then removes the one of `www`, if any; here that removed the only one.
+- The removal is told to the door by a cookie of its own (a tombstone). It was written without `=`, and a browser refuses a nameless
+  cookie that starts with `__Host-`. The unit tests' jar accepted it. No removal by script ever reached the jar.
+- Had it been written, the next read of `document.cookie` would have deleted it before any request carried it.
+
+**Fix.** Name, domain and path together name a cookie, on writes, reads (own path only, the narrower path first) and removals; a
+cookie written without a path belongs to the page's folder. Tombstones have their `=`, are dated 1970, and stay until the door has
+done the removal and takes them away in its answer: repeated later, one would undo a new login. A removal of something that is not
+there writes none, as consent tools remove some hundred names at once. The site's own news of a cookie beside a page's write is the
+newer, whatever the two clocks say, for a write takes the news in first.
+
+**Left.** A host-only cookie and a `Domain` cookie on a site without `www` are one cookie here, as in tough-cookie.
+
+Check: `engine/client/cookie.test.js` (its jar refuses what browsers refuse now), `check-page-api.py` (removed cookies stay removed).
+
+## Browser Lite: a WebSocket was told the wrong origin
+
+**Symptom.** With its cookie back, the same chat said "the connection from https://www.optimizely.com was refused".
+
+**Cause.** The handshake's `Origin` was the destination's own, and with its scheme: `wss://ws.qualified.com`. A browser names the page
+that opened the socket, `https://www.optimizely.com`. Sockets to the page's own host mostly passed, one on another host that checks
+did not. The check in `check-gateway.py` only ever used the page's own host.
+
+**Fix.** The door passes the page's site origin to `relayUpgrade`.
+
+Check: `native-websocket.test.cjs`, `check-gateway.py` (a socket on another host).
+
+## Browser Lite: a link that becomes a new-tab link while it is clicked
+
+**Symptom.** On verisign.com's search page the first click on a result did nothing, the second worked.
+
+**Cause.** The page sets `target="_blank"` in its click handler. `link-target.js` read the target as the click came in, the address
+after it.
+
+**Fix.** Read both after the page's handlers, as the browser does.
+
+Check: `link-target.test.cjs`.

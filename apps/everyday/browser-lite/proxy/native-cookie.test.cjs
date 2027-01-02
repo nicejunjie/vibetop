@@ -167,6 +167,12 @@ test('the tab\'s copies: only this session\'s page writes, and a tombstone is a 
   assert.deepEqual(clientSyncCopies(undefined,{sid:'sess1'}),[],'a request with no Cookie header is not an error');
 });
 
+test('a write beside the site\'s own news of that cookie is the older one, and is not folded',()=>{
+  const copy=(type,name,value,path='%2F')=>`__Host-${type}|sess1|${name}|site.example|${path}||${b36(NOW)}||${FLAGS}=${value}`;
+  const copies=clientSyncCopies([copy('cw','sid','old'),copy('s','sid','new'),copy('cw','sid','folder','%2Fa'),copy('cw','x','1'),copy('ss','x','0')].join('; '),{sid:'sess1',now:()=>NOW});
+  assert.deepEqual(copies.map(entry=>entry.value),['folder','1']);
+});
+
 test('a malformed sibling is ignored rather than folded',()=>{
   // A realm can hold anything: Lite's own session cookie, a probe leftover, a copy written by a
   // shim from a release with a different field count. None of them may throw on the way to the

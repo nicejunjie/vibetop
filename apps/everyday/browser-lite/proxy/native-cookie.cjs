@@ -30,7 +30,7 @@
 // only the page-set copies (`__Host-c|`, `__Host-cw|`) for this session; `w` copies are the
 // page's own cross-tab transport and never describe a write the site has not seen. A pair with
 // an empty value whose key's expiry has passed is a tombstone — the shim's spelling of a
-// delete (`keyFor` with `expires:stamp` plus `max-age=60`), and hammerhead's older
+// delete (`keyFor` dated 1970), and hammerhead's older
 // `expires=1970` spelling parses the same way.
 //
 // WHAT IS DELIBERATELY NOT HERE
@@ -134,7 +134,8 @@ function serverSyncCookies(stored, { sid = '', now = Date.now, type = 's' } = {}
  * The page-set copies on the tab's outgoing `Cookie` header, in the jar's terms:
  * `{name, value, domain, path, expires, secure, sameSite, hostOnly, deleted}`. `expires` is
  * epoch milliseconds or null for a session cookie; `deleted` is the tombstone — an empty
- * value whose key's expiry has passed, which the gateway folds as a removal.
+ * value whose key's expiry has passed, which the gateway folds as a removal and then takes
+ * out of the tab's jar by its `syncKey`.
  *
  * `sid` filters by session: copies from a stale realm (an earlier login on this host)
  * describe cookies this session never set. `now` is injectable so a tombstone is testable
@@ -143,18 +144,22 @@ function serverSyncCookies(stored, { sid = '', now = Date.now, type = 's' } = {}
 function clientSyncCopies(header, { sid = '', now = Date.now } = {}) {
   const stamp = typeof now === 'function' ? now() : now;
   const out = [];
-  for (const part of String(header || '').split(';')) {
-    const entry = parseMirrorPair(part);
+  const entries = String(header || '').split(';').map(parseMirrorPair).filter(Boolean);
+  // A write takes the site's news in first (`engine/client/cookie.js`'s `sync`), so a write beside
+  // news of the same cookie is the older of the two and must not go over it.
+  const identity = entry => [entry.sid, entry.name, entry.domain, entry.path].join('|');
+  const news = new Set(entries.filter(entry => entry.type === 's').map(identity));
+  for (const entry of entries) {
     // `c` and `cw` are the copies the page set; `w` is the page's own window transport and
     // `s` a server copy the page has not consumed yet — neither is a write the jar lacks.
-    if (!entry || /^s/.test(entry.type) || entry.type === 'w') continue;
+    if (/^s/.test(entry.type) || entry.type === 'w' || news.has(identity(entry))) continue;
     if (sid && entry.sid !== sid) continue;
     const flags = parseMirrorFlags(entry);
     if (!flags) continue;
     const expiry = expiryOf(entry);
     out.push({ name: entry.name, value: entry.value, domain: entry.domain, path: entry.path,
       expires: Number.isFinite(expiry) ? expiry : null, secure: flags.secure, sameSite: flags.sameSite,
-      hostOnly: flags.hostOnly, deleted: entry.value === '' && Number.isFinite(expiry) && expiry <= stamp });
+      hostOnly: flags.hostOnly, deleted: entry.value === '' && Number.isFinite(expiry) && expiry <= stamp, syncKey: entry.syncKey });
   }
   return out;
 }

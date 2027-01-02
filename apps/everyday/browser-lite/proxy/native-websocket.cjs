@@ -23,10 +23,10 @@
 // because the realm is the origin the site should see for this tab and Lite's CORS policy
 // answers in those terms. A handshake is different: a site checks it against the page that
 // opened the socket (cross-site WebSocket hijacking is checked exactly this way), and the page
-// it means is `https://site.example`, not a `bl-…` host the site never wrote. The old engine
-// sends the destination's origin here, and the fixture asserts it at the site
-// (`tests/e2e/browser-proxy/check-gateway.py`), so an engine that sent the realm's would be a
-// site that suddenly refuses every socket.
+// it means is `https://site.example`, not a `bl-…` host the site never wrote. That page is the
+// caller's to name (`origin`): it is often not the host the socket goes to. This used to send the
+// destination's own, `wss://ws.qualified.com` for a page of optimizely.com, and a chat that
+// checks refused every visitor.
 //
 // `Referer` is dropped. A browser sends none with a handshake, and the tab's would be a proxy
 // URL: a `bl-…` address with a session id in it, which the site could only misread.
@@ -70,9 +70,10 @@ const SWITCH_HEADERS = [['sec-websocket-accept', 'Sec-WebSocket-Accept'],
  * undone, and the upgrade's own two headers left for the dial to assert.
  *
  * `destination` is the site's own URL (`ws://site.example/socket`); `cookie` is the header
- * the door's jar produced for it, or null when the jar holds nothing.
+ * the door's jar produced for it, or null when the jar holds nothing; `origin` is the site
+ * origin of the page that opened the socket.
  */
-function upgradeHeaders({headers = {}, cookie = null, destination = ''} = {}) {
+function upgradeHeaders({headers = {}, cookie = null, destination = '', origin = null} = {}) {
   const out = {};
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined || value === null) continue;
@@ -85,10 +86,8 @@ function upgradeHeaders({headers = {}, cookie = null, destination = ''} = {}) {
   }
   let target = null;
   try { target = new URL(destination); } catch {}
-  if (target) {
-    out.host = target.host;
-    out.origin = target.origin;
-  }
+  if (target) out.host = target.host;
+  if (origin) out.origin = origin;
   if (cookie) out.cookie = cookie;
   return out;
 }
@@ -132,7 +131,7 @@ function failureHead(error) {
  * Resolves to one word for the tests and the log: `upgraded`, `answered` (the site refused the
  * switch), `failed` (it could not be dialled), `abandoned` (the tab hung up first).
  */
-async function relayUpgrade({upstream, req, socket, head = null, destination, cookie = null, mirror = null, log = () => {}} = {}) {
+async function relayUpgrade({upstream, req, socket, head = null, destination, origin = null, cookie = null, mirror = null, log = () => {}} = {}) {
   if (!upstream || typeof upstream.upgrade !== 'function') throw new Error('the native WebSocket answer needs a way out (upstream.upgrade)');
   if (!destination) throw new Error('the native WebSocket answer needs a destination');
   // The tab's bytes are part of the conversation from the first frame, and a socket in flowing
@@ -150,7 +149,7 @@ async function relayUpgrade({upstream, req, socket, head = null, destination, co
   let answer;
   try {
     answer = await upstream.upgrade({url: destination, head, signal: controller.signal,
-      headers: upgradeHeaders({headers: req.headers, cookie, destination})});
+      headers: upgradeHeaders({headers: req.headers, cookie, destination, origin})});
   } catch (error) {
     socket.removeListener('close', hungUp);
     if (socket.destroyed) return 'abandoned';

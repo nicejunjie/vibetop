@@ -29,6 +29,7 @@ function fakeJar(seed = '') {
     const at = pair.indexOf('=');
     const name = (at < 0 ? pair : pair.slice(0, at)).trim();
     if (!name) return;
+    if (at < 0 && /^__(Host|Secure)-/.test(name)) return;   // as browsers do
     const value = at < 0 ? '' : pair.slice(at + 1);
     const expired = attrs.some(attr => {
       const text = attr.trim().toLowerCase();
@@ -42,7 +43,7 @@ function fakeJar(seed = '') {
   return { jar, put, get: () => [...jar].map(([name, value]) => name + '=' + value).join('; ') };
 }
 
-function harness({ seed = '', destination = 'https://site.example/a/b', sessionId = 'sess1', now = clock, registrable } = {}) {
+function harness({ seed = '', destination = 'https://site.example/app', sessionId = 'sess1', now = clock, registrable } = {}) {
   const store = fakeJar(seed);
   // The accessor sits on a prototype, as `cookie` sits on `Document.prototype`, so the
   // shim has to find it the way a browser's own lookup would.
@@ -187,7 +188,8 @@ test('deleting a page cookie takes it out of the page and the jar', () => {
   shim.write('t=1');
   shim.write('t=; Max-Age=0');
   assert.equal(shim.read(), '');
-  assert.equal(jar.size, 0, 'the tombstone is a minute old at most and already folded away by the read');
+  assert.deepEqual([...jar].map(([key, value]) => [key.split('|')[0], key.split('|')[5], value]), [['__Host-cw', '0', '']],
+    'the removal alone stays, for the door to read: the page reading again must not undo it');
 });
 
 test('a delete keeps the domain scope the write had', () => {
@@ -214,9 +216,9 @@ test('a delete keeps the domain scope the write had', () => {
 test('deleting a server-set cookie works too', () => {
   const { shim, jar } = harness({ seed: mirror('sid') + '=1' });
   assert.equal(shim.read(), 'sid=1');
-  shim.write('sid=; Max-Age=0');
+  shim.write('sid=; Path=/; Max-Age=0');
   assert.equal(shim.read(), '');
-  assert.equal(jar.size, 0, 'the consumed copy is gone, not waiting to resurrect the name');
+  assert.ok([...jar.keys()].every(key => key.startsWith('__Host-cw|')), 'the consumed copy is gone, not waiting to resurrect the name');
 });
 
 test('the mirror is consumed once — no resurrection', () => {
@@ -280,7 +282,7 @@ test('remove is the delete a caller reaches for, path and all', () => {
   assert.equal(jar.size, 1);
   shim.remove('t', { path: '/app' });
   assert.equal(shim.read(), '');
-  assert.equal(jar.size, 0);
+  assert.ok(![...jar.values()].some(Boolean));
 });
 
 test('the shim says what it is missing', () => {
@@ -333,4 +335,50 @@ test('copies for the page that is starting are not taken by the one it replaces'
   assert.ok(jar.has(next), 'left for the page it is for');
   shim.write('next=; Max-Age=0');
   assert.ok(!jar.has(next), 'but not past a removal');
+});
+
+test('two cookies of one name are two cookies, and removing one leaves the other', () => {
+  const { shim } = harness({ destination: 'https://www.site.example/shop/list' });
+  shim.write('q=site; Domain=site.example; Path=/');
+  shim.write('q=; Path=/; Max-Age=0');              // qualified.com's chat: only the one of `www`
+  assert.equal(shim.read(), 'q=site');
+  shim.write('q=own; Path=/');
+  assert.equal(shim.read(), 'q=site; q=own');
+  shim.write('q=folder');
+  assert.equal(shim.read(), 'q=folder; q=site; q=own', 'no path is the page\'s folder, and the narrower path comes first');
+  shim.write('q=; Domain=site.example; Path=/; Max-Age=0');
+  assert.equal(shim.read(), 'q=folder; q=own');
+});
+
+test('a page reads the cookies of its own path', () => {
+  const { shim } = harness({ destination: 'https://site.example/shop/list' });
+  for (const path of ['/shop', '/shop/', '/sho', '/blog', '/shop/list/2']) shim.write('p=' + path + '; Path=' + path);
+  assert.equal(shim.read(), 'p=/shop/; p=/shop');
+});
+
+test('the site\'s news beside a write is the newer, whatever its clock says', () => {
+  const { shim, store } = harness();
+  shim.write('sid=old; Path=/');
+  store.put(mirror('sid', { at: NOW - 5000 }) + '=new');
+  assert.equal(shim.read(), 'sid=new');
+  store.put(mirror('sid', { at: NOW - 9000, expires: 1 }) + '=');
+  assert.equal(shim.read(), '', 'and its removal too');
+  shim.write('login=; Path=/; Max-Age=0');
+  store.put(mirror('login', { at: NOW - 5000 }) + '=in');
+  assert.equal(shim.read(), 'login=in');
+});
+
+test('a removal by another tab reaches this one', () => {
+  const { shim, store } = harness();
+  shim.write('sid=1; Path=/');
+  store.put(mirror('sid', { type: 'cw', at: NOW + 1, expires: 0 }) + '=');
+  assert.equal(shim.read(), '');
+});
+
+test('removing what is not there writes nothing, unless it lies on another path', () => {
+  const { shim, jar } = harness();
+  for (let n = 0; n < 50; n++) shim.write('_ga' + n + '=; Path=/; Max-Age=0');
+  assert.equal(jar.size, 0);
+  shim.write('x=; Path=/elsewhere; Max-Age=0');
+  assert.equal(jar.size, 1);
 });

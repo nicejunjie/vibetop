@@ -31,6 +31,12 @@ test('the page can cancel the click, also after stopping it, and can set the add
   const link=p.node('a',{href:'old',target:'_blank'});
   p.fire('click',{button:0,composedPath:()=>[link],after:()=>{link.href='new';}});assert.deepEqual(p.log,[['tab','https://site.example/dir/new']]);
 });
+test('the page can set the target during the click',()=>{
+  const p=page(),link=p.node('a',{href:'result'});
+  p.fire('click',{button:0,composedPath:()=>[link],after:()=>link.setAttribute('target','_blank')});
+  assert.deepEqual(p.log,[['tab','https://site.example/dir/result']]);
+  p.fire('click',{button:0,composedPath:()=>[link],after:()=>link.setAttribute('target','_self')});assert.equal(p.log.length,1);
+});
 test('an embedded frame asks for _top and _parent',()=>{
   const p=page({actions:['tab','named','top','parent']});p.click({href:'a',target:'_top'});p.click({href:'b',target:'_parent'});
   assert.deepEqual(p.log,[['top','https://site.example/dir/a'],['parent','https://site.example/dir/b']]);

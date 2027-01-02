@@ -37,14 +37,15 @@
     const run=(kind,url,name)=>{if(kind===NEW)actions.tab(url);else if(kind==='named')actions.named(url,name);else actions[kind]?.(url);};
     const handled=kind=>kind===NEW||kind==='named'||!!actions[kind];
     function clicked(event,link=linkOf(event)) {
-      if(!link||event.vtLinkSeen||link.hasAttribute('download')||event.button>1)return;
-      const target=(link.getAttribute('target')||link.target?.baseVal||base()).trim();
-      const kind=event.button===1||event.ctrlKey||event.metaKey?NEW:kindOf(target,frameExists);
-      if(!handled(kind))return;
+      if(!link||event.vtLinkSeen||event.button>1)return;
       try{Object.defineProperty(event,'vtLinkSeen',{value:true});}catch{}
       timeout(()=>{
-        if(event.defaultPrevented)return;
-        // Read late: search results set the address in their click handler.
+        if(event.defaultPrevented||link.hasAttribute('download'))return;
+        // Read late, as the browser does: search results set the address in their click handler, and
+        // verisign.com's the target too.
+        const target=(link.getAttribute('target')||link.target?.baseVal||base()).trim();
+        const kind=event.button===1||event.ctrlKey||event.metaKey?NEW:kindOf(target,frameExists);
+        if(!handled(kind))return;
         const href=typeof link.href==='string'?link.href:link.href?.baseVal||link.getAttribute('href');
         let url;try{url=resolve(href);}catch{return;}
         if(/^https?:/i.test(url))run(kind,url,target);

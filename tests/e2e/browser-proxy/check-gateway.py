@@ -257,6 +257,11 @@ async def main():
             socket_requests = await page.evaluate('async()=> (await(await fetch("/seen")).json()).filter(r=>r.path==="/socket")')
             assert socket_requests and socket_requests[-1]['origin'] == 'http://a.source-one.test', socket_requests
             assert 'private_a=secret_a' in socket_requests[-1]['cookie'], socket_requests
+            # A live service on another host is told the page's origin, not its own (qualified.com's chat).
+            await frame.locator('body').evaluate('''()=>new Promise((resolve,reject)=>{const s=new WebSocket('ws://b.source-two.test/socket');
+                s.onopen=()=>{s.close();resolve();};s.onerror=()=>reject(new Error('WebSocket failed'));})''')
+            other = (await page.evaluate('async()=> (await(await fetch("/seen")).json()).filter(r=>r.path==="/socket")'))[-1]
+            assert (other['host'],other['origin']) == ('b.source-two.test','http://a.source-one.test'), other
             await frame.locator('#file').set_input_files({'name':'hello.txt','mimeType':'text/plain','buffer':b'upload payload'})
             await frame.locator('#upload').click()
             await expect(frame.locator('#uploaded')).to_contain_text('upload payload')

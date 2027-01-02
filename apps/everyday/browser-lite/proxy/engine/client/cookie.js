@@ -50,13 +50,17 @@
   //      how a tombstone and a re-write disagree.
   //
   // A delete is a memory delete plus a tombstone — the key with a past `expires` and
-  // an empty value, kept a minute by `max-age=60` so the next request's `Cookie`
-  // header can carry the removal to the jar before the browser forgets it.
+  // an empty value, kept so the next request's `Cookie` header can carry the removal to
+  // the jar. The door takes it away once it has done so (`gateway.cjs`); nothing here does,
+  // or a page that reads after deleting (every cookie library) would undo its own delete.
+  //
+  // A cookie is its name, domain and path together. A page may hold two of one name, and
+  // removing the one of `www` leaves the one of the whole site (qualified.com's chat does so
+  // on every start, and had no visitor left).
   //
   // WHAT IS DELIBERATELY NOT HERE
   //
-  // Path-match visibility (the server's transform only mirrors cookies the request
-  // path sees, so the client does not filter again), SameSite and Partitioned (a realm
+  // SameSite and Partitioned (a realm
   // is same-site by construction), `HttpOnly` (the server's filter, not the page's),
   // and live cross-window notification (a `w` copy lands on the next read, which is
   // what hammerhead does too). Workers get no `document` and are the caller's problem:
@@ -71,7 +75,7 @@
   const FIELDS=9;
   const CLEAR='=;path=/;Secure;expires=Thu, 01 Jan 1970 00:00:01 GMT';
   const LIVE=';path=/;Secure';
-  const TOMBSTONE=';path=/;Secure;max-age=60';
+  const TOMBSTONE='=;path=/;Secure;max-age=3600';   // with its `=`: a browser refuses `__Host-` without one
 
   function domainMatches(site,domain) {
     const d=String(domain||'').replace(/^\.+/,'').toLowerCase();
@@ -89,6 +93,9 @@
   }
   function unb36(value){if(value===undefined||value===null||value==='')return null;const n=parseInt(value,36);return Number.isNaN(n)?null:n;}
   function trim(value){return String(value).trim();}
+  const identity=cookie=>cookie.name+'|'+cookie.domain+'|'+cookie.path;
+  const isTombstone=entry=>entry.type==='cw'&&entry.value==='';
+  function pathMatches(path,at){return !at||at===path||at.startsWith(path)&&(path.endsWith('/')||at.charAt(path.length)==='/');}
 
   /**
    * `createCookieShim({realm, document, sessionId, now})`
@@ -124,6 +131,15 @@
     const nativeGet=()=>native.get.call(document);
     const nativeSet=value=>{native.set.call(document,value);};
 
+    // The page's own path now ('' where it has none, a blank frame). A cookie written without one
+    // belongs to the page's folder.
+    function pagePath() {
+      for(const from of [()=>realm.location.pathname,()=>new URL(realm.site).pathname])
+        try{const path=String(from());if(path.charAt(0)==='/')return path;}catch{/* try the next */}
+      return '';
+    }
+    const folder=path=>path.slice(0,Math.max(1,path.lastIndexOf('/')))||'/';
+
     // What the page wrote, in the site's terms: the pair first, then the attributes a
     // browser accepts. A `Domain` the site cannot claim discards the whole write;
     // `Max-Age` outranks `Expires`, and an unparseable `Expires` leaves a session
@@ -138,7 +154,7 @@
       const at=pair.indexOf('=');
       const name=at<0?pair:trim(pair.slice(0,at));
       if(!name)return null;
-      const cookie={name,value:at<0?'':trim(pair.slice(at+1)),domain:host,hostOnly:true,path:'/',
+      const cookie={name,value:at<0?'':trim(pair.slice(at+1)),domain:host,hostOnly:true,path:folder(pagePath()),
         expires:Infinity,maxAge:null,lastAccessed:now(),secure:false,sameSite:''};
       for(const raw of parts) {
         const attr=trim(raw);if(!attr)continue;
@@ -249,19 +265,22 @@
       const first=!started;started=true;
       for(const entry of jarEntries()) {
         if(entry.type==='ss'&&!first)continue;
-        const identity=entry.sid+'|'+entry.name+'|'+entry.domain+'|'+entry.path;
-        const held=survivors.get(identity);
-        if(!held||entry.lastAccessed>=held.lastAccessed){if(held)expire(held);survivors.set(identity,entry);}
+        const id=entry.sid+'|'+identity(entry);
+        const held=survivors.get(id);
+        // A write takes the site's news in first, so news beside a write came after it, whatever the
+        // two clocks say.
+        const news=Number(entry.type==='s')-Number(held?.type==='s');
+        if(!held||news>0||!news&&entry.lastAccessed>=held.lastAccessed){if(held)expire(held);survivors.set(id,entry);}
         else expire(entry);
       }
       let dirty=false;
       for(const entry of survivors.values()) {
-        const held=memory.get(entry.name);
+        const id=identity(entry),held=memory.get(id);
         if(expired(entry,now())) {
-          expire(entry);dirty=true;
-          // Only forget the name if this very copy is what the page is holding: a
-          // stale duplicate must not delete a fresher write.
-          if(held&&held.syncKey===entry.syncKey)memory.delete(entry.name);
+          // A removal stays for the door to read, this tab's or another's.
+          if(!isTombstone(entry)){expire(entry);dirty=true;}
+          // A stale duplicate must not delete a fresher write.
+          if(held&&(entry.type==='s'||held.lastAccessed<=entry.lastAccessed))memory.delete(id);
           continue;
         }
         if(entry.type.indexOf('s')>=0) {
@@ -270,16 +289,16 @@
           expire(entry);
           const windowKey=keyFor(entry.name,{type:'w',sid:entry.sid,domain:entry.domain,path:entry.path,
             expires:entry.expires,maxAge:entry.maxAge,lastAccessed:entry.lastAccessed,flags:entry.flags});
-          memory.set(entry.name,memoryOf(entry,windowKey));
+          memory.set(id,memoryOf(entry,windowKey));
           if(entry.type==='ss'){dirty=true;continue;}   // for this page alone
           nativeSet(windowKey+'='+encodeMirrorValue(entry.value)+LIVE+';max-age=600');
           dirty=true;
         }
         else if(entry.type==='w') {
           // Another tab's write arrives this way; a newer local value outranks it.
-          if(!held||held.lastAccessed<=entry.lastAccessed)memory.set(entry.name,memoryOf(entry,entry.syncKey));
+          if(!held||held.lastAccessed<=entry.lastAccessed)memory.set(id,memoryOf(entry,entry.syncKey));
         }
-        else if(!held)memory.set(entry.name,memoryOf(entry,entry.syncKey));
+        else if(!held)memory.set(id,memoryOf(entry,entry.syncKey));
       }
       if(dirty)lastRaw=null;
     }
@@ -290,19 +309,20 @@
       for(const pair of [].concat(copies||[])) {
         const entry=parseJar(pair);
         if(!entry||sessionId&&entry.sid!==sessionId||!domainMatches(host,entry.domain))continue;
-        const held=memory.get(entry.name);
+        const id=identity(entry),held=memory.get(id);
         if(held&&held.lastAccessed>entry.lastAccessed)continue;
-        if(expired(entry,now()))memory.delete(entry.name);
-        else memory.set(entry.name,memoryOf(entry,entry.syncKey));
+        if(expired(entry,now()))memory.delete(id);
+        else memory.set(id,memoryOf(entry,entry.syncKey));
       }
     }
 
     function read() {
       if(beforeRead)beforeRead();
       sync();
-      const stamp=now(),visible=[];
-      for(const cookie of memory.values())if(!expired(cookie,stamp))visible.push(cookie.name+'='+cookie.value);
-      return visible.join('; ');
+      const stamp=now(),at=pagePath(),visible=[];
+      for(const cookie of memory.values())if(!expired(cookie,stamp)&&pathMatches(cookie.path,at))visible.push(cookie);
+      // The narrower path first, as a browser has it: most readers take the first of a name.
+      return visible.sort((a,b)=>b.path.length-a.path.length).map(cookie=>cookie.name+'='+cookie.value).join('; ');
     }
 
     // What a browser does not store, and the door (`gateway.cjs`'s `nativeCookie`) never folds into
@@ -317,28 +337,30 @@
       sync();
       const cookie=parseWrite(line);
       if(!cookie||refused(cookie))return;
-      const stamp=cookie.lastAccessed;
+      const stamp=cookie.lastAccessed,id=identity(cookie);
       if(expired(cookie,stamp)) {
-        memory.delete(cookie.name);
-        // The name goes from the jar entirely — whatever path an earlier copy was
-        // written with, since the page's view of a name is flat — and a tombstone
-        // takes its place for the transport's benefit. The tombstone's key carries the
+        const copies=jarEntries().filter(entry=>identity(entry)===id);
+        // Nothing there to remove: consent tools name every cookie they know on every domain, and a
+        // hundred such tombstones would crowd out the real cookies. One of another path may exist unseen.
+        if(!memory.delete(id)&&!copies.length&&pathMatches(cookie.path,pagePath()))return;
+        // Its copies go from the jar and a tombstone takes their place for the transport's
+        // benefit, dated 1970 so that no clock calls it alive. The tombstone's key carries the
         // write's own domain scope, because that is how the door folds the removal:
         // `gateway.cjs`'s `nativeCookie` sends `Domain=` only for a copy whose flags say it is
         // not host-only, and tough-cookie removes the cookie the key names. Say *host-only*
         // about a `Domain=wikipedia.org` delete and the jar loses a copy it never had while the
         // real one stays — and since a document is now refilled from the jar (`gateway.cjs`'s
         // mirror), the next load would hand the deleted cookie straight back.
-        for(const entry of jarEntries())if(entry.name===cookie.name)expire(entry);
-        nativeSet(keyFor(cookie.name,{domain:cookie.domain,hostOnly:cookie.hostOnly,path:cookie.path,expires:stamp,
+        for(const entry of copies)expire(entry);
+        nativeSet(keyFor(cookie.name,{domain:cookie.domain,hostOnly:cookie.hostOnly,path:cookie.path,expires:0,
           maxAge:null,lastAccessed:stamp,secure:cookie.secure,sameSite:cookie.sameSite})+TOMBSTONE);
         lastRaw=null;
         return;
       }
       const key=keyFor(cookie.name,{domain:cookie.domain,hostOnly:cookie.hostOnly,path:cookie.path,
         expires:cookie.expires,maxAge:cookie.maxAge,lastAccessed:stamp,secure:cookie.secure,sameSite:cookie.sameSite});
-      memory.set(cookie.name,Object.assign(cookie,{syncKey:key}));
-      for(const entry of jarEntries())if(entry.name===cookie.name&&entry.syncKey!==key)expire(entry);
+      memory.set(id,Object.assign(cookie,{syncKey:key}));
+      for(const entry of jarEntries())if(identity(entry)===id&&entry.syncKey!==key)expire(entry);
       // The jar copy is bounded transport (`sync-cookie-policy.cjs` counts exactly
       // these); the key's own fields carry the cookie's real expiry.
       const secs=Math.max(1,Math.min(3600,Math.ceil((expiryOf(cookie)-stamp)/1000)));

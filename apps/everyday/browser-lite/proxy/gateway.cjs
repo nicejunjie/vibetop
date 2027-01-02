@@ -72,7 +72,7 @@ const {WorkerStore} = require('./worker-store.cjs');
 const {NavigationTransactions} = require('./navigation.cjs');
 const {BodyBudget} = require('./body-budget.cjs');
 const {playlistRange} = require('./hls-patch.cjs');
-const {realmSyncCookies,askedFromElsewhere} = require('./sync-cookie-policy.cjs');
+const {realmSyncCookies,expiredCopy,askedFromElsewhere} = require('./sync-cookie-policy.cjs');
 const {CookieStore} = require('./cookie-store.cjs');
 const {TabStore} = require('./tab-store.cjs');
 const {ShortcutStore} = require('./shortcut-store.cjs');
@@ -772,6 +772,8 @@ class BrowserGateway {
     }
     if (this.registry.isRealm && askedFromElsewhere(req.headers)) syncCookies = [];
     syncCookies = realmSyncCookies(syncCookies,this.registry.isRealm?req.vtRealm:null,req.headers.cookie);
+    // Removals the jar has now taken: said again with the next request, they would undo a later login.
+    if (req.vtRemovals) syncCookies = [...syncCookies,...req.vtRemovals.map(expiredCopy)];
     if (tab && !challenge && staysPut(result)) {
       // WebKit saves such a file when it is the page itself, and drops it when it is a frame, as all are here.
       if (result.statusCode === 200 && !result.headers['content-disposition']) result.headers['content-disposition'] = 'attachment';
@@ -846,6 +848,7 @@ class BrowserGateway {
       const secureSite = /^(https|wss):/.test(destination);
       const thirdParty = req.vtRealm && cookieContext(req.vtRealm) === 'none';
       for (const copy of clientSyncCopies(req.headers.cookie,{sid:this.session.id})) {
+        if (copy.deleted) (req.vtRemovals ||= []).push(copy.syncKey);
         if (copy.secure && !secureSite) continue;
         if (copy.sameSite === 'none' && !copy.secure) continue;
         if (thirdParty && copy.sameSite !== 'none') continue;
@@ -882,7 +885,7 @@ class BrowserGateway {
     const cookies = this.nativeCookies(req,parsed);
     let jarHost = ''; try { jarHost = new URL(destination).hostname; } catch {}
     return relayUpgrade({
-      upstream:this.nativeUpstream,req,socket,head,destination,
+      upstream:this.nativeUpstream,req,socket,head,destination,origin:requestOrigin(req.headers,this.registry),
       cookie:this.nativeCookie(req,parsed,cookies),
       // A handshake may set a cookie, and the jar is the only place it can go: the tab's realm
       // cannot hold the site's raw line (`Domain=.example.com` against a `bl-…` host), so what
