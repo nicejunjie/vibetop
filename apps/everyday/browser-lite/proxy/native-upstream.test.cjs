@@ -146,12 +146,6 @@ test('a page and its asset reach the DOM through the guarded egress, HTTP and HT
   // network. The URL keeps the standard port, because that is what the egress allows.
   const egress=new EgressProxy({resolve:async hostname=>[{address:hostname==='secure.example'?'93.184.216.34':'1.1.1.1',family:4}],
     connect:({host})=>{if(host==='93.184.216.34')secureConnects++;return net.createConnection({host:'127.0.0.1',port:host==='93.184.216.34'?securePort:sitePort});}});
-  // `egressMitm` as the deployed config sets it (`runtime.cjs` turns it into
-  // `VT_EGRESS_MITM`): the egress terminates TLS, so the HTTP/2 pool trusts the local hop
-  // and gets to ask the ALPN question. Without that, a self-signed fixture site fails
-  // verification before the ALPN answer, and the pool parks only a destination that
-  // *answered* http/1.1 — so the probe below would repeat per request for the wrong reason.
-  process.env.VT_EGRESS_MITM='1';
   const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
   try {
     const page=await upstream.fetch({url:'http://site.example/'});
@@ -166,7 +160,7 @@ test('a page and its asset reach the DOM through the guarded egress, HTTP and HT
     assert.equal(secureSockets.size,1,'two requests over one tunnel, which is the whole point of the pool');
     assert.equal(secureConnects,2,'and the site was dialled twice, not three times: the one HTTP/2 probe this site could not answer in kind, then the tunnel. The pool parks such a destination for ten minutes rather than probing per request — and the probe never reaches the site as a TLS session, because the door hangs up as soon as the ALPN answer is in.');
     assert.deepEqual(requests.filter(url=>url[0]==='/'),['/','/a.css','/b.css']);
-  } finally {await upstream.close();delete process.env.VT_EGRESS_MITM;site.closeAllConnections();secure.closeAllConnections();await egress.close();
+  } finally {await upstream.close();site.closeAllConnections();secure.closeAllConnections();await egress.close();
     await Promise.all([new Promise(r=>site.close(r)),new Promise(r=>secure.close(r))]);}
 });
 
@@ -257,7 +251,6 @@ test('an https site that speaks HTTP/2 is dialled over HTTP/2, GETs on one sessi
   site.on('secureConnection',socket=>siteSockets.add(socket));
   const sitePort=await listen(site);
   const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
-  process.env.VT_EGRESS_MITM='1';
   const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
   try {
     const page=await upstream.fetch({url:'https://h2.example/',headers:{'Accept-Encoding':'gzip, deflate, br','X-Trace-Case':'kept'}});
@@ -277,7 +270,7 @@ test('an https site that speaks HTTP/2 is dialled over HTTP/2, GETs on one sessi
     assert.equal(seen[0].headers['x-trace-case'],'kept','and the header block crosses over, lower-cased as the version says it must be');
     assert.equal(seen[0].headers.connection,undefined,'the connection-specific headers stay off this wire');
     assert.equal(seen[0].headers['proxy-authorization'],undefined,'including the egress credential');
-  } finally {await upstream.close();delete process.env.VT_EGRESS_MITM;
+  } finally {await upstream.close();
     for(const socket of siteSockets)socket.destroy();
     await egress.close();await new Promise(r=>site.close(r));}
 });
@@ -294,7 +287,6 @@ test('a stream the site refuses before answering is sent again over HTTP/1.1',{t
   site.on('secureConnection',socket=>siteSockets.add(socket));
   const sitePort=await listen(site);
   const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
-  process.env.VT_EGRESS_MITM='1';
   const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
   try {
     const page=await upstream.fetch({url:'https://refused.example/'});
@@ -303,7 +295,7 @@ test('a stream the site refuses before answering is sent again over HTTP/1.1',{t
     const again=await upstream.fetch({url:'https://refused.example/again'});
     assert.equal(again.body.toString(),'over http/1.1');
     assert.deepEqual(versions,['2.0','1.1','2.0','1.1'],'and a site that refuses every stream is not decided for the whole session: it is asked, refused and served, each time');
-  } finally {await upstream.close();delete process.env.VT_EGRESS_MITM;
+  } finally {await upstream.close();
     for(const socket of siteSockets)socket.destroy();
     await egress.close();await new Promise(r=>site.close(r));}
 });
@@ -319,7 +311,6 @@ test('a body that is not read keeps its bytes, its encoding and its 206 over HTT
   site.on('secureConnection',socket=>siteSockets.add(socket));
   const sitePort=await listen(site);
   const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:sitePort})});
-  process.env.VT_EGRESS_MITM='1';
   const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
   try {
     const response=await upstream.stream({url:'https://h2.example/clip.mp4',headers:{range:'bytes=0-22'}});
@@ -329,7 +320,7 @@ test('a body that is not read keeps its bytes, its encoding and its 206 over HTT
     assert.equal(response.res.readableEnded,false,'the body is still unread, for the caller to pipe');
     const collected=await new Promise(resolve=>{const chunks=[];response.res.on('data',c=>chunks.push(c));response.res.on('end',()=>resolve(Buffer.concat(chunks)));});
     assert.deepEqual(collected,gzipped,'streamed, not decoded, over HTTP/2 too');
-  } finally {await upstream.close();delete process.env.VT_EGRESS_MITM;
+  } finally {await upstream.close();
     for(const socket of siteSockets)socket.destroy();
     await egress.close();await new Promise(r=>site.close(r));}
 });

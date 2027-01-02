@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_764 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_765 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -787,6 +787,7 @@ _764 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [An iPad mini got the desktop's bars: three lines of usage, one open app, and a key bar with no keyboard](#an-ipad-mini-got-the-desktops-bars-three-lines-of-usage-one-open-app-and-a-key-bar-with-no-keyboard)
 - [The first row blurred under the status bar until a reload: our own recovery caused it](#the-first-row-blurred-under-the-status-bar-until-a-reload-our-own-recovery-caused-it)
 - [Browser Lite: nine faults found by using the top 100 sites instead of loading them](#browser-lite-nine-faults-found-by-using-the-top-100-sites-instead-of-loading-them)
+- [Browser Lite: the helper made for ChatGPT got us refused elsewhere, and its crash switched certificate checks off](#browser-lite-the-helper-made-for-chatgpt-got-us-refused-elsewhere-and-its-crash-switched-certificate-checks-off)
 
 <!-- END TOC -->
 
@@ -28658,3 +28659,29 @@ Rewriting component attributes and translating them back on read: the component 
 
 **Not ours.** Yahoo's rate limit, an ad feed missing on t-online.de, the human checks on Pinterest, TikTok and Vimeo (the
 ordinary browser got them too). Tests: `check-back.py`, `check-refresh.py`, `check-history.py` in `tests/e2e/browser-proxy`.
+
+## Browser Lite: the helper made for ChatGPT got us refused elsewhere, and its crash switched certificate checks off
+
+**Symptom (2027-01-01).** discord.com answered every visit in Lite with "Temporary Network Error" (403), medium.com and
+sciencedirect.com with a check, while plain `curl` from the same host got the page.
+
+**Cause.** Every HTTPS connection went through `vt-chrometls`, which was made because ChatGPT refuses Node's TLS. Many sites
+refuse the helper's. Measured on the start pages of 500 sites, then on the 31 that differed, four rounds, the two ways taking
+turns (X = refused):
+
+| | through the helper | Node's own TLS |
+|---|---|---|
+| desktop Chrome | 27 of 31 refused in nearly every round | people.com, playstation.com, avito.ru |
+| iPhone Safari | about 10 of 31 | playstation.com, indeed.com |
+
+**Fix.** `HELPER_SITES` in `egress.cjs`: ChatGPT, Claude and the two sites that refuse only Node. All others are connected to
+directly. `cf_clearance` of those is dropped once, because it belongs to the connection that earned it.
+
+**Found on the way.** With the helper on, the engine skips the certificate check, since it sees the helper's certificate and the
+helper checks the site's. When the helper died, the egress went on without it and the check stayed off. The egress now says in
+its CONNECT answer (`X-VT-TLS: helper`) which tunnels those are, and only they are trusted without a check.
+
+**Rejected.** Trying the other way when a site refuses: a refusal is an answer, and it would double the visits.
+
+**Lesson.** One request per way proved nothing: apnews.com refused one, and half an hour later the other. Take turns and repeat.
+And a changed `tunnel-pool-patch.cjs` needs a new version number in its marker, or a build that reuses the engine keeps the old one.

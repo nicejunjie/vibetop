@@ -209,7 +209,7 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   // and its 60 s idle close. This door remembers the sessions it was handed so `close()`
   // can shut the ones it opened (the pool keeps its own map, and drops a session when it
   // closes, however that happened).
-  const sessionFor = createHttp2Pool(BROWSER_TLS);
+  const sessionFor = createHttp2Pool(ca ? {...BROWSER_TLS, ca} : BROWSER_TLS);
   const sessions = new Set();
 
   function destinationOf(url) { return url.hostname + ':' + (url.port || (url.protocol === 'https:' ? '443' : '80')); }

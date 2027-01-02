@@ -40,11 +40,16 @@ function failedKind(error) {
   return /EAI_AGAIN|ENOTFOUND|DNS/.test(text) ? 'dns' : /ECONNREFUSED/.test(text) ? 'refused' : /timeout|ETIMEDOUT/i.test(text) ? 'timeout' : 'unreachable';
 }
 function blockedHeader(error) { return ['local', 'port'].includes(error?.blocked) ? error.blocked : ''; }
+// Sites reached through vt-chrometls. It was made for ChatGPT, whose check refuses Node's TLS. Most
+// others take Node's: of 500 sites about 27 refused the helper every time and two refused Node.
+const HELPER_SITES = ['chatgpt.com', 'openai.com', 'oaistatic.com', 'oaiusercontent.com', 'claude.ai', 'claude.com', 'anthropic.com',
+  'challenges.cloudflare.com', 'playstation.com', 'people.com'];
+const usesHelper = host => HELPER_SITES.some(site => host === site || host.endsWith('.' + site));
 class EgressProxy {
   constructor({resolve = dns.lookup, connect = net.createConnection,
                maxConnections = 384, slotWait = 15000, deniedAddresses = [], deniedCIDRs = [], deniedDomains = [],
                interfaces = os.networkInterfaces, secret,
-               tlsHelper, tlsHelperSocket, spawnHelper = spawn} = {}) {
+               tlsHelper, tlsHelperSocket, spawnHelper = spawn, helperFor = usesHelper} = {}) {
     this.resolve = resolve;
     this.connect = connect;
     this.maxConnections = maxConnections;
@@ -59,6 +64,7 @@ class EgressProxy {
     // enough to keep re-challenging chatgpt.com (see chrometls/). When the
     // helper runs, HTTPS tunnels terminate in it and re-originate with a real
     // Chrome hello; its unix socket is private to this unit's namespace.
+    this.helperFor = helperFor;
     this.tlsHelper = tlsHelper || null;
     this.tlsHelperSocket = tlsHelperSocket || null;
     this.spawnHelper = spawnHelper;
@@ -286,10 +292,11 @@ class EgressProxy {
     try {
       const target = new URL('https://' + req.url);
       if (target.username || target.password || target.pathname !== '/' || target.search || target.hash) throw new Error('Invalid CONNECT target');
-      const spliced = this.helper && Number(target.port || 443) === 443;
+      const spliced = this.helper && Number(target.port || 443) === 443 && this.helperFor(target.hostname);
       remote = spliced ? await this.openSplice(target.hostname) : await this.open(target.hostname, target.port || 443);
       if (client.destroyed) { remote.destroy(); return; }
-      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      // The engine checks the site's certificate unless this says the helper already did.
+      client.write('HTTP/1.1 200 Connection Established\r\n' + (spliced ? 'X-VT-TLS: helper\r\n' : '') + '\r\n');
       if (head.length) remote.write(head);
       if (remote.vtRest && remote.vtRest.length) client.write(remote.vtRest);
       client.pipe(remote).pipe(client);
@@ -333,7 +340,7 @@ class EgressProxy {
 // `failedKind` is exported because the door's own socket answer (`native-websocket.cjs`)
 // reports a dial failure under the same header name and with the same words this process's
 // `X-VT-Failed` already uses — one vocabulary for "why the site was not reached".
-module.exports = {EgressProxy, publicAddress, failedKind};
+module.exports = {EgressProxy, publicAddress, failedKind, usesHelper};
 if (require.main === module) {
   const config = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
   if (!config.socket || !/^[a-f0-9]{64}$/.test(config.secret)) throw new Error('Invalid egress configuration');

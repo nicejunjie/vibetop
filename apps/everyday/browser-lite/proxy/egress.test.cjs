@@ -118,7 +118,7 @@ async function withHelper(handler,body){
  const helper=net.createServer(handler);
  await new Promise(r=>helper.listen(socketPath,r));
  const p=new EgressProxy({interfaces:()=>({}),resolve:async()=>[{address:'1.1.1.1',family:4}],
-  connect:()=>{throw new Error('a spliced tunnel must not dial the site')},tlsHelperSocket:socketPath});
+  connect:()=>{throw new Error('a spliced tunnel must not dial the site')},tlsHelperSocket:socketPath,helperFor:()=>true});
  const url=new URL(await p.listen());
  const auth='Basic '+Buffer.from(url.username+':'+url.password).toString('base64');
  try {return await body({proxy:p,url,auth});}
@@ -150,7 +150,7 @@ test('an HTTPS tunnel hands the pinned address to the TLS helper and pipes throu
    let seen=Buffer.alloc(0);
    socket.on('data',d=>{
     seen=Buffer.concat([seen,d]);
-    if(seen.length>='HTTP/1.1 200 Connection Established\r\n\r\n'.length+6){
+    if(seen.length>='HTTP/1.1 200 Connection Established\r\nX-VT-TLS: helper\r\n\r\n'.length+6){
      const text=String(seen);
      socket.destroy();
      resolve({status:Number(text.split(' ')[1]),headers:text.slice(0,text.indexOf('\r\n\r\n')),echo:text.slice(text.indexOf('\r\n\r\n')+4)});
@@ -159,6 +159,7 @@ test('an HTTPS tunnel hands the pinned address to the TLS helper and pipes throu
    socket.on('error',reject);
   });
   assert.equal(status,200);
+  assert.match(headers,/X-VT-TLS: helper/,'so that the engine knows whose certificate it gets');
   assert.deepEqual(lines,['public.example 1.1.1.1 443']);
   assert.equal(echo,'Shello'); // the bytes glued after "200\n" reached the tab, then the echoed write
  });
@@ -182,7 +183,7 @@ test('policy runs before the helper: a denied domain never reaches it',{timeout:
  const helper=net.createServer(client=>{reached++;client.destroy();});
  await new Promise(r=>helper.listen(socketPath,r));
  const p=new EgressProxy({interfaces:()=>({}),deniedDomains:['private.example'],resolve:async()=>[{address:'1.1.1.1',family:4}],
-  connect:()=>{throw new Error('must not dial')},tlsHelperSocket:socketPath});
+  connect:()=>{throw new Error('must not dial')},tlsHelperSocket:socketPath,helperFor:()=>true});
  const url=new URL(await p.listen());
  const auth='Basic '+Buffer.from(url.username+':'+url.password).toString('base64');
  try {
@@ -273,4 +274,19 @@ test('a site that cannot be reached is reported by what happened',async()=>{
  const refuse=()=>{const s=new EventEmitter();s.setTimeout=()=>{};s.destroy=()=>{};queueMicrotask(()=>s.emit('error',Object.assign(new Error('x'),{code:'ECONNREFUSED'})));return s;};
  assert.equal(await reason({resolve:async()=>[{address:'8.8.8.8',family:4}],connect:refuse}),'The site refused the connection.');
  assert.equal(await reason({resolve:async()=>{throw Object.assign(new Error('getaddrinfo'),{code:'ENODATA'});}}),'The site could not be reached.');
+});
+test('the helper is for the sites that need it; every other tunnel is the site\'s own, and says nothing',{timeout:10000},async()=>{
+ const {usesHelper}=require('./egress.cjs');
+ assert.deepEqual(['chatgpt.com','cdn.oaistatic.com','discord.com','notchatgpt.com','medium.com'].map(usesHelper),[true,true,false,false,false]);
+ const http=require('node:http'),net=require('node:net');
+ const site=net.createServer(s=>s.end());await new Promise(r=>site.listen(0,'127.0.0.1',r));
+ const p=new EgressProxy({interfaces:()=>({}),resolve:async()=>[{address:'1.1.1.1',family:4}],
+  connect:()=>net.connect(site.address().port,'127.0.0.1'),tlsHelperSocket:'/nowhere'});
+ const url=new URL(await p.listen());
+ try {
+  const res=await new Promise((resolve,reject)=>http.request({host:url.hostname,port:url.port,method:'CONNECT',path:'discord.com:443',
+   headers:{'proxy-authorization':'Basic '+Buffer.from(url.username+':'+url.password).toString('base64')}})
+   .on('connect',(r,socket)=>{socket.destroy();resolve(r);}).on('error',reject).end());
+  assert.equal(res.statusCode,200);assert.equal(res.headers['x-vt-tls'],undefined);
+ } finally {await p.close();site.close();}
 });

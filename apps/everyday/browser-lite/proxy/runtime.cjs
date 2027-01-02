@@ -30,6 +30,7 @@ const {RealmOrigins} = require('./realm-origins.cjs');
 const {Capabilities} = require('./capability.cjs');
 const {createEgressRelay} = require('./egress-relay.cjs');
 const {controlError}=require('./control-errors.cjs');
+const {usesHelper}=require('./egress.cjs');
 // Cloudflare binds cf_clearance to the fingerprint of the session that earned it —
 // the TLS hello *and* the HTTP/2 one. When the egress's ClientHello changed (Node ->
 // Chrome through vt-chrometls), every clearance stored from the old era mismatched,
@@ -40,17 +41,18 @@ const {controlError}=require('./control-errors.cjs');
 // Bump the marker whenever the connection's fingerprint moves again, for the same
 // reason: the clearance was granted *to* a fingerprint, so changing SETTINGS or the
 // window (the h2 half, `tunnel-pool-patch.cjs`) strands every clearance on disk.
+// v3: only the sites in `egress.cjs`'s list still go through the helper; theirs stay good.
 function dropStaleClearances(config) {
   if (!config.egressMitm || !config.cookieFile) return 0;
   let dropped = 0;
   try {
-    const marker = path.join(path.dirname(config.cookieFile), 'chrometls-clearance-v2');
+    const marker = path.join(path.dirname(config.cookieFile), 'chrometls-clearance-v3');
     if (fs.existsSync(marker)) return 0;
     if (fs.existsSync(config.cookieFile)) {
       const jar = JSON.parse(fs.readFileSync(config.cookieFile, 'utf8'));
       for (const entry of jar.jars || []) {
         const store = JSON.parse(entry[1]);
-        const keep = (store.cookies || []).filter(c => c.key !== 'cf_clearance');
+        const keep = (store.cookies || []).filter(c => c.key !== 'cf_clearance' || usesHelper(String(c.domain || '')));
         if (keep.length !== (store.cookies || []).length) {
           dropped += (store.cookies || []).length - keep.length;
           store.cookies = keep;

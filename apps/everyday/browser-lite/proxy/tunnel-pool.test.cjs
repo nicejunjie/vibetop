@@ -100,11 +100,11 @@ test('when the egress terminates TLS the pools trust the local hop',{timeout:200
   const sitePort=await listen(site);
   const sockets=new Set();
   site.on('secureConnection',s=>sockets.add(s));
-  const proxy=http.createServer();
+  let helper=true;const proxy=http.createServer();
   proxy.on('connect',(req,client,head)=>{
     sockets.add(client);
     const remote=net.connect(sitePort,'127.0.0.1');sockets.add(remote);
-    remote.once('connect',()=>{client.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)remote.write(head);client.pipe(remote).pipe(client);});
+    remote.once('connect',()=>{client.write('HTTP/1.1 200 Connection Established\r\n'+(helper?'X-VT-TLS: helper\r\n':'')+'\r\n');if(head.length)remote.write(head);client.pipe(remote).pipe(client);});
     remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
   });
   const proxyPort=await listen(proxy);
@@ -123,6 +123,12 @@ test('when the egress terminates TLS the pools trust the local hop',{timeout:200
     const session=await pool.vtHttp2SessionFor(settings,'mitm3.example',sitePort);
     assert.ok(session,'the HTTP/2 pool trusts the local hop too');
     session.destroy();
+    // A site the helper is not used for, and every site once it has died: back to Node's own check.
+    helper=false;
+    const direct=pool.vtTunnelAgentFor(settings,'mitm5.example:'+sitePort);
+    await assert.rejects(get('mitm5.example',direct),/self.signed|unable to verify/);direct.destroy();
+    assert.equal(await pool.vtHttp2SessionFor(settings,'mitm6.example',sitePort),null);
+    helper=true;
   } finally {delete process.env.VT_EGRESS_MITM;}
   const strictAgain=pool.vtTunnelAgentFor(settings,'mitm4.example:'+sitePort);
   await assert.rejects(get('mitm4.example',strictAgain),/self.signed|unable to verify/); // without the flag, verification is back
@@ -155,7 +161,7 @@ test('a POST on its own lane is not queued behind a GET storm on the shared sess
     const proxy=http.createServer();
     proxy.on('connect',(req,client)=>{
       const [host,port]=req.url.split(':');
-      const remote=net.connect(Number(port),host,()=>{client.write('HTTP/1.1 200 Connection Established\r\n\r\n');remote.pipe(client);client.pipe(remote);});
+      const remote=net.connect(Number(port),host,()=>{client.write('HTTP/1.1 200 Connection Established\r\nX-VT-TLS: helper\r\n\r\n');remote.pipe(client);client.pipe(remote);});
       remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
     });
     const proxyPort=await listen(proxy);
@@ -221,7 +227,7 @@ test('an h2 session opens with Chrome\'s SETTINGS and Chrome\'s connection windo
     const proxy=http.createServer();
     proxy.on('connect',(req,client)=>{
       const [host,port]=req.url.split(':');
-      const remote=net.connect(Number(port),host,()=>{client.write('HTTP/1.1 200 Connection Established\r\n\r\n');remote.pipe(client);client.pipe(remote);});
+      const remote=net.connect(Number(port),host,()=>{client.write('HTTP/1.1 200 Connection Established\r\nX-VT-TLS: helper\r\n\r\n');remote.pipe(client);client.pipe(remote);});
       remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
     });
     const proxyPort=await listen(proxy);
@@ -271,7 +277,7 @@ test('both upstream pools offer Chrome\'s TLS cipher suites in Chrome\'s order',
   proxy.on('connect',(req,client,head)=>{
     sockets.add(client);
     const remote=net.connect(sitePort,'127.0.0.1');sockets.add(remote);
-    remote.once('connect',()=>{client.write('HTTP/1.1 200 Connection Established\r\n\r\n');if(head.length)remote.write(head);client.pipe(remote).pipe(client);});
+    remote.once('connect',()=>{client.write('HTTP/1.1 200 Connection Established\r\nX-VT-TLS: helper\r\n\r\n');if(head.length)remote.write(head);client.pipe(remote).pipe(client);});
     remote.on('error',()=>client.destroy());client.on('error',()=>remote.destroy());
   });
   const proxyPort=await listen(proxy);
