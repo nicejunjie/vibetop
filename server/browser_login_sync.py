@@ -63,7 +63,7 @@ _GOOGLE_FAMILY = ("google.com", "youtube.com", "youtube-nocookie.com", "googleus
 _GOOGLE_COUNTRY = re.compile(r"(?:^|\.)google\.(?:com?\.)?[a-z]{2,3}$")
 
 
-def _google_family(host):
+def google_family(host):
     host = host.lower().rstrip(".")
     return (any(host == site or host.endswith("." + site) for site in _GOOGLE_FAMILY)
             or bool(_GOOGLE_COUNTRY.search(host)))
@@ -136,7 +136,7 @@ def cookies_for(profile, host, now_us=None):
     now_us = now_us if now_us is not None else int(time.time() * 1000000) + _CHROME_EPOCH_OFFSET_US
     result, size = [], 0
     # A Google-owned host also carries the apex google.com identity cookies.
-    want_google = _google_family(host)
+    want_google = google_family(host)
     for host_key, name, plain, encrypted, path, expires, secure, httponly, samesite, has_expires, updated, partition in rows:
         if partition or excluded(host_key.lstrip(".")) or _ANTI_BOT.match(name):
             continue

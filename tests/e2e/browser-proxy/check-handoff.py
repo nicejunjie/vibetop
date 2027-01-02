@@ -25,6 +25,10 @@ async def main():
             context=await browser.new_context(ignore_https_errors=True,**device)
             await context.add_cookies([config['cookie']])
             page=await context.new_page()
+            async def hosted(route):   # as the manager serves it: the page knows who may hold it
+                answer=await route.fetch()
+                await route.fulfill(response=answer,body=(await answer.text()).replace('<head>','<head><meta name="vt-main-origins" content=\'["'+config['parent']+'"]\'>',1))
+            await page.route('**/app?*',hosted)
             await page.goto(config['parent']+'/app?url='+quote('http://a.source-one.test/',safe=''))
             frame=page.frame_locator('#stage > iframe:not([hidden])')
             await expect(frame.locator('h1')).to_have_text('Site a')
@@ -51,7 +55,18 @@ async def main():
             await page.wait_for_timeout(5000)
             after=await page.evaluate('async()=>(await (await fetch("/__test/login-checks")).json()).loginChecks')
             assert after==checks,'polling stops once the tab has continued: %s -> %s'%(checks,after)
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['no bar on a Google service','sign-in bar','auto-continue on login change','polling stops']}))
+            # Straight to Google, no site before it: it comes back too, and says so to the desktop if the full Browser was opened.
+            await page.evaluate('fetch("/__test/login-checks",{method:"POST"})')
+            await page.evaluate('''()=>{window.told=[];window.postMessage({type:'vibetop-browser-host'},location.origin);addEventListener('message',e=>{if(e.source===window)told.push(e.data.type)})}''')
+            await page.locator('#new-tab').click()
+            await address.fill('https://accounts.google.com/ServiceLogin?continue='+quote('https://mail.google.com/',safe='')); await address.press('Enter')
+            await expect(page.locator('#handoff')).to_be_visible()
+            await page.locator('#open-browser').click()
+            await expect(page.locator('.tab.active .select')).to_have_text('mail.google.com',timeout=30000)
+            await expect(page.locator('#handoff')).to_be_hidden()
+            told=await page.evaluate('told')
+            assert told.count('vibetop-browser-open')==1 and told.count('vibetop-browser-return')==1,told
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['no bar on a Google service','sign-in bar','auto-continue on login change','polling stops','a sign-in with no site before it']}))
             await browser.close()
     finally:
         if proc.returncode is None:

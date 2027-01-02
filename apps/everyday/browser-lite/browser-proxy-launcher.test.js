@@ -26,3 +26,17 @@ test('inside Vibetop a failed sign-in is reported in place, never redirected',as
   assert.equal(calls.replaced,null);
   assert.match(nodes.message.textContent,/Vibetop session/);assert.equal(nodes.retry.hidden,false);
 });
+
+test('a finished sign-in asks the desktop for Browser Lite, and only the Lite page may ask',async()=>{
+  const sent=[],frame={hidden:true,remove(){},contentWindow:{postMessage(){}}},el=()=>({append(){},prepend(){},submit(){},remove(){}});let hear;
+  const window={addEventListener:(type,listener)=>{hear=listener;},parent:{postMessage:(data,origin)=>sent.push([data.type,origin])}};
+  const data={action:'https://lite.example/__vt/bootstrap',origin:'https://lite.example',ticket:'a'.repeat(43)};
+  vm.runInNewContext(source,{window,document:{getElementById:id=>id==='browser'?frame:el(),body:el(),createElement:el},location:{origin:'https://main.example'},
+    crypto:{randomUUID:()=>'id'},fetch:async()=>({ok:true,status:200,json:async()=>data}),AbortSignal:{timeout:()=>null},setTimeout:()=>0,clearTimeout(){},URL});
+  await new Promise(resolve=>setImmediate(resolve));
+  await hear({source:frame.contentWindow,origin:'https://other.example',data:{type:'vibetop-browser-return'}});
+  await hear({source:{},origin:'https://lite.example',data:{type:'vibetop-browser-return'}});
+  assert.deepEqual(sent,[]);
+  await hear({source:frame.contentWindow,origin:'https://lite.example',data:{type:'vibetop-browser-return'}});
+  assert.deepEqual(sent,[['show-browser-lite','https://main.example']]);
+});

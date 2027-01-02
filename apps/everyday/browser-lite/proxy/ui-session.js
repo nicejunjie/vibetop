@@ -26,6 +26,10 @@
       if(!this.parentOrigin)return false;
       this.parent.postMessage({type:'vibetop-browser-open',url},this.parentOrigin);return true;
     }
+    /** The sign-in the full Browser was opened for is done: back to this app. */
+    returned() {
+      if(this.parentOrigin)this.parent.postMessage({type:'vibetop-browser-return'},this.parentOrigin);
+    }
     renew() {
       if(this.pending)return this.pending.promise;
       if(!this.parentOrigin)return Promise.reject(new Error('Reopen Browser Lite from Vibetop to sign in.'));

@@ -416,6 +416,19 @@ def test_logins_digest_fingerprints_the_browser_cookies_without_exposing_them(mo
     assert calls and all(calls), "the toolbar's poll must bypass the 30 s cache"
 
 
+def test_logins_digest_of_google_is_the_account_and_not_its_rotating_cookies(monkeypatch):
+    jar = [{"name": "NID", "value": "1"}]
+    monkeypatch.setattr(Bridge, "browser_logins", staticmethod(lambda uid, url, fresh=False: jar))
+    assert Bridge.logins_digest(1000, "https://accounts.google.com/") == ""
+    jar.append({"name": "SID", "value": "a"})
+    signed = Bridge.logins_digest(1000, "https://www.google.com/")
+    jar[0]["value"] = "2"
+    jar.append({"name": "SIDCC", "value": "x"})
+    assert signed and Bridge.logins_digest(1000, "https://mail.google.com/") == signed
+    jar[1]["value"] = "b"
+    assert Bridge.logins_digest(1000, "https://mail.google.com/") != signed
+
+
 def test_logins_check_is_a_ui_command_that_never_reaches_the_runtime(monkeypatch):
     bridge, lease = setup()
     bridge.runtime.call = lambda *args: (_ for _ in ()).throw(AssertionError("runtime must not be called"))

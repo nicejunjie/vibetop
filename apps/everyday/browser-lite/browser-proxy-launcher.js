@@ -36,6 +36,8 @@
       // The desktop opens it in the real Browser and switches to that app.
       if(window.parent!==window)window.parent.postMessage({type:'open-in-browser',url:url.href},location.origin);
       else fetch('/api/browser/open',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:url.href})}).then(()=>location.assign('/')).catch(()=>{});
+    } else if(event.data.type==='vibetop-browser-return'){
+      if(window.parent!==window)window.parent.postMessage({type:'show-browser-lite'},location.origin);
     } else if(event.data.type==='vibetop-browser-renew'&&typeof event.data.id==='string'&&event.data.id.length<=64){
       const id=event.data.id;
       try{const data=await handoff();frame.contentWindow.postMessage({type:'vibetop-browser-handoff',id,ticket:data.ticket},uiOrigin);}

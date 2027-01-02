@@ -639,6 +639,7 @@ async function main() {
     if(req.url==='/__test/release-pages' && req.method==='POST'){for(const release of heldPages)release();heldPages.clear();res.end('{}');return;}
     if(req.url==='/__test/release-images' && req.method==='POST'){for(const image of heldImages)image.end('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');res.end('{}');return;}
     if(req.url==='/logins-check' && req.method==='POST'){loginChecks++;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({digest:loginChecks>=3?'signed-in':''}));return;}
+    if(req.url==='/__test/login-checks' && req.method==='POST')loginChecks=0;
     if(req.url==='/__test/login-checks'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({loginChecks}));return;}
     if(req.url==='/__test/expire' && req.method==='POST' && req.headers.origin==='https://ui.vt-proxy.example.com:'+parentPort) {
       for(const lane of gateway.controls.lanes.values())lane.expires=0;

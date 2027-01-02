@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_782 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_783 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -805,6 +805,7 @@ _782 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a site's address with another address in it was taken for one of ours](#browser-lite-a-sites-address-with-another-address-in-it-was-taken-for-one-of-ours)
 - [Browser Lite: Akamai's check page is named as one](#browser-lite-akamais-check-page-is-named-as-one)
 - [Browser Lite: esri.com loaded itself without end](#browser-lite-esricom-loaded-itself-without-end)
+- [Browser Lite: a Google sign-in done in the full Browser did not bring the user back](#browser-lite-a-google-sign-in-done-in-the-full-browser-did-not-bring-the-user-back)
 
 <!-- END TOC -->
 
@@ -28991,3 +28992,20 @@ told by value, as is every read.
 **Rejected.** Scope lookup for reads: they are right by value already, and would cost a lookup each.
 
 Check: `rewrite-js.test.js` (storing into a variable called location), `check-page-api.py` (a variable called location).
+
+## Browser Lite: a Google sign-in done in the full Browser did not bring the user back
+
+**Symptom.** The bar says the tab continues on its own. After signing in to Google in the full Browser nothing happened.
+
+**Cause.** The watch ran only when a site that is not Google had sent the tab to the sign-in: opening Google, Gmail or a fresh tab gave
+the same promise and no watch. Nor did anything switch the desktop from Browser back to Lite.
+
+**Fix.** Every sign-in page is watched. The way on is Google's own `continue`, else the page before it, else google.com. For Google
+hosts the fingerprint is the account's cookies only (`GOOGLE_ACCOUNT`), as the others change with every page. A site that gained only the
+account has its sign-in loaded again after 40 s; a popup's site is its opener. If the full Browser was opened from the bar, the desktop
+switches back to Lite (`vibetop-browser-return`, `show-browser-lite`), unless the user has gone to a third app by then.
+
+**Limits.** Chromium writes cookies to disk every 30 s, so it can take half a minute. Somebody already signed in there changes nothing, and
+uses "I've signed in".
+
+Check: `check-handoff.py`.

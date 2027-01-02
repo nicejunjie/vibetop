@@ -114,35 +114,55 @@
   function handoff(state,tab=active) {
     let host='';try{host=new URL(state?.url||'').hostname;}catch{}
     const signIn=GOOGLE_SIGN_IN.test(host);
-    // Remember the site that sent us to Google, to return there signed in.
-    if(tab && host && !signIn && !/(^|\.)google\.com$/.test(host))tab.returnUrl=state.url;
+    // Remember the page that sent us to the sign-in, to return there signed in.
+    if(tab && host && !signIn)tab.returnUrl=state.url;
     const blocked=!signIn && state?.blocked===true && !state.loading;
     // The egress refused the address by policy (a LAN/local address or a
     // non-web port): only the full Browser can open it.
     const refused=!signIn && !!state?.failure && !state.loading;
     $('handoff').hidden=!(session&&(signIn||blocked||refused));
-    $('handoff-text').textContent=signIn?"If Google won't sign in here, sign in with the full Browser; this tab continues on its own once you have."
+    $('handoff-text').textContent=signIn?"If Google won't sign in here, sign in with the full Browser. This tab then continues on its own, up to half a minute later."
       :refused?"Browser Lite doesn't open this address. Open it in the full Browser instead."
       :"This site's bot check doesn't accept Browser Lite. Open it in the full Browser instead.";
-    $('continue-here').hidden=!(signIn && tab?.returnUrl);
-    if(signIn && tab?.returnUrl)watchHandoff(tab);else if(tab)stopHandoffWatch(tab);
+    $('continue-here').hidden=!signIn;
+    if(signIn && tab)watchHandoff(tab);else if(tab)stopHandoffWatch(tab);
   }
-  // After a Google sign-in was handed to the full Browser, the site's own
-  // session appears in the Browser's cookies. Poll a fingerprint of them (the
-  // manager never sends the cookies themselves) and return to the site with
-  // its logins when it changes, so no "I've signed in" tap is needed. Bounded:
-  // every 4 s for 15 minutes, only while the bar is up.
+  const isGoogle=url=>{try{return /(^|\.)(google|youtube)\.com$/.test(new URL(url).hostname);}catch{return false;}};
+  /** Where a sign-in leads: the Google service it is for, or else the page that asked for it. */
+  function signInTarget(tab) {
+    try{const next=new URL(new URL(tab.state.url).searchParams.get('continue'));if(next.protocol==='https:' && isGoogle(next.href) && !GOOGLE_SIGN_IN.test(next.hostname))return next.href;}catch{}
+    return tab.returnUrl || 'https://www.google.com/';
+  }
+  // After a Google sign-in was handed to the full Browser, the new session
+  // appears in the Browser's cookies (Chromium writes them out every 30 s).
+  // Poll a fingerprint of them (the manager never sends the cookies
+  // themselves) and go on when it changes, so no "I've signed in" tap is
+  // needed. Bounded: every 4 s for 15 minutes, only while the bar is up.
+  // `digest` is the site's logins, `google` the Google account. A site that
+  // only gained the account has its sign-in page loaded again, which goes on
+  // from there; a popup's site is its opener.
   function watchHandoff(tab) {
     if(tab.handoffWatch || LOCAL_ONLY)return;
-    const url=tab.returnUrl,watch={url,baseline:undefined,until:Date.now()+15*60*1000};tab.handoffWatch=watch;
+    const popup=!tab.returnUrl && !!tab.opener?.state && tabs.has(tab.opener.id) && !isGoogle(tab.opener.state.url);
+    const url=popup?tab.opener.state.url:signInTarget(tab),watch={url,baseline:undefined,until:Date.now()+15*60*1000};tab.handoffWatch=watch;
     const poll=async()=>{
       if(tab.handoffWatch!==watch || !tabs.has(tab.id))return;
       if(Date.now()>watch.until){stopHandoffWatch(tab);return;}
       try {
-        const {digest}=await request('logins-check',{url});
+        const {digest,google}=await request('logins-check',{url});
         if(tab.handoffWatch!==watch)return;
-        if(watch.baseline===undefined)watch.baseline=digest||'';
-        else if((digest||'')!==watch.baseline && digest){stopHandoffWatch(tab);if(active===tab)go(url);else{tab.pendingUrl=url;}return;}
+        if(watch.baseline===undefined){watch.baseline=digest||'';watch.google=google||'';}
+        else {
+          const site=digest && digest!==watch.baseline;
+          if(google && google!==watch.google)watch.signedIn ||= Date.now();
+          if(site || watch.signedIn && Date.now()-watch.signedIn>40000) {
+            const back=watch.opened,target=site && popup && tabs.has(tab.opener.id)?tab.opener:tab,next=site?url:tab.state.url;
+            stopHandoffWatch(tab);if(target!==tab)closeTab(tab);
+            if(active===target)go(next);else target.pendingUrl=next;
+            if(back)session?.returned();
+            return;
+          }
+        }
       } catch {}
       watch.timer=setTimeout(poll,4000);
     };
@@ -397,10 +417,10 @@
     status('Retrying…');const retry=tab.targetPosition && !tab.controller.pending?tab.controller.open(tab.targetPosition.url):tab.controller.retry();retry.catch(error=>{if(error.reset&&tab.state?.url){reopen(tab);return;}if(active===tab)status(error.message,true);});
   };
   $('open-browser').onclick=()=>{
-    if(active?.state && session?.openInBrowser(active.state.url))status('Opening in Browser…');
+    if(active?.state && session?.openInBrowser(active.state.url)){if(active.handoffWatch)active.handoffWatch.opened=true;status('Opening in Browser…');}
     else status('Reopen Browser Lite from Vibetop, then retry.',true);
   };
-  $('continue-here').onclick=()=>{if(active?.returnUrl)go(active.returnUrl);};
+  $('continue-here').onclick=()=>{if(active?.state)go(signInTarget(active));};
   $('dismiss').onclick=()=>{$('notice').hidden=true;};
   $('new-tab').onclick=()=>newTab();
   // Quick-launch shortcuts on the welcome screen. Saved per Vibetop user, on

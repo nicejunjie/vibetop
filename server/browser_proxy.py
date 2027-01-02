@@ -210,12 +210,18 @@ class Bridge:
     _logins_cache_lock = threading.Lock()
     LOGINS_CACHE_SECONDS = 30
 
+    GOOGLE_ACCOUNT = frozenset(("SID", "HSID", "SSID", "APISID", "SAPISID"))
+
     @classmethod
     def logins_digest(cls, uid, url):
         """A fingerprint of the full Browser's cookies for a site, fresh (no
         cache): the toolbar polls it after handing a Google sign-in to the
-        Browser, and continues on its own when the site's logins change."""
+        Browser, and continues on its own when the site's logins change.
+        Google's other cookies change with every page; only the account counts."""
         cookies = cls.browser_logins(uid, url, fresh=True)
+        from browser_login_sync import google_family
+        if google_family(urlsplit(url).hostname or ""):
+            cookies = [c for c in cookies if isinstance(c, dict) and c.get("name") in cls.GOOGLE_ACCOUNT]
         if not cookies:
             return ""
         material = "\n".join(sorted(f"{c.get('name', '')}={c.get('value', '')}" for c in cookies if isinstance(c, dict)))
@@ -380,7 +386,8 @@ class Bridge:
                               else 4 * 1024 if command == "prefs" else 6144))
             if command == "logins-check":
                 url = body.get("url") if isinstance(body, dict) else None
-                return self.reply(handler, 200, {"digest": self.logins_digest(claims["uid"], url) if isinstance(url, str) else ""},
+                return self.reply(handler, 200, {"digest": self.logins_digest(claims["uid"], url) if isinstance(url, str) else "",
+                                                 "google": self.logins_digest(claims["uid"], "https://accounts.google.com/")},
                                   headers=self.cookies(claims["lease"]))
             if command == "restart":
                 # Not a control command: there is nobody to tell. The door reads its engine at

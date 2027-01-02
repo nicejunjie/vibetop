@@ -4417,6 +4417,8 @@
       launch('browser');
     }
     if (e.data.type === 'show-browser') launch('browser');
+    // A sign-in Browser Lite sent to the Browser is done. Someone who has gone on to another app stays there.
+    if (e.data.type === 'show-browser-lite' && active === 'browser') launch('browserlite');
     if (e.data.type === 'office-view' && e.data.path) {
       // Read-only: the manager renders the doc to PDF; show it in the viewer.
       openDoc(e.data.path);
