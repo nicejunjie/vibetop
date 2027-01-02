@@ -234,6 +234,15 @@
 
   // A document's own address, so it asks the door for what an `<a href>` asks for. Written without
   // quotes the value would end at its first space.
+  // The style sheet reads what the entities stand for: React writes `url(&#x27;/a.jpg&#x27;)`, and
+  // quotes that were no quotes became part of the address.
+  function styleValue(value, quote, style) {
+    const css = decodeEntities(value), running = style(css);
+    if (running === css) return value;
+    if (css === value) return running;
+    const encoded = encodeAttributeValue(running).replace(/'/g, '&#39;');
+    return quote === '"' || quote === "'" ? encoded : encoded.replace(/[\s>]/g, at => '&#' + at.charCodeAt(0) + ';');
+  }
   function refreshValue(value, quote, url) {
     const text = decodeEntities(value), held = handleRefresh(address => url(address, {tag: 'a', attribute: 'href'}), text);
     if (held === text) return value;
@@ -560,7 +569,7 @@
           scan = after; continue;
         }
         const where = {tag, attribute: name, ...context};
-        const rewritten = isStyle ? style(attribute.value, where)
+        const rewritten = isStyle ? styleValue(attribute.value, html[attribute.valueStart - 1], css => style(css, where))
           : refreshes ? refreshValue(attribute.value, html[attribute.valueStart - 1], url) : rewriteAttributeValue(attribute.value, where, url);
         body += html.slice(cursor, k) + (isStyle || rewritten === attribute.value ? '' : original(k, attribute))
           + html.slice(k, attribute.valueStart) + rewritten + html.slice(attribute.valueEnd, after);

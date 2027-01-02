@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_793 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_794 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -816,6 +816,7 @@ _793 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: pages freeze when a video ad starts (ouest-france.fr)](#browser-lite-pages-freeze-when-a-video-ad-starts-ouest-francefr)
 - [Browser Lite: half a page is not rewritten (warnerbros.com)](#browser-lite-half-a-page-is-not-rewritten-warnerbroscom)
 - [Browser Lite: pictures and scripts refused by a policy the site does not send (costco.com)](#browser-lite-pictures-and-scripts-refused-by-a-policy-the-site-does-not-send-costcocom)
+- [Browser Lite: background pictures missing on React pages (posthog.com)](#browser-lite-background-pictures-missing-on-react-pages-posthogcom)
 
 <!-- END TOC -->
 
@@ -29128,3 +29129,9 @@ page for it. To a browser the `<noscript>` is itself text, and ends where it end
 door drops such a policy from markup it serves, but this one is made by script.
 
 **Fix.** The value a page gives `http-equiv`, by property, attribute or markup, is held as `x-policy` and reads back as written.
+
+## Browser Lite: background pictures missing on React pages (posthog.com)
+
+**Cause.** React writes `style="background-image:url(&#x27;https://…&#x27;)"`. The rewriter read the attribute without decoding its entities, so the quotes became part of a relative address.
+
+**Fix.** `styleValue` in `rewrite-html.cjs` decodes first and encodes what changed.

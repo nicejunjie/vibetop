@@ -296,3 +296,11 @@ test('a policy in markup the page writes does not take hold, and comes back as w
   assert.ok(kept.endsWith('<meta http-equiv="Content-Type" content="text/html">'));
   assert.equal(rewriteHtml(kept, {url, restore: true}), written);
 });
+
+test('the quotes of a style attribute may be entities', () => {
+  const url = value => 'P(' + value + ')';
+  for (const quote of ['&#x27;', '&quot;', '&#39;'])
+    assert.equal(decodeEntities(rewriteHtml(`<div style="color:red;background:url(${quote}/a.jpg?b=1&amp;c=2${quote})">`, {url})).replace(/"/g, "'"),
+      "<div style='color:red;background:url('P(/a.jpg?b=1&c=2)')'>");
+  for (const same of ['<p style="font-family:&quot;A B&quot;">', '<p style=color:red>']) assert.equal(rewriteHtml(same, {url}), same);
+});
