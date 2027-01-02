@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_794 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_795 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -817,6 +817,7 @@ _794 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: half a page is not rewritten (warnerbros.com)](#browser-lite-half-a-page-is-not-rewritten-warnerbroscom)
 - [Browser Lite: pictures and scripts refused by a policy the site does not send (costco.com)](#browser-lite-pictures-and-scripts-refused-by-a-policy-the-site-does-not-send-costcocom)
 - [Browser Lite: background pictures missing on React pages (posthog.com)](#browser-lite-background-pictures-missing-on-react-pages-posthogcom)
+- [Browser Lite: an ad script's `atob` is handed our helper's name (n-tv.de, Yahoo)](#browser-lite-an-ad-scripts-atob-is-handed-our-helpers-name-n-tvde-yahoo)
 
 <!-- END TOC -->
 
@@ -29135,3 +29136,10 @@ door drops such a policy from markup it serves, but this one is made by script.
 **Cause.** React writes `style="background-image:url(&#x27;https://…&#x27;)"`. The rewriter read the attribute without decoding its entities, so the quotes became part of a relative address.
 
 **Fix.** `styleValue` in `rewrite-html.cjs` decodes first and encodes what changed.
+
+## Browser Lite: an ad script's `atob` is handed our helper's name (n-tv.de, Yahoo)
+
+**Cause.** Assertive Yield's script decodes base64 spelled by the names in one of its own functions, read with `toString()`. The browser answers with the code it runs, and that has the rewriter's
+helpers in it. The old engine took them off again; the native one never did.
+
+**Fix.** `engine/client/function-source.js`: `Function.prototype.toString` gives the source as the site wrote it. An address the door resolved inside it stays resolved.

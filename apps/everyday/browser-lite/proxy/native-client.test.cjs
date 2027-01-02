@@ -24,7 +24,7 @@ test('the bundle is the files the engine names, joined in that order',()=>{
   const NAMESPACES=['vibetopFrameRuntime','vibetopUrlCodec','vibetopRealmHost','vibetopRealm','vibetopDomUrls','vibetopFetchShim',
     'vibetopCookie','vibetopReferrer','vibetopDocumentUri','vibetopJsHelpers','vibetopRealmMap','vibetopHistory','vibetopWorker',
     'vibetopSrcset','vibetopRewriteCss','vibetopRewriteHtml','vibetopHtmlSink','vibetopCssSink','vibetopCodeSink','vibetopMessageShim',
-    'vibetopPerformance','vibetopSocketShim','vibetopSri','vibetopEngineApi','vibetopClient'];
+    'vibetopPerformance','vibetopSocketShim','vibetopSri','vibetopFunctionSource','vibetopEngineApi','vibetopClient'];
   const source=clientBundleSource();
   assert.equal(CLIENT_BUNDLE.length,NAMESPACES.length,'a new shim needs a namespace here too');
   let at=-1;

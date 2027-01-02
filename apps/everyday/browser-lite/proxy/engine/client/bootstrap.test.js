@@ -82,7 +82,7 @@ function fakeWindow({ href = PHYSICAL } = {}) {
     vibetopMessageShim: {createMessageShim},
     vibetopPerformance: {createPerformanceShim},
     vibetopSocketShim: {createSocketShim},
-    vibetopSri: {createSriShim},
+    vibetopSri: {createSriShim}, vibetopFunctionSource: require('./function-source.js'),
     vibetopFrameRuntime: require('./frame-runtime.js'),
     vibetopCodeSink: {createCodeSink},
     // The window's own history, and the listener registry a `popstate` arrives

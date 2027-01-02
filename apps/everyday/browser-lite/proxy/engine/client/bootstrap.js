@@ -112,7 +112,8 @@
       ['vibetopRewriteCss', 'rewriteCss'], ['vibetopCssSink', 'createCssSink'],
       ['vibetopMessageShim', 'createMessageShim'], ['vibetopReferrer', 'createReferrerShim'],
       ['vibetopCodeSink', 'createCodeSink'], ['vibetopDocumentUri', 'createDocumentUri'], ['vibetopPerformance', 'createPerformanceShim'],
-      ['vibetopSocketShim', 'createSocketShim'], ['vibetopSri', 'createSriShim'], ['vibetopFrameRuntime', 'starter']];
+      ['vibetopSocketShim', 'createSocketShim'], ['vibetopSri', 'createSriShim'], ['vibetopFunctionSource', 'patch'],
+      ['vibetopFrameRuntime', 'starter']];
     const missing = SHIMS.filter(([namespace, name]) => typeof (kit[namespace] || {})[name] !== 'function')
       .map(([namespace]) => namespace);
     if (missing.length) throw new Error('the client bundle needs its shims loaded first: ' + missing.join(', '));
@@ -636,6 +637,7 @@
     const refs = referrer ? referrer.patch(globals) : {patched: [], skipped: ['document.referrer']};
     const uris = documentUri.patch(globals);
     const timings = performanceShim.patch(globals);
+    const sources = kit.vibetopFunctionSource.patch(globals);
 
     // The seam Lite's own page code asks of an engine (`engine/client/engine-api.js`). The
     // bridge is spliced after this bundle and reads four URL names off it; until they are
@@ -672,9 +674,9 @@
       destination: parsed.destUrl,
       session, window,
       installed: dom.patched.concat(attrs.patched, ctors.patched, integrity.patched, net.patched, jar.patched, names.patched, hist.patched,
-        workers.patched, sockets.patched, markup.patched, styles.patched, code.patched, messages.patched, refs.patched, uris.patched, timings.patched),
+        workers.patched, sockets.patched, markup.patched, styles.patched, code.patched, messages.patched, refs.patched, uris.patched, timings.patched, sources.patched),
       skipped: dom.skipped.concat(attrs.skipped, ctors.skipped, integrity.skipped, net.skipped, jar.skipped, names.skipped, hist.skipped,
-        workers.skipped, sockets.skipped, markup.skipped, styles.skipped, code.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped),
+        workers.skipped, sockets.skipped, markup.skipped, styles.skipped, code.skipped, messages.skipped, refs.skipped, uris.skipped, timings.skipped, sources.skipped),
       // Not a snapshot: frames are adopted as the page reaches them, so this object's two arrays
       // grow after the report is built, and a diagnostics read of `__vtClient.frames.patched`
       // answers what the page's own frames have been given *so far*. (`names.frames` is the
