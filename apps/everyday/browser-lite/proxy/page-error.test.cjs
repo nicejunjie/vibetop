@@ -1,4 +1,5 @@
 'use strict';
+process.env.VT_BROWSER_ENGINE='native';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {pageErrorBlock,pageErrorReason,renderPageError}=require('./page-error.cjs');

@@ -380,3 +380,28 @@ test('an answer without a body is passed on, and a 304 does not undo the type of
     assert.equal(head.headers['content-length'],'5081');head.res.resume();
   } finally {await site.close();}
 });
+
+test('a tab on a file gets a page that shows it; what a page asks for is the file',async()=>{
+  const files={'/a.json':['application/json','{"a":1,"n":12345678901234567890}'],'/b.png':['image/png','PNG'],'/c.txt':['text/plain','<b>\n\u00e9']};
+  const site=await up((req,res)=>{const [type,body]=files[req.url];
+    res.writeHead(200,{'content-type':type,'content-encoding':'gzip','content-security-policy':"default-src 'none'; sandbox",etag:'"x"'});res.end(zlib.gzipSync(body));});
+  try {
+    const get=async(path,view)=>site.serve({url:'http://site.example'+path,view});
+    const json=await get('/a.json',true),text=json.body.toString();
+    assert.equal(json.kind,'page');assert.match(text,/&quot;n&quot;: 12345678901234567890/);assert.match(text,/\/__vt\/realm\.js/,'with the code that tells the toolbar');
+    assert.deepEqual(['content-encoding','content-security-policy','etag'].filter(name=>name in json.headers),[]);
+    assert.equal(json.headers['content-type'],'text/html; charset=utf-8');assert.equal(json.headers['content-length'],String(json.body.length));
+    assert.match((await get('/b.png',true)).body.toString(),/<img [^>]*src="https:\/\/realm\.test\/sess1\/http:\/\/site\.example\/b\.png"/);
+    assert.match((await get('/c.txt',true)).body.toString(),/&lt;b&gt;\n\u00e9/);
+    const raw=await get('/b.png',false);assert.equal(raw.kind,'raw');raw.res.resume();
+  } finally {await site.close();}
+});
+
+test('Alibaba Cloud\'s challenge does not run its scripts, and its marker stays for the toolbar to see',async()=>{
+  const site=await up((req,res)=>{res.writeHead(200,{'content-type':'text/html'});
+    res.end('<!doctype html><html><head>'+(req.url==='/waf'?'<meta name="aliyun_waf_aa" content="1">':'')+'<script>for(;;){}</script><script src="/x"></script></head></html>');});
+  try {
+    const count=async path=>(await site.serve({url:'http://site.example'+path})).body.toString().split('<script type="text/vt-blocked-challenge"').length-1;
+    assert.equal(await count('/waf'),2);assert.equal(await count('/'),0);
+  } finally {await site.close();}
+});

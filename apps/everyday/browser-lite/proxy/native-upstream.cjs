@@ -248,12 +248,15 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
   function sendOverHttp2(session, {method, path, authority, headers, body}) {
     return new Promise((resolve, reject) => {
       let responded = false;
-      const fail = error => reject(Object.assign(error, {vtHttp2Retry: http2Retryable(error, responded, method)}));
+      // No answer yet: a slow site, or a connection that died (`watch` in the pool tells them apart).
+      const doubt = setTimeout(() => session.vtCheck && session.vtCheck(true), 5000);
+      doubt.unref();
+      const fail = error => clearTimeout(doubt) || reject(Object.assign(error, {vtHttp2Retry: http2Retryable(error, responded, method)}));
       let stream;
       try { stream = session.request(http2Headers(method, path, authority, headers), {endStream: body === null || body === undefined}); }
       catch (error) { return fail(error); }   // a session closed between asking and sending
       stream.once('response', answer => {
-        responded = true;
+        responded = true; clearTimeout(doubt);
         const statusCode = Number(answer[':status']);
         const responseHeaders = {};
         for (const [name, value] of Object.entries(answer)) if (!name.startsWith(':')) responseHeaders[name] = value;
@@ -309,13 +312,16 @@ function createNativeUpstream({proxy, ca, maxSockets = 8, timeout = 30000} = {})
       // behind the ~300 bundle GETs that fill the shared session's stream slots on a heavy load.
       const lane = method === 'GET' || method === 'HEAD' ? undefined : 'api';
       // `http1`: the caller saw this site break off an HTTP/2 body and wants the other protocol.
-      const session = http1 ? null : await sessionFor(settings, target.hostname, port, lane).catch(() => null);
-      if (session && !session.closed && !session.destroyed) {
+      // A request whose connection turned out to be dead goes out again on a new one, once, as in Chrome.
+      for (let again = false; ; again = true) {
+        const session = http1 ? null : await sessionFor(settings, target.hostname, port, lane).catch(() => null);
+        if (!session || session.closed || session.destroyed) break;
         sessions.add(session);
         try {
           return noteStatus(await sendOverHttp2(session, {method, path, authority: target.host, headers: sent, body}), target);
         } catch (error) {
           if (!error.vtHttp2Retry) throw error;
+          if (again || !/connection to the site died/.test(error.message)) break;
         }
       }
       const key = destinationOf(target);

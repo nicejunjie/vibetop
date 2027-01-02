@@ -513,3 +513,10 @@ test('a write through a key that is a plain name asks the key, and never joins t
     {w: window_, k: 'location', n: 7, store, __vt$win: v => v === window_ ? {set location(to) { went.push(to); }} : v});
   assert.deepEqual([went, window_, store], [['/next'], {}, {location: 1, 7: 2}]);
 });
+
+test('the script that empties a page whose ads are blocked is left out, and one that carries it as data is not', () => {
+  const wall = '!function(){const y="https://report.error-report.com/";document.body.innerHTML="";location.href=y}()';
+  assert.equal(run(wall), '');
+  const data = run('self.__next_f.push([1,' + JSON.stringify(wall) + ']);a=location.href');
+  assert.match(data, /error-report/); assert.match(data, /__vt\$loc/);
+});

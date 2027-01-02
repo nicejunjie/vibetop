@@ -672,8 +672,15 @@ function render(source, edits, lo, hi) {
 
 const WORTH_PARSING = /\b(?:location|top|parent|eval|Function|import|export|frames|postMessage)\b|\b(?:window|self)\s*\[|[\w$)\]]\s*\[(?!\s*[\d\]])/;
 
+// Ad-Shield (yahoo.com and many news sites) empties the whole page when it finds its ads blocked or its
+// own code changed. Lite does both. Its loader is one script, known by the address it reports to, and the
+// page needs nothing from it. Next.js also carries it as data, inside a string of another script: there
+// the quote before the address is escaped, and that script must run.
+const isAdblockWall = source => source.includes('report.error-report.com') && /(?:^|[^\\])["'`]https:\/\/report\.error-report\.com/.test(source);
+
 function rewriteJs(source, {sourceType = 'script', baseUrl = null, resolve = null} = {}) {
   if (!source || typeof source !== 'string') return source;
+  if (isAdblockWall(source)) return '';
   // A script that never mentions one of the named constructs needs no parse: this test is cheap and
   // the parse is not. `export` is on the list because a barrel file — `export * from "./a.js"` —
   // carries a specifier and none of the other names; the bracket is a computed read, whose key may

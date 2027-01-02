@@ -149,4 +149,15 @@ function dropMetaPolicy(html) {
   return out + text.slice(at);
 }
 
-module.exports = {injectScripts, dropMetaPolicy, endOfTag, childTags};
+/**
+ * Alibaba Cloud's challenge page (xueqiu.com) loops for ever under Lite, and on an iPhone took all of Lite
+ * with it. Its scripts, those after its marker, are not run; the bridge sees the marker and the toolbar
+ * offers the full Browser. Nothing is solved. Of two `type`s on one tag the first counts.
+ */
+function stopChallenge(html) {
+  const marker = /<meta\b[^>]*\bname\s*=\s*["']?aliyun_waf/i.exec(html);
+  return !marker ? html : html.slice(0, marker.index)
+    + html.slice(marker.index).replace(/<script\b/gi, '<script type="text/vt-blocked-challenge"');
+}
+
+module.exports = {stopChallenge, injectScripts, dropMetaPolicy, endOfTag, childTags};

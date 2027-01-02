@@ -65,7 +65,7 @@ function createTunnelPool(browserTls) {
             return finish(denied);
           }
           // The egress says why it could not connect; ECONNRESET reads as DNS.
-          var why = {refused: 'ECONNREFUSED', timeout: 'Connect timeout', unreachable: 'Destination unreachable'}[res.headers['x-vt-failed']];
+          var why = {dns: 'DNS: no such address', refused: 'ECONNREFUSED', timeout: 'Connect timeout', unreachable: 'Destination unreachable'}[res.headers['x-vt-failed']];
           var refused = new Error(why || 'Tunnel refused with ' + res.statusCode); refused.code = why ? 'EVTFAILED' : 'ECONNRESET';
           return finish(refused);
         }
@@ -109,6 +109,26 @@ function createHttp2Pool(browserTls) {
   // 15 MB (`65535 + 15663105`), which is still room for ChatGPT's 5 MB chunks.
   var SETTINGS = {headerTableSize: 65536, enablePush: false, initialWindowSize: 6291456, maxHeaderListSize: 262144};
   var SESSION_WINDOW = 15 * 1024 * 1024, SESSION_MEMORY_MB = 96;
+  // A home router forgets a quiet connection without telling either end. Nothing closes it here, and every new
+  // request goes into it: that site timed out for as long as its reader kept trying. Ask as Chrome does, with
+  // a PING; a connection on which nothing at all came back meanwhile is dead. A slow answer is no proof, its
+  // bytes count as life.
+  var ASK_MS = 10000, ANSWER_MS = 5000;
+  function watch(session, socket) {
+    var asked = Date.now(), waiting = false;
+    session.vtCheck = function (now) {
+      if (waiting || session.closed || session.destroyed || (!now && Date.now() - asked < ASK_MS)) return;
+      asked = Date.now(); waiting = true;
+      var heard = socket.bytesRead, timer;
+      function look() {
+        if (socket.bytesRead === heard) return session.destroy(Object.assign(new Error('The connection to the site died'), {code: 'ERR_HTTP2_SESSION_ERROR'}));
+        heard = socket.bytesRead; timer = setTimeout(look, ANSWER_MS); timer.unref();
+      }
+      timer = setTimeout(look, ANSWER_MS); timer.unref();
+      session.once('close', function () { clearTimeout(timer); });
+      try { session.ping(function () { waiting = false; clearTimeout(timer); }); } catch (e) { waiting = false; clearTimeout(timer); }
+    };
+  }
   function open(proxy, host, port, done) {
     var settled = false, timer = setTimeout(function () { finish(null); }, CONNECT_MS);
     function finish(session) { if (settled) return; settled = true; clearTimeout(timer); done(session); }
@@ -129,6 +149,7 @@ function createHttp2Pool(browserTls) {
         // more than maxSessionMemory (10 MB by default): room for the windows.
         var session = http2.connect('https://' + host + ':' + port, {createConnection: function () { return secure; },
           maxSessionMemory: SESSION_MEMORY_MB, settings: SETTINGS});
+        watch(session, socket);
         // Never rethrow from a session event: one bad upstream must not end the process.
         session.on('error', function () { session.destroy(); });
         session.once('connect', function () {
@@ -156,7 +177,7 @@ function createHttp2Pool(browserTls) {
     var failed = h1Only.get(destination);
     if (failed && Date.now() - failed < H1_RETRY_MS) return Promise.resolve(null);
     var current = sessions.get(key);
-    if (current && !current.closed && !current.destroyed) return Promise.resolve(current);
+    if (current && !current.closed && !current.destroyed) { current.vtCheck(); return Promise.resolve(current); }
     if (pending.has(key)) return pending.get(key);
     var promise = new Promise(function (resolve) {
       open(proxy, host, port, function (session) {

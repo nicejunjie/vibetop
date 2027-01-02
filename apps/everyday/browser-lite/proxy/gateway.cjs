@@ -680,7 +680,10 @@ class BrowserGateway {
       engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
       inject:this.nativeInject,cache:this.rewriteCache,
     }).serve(options));
-    const result = await pipeline({
+    // A tab's own page, as opposed to what a page asks for: it may be a file, or no answer at all.
+    const inTab = tab && tab.physical === physical;
+    let result;
+    try { result = await pipeline({
       url:parsed.destUrl,
       method:req.method,
       // `iframe` is the descriptor's word, the same one `nativeDocumentInject` below is handed:
@@ -697,7 +700,16 @@ class BrowserGateway {
       // `kind === 'page'` bodies only, so a worker or a script never sees it.
       inject: this.nativeDocumentInject(req, parsed.destUrl, {iframe: descriptor.iframe}),
       ...this.frameStarters(req, physical, parsed, descriptor.iframe),
-    });
+      view:!!inTab,
+    }); } catch (error) {
+      if (req.headers['sec-fetch-mode'] !== 'navigate' || res.headersSent) throw error;
+      // A browser says why a page cannot be shown, and the toolbar has to hear that the load is over.
+      const page = renderPageError({url:parsed.destUrl,error,navigation:inTab ? {tabId:tab.tabId,epoch:tab.epoch} : null,parentOrigin:this.parentOrigin});
+      res.writeHead(page.status,{...page.headers,'Content-Security-Policy':page.headers['Content-Security-Policy']
+        +'; frame-ancestors '+(descriptor.iframe ? '*' : [this.parentOrigin,...this.trustedAncestors].join(' '))});
+      res.end(page.body);
+      return;
+    }
     // A worker's own script may not come from another site, by redirect either, and a browser says so
     // for the script it was given. This one is an import of ours (`native-serve.cjs`), so the door does.
     if (result.redirectTo && descriptor.utf8 && new URL(result.redirectTo).origin !== new URL(parsed.destUrl).origin) {
@@ -1205,7 +1217,6 @@ if(r.ok)setTimeout(()=>parent.postMessage({type:'vibetop-browser-kept',tabId:${J
       }
       return processScriptElement.call(this,script,replacer);
     };
-    require('./viewer.cjs').installViewer(Context);
     const contentInfo=Context.prototype.buildContentInfo;
     Context.prototype.buildContentInfo=function() {
       const result=contentInfo.call(this);

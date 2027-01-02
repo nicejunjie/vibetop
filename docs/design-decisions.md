@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_788 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_790 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -811,6 +811,8 @@ _788 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: "Clear" ended the session on production](#browser-lite-clear-ended-the-session-on-production)
 - [Browser Lite: a page froze because an empty frame did not know its `top` (theverge.com)](#browser-lite-a-page-froze-because-an-empty-frame-did-not-know-its-top-thevergecom)
 - [Browser Lite: a link on a Framer site changed the address and not the page (mixpanel.com)](#browser-lite-a-link-on-a-framer-site-changed-the-address-and-not-the-page-mixpanelcom)
+- [Browser Lite: what only the old engine still did (error page, files in a tab, two page killers)](#browser-lite-what-only-the-old-engine-still-did-error-page-files-in-a-tab-two-page-killers)
+- [Browser Lite: one site stays "took too long to respond" while every other works](#browser-lite-one-site-stays-took-too-long-to-respond-while-every-other-works)
 
 <!-- END TOC -->
 
@@ -29073,3 +29075,28 @@ the frame, `page.parent` was the window of Browser Lite, where the climb went on
 text to rewrite it, each byte that is no UTF-8 became three, and Framer refuses an answer of another length.
 
 **Fix.** What a page *fetches* under a script's or style's type, with no charset named, and which is not UTF-8 or has a zero byte, is passed on as it came (`native-serve.cjs`).
+
+## Browser Lite: what only the old engine still did (error page, files in a tab, two page killers)
+
+**Symptom.** A site that cannot be reached, and a local address, showed "Browser request unavailable" in plain text under a loading line that never ended. A tab on a
+picture, a film, JSON or a text showed it, with the same endless line and, after 45 s, "taking longer than expected".
+
+**Cause.** All of this had been solved, in hooks of the old engine's pipeline, and the native one runs none of them. The tests of it ran on the old
+engine, the default outside a door, so they passed. Running the whole suite with `VT_BROWSER_ENGINE=native` named what was missing.
+
+**Fix.** The door answers a failed navigation with `page-error.cjs`, in `serveNative`. A tab's own navigation to a file gets a small page that shows it (`view` in
+`native-serve.cjs`, `viewer.cjs`): only a page of ours can tell the toolbar that it has loaded. Alibaba's endless challenge (`stopChallenge`) and
+Ad-Shield's loader (`isAdblockWall`) are left out as before. An address that does not exist is now named as the reason.
+
+## Browser Lite: one site stays "took too long to respond" while every other works
+
+**Symptom.** posthog.com opened, then minutes later only gave the error page, on every Retry, while the plain browser beside it opened it in half a second.
+
+**Cause.** The pool keeps one HTTP/2 connection per site. A home router had forgotten this one: no end was told, nothing had come back for 223 s (`ss -tnpio`:
+`backoff:9`, `lastrcv`), and TCP gives up only after a quarter of an hour. Each request went into it, timed out after 30 s, and by being activity
+kept the 60 s idle close from ever firing.
+
+**Fix.** As Chrome does (`watch` in the tunnel pool): a connection not asked for 10 s is sent a PING with the next request, and one whose request has no answer after 5 s
+as well. If not a single byte came back in 5 s it is dropped, and its unanswered requests go out once more on a new one. A site that is only slow answers the PING and is waited for.
+
+**Rejected.** Closing a connection on the first stream timeout: 30 s is still long, and one slow endpoint would take the site's other requests with it.

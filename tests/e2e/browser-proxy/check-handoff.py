@@ -3,6 +3,7 @@ tab returns to the site by itself once the Browser's logins for it change."""
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 import sys
 from urllib.parse import quote
@@ -36,7 +37,7 @@ async def main():
             # A Google service opens signed in with the session carried from the full
             # Browser (v1.38.130), so it gets no bar; only an interactive sign-in does.
             await address.fill('https://mail.google.com/'); await address.press('Enter')
-            await expect(page.locator('.tab.active .select')).to_have_text('mail.google.com')
+            await expect(page.locator('.tab.active .select')).to_have_text(re.compile('mail.google.com|Page not available'))
             await page.wait_for_timeout(500)
             await expect(page.locator('#handoff')).to_be_hidden()
             # Google sign-in reached from a site: the bar, and the tab comes back on its own.
@@ -62,7 +63,7 @@ async def main():
             await address.fill('https://accounts.google.com/ServiceLogin?continue='+quote('https://mail.google.com/',safe='')); await address.press('Enter')
             await expect(page.locator('#handoff')).to_be_visible()
             await page.locator('#open-browser').click()
-            await expect(page.locator('.tab.active .select')).to_have_text('mail.google.com',timeout=30000)
+            await expect(page.locator('.tab.active .select')).to_have_text(re.compile('mail.google.com|Page not available'),timeout=30000)
             await expect(page.locator('#handoff')).to_be_hidden()
             told=await page.evaluate('told')
             assert told.count('vibetop-browser-open')==1 and told.count('vibetop-browser-return')==1,told

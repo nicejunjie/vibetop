@@ -518,3 +518,34 @@ test('an internal error before the answer repeats a read, never a write',()=>{
   assert.equal(http2Retryable(died,false,'POST'),false);
   assert.equal(http2Retryable(died,true,'GET'),false);
 });
+
+test('a connection that died without a word is found out, and its request goes out again on a new one',{timeout:25000},async()=>{
+  const {key,cert}=certificate('quiet.example');
+  let connections=0,slow=0;
+  const site=http2.createSecureServer({key,cert},(req,res)=>{
+    const answer=()=>{res.writeHead(200,{'content-type':'text/plain'});res.end(req.method+' answered');};
+    if(req.url==='/slow'){slow++;setTimeout(answer,11000);}else answer();
+  });
+  const sitePort=await listen(site),wires=[];
+  // What a router does when it forgets a connection: both ends stay open, nothing gets through.
+  const router=net.createServer(near=>{
+    const far=net.createConnection({host:'127.0.0.1',port:sitePort}),wire={dead:false};
+    connections++;wires.push(wire);
+    near.on('data',data=>wire.dead||far.write(data));far.on('data',data=>wire.dead||near.write(data));
+    for(const [one,other] of [[near,far],[far,near]]){one.on('error',()=>{});one.on('close',()=>other.destroy());}
+  });
+  const routerPort=await listen(router);
+  const egress=new EgressProxy({resolve:async()=>[{address:'93.184.216.34',family:4}],connect:()=>net.createConnection({host:'127.0.0.1',port:routerPort})});
+  const upstream=createNativeUpstream({proxy:await egress.listen(),ca:cert});
+  try {
+    const get=async(path,method='GET')=>(await upstream.fetch({url:'https://quiet.example'+path,method,...(method==='POST'?{body:'x'}:{})})).body.toString();
+    await get('/');await get('/','POST');assert.equal(connections,2);
+    for(const wire of wires)wire.dead=true;
+    const began=Date.now();
+    assert.deepEqual(await Promise.all([get('/'),get('/'),get('/','POST')]),['GET answered','GET answered','POST answered']);
+    assert.ok(Date.now()-began<13000,'not after the 30 s a silent site is given');
+    assert.equal(connections,4,'one new connection for each dead one');
+    assert.equal(await get('/slow'),'GET answered','a site that is only slow is waited for');
+    assert.equal(slow,1);assert.equal(connections,4);
+  } finally {await upstream.close();router.close();await egress.close();site.close();}
+});

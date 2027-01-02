@@ -33,9 +33,10 @@
 
 const {isUtf8} = require('node:buffer');
 const {charsetFromMeta, PRIORITY} = require('./engine/request-path.cjs');
-const {injectScripts, dropMetaPolicy} = require('./engine/inject.cjs');
+const {injectScripts, dropMetaPolicy, stopChallenge} = require('./engine/inject.cjs');
 const {decodeBody, DECODERS} = require('./native-upstream.cjs');
 const {WORKLET_PRELUDE} = require('./engine/rewrite-js.cjs');
+const {viewerKind, textPage, mediaPage} = require('./viewer.cjs');
 const {rewritePlaylist} = require('./hls-patch.cjs');
 const {handleRefresh} = require('./engine/srcset.cjs');
 
@@ -132,7 +133,7 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
   if (typeof send !== 'function') throw new Error('the native pipeline needs a way out (proxy/native-upstream.cjs)');
   const bundle = inject.filter(Boolean);
 
-  async function serve({url, method = 'GET', headers = {}, body = null, ajax = false, requested = null,
+  async function serve({url, view = false, method = 'GET', headers = {}, body = null, ajax = false, requested = null,
     redirectContext = null, inject = null, frameStarter = '', servedStarter = '', utf8 = false, capability = '', http1 = false} = {}) {
     const destination = typeof url === 'string' ? url : url.href;
     if (requested === 'worker-module') {
@@ -177,6 +178,27 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
     if (upstream.headers.refresh) result.headers.refresh = handleRefresh(address => {
       try { return engine.url(new URL(address, destination).href); } catch { return address; }
     }, upstream.headers.refresh);
+
+    // A tab on a file: a picture, a film, JSON, a text. The browser would show it, in a document of its
+    // own in which nothing tells the toolbar that it has loaded. So the tab gets a page that shows it.
+    const shown = view && !requested && kind !== 'page' && viewerKind(upstream.headers, upstream.statusCode);
+    if (shown && (shown === 'text' || method === 'GET')) {
+      let page;
+      if (shown === 'text') {
+        const coding = String(upstream.headers['content-encoding'] || '').toLowerCase().trim();
+        const bytes = decodeBody(await collect(upstream.res), DECODERS[coding] ? coding : '');
+        const declared = engine.charsetOf({contentType, url: destination, bytes, requested: null, kind: 'text'});
+        page = textPage(engine.decode(bytes, declared.priority === PRIORITY.none && isUtf8(bytes) ? 'utf-8' : declared.charset), destination, contentType);
+      } else { upstream.res.destroy(); page = mediaPage(shown, destination); }
+      // The site's words about the bare file: its length, its name, a policy that would stop this page.
+      for (const name of ['content-encoding', 'content-disposition', 'content-range', 'accept-ranges', 'etag', 'last-modified',
+        'content-security-policy', 'content-security-policy-report-only']) delete result.headers[name];
+      const html = injectScripts(engine.rewrite({kind: 'page', text: page, baseUrl: destination, frameStarter}), (inject || bundle).filter(Boolean), servedStarter);
+      result.body = Buffer.from(html, 'utf8');
+      Object.assign(result, {kind: 'page', rewritten: true, charset: 'utf-8'});
+      Object.assign(result.headers, {'content-type': 'text/html; charset=utf-8', 'content-length': String(result.body.length)});
+      return result;
+    }
 
     // A body the pipeline does not read keeps everything it had — its bytes, its
     // `Content-Encoding`, its `Content-Range`, a video's `206` — and is never buffered:
@@ -244,7 +266,7 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
     // about the origin it was authored for, on a document that now lives on a realm origin and carries
     // scripts the site never counted. `dropMetaPolicy` has the measured case; what it replaces is already
     // this door's decision for the header half of the same policy.
-    if (kind === 'page') text = dropMetaPolicy(text);
+    if (kind === 'page') text = stopChallenge(dropMetaPolicy(text));
 
     if (redirects) {
       // The address became a proxy URL above, wherever the type led; what is left here is
