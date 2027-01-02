@@ -14,7 +14,9 @@ const {RealmOrigins} = require(path.join(root,'realm-origins.cjs'));
 const {Capabilities} = require(path.join(root,'capability.cjs'));
 const {EgressProxy} = require(path.join(root,'egress.cjs'));
 const {WebSocketServer} = require(path.join(root,'engine.cjs')).engineRequire('ws');
-const sites = ['a.source-one.test','b.source-two.test','c.source-three.test'];
+const sites = ['a.source-one.test','b.source-two.test','c.source-three.test',
+  // `.test` has no sites two hosts could share a cookie in. Served here like the rest, never looked up.
+  'www.vt-fixture-shop.com','api.vt-fixture-shop.com'];
 // Two suites at once need two pairs: VT_FIXTURE_PORT moves this one.
 const port = Number(process.env.VT_FIXTURE_PORT) || 18991, parentPort = port + 1;
 const options = {uid:1000,profile:'a'.repeat(32),secret:'fixture-only',domain:'realms.vt-proxy.example.com',protocol:'https:',port};
@@ -69,6 +71,14 @@ const source = http.createServer(async (req,res) => {
   }
   if(req.url.startsWith('/chain-child')){
     res.setHeader('Content-Type','text/html');res.end(`<!doctype html><h1>Chain child</h1><script>parent.postMessage({ready:location.href},'http://a.source-one.test');addEventListener('message',e=>{e.source.postMessage({kind:Array.isArray(e.data)?'tag':e.data.kind},e.origin);});</script>`);return;
+  }
+  // An API host that signs the page's next call with a cookie it sets on this one (aliexpress.com).
+  if (req.url.startsWith('/token')) {
+    const n=new URL(req.url,'http://x').searchParams.get('n');
+    res.setHeader('Set-Cookie',[`told=${n}; Domain=vt-fixture-shop.com; Path=/`,`told_secret=${n}; Domain=vt-fixture-shop.com; Path=/; HttpOnly`,`told_host=${n}; Path=/`]);
+    res.setHeader('Access-Control-Allow-Origin',String(req.headers.origin||'*'));res.setHeader('Access-Control-Allow-Credentials','true');
+    res.setHeader('Content-Type','text/javascript');
+    res.end(`"use strict";window.tokenSeen=[document.cookie,(function(){return this===undefined})()];`);return;
   }
   if (req.url === '/api' || req.url.startsWith('/cors')) {
     if (req.url === '/cors-hop') {res.writeHead(302,{Location:'http://c.source-three.test/cors-any','Access-Control-Allow-Origin':'*'});res.end();return;}

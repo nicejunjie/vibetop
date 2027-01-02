@@ -159,5 +159,25 @@ function clientSyncCopies(header, { sid = '', now = Date.now } = {}) {
   return out;
 }
 
-module.exports = { parseMirrorPair, parseMirrorFlags, serverSyncCookies, clientSyncCopies,
+/**
+ * For the page that asked, when it stands on another address of the site than the one that answered
+ * (`www` asking `acs`): the copies of what this answer set and that page may read. It cannot read the
+ * answering host's own jar, and its next line of script often needs the cookie (`engine/client/cookie.js`'s
+ * `take`). Only `path=/`: a `Referer` does not say which page of the site it is.
+ */
+function cookiesForAsker(stored, askerOrigin, { sid = '', now = Date.now } = {}) {
+  let host;
+  try { host = new URL(askerOrigin).hostname.toLowerCase(); } catch { return []; }
+  return serverSyncCookies([].concat(stored || []).filter(cookie => cookie && !cookie.hostOnly && cookie.path === '/'
+    && (host === cookie.domain || host.endsWith('.' + cookie.domain))), { sid, now }).map(line => line.slice(0, -SERVER_AGE.length));
+}
+
+/** Script text with a line before it that hands the page those copies. A `"use strict"` stays first. */
+function scriptWithCookies(body, copies) {
+  const strict = /^\uFEFF?(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*\n)*(['"])use strict\1/.test(body.subarray(0, 4096).toString('utf8'));
+  // U+2028 and its like are fine in a string since ES2019; `<` cannot matter, this is never in markup.
+  return Buffer.concat([Buffer.from((strict ? '"use strict";' : '') + 'self.__vt$cookies&&self.__vt$cookies(' + JSON.stringify(copies) + ');'), body]);
+}
+
+module.exports = { cookiesForAsker, scriptWithCookies, parseMirrorPair, parseMirrorFlags, serverSyncCookies, clientSyncCopies,
   encodeMirrorValue, decodeMirrorValue };

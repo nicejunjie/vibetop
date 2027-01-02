@@ -488,3 +488,15 @@ test('a message to another window goes out in the name of the one that sent it',
   for (const own of ['postMessage(m)', 'self.postMessage(m)', 'window.postMessage(m)', 'x.postMessage', '__vt$to(w).postMessage(m)'])
     assert.equal(to(own), own);
 });
+
+test('a write through a key that is a plain name asks the key, and never joins the line before it', () => {
+  assert.equal(rewriteJs('f(a[k] = v)'), 'f((k==="location"?__vt$win(a):a)[k] = v)');
+  assert.equal(rewriteJs('x\na.b[k] = v, d()'), 'x\nvoid 0,(k==="location"?__vt$win(a.b):a.b)[k] = v, d()');
+  for (const same of ['for (let i = 0; i < 9; i++) a[i] = 0', 'a[k] += 1', 'arguments[k] = 1'])
+    assert.equal(rewriteJs(same), same);
+  const went = [], vm = require('node:vm');
+  const window_ = {}, store = {};
+  vm.runInNewContext(rewriteJs('const say = () => {}\nsay()\nw[k] = "/next"\nstore[k] = 1\nstore[n] = 2'),
+    {w: window_, k: 'location', n: 7, store, __vt$win: v => v === window_ ? {set location(to) { went.push(to); }} : v});
+  assert.deepEqual([went, window_, store], [['/next'], {}, {location: 1, 7: 2}]);
+});

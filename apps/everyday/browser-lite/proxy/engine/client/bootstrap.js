@@ -328,7 +328,6 @@
       frameDocument: value => htmlSink.frameDocument(value), withoutStarter: frames.withoutStarter,
       // A page in a `blob:` never passed the door: the bridge gives the frame the same page as `srcdoc`.
       frameAttribute: (element, name, value) => { if (typeof globals.vibetopFrameAttribute === 'function') globals.vibetopFrameAttribute(element, name, value); }});
-    const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials});
     // Cookies need a `document`, which a worker does not have: the shim reads the native
     // accessor in order to shadow it, so it is constructed only where there is one to read.
     // Skipping is a line in the report, not an exception — the bundle runs in a worker-ish
@@ -336,6 +335,7 @@
     // A sandboxed document has no cookies, and the browser is the one to say so.
     const cookies = globals.document && globals.origin !== 'null' ? createCookieShim({realm, document: globals.document, sessionId: session,
       thirdParty: !!(config && config.thirdParty), registrable: config ? config.registrable : undefined}) : null;
+    const fetchShim = createFetchShim({realm, url, parse: codec.parseProxyUrl, Credentials: codec.Credentials, cookies});
 
     // `document.referrer`, which the browser answers in realm currency: the referring page's whole
     // proxy address, session and signed capability included. The rule is Lite's own and the same on
@@ -614,6 +614,8 @@
     const integrity = sriShim.patch(globals);   // after `attrs`: it wraps the attribute API that patched
     const net = fetchShim.patch(globals);
     const jar = cookies ? cookies.patch(globals) : {patched: [], skipped: ['document.cookie']};
+    // The line the door puts before a script that came with cookies for this page (`native-cookie.cjs`).
+    if (cookies) Object.defineProperty(globals, '__vt$cookies', {configurable: true, writable: true, value: copies => cookies.take(copies)});
     const names = jsHelpers.patch(globals, adoptSinks);
     if (!globals.document && typeof globals.importScripts === 'function') kit.vibetopWorker.hideNames(globals);
     const hist = historyShim.patch(globals);

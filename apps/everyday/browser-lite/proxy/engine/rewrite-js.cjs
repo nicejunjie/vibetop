@@ -101,9 +101,8 @@
 // whatever its receiver is called, and the helper hands back anything that is not this window's own.
 // That is what makes minified aliases, shadowed names and obfuscated keys one case instead of three.
 //
-// A write through a computed key that is a plain name (`a[k] = v`) stays as written: it is the hot
-// half of every array loop, and a page that navigates by `w[k] = url` spells the key as a call or a
-// literal in every obfuscator measured. Values captured *before* the rewrite reaches them
+// A write through a key that is a plain name into something that is not one (`m[i][j] = v`): half of
+// every array loop. `a[k] = v` gets a test instead of a call (`guardReceiver`). Values captured *before* the rewrite reaches them
 // (`Reflect.get(window, 'location')`, a property descriptor's getter) are also out of reach. **Bare**
 // module specifiers (`import {x} from 'chalk'`) —
 // an import map is the browser's to apply, and rewriting the name would take that
@@ -283,6 +282,20 @@ function wrapReceiver(object) {
   return wrapWhole(object, '__vt$win');
 }
 
+// `a[k] = v`, every array loop's own line, and how shopee.com's guard script says `window.location = url`
+// (its interpreter keeps both in registers). Asking the key costs nothing in compiled code, where a call
+// for each write would. Only for `a` and `a.b`, which can be written twice. A line that begins with `(`
+// would go on from a line before it that has no semicolon; one that begins with `void` cannot.
+function guardReceiver(node, source, lineStarts) {
+  for (let from = node.object; from.type !== 'Identifier' && from.type !== 'ThisExpression'; from = from.object)
+    if (from.type !== 'MemberExpression' || from.computed || from.optional || from.property.type !== 'Identifier'
+      || Object.hasOwn(NAMES, from.property.name)) return null;
+  const from = source.slice(node.object.start, node.object.end);
+  if (/^(?:location|top|parent|arguments)\b/.test(from)) return null;
+  return {start: node.object.start, end: node.object.end, text: (lineStarts.has(node.object.start) ? 'void 0,' : '')
+    + '(' + node.property.name + '==="location"?__vt$win(' + from + '):' + from + ')'};
+}
+
 // `window[0]` and `frames.preview` are a child's window, reached without `contentWindow`. A frame the
 // page made has the browser's own `fetch` in it until somebody hands it Lite's (BBC's ad script goes
 // looking for exactly that, 2026-12-31), and `get` is where a value is recognised as a window.
@@ -344,7 +357,7 @@ function functionSink(node) {
 
 // One node, one answer: null (leave it), a replacement (`text`), or a wrap
 // (`prefix`/`suffix` around the same span, so edits nested inside survive).
-function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
+function decide(node, parent, grand, {baseUrl, resolve, source, counters, lineStarts}) {
   if (node.type === 'Identifier') {
     const helper = Object.hasOwn(NAMES, node.name) ? NAMES[node.name] : null;
     if (!helper || !parent) return null;
@@ -438,7 +451,9 @@ function decide(node, parent, grand, {baseUrl, resolve, source, counters}) {
     if (!named && !framed && !(node.computed && kind === 'unknown')) return null;
     if (isPropertyQuestion(parent, grand)) return null;
     if (isStored(node, parent, grand)) {
-      if (framed || (named ? kind !== 'location' : node.property.type === 'Identifier')) return null;
+      if (framed || (named && kind !== 'location')) return null;
+      if (!named && node.property.type === 'Identifier')
+        return parent.type === 'AssignmentExpression' && parent.operator === '=' ? guardReceiver(node, source, lineStarts) : null;
       return wrapReceiver(node.object);
     }
     if (isHelperArgument(node, parent, grand)) return null;   // `__vt$loc(window.location)`, one pass ago
@@ -554,10 +569,12 @@ function collect(ast, source, options) {
   // there — `new __vt$top(top).Foo()` — constructs the *helper*; parentheses keep it a member read.
   const constructed = new Set();
   let counters = new Set();
+  const lineStarts = new Set();
   (function visit(node, parent, grand) {
     // The closures inside `__vt$ref(…)` are this pass's own output and name the binding on purpose.
     if (isHelperCall(node, '__vt$ref')) return;
-    const edit = decide(node, parent, grand, {...options, source, counters});
+    if (node.type === 'ExpressionStatement') lineStarts.add(node.start);
+    const edit = decide(node, parent, grand, {...options, source, counters, lineStarts});
     if (edit) {
       if (constructed.has(node)) {
         if (edit.text !== undefined) edit.text = '(' + edit.text + ')';

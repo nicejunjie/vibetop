@@ -185,3 +185,18 @@ test('a malformed sibling is ignored rather than folded',()=>{
   assert.equal(parseMirrorPair('  '+good+'  ').name,'theme','and a pair is still parseable with the jar\'s padding');
   assert.equal(parseMirrorPair(good).type,'cw','the type is kept, because which copies are writes is a format question');
 });
+
+test('a page on another address of the site is told what it may read, and nothing else', () => {
+  const { cookiesForAsker, scriptWithCookies } = require('./native-cookie.cjs');
+  const made = over => ({ key: 'token', value: 'a;b', domain: 'shop.example', path: '/', secure: true, sameSite: 'none', hostOnly: false, ...over });
+  const names = (cookies, asker) => cookiesForAsker(cookies, asker, { sid: 's1' }).map(line => parseMirrorPair(line)).map(c => c.name + '=' + c.value);
+  assert.deepEqual(names([made()], 'https://www.shop.example'), ['token=a;b']);
+  assert.deepEqual(names([made()], 'https://other.example'), [], 'another site');
+  assert.deepEqual(names([made()], 'https://notshop.example'), [], 'a name that only ends the same');
+  assert.deepEqual(names([made({ httpOnly: true }), made({ hostOnly: true }), made({ path: '/h5' })], 'https://www.shop.example'), []);
+  assert.deepEqual(names([made()], null), [], 'nobody known to have asked');
+  const text = (body, copies = ['x=1']) => scriptWithCookies(Buffer.from(body), copies).toString();
+  assert.equal(text('go()'), 'self.__vt$cookies&&self.__vt$cookies(["x=1"]);go()');
+  assert.match(text('/* c */\n"use strict";go()'), /^"use strict";self/);
+  assert.doesNotMatch(text('go("use strict")'), /^"use strict"/);
+});

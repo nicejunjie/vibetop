@@ -120,7 +120,7 @@
    *                    something else is asking for a different kind of request, and
    *                    the shim will use it verbatim.
    */
-  function createFetchShim({realm, url, parse, Credentials, resourceType} = {}) {
+  function createFetchShim({realm, url, parse, Credentials, resourceType, cookies} = {}) {
     if (!realm || typeof realm.resolve !== 'function') throw new Error('the fetch shim needs a realm');
     if (typeof url !== 'function') throw new Error('the fetch shim needs a proxy-URL builder');
     if (!Credentials || typeof Credentials.include !== 'number') throw new Error('the fetch shim needs the credential modes');
@@ -186,6 +186,15 @@
       return ours && ours.destUrl ? ours.destUrl : realm.siteAddress(realm.resolve(String(value)));
     }
 
+    // Cookies an answer from another address of the site set for this page (`gateway.cjs`'s `tellAsker`).
+    // `fetch` hands them over before the page sees the answer. An XHR has many ways to tell the page it
+    // is done, in any order, so those are looked at when the page reads `document.cookie`.
+    const TOLD = 'x-vt-cookies';
+    const tell = value => { if (value && cookies) try { cookies.take(JSON.parse(decodeURIComponent(value))); } catch { /* not ours */ } };
+    const withCookies = answer => cookies ? answer.then(response => { tell(response && response.headers && response.headers.get(TOLD)); return response; }) : answer;
+    const waiting = new Set();
+    if (cookies) cookies.onRead(() => { for (const look of waiting) look(); });
+
     /**
      * Install over a `globals`-like object. Returns what was patched and what was not,
      * for the same reason `dom-urls.js` does: a shim that silently failed to wrap
@@ -205,16 +214,16 @@
           const streaming = streamBody(asRequest ? input : null, init);
           if (!streaming) {
             // `init` overrides the request, as it does in the browser's own `fetch(request, init)`.
-            if (asRequest) return nativeFetch.call(this, new globals.Request(request.url, input), init);
-            return nativeFetch.call(this, request.url, init);
+            if (asRequest) return withCookies(nativeFetch.call(this, new globals.Request(request.url, input), init));
+            return withCookies(nativeFetch.call(this, request.url, init));
           }
           // Reading the body makes the call asynchronous by one step, which is what the engine being
           // replaced does too; a stream that errors is the page's own error to receive, unchanged.
           const self = this;
-          return readStream(streaming).then((bytes) => (asRequest
+          return withCookies(readStream(streaming).then((bytes) => (asRequest
             ? nativeFetch.call(self, new globals.Request(request.url, requestFields(input, bytes)),
               init && Object.assign({}, init, {body: bytes}))
-            : nativeFetch.call(self, request.url, Object.assign({}, init, {body: bytes}))));
+            : nativeFetch.call(self, request.url, Object.assign({}, init, {body: bytes})))));
         };
         patched.push('fetch');
       } else skipped.push('fetch');
@@ -262,6 +271,16 @@
                 // `open` empties the header list, and the page has already filled it.
                 for (const [name, value] of record.headers) nativeHeader.call(this, name, value);
               }
+            }
+            if (cookies && typeof this.addEventListener === 'function') {
+              const look = () => {
+                if (this.readyState < 2) return;
+                waiting.delete(look);
+                // Asked only when it is there: a browser logs a refusal for a header that is not.
+                if (/^x-vt-cookies:/im.test(this.getAllResponseHeaders() || '')) tell(this.getResponseHeader(TOLD));
+              };
+              waiting.add(look);
+              this.addEventListener('loadend', look, {once: true});
             }
             return nativeSend.call(this, body);
           },

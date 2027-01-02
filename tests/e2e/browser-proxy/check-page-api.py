@@ -96,8 +96,22 @@ async def main():
             await expect(address).to_have_value('http://a.source-one.test/came?marked#below')
             await page.locator('#back').click();await expect(address).to_have_value('http://a.source-one.test/came?marked#pc')
             await page.locator('#back').click();await expect(address).to_have_value('http://a.source-one.test/came?start',timeout=10000)
+            await page.goto(config['parent']+'/app?url='+quote('http://www.vt-fixture-shop.com/came?shop',safe=''))
+            await expect(inside.locator('#came')).to_contain_text('/came?shop',timeout=10000)
+            shop=next(f for f in page.frames if f!=page.main_frame and '/came' in f.url)
+            told=await shop.evaluate("""async()=>{
+              const at='http://api.vt-fixture-shop.com/token?n=',out={},seen=()=>(document.cookie.match(/told[a-z_]*=[^;]*/g)||[]).join(' ');
+              const tag=(src)=>new Promise((done,no)=>{const s=document.createElement('script');s.src=src;s.onload=done;s.onerror=no;document.head.append(s)});
+              await tag(at+'1');out.script=window.tokenSeen;out.after=seen();
+              out.fetch=await fetch(at+'2',{credentials:'include'}).then(seen);
+              const ask=(n,how)=>new Promise((done,no)=>{const x=new XMLHttpRequest;x.onerror=no;how(x,done);x.open('GET',at+n);x.withCredentials=true;x.send()});
+              out.xhr=await ask(3,(x,done)=>{x.onreadystatechange=()=>{if(x.readyState===4)done(seen())}});
+              out.load=await ask(4,(x,done)=>{x.onload=()=>done(seen())});
+              document.cookie='told=; Domain=vt-fixture-shop.com; Max-Age=0';out.removed=seen();
+              return out}""")
+            assert told=={'script':['told=1',True],'after':'told=1','fetch':'told=2','xhr':'told=3','load':'told=4','removed':''},told
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','markup parsed aside','cookie accessor','fragment while loading']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','markup parsed aside','cookies from the API host','cookie accessor','fragment while loading']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

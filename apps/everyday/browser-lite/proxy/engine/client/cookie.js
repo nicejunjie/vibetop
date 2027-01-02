@@ -228,6 +228,7 @@
     }
 
     const memory=new Map();
+    let beforeRead=null;   // answers that have arrived and were not looked at yet (`fetch-shim.js`)
     let lastRaw=null;
 
     // Fold the physical jar into the page's view. The raw string is remembered because
@@ -277,7 +278,21 @@
       if(dirty)lastRaw=null;
     }
 
+    // Copies the door hands this page with an answer from another address of its site (`native-cookie.cjs`'s
+    // `cookiesForAsker`). They go into the page's view alone: a reload is given the whole jar anyway.
+    function take(copies) {
+      for(const pair of [].concat(copies||[])) {
+        const entry=parseJar(pair);
+        if(!entry||sessionId&&entry.sid!==sessionId||!domainMatches(host,entry.domain))continue;
+        const held=memory.get(entry.name);
+        if(held&&held.lastAccessed>entry.lastAccessed)continue;
+        if(expired(entry,now()))memory.delete(entry.name);
+        else memory.set(entry.name,memoryOf(entry,entry.syncKey));
+      }
+    }
+
     function read() {
+      if(beforeRead)beforeRead();
       sync();
       const stamp=now(),visible=[];
       for(const cookie of memory.values())if(!expired(cookie,stamp))visible.push(cookie.name+'='+cookie.value);
@@ -348,7 +363,7 @@
       return{patched:['document.cookie'],skipped:[]};
     }
 
-    const shim={read,write,remove,sync,patch,keyFor,readJar:nativeGet};
+    const shim={read,write,remove,sync,take,onRead(look){beforeRead=look;},patch,keyFor,readJar:nativeGet};
     Object.defineProperty(shim,'cookie',{enumerable:true,get:read,set:value=>write(String(value))});
     return shim;
   }

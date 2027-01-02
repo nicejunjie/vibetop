@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_773 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_775 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -796,6 +796,8 @@ _773 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: a busy page lost requests to the home router, garbled `<meta charset=utf-8>`, and a live stream taken for an ad](#browser-lite-a-busy-page-lost-requests-to-the-home-router-garbled-meta-charsetutf-8-and-a-live-stream-taken-for-an-ad)
 - [Browser Lite: the ad blocker's empty answer held pages for 30 seconds](#browser-lite-the-ad-blockers-empty-answer-held-pages-for-30-seconds)
 - [Browser Lite: a page's own HTML cleaner put the site's addresses back](#browser-lite-a-pages-own-html-cleaner-put-the-sites-addresses-back)
+- [Browser Lite: a cookie set by a site's API host never reached the page that asked](#browser-lite-a-cookie-set-by-a-sites-api-host-never-reached-the-page-that-asked)
+- [Browser Lite: `a[k] = v` could navigate around Lite](#browser-lite-ak-v-could-navigate-around-lite)
 
 <!-- END TOC -->
 
@@ -28854,3 +28856,38 @@ already. Its default policy is used only where the site allows no other.
 page receives them, not as text: XML is not HTML, and its text pass would have to be a second one.
 
 Check: `html-sink.test.js`, `check-page-api.py` (markup parsed aside), shown to fail without the fix.
+
+## Browser Lite: a cookie set by a site's API host never reached the page that asked
+
+**Symptom.** aliexpress.com showed its header and footer and no products.
+
+**Cause.** The page on `www` signs each call with a cookie, `_m_h5_tk`, that the API on `acs` set with the answer before. In a
+browser both hosts share it at once. In Lite each host is an address of its own, the door's copies lay where the page cannot read
+them (and were withheld for that reason, `askedFromElsewhere`), and the page got the site's cookies only when it was loaded. So
+every signed call was refused (`FAIL_SYS_ILLEGAL_ACCESS`).
+
+**Fix.** The door tells the page that asked, before its next line runs (`native-cookie.cjs`, `cookiesForAsker`): for a `<script>` as
+a line before the script's text, for `fetch` and XHR in the header `x-vt-cookies`. Only cookies that page may read: its site's
+domain, `path=/`, not HttpOnly; who asked is the browser's own `Referer`/`Origin`. Such a script is `no-store`, or a cached copy
+would set an old value again. An XHR tells the page it is done in many ways and any order, so its header is looked at when the page
+reads `document.cookie`.
+
+**Not covered.** A cookie that comes with a picture, a redirect on the way, or from a frame of another host of the site.
+
+Check: `native-cookie.test.cjs`, `check-page-api.py` (cookies from the API host).
+
+## Browser Lite: `a[k] = v` could navigate around Lite
+
+**Symptom.** shopee.com.br ended on the browser's own error page: its frame had asked `https://shopee.com.br/` directly.
+
+**Cause.** `rewrite-js.cjs` left a write through a key that is a plain name as written, for speed. Shopee's guard script runs an
+interpreter of its own that keeps object, key and value in registers: `A6[CC] = Ai` with a window, `"location"` and an address.
+
+**Fix.** Such a write asks the key: `(k==="location"?__vt$win(a):a)[k] = v`. In compiled code that is free (19 ms and 19 ms for 65
+million writes); in the interpreter 13 %, where a call would be 58 %. A line that starts with it gets `void 0,` first: one that
+starts with `(` would go on from a line before it that has no semicolon. `m[i][j] = v` stays as written.
+
+**Not ours.** Shopee still does not work: the same script loads the page again and again. It is a guard against changed browsers,
+and we do not work around those.
+
+Check: `engine/rewrite-js.test.js`, `engine/rewrite-js-behaviour.test.js`.

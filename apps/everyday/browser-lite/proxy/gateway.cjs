@@ -102,7 +102,7 @@ const {upstreamHeaders, responseHeaders, requestDescriptor} = require('./native-
 // Both directions of the cookie mirror for the native path: the `__Host-s|…` copies the jar's
 // new cookies become on their way to the tab, and the `__Host-c|`/`__Host-cw|` copies the page
 // wrote become a fold on their way to the jar (`native-cookie.cjs`).
-const {serverSyncCookies, clientSyncCopies} = require('./native-cookie.cjs');
+const {serverSyncCookies, clientSyncCopies, cookiesForAsker, scriptWithCookies} = require('./native-cookie.cjs');
 // The native door's own WebSocket answer: dial the site, hand the tab its `101`, then pipe.
 // Not the request path — a socket has no body to rewrite (`native-websocket.cjs`).
 const {relayUpgrade} = require('./native-websocket.cjs');
@@ -704,6 +704,17 @@ class BrowserGateway {
     const challenge = !descriptor.iframe && result.redirectTo && this.redirectChallenge(req,{
       windowId,status:result.statusCode,location:result.redirectTo,from:parsed.destUrl,body:body||Buffer.alloc(0)});
     if (challenge) { result.statusCode = 303; result.headers.location = challenge; }
+    // Into the jar; what of it the tab is told comes below, and first what the asking page needs at once.
+    // aliexpress.com's shop front signs each call with a cookie its API host set on the one before.
+    const stored = jar && jarHost && result.headers?.['set-cookie']
+      ? [].concat(jar._set(parsed.destUrl,cookies.acceptable(result.headers['set-cookie']),false) || []) : [];
+    const told = stored.length && this.registry.isRealm && askedFromElsewhere(req.headers) ? cookiesForAsker(stored,reqOrigin,{sid:this.session.id}) : [];
+    let tellAsker = null;
+    if (told.length && req.headers['sec-fetch-dest'] === 'script' && result.kind === 'script' && result.body) {
+      result.body = scriptWithCookies(result.body,told);
+      result.headers['content-length'] = String(result.body.length);
+      result.headers['cache-control'] = 'no-store';   // run again from a cache, it would set them again
+    } else if (told.length && req.headers['sec-fetch-dest'] === 'empty' && req.headers.origin) tellAsker = told;
     // A rewritten body goes back to the tab compressed as well as it arrived at the door.
     //
     // The pipeline undoes the site's `Content-Encoding` to read the text and answers plain
@@ -741,8 +752,6 @@ class BrowserGateway {
     // transform runs (`installCors`).
     let syncCookies = [];
     if (jar && jarHost) {
-      const stored = result.headers && result.headers['set-cookie']
-        ? jar._set(parsed.destUrl,cookies.acceptable(result.headers['set-cookie']),false) : [];
       // A **document** gets the jar's whole answer rather than this response's lines, because the
       // tab's copy of a cookie is a cache of this store and this response is the one moment the
       // door can refill it. A site sends `Set-Cookie` for what it wants *changed*, not for what the
@@ -756,7 +765,7 @@ class BrowserGateway {
       // plain browser sees three, and where the engine being replaced sees three. A subresource keeps
       // the narrow answer — it is the same document asking again, and a page's hundred images are
       // not each owed a copy of the jar.
-      const news = new Set([].concat(stored || []).map(cookie => cookie?.key)), sid = this.session.id;
+      const news = new Set(stored.map(cookie => cookie?.key)), sid = this.session.id;
       const held = result.kind === 'page' ? cookies.readable(parsed.destUrl,{hostname:jarHost}) : stored;
       syncCookies = [...serverSyncCookies(held.filter(cookie => news.has(cookie?.key)),{sid}),
         ...serverSyncCookies(held.filter(cookie => !news.has(cookie?.key)),{sid,type:'ss'})];
@@ -776,6 +785,11 @@ class BrowserGateway {
       // The old engine's rule, whose `ctx.isPage` is what this pipeline calls kind `page`.
       document:result.kind === 'page' || descriptor.iframe || descriptor.eventSource,
     });
+    if (tellAsker) {
+      headers['x-vt-cookies'] = encodeURIComponent(JSON.stringify(tellAsker));
+      const exposed = headers['access-control-expose-headers'];
+      headers['access-control-expose-headers'] = exposed ? exposed + ', x-vt-cookies' : 'x-vt-cookies';
+    }
     // Diagnostics only (`VT_BROWSER_DIAGNOSTICS=1`), and the sibling of the egress's
     // `Browser upstream` line: when a site answers badly, the status names the request but
     // not the reason — Google's `$rpc` 404 reads as a routing failure until you see it says
