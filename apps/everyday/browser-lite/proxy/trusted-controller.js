@@ -39,13 +39,14 @@
       this.pending=null;this.serverState=null;this.expired=true;
     }
     retry() {
-      if(!this.pending)return this.open(this.state?.url||this.lastRequestedUrl);
+      if(!this.pending)return this.open(this.state?.url||this.lastRequestedUrl,{revisit:true});
       // A navigation asked for while this answer is on its way owns the next
       // activation; showing the old page now would take over its history slot.
       const sequence=this.sequence;
       return this.enqueue(async()=>{const state=await this.recover();if(state?.entry && sequence===this.sequence)this.activate(state);});
     }
-    async open(url) {
+    // `revisit`: Back, Forward and Reload, which tell the site what led here the first time.
+    async open(url,{revisit=false}={}) {
       this.lastRequestedUrl=url;
       const sequence=++this.sequence;
       return this.enqueue(async()=>{
@@ -53,7 +54,7 @@
         await this.recover();
         const identity=this.serverState?{tabId:this.serverState.tabId,epoch:this.serverState.epoch+1}:{tabId:this.tabId,epoch:1};
         const opener=this.openerIndex();
-        const state=await this.command('open',{url,...identity,...(Number.isInteger(opener) && opener>=0?{opener}:{})});this.serverState=state;
+        const state=await this.command('open',{url,...identity,...(revisit?{revisit}:{}),...(Number.isInteger(opener) && opener>=0?{opener}:{})});this.serverState=state;
         if(sequence===this.sequence)this.activate(state,{fresh:true});
       });
     }

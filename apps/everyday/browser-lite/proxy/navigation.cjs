@@ -15,7 +15,7 @@ class NavigationTransactions {
    if(record.expires<=this.now() && record.state!=='DISPATCHING')this.cancel(id);
   }
  }
- capture({url,method='GET',body=Buffer.alloc(0),contentType='',sourceOrigin,tabId,epoch,initiatorOrigin=sourceOrigin,crossSiteRedirect=false,redirectCount=0,originTaint='same-origin'}) {
+ capture({url,method='GET',body=Buffer.alloc(0),contentType='',sourceOrigin,tabId,epoch,initiatorOrigin=sourceOrigin,crossSiteRedirect=false,redirectCount=0,originTaint='same-origin',referer=null}) {
   this.collect();
   url=upstreamUrl(url).href;
   if(!['GET','HEAD','POST'].includes(method) || !Buffer.isBuffer(body)
@@ -30,7 +30,7 @@ class NavigationTransactions {
   if(owned.length>=this.maxPerTab || owned.reduce((bytes,record)=>bytes+record.body.length,body.length)>this.maxBytesPerTab)throw new Error('Too many pending navigations in this tab');
   if(['GET','HEAD'].includes(method) && body.length)throw new Error('Unexpected navigation body');
   const challenge=crypto.randomBytes(32).toString('base64url');
-  const record={challenge,url,method,body:Buffer.from(body),contentType,sourceOrigin,tabId,epoch,initiatorOrigin,crossSiteRedirect,redirectCount,originTaint,
+  const record={challenge,url,method,body:Buffer.from(body),contentType,sourceOrigin,tabId,epoch,initiatorOrigin,crossSiteRedirect,redirectCount,originTaint,referer,
    expires:this.now()+this.ttl,state:'CAPTURED'};
   this.pending.set(challenge,record);this.bytes+=body.length;
   return challenge;

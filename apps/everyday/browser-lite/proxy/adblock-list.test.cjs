@@ -35,3 +35,14 @@ test('a lookalike that merely ends in a block label is not caught',()=>{
   // Trailing dot and case are normalised.
   assert.equal(blocks('DoubleClick.Net.'),true);
 });
+
+test('a tracker\'s own site opens, with its own files; the same host in another page is an ad',()=>{
+  const {BrowserGateway}=require('./gateway.cjs');
+  const door={tabTokens:new Map([['own',{origin:'https://amplitude.com'}],['news',{origin:'https://news.example'}]])};
+  const isAd=(url,tab,{type='',mode='no-cors'}={})=>BrowserGateway.prototype.isAd.call(door,{headers:{'sec-fetch-mode':mode}},{destUrl:url,windowId:'context~'+tab,resourceType:type});
+  assert.equal(isAd('https://amplitude.com/','news',{mode:'navigate'}),false,'a link to it is a visit');
+  assert.equal(isAd('https://amplitude.com/','news',{mode:'navigate',type:'i'}),true,'a frame of it is not');
+  assert.equal(isAd('https://cdn.amplitude.com/app.js','own'),false);
+  assert.equal(isAd('https://cdn.amplitude.com/app.js','news'),true);
+  assert.equal(isAd('https://ib.adnxs.com/x','own'),true,'other trackers stay blocked there');
+});

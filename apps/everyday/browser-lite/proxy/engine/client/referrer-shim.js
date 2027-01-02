@@ -82,6 +82,8 @@
       // the same answer the rule already gives for a value that names no proxied page.
       try{ours=parse(raw);}catch{ours=null;}
       if(ours&&ours.destUrl)return ours.destUrl;
+      // A page reached from another site came through Lite's toolbar; the door knows from where.
+      if(shim.arrived)return shim.arrived;
       // A frame of another site is told its embedder's origin and nothing else, and the door told
       // this frame whose that is. An embed checks it before it agrees to play.
       try{const page=shim.embedder;return page&&page.original&&new URL(raw).origin===new URL(page.physical).origin?page.original+'/':'';}
@@ -101,7 +103,7 @@
     // this shim is standing in front of.
     // `embedder` is the page around a frame of another site (`{physical, original}`). The bridge
     // fills it in from its own config, which arrives after this bundle.
-    const shim={read,patch,embedder:null,raw:()=>native.get.call(document)};
+    const shim={read,patch,embedder:null,arrived:'',raw:()=>native.get.call(document)};
     return shim;
   }
 

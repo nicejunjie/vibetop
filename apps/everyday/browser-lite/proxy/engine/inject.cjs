@@ -100,6 +100,9 @@ function injectScripts(html, urls, after = '') {
     // first — and otherwise at the end of head.
     const first = [...childTags(text, head.end, headEnd)].find(tag => tag.name === 'script');
     at = first ? first.start : headEnd;
+    // tumblr.com's blogs write their first scripts ahead of `<head>`, and those run first of all.
+    const early = tags.find(tag => tag.name === 'script' && tag.start < head.start);
+    if (early) at = early.start;
   } else {
     const html5 = tags.find(tag => tag.name === 'html');
     // A fragment gets it at the very front — of its content: a script before the doctype makes the

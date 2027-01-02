@@ -57,6 +57,7 @@ const DOCUMENTS=[
   ['a head with a page script','<html><head><script src="app.js"></script></head><body>x</body></html>'],
   ['a head with a link, then a script','<html><head><link rel=stylesheet href=a.css><script src=app.js></script></head><body>x</body></html>'],
   ['no head at all','<html><body><script src=app.js></script></body></html>'],
+  ['a script ahead of the head','<!DOCTYPE html><script>var first=location</script><!DOCTYPE html><html><head><script src=app.js></script></head><body>x</body></html>'],
   ['a fragment','<div>a</div>'],
   ['uppercase','<HTML><HEAD><SCRIPT src=app.js></SCRIPT></HEAD><BODY>y</BODY></HTML>'],
   ['a commented-out script','<html><head><!-- <script src=old.js></script> --><script src=app.js></script></head><body>z</body></html>'],

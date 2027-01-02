@@ -364,7 +364,7 @@
     tab.historyBusy=true;const generation=tab.historyGeneration||0;
     // The server may have forgotten this tab since its last heartbeat (a proxy
     // restart): take the same step once more in a new session, as go() does.
-    const openTarget=url=>tab.controller.open(url).catch(error=>{
+    const openTarget=url=>tab.controller.open(url,{revisit:true}).catch(error=>{
       if(!error.reset||generation!==(tab.historyGeneration||0))throw error;
       tab.controller.expire();if(tab.targetPosition)tab.targetPosition.sequence=tab.controller.sequence+1;
       return tab.controller.open(url);

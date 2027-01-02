@@ -177,6 +177,8 @@ function isGoogleHost(host) {
 function answerOriginCors(req, res) {
   if (req.headers.origin) res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
 }
+// A page's address without its fragment, which neither a request nor a referrer carries.
+const pageKey = address => String(address).replace(/#.*/, '');
 function deny(res, code = 403) {
   if(process.env.VT_BROWSER_DIAGNOSTICS==='1')console.error('Browser request denied',code,new Error().stack.split('\n')[2]?.trim());
   if (res.writeHead) { res.writeHead(code, {'Cache-Control':'no-store'}); res.end('Browser request unavailable'); }
@@ -222,7 +224,7 @@ class BrowserGateway {
     this.controls=new ControlLedger({perform:(command,body)=>{
       const tab=this.tabs.get(body.tabId),lease=this.registry.scope?.getStore()?.authorization?.lease;
       if(this.ingressIdentity && tab && tab.lease!==lease)throw new Error('Browser session mismatch');
-      if(command==='open')return this.open(body.url,{tabId:body.tabId,epoch:body.epoch,opener:body.opener});
+      if(command==='open')return this.open(body.url,{tabId:body.tabId,epoch:body.epoch,opener:body.opener,revisit:body.revisit===true});
       if(command==='approve')return this.approveNavigation(body.challenge,{tabId:body.tabId,epoch:body.epoch});
       if(command==='close')return this.closeTab({tabId:body.tabId,epoch:body.epoch});
       throw new Error('Unknown browser command');
@@ -411,7 +413,7 @@ class BrowserGateway {
         config.resourceKey=registry.realms.resourceKey(req.vtRealm.context).toString('base64url');
       }
       const tab=registry.isRealm && this.tabTokens.get(String(params.get('windowId')||'').split('~')[1]);
-      if(tab && !config.nested && tab.physical==='https://'+req.headers.host)config.navigation={tabId:tab.tabId,epoch:tab.epoch,...(tab.opener!==undefined?{opener:tab.opener}:{})};
+      if(tab && !config.nested && tab.physical==='https://'+req.headers.host)config.navigation={tabId:tab.tabId,epoch:tab.epoch,...(tab.opener!==undefined?{opener:tab.opener}:{}),referrer:tab.referers.get(pageKey(document))||''};
       const parent=registry.isRealm && registry.realm(params.get('parent'));
       if(parent && authorizeChild(parent,req.vtRealm))config.messageParent={physical:parent.physical,original:parent.origin};
       // YouTube's feed ads and a directly opened video's pre-roll are inlined in
@@ -652,8 +654,17 @@ class BrowserGateway {
     // brought no referer — a link under `Referrer-Policy: no-referrer`, a redirect — still has a
     // source the door itself recorded, and the old engine's hook names that (`installHooks`'s
     // `dispatch`: `vtNavigation.sourceOrigin + '/'`), so this does too rather than saying nothing.
-    const referer = req.headers.referer ? refererSite(req.headers,this.registry,parsed.destUrl)
-      : (req.vtNavigation?.sourceOrigin ? req.vtNavigation.sourceOrigin + '/' : null);
+    //
+    // A page the toolbar opened arrives with the toolbar's own address as its referer. What the site
+    // is told is the page the link was on, which the door noted when it let the tab leave there; for
+    // Back and Reload it is what the site was told the first time. ebay.com/help/sr sends a visitor
+    // without one back to the start page.
+    const referer = req.vtNavigation ? req.vtNavigation.referer || null : refererSite(req.headers,this.registry,parsed.destUrl);
+    const tab = !descriptor.iframe && req.headers['sec-fetch-mode'] === 'navigate' && this.tabTokens.get(String(windowId||'').split('~')[1]);
+    if (tab && tab.physical === physical) {
+      const key=pageKey(parsed.destUrl);tab.referers.delete(key);tab.referers.set(key,referer);
+      if(tab.referers.size>200)tab.referers.delete(tab.referers.keys().next().value);
+    }
     const pipeline = this.nativeServe || (options => createNativeServe({
       engine:createNativeEngine({url,fetch:this.nativeUpstream.fetch}),
       inject:this.nativeInject,cache:this.rewriteCache,
@@ -682,6 +693,8 @@ class BrowserGateway {
       const importer = urls.parseProxyUrl(req.headers.referer);
       if (importer && importer.destUrl === parsed.destUrl && urls.parseResourceType(importer.resourceType).isWorkerModule) return deny(res);
     }
+    // The site's own wish not to be named to others. Its header is replaced on the way to the tab.
+    if (tab && result.kind === 'page') tab.quiet = /(^|,)\s*(no-referrer|same-origin)\s*$/i.test(String(result.headers?.['referrer-policy'] || ''));
     const challenge = !descriptor.iframe && result.redirectTo && this.redirectChallenge(req,{
       windowId,status:result.statusCode,location:result.redirectTo,from:parsed.destUrl,body:body||Buffer.alloc(0)});
     if (challenge) { result.statusCode = 303; result.headers.location = challenge; }
@@ -915,6 +928,15 @@ class BrowserGateway {
     res.writeHead(posted?307:302,{'Location':target,'Cache-Control':'no-store','Referrer-Policy':'strict-origin-when-cross-origin'});res.end();
     return true;
   }
+  isAd(req,parsed) {
+    const url=webUrl(parsed.destUrl);
+    if(!adblock.blocks(new URL(url).hostname))return false;
+    // Every page is a frame to the browser here, so `Sec-Fetch-Dest` cannot tell the page from a
+    // frame in it; the address's own type can.
+    if(req.headers['sec-fetch-mode']==='navigate' && !urls.parseResourceType(parsed.resourceType).isIframe)return false;
+    const tab=this.tabTokens.get(String(parsed.windowId||'').split('~')[1]);
+    return !(tab && site(tab.origin)===site(url));
+  }
   applyPrefs(prefs) {
     this.adblock=!!(prefs&&prefs.adblock);
     // The engine reads this off the session to decide whether to strip YouTube
@@ -976,11 +998,13 @@ class BrowserGateway {
     if(!this.partitionJars.has(key))this.partitionJars.set(key,this.cookieStore.get('partition:'+key));
     return this.partitionJars.get(key);
   }
-  open(destination,{sourceOrigin=null,tabId=crypto.randomUUID(),epoch=1,execution=null,crossSiteRedirect=false,redirectCount=0,originTaint='same-origin',opener=undefined}={}) {
+  open(destination,{sourceOrigin=null,tabId=crypto.randomUUID(),epoch=1,execution=null,crossSiteRedirect=false,redirectCount=0,originTaint='same-origin',opener=undefined,referer=null,revisit=false}={}) {
     const now = Date.now();
     for (const [key,value] of this.tickets) if (value.expires < now) this.tickets.delete(key);
     if ([...this.tickets.values()].filter(entry=>entry.tabId!==tabId).length >= 128) throw new Error('Too many pending pages');
     let options={},prepared;
+    // Back, Forward and Reload name the page that led here the first time, as a browser does.
+    if(revisit)referer=this.tabs.get(tabId)?.referers.get(pageKey(destination))||null;
     if(this.registry.isRealm) {
       if(!Number.isSafeInteger(epoch)||epoch<1||typeof tabId!=='string'||tabId.length>128)throw new Error('Invalid tab');
       const prior=this.tabs.get(tabId);
@@ -990,7 +1014,7 @@ class BrowserGateway {
       options={context,windowId:this.registry.realms.contextToken(context)+'~'+token};
       const lease=this.registry.scope.getStore()?.authorization?.lease||null;
       if(this.ingressIdentity && prior && prior.lease!==lease)throw new Error('Browser session mismatch');
-      const tab={tabId,epoch,token,lease,origin:new URL(destination).origin,physical:this.registry.register(destination,context)};
+      const tab={tabId,epoch,token,lease,referers:prior?.referers||new Map(),origin:new URL(destination).origin,physical:this.registry.register(destination,context)};
       // A popup tab: the UI's frame number of its opener, so the popup's page
       // can find window.opener before its scripts run. A navigation the page
       // itself makes (opener===undefined) keeps the last one.
@@ -1010,7 +1034,7 @@ class BrowserGateway {
       for(const [key,items] of this.admissions){const live=items.filter(item=>item.tabId!==tabId);if(live.length)this.admissions.set(key,live);else this.admissions.delete(key);}
     }
     const ticket = crypto.randomBytes(32).toString('base64url');
-    this.tickets.set(ticket,{url,sourceOrigin,execution,tabId,epoch,crossSiteRedirect,redirectCount,originTaint,lease:prepared?.tab.lease,host:target.host,expires:now+120000});
+    this.tickets.set(ticket,{url,referer,revisit,sourceOrigin,execution,tabId,epoch,crossSiteRedirect,redirectCount,originTaint,lease:prepared?.tab.lease,host:target.host,expires:now+120000});
     return {entry:target.origin+'/__vt/entry?ticket='+ticket,origin:target.origin,url:destination,tabId,epoch};
   }
   approveNavigation(challenge,{tabId,epoch}) {
@@ -1018,7 +1042,7 @@ class BrowserGateway {
     if(!tab || tab.epoch!==epoch || !record)throw new Error('Stale navigation');
     const owner={tabId,epoch,sourceOrigin:tab.origin};
     const ticket=this.navigations.approve(challenge,owner);
-    return this.open(record.url,{sourceOrigin:record.initiatorOrigin,crossSiteRedirect:record.crossSiteRedirect,redirectCount:record.redirectCount,originTaint:record.originTaint,tabId,epoch:epoch+1,execution:{ticket,owner}});
+    return this.open(record.url,{referer:record.referer,sourceOrigin:record.initiatorOrigin,crossSiteRedirect:record.crossSiteRedirect,redirectCount:record.redirectCount,originTaint:record.originTaint,tabId,epoch:epoch+1,execution:{ticket,owner}});
   }
   // A redirect that takes a tab's own document to another origin: the address the browser is sent
   // to instead, or null when it may follow the redirect itself. One within the tab's origin (login
@@ -1037,12 +1061,17 @@ class BrowserGateway {
       const bodiless=['GET','HEAD'].includes(method),source=req.vtNavigation?req.vtNavigation.sourceOrigin:tab.origin;
       const challenge=this.navigations.capture({url:destination,method,body:bodiless?Buffer.alloc(0):body,
         contentType:bodiless?'':req.headers['content-type']||'',
+        referer:this.redirectReferer(tab.referers.get(pageKey(from)),destination),
         sourceOrigin:tab.origin,tabId:tab.tabId,epoch:tab.epoch,initiatorOrigin:source,
         crossSiteRedirect:!!req.vtNavigation?.crossSiteRedirect||!sameSite(from,destination),
         redirectCount:(req.vtNavigation?.redirectCount||0)+1,
         originTaint:redirectTaint(req.vtNavigation?.originTaint||'same-origin',source,from,destination)});
       return tab.physical+'/__vt/navigation?id='+challenge;
     } catch {return tab.physical+'/__vt/navigation-error';}
+  }
+  // The referrer survives a redirect, cut to its origin when it goes to another site.
+  redirectReferer(referer,destination) {
+    try{return !referer||new URL(referer).origin===new URL(destination).origin?referer||null:new URL(referer).origin+'/';}catch{return null;}
   }
   closeTab({tabId,epoch}) {
     const tab=this.tabs.get(tabId);if(!tab || tab.epoch!==epoch)throw new Error('Stale tab');
@@ -1051,11 +1080,11 @@ class BrowserGateway {
     for(const [key,items] of this.admissions){const live=items.filter(item=>item.tabId!==tabId);if(live.length)this.admissions.set(key,live);else this.admissions.delete(key);}
     return {closed:true};
   }
-  async captureNavigation(req,res,parsed,tab) {
+  async captureNavigation(req,res,parsed,tab,more={}) {
     try {
       const body=await this.bodyBudget.read(req,this.navigations.maxBytesPerTab);
       const challenge=this.navigations.capture({url:parsed.destUrl,method:req.method,body,
-        contentType:req.headers['content-type']||'',sourceOrigin:tab.origin,tabId:tab.tabId,epoch:tab.epoch});
+        contentType:req.headers['content-type']||'',referer:tab.quiet?null:refererSite(req.headers,this.registry,parsed.destUrl),sourceOrigin:tab.origin,tabId:tab.tabId,epoch:tab.epoch,...more});
       // The challenge page is served here, on the destination's realm, rather
       // than after a 303 to the tab's own realm: one round trip less on every
       // cross-site link. The toolbar accepts it from any realm of this user.
@@ -1299,7 +1328,7 @@ class BrowserGateway {
       if(this.registry.isRealm) {
         const key=new URL(entry.url).href;
         for(const [url,items] of this.admissions){const live=items.filter(item=>item.expires>Date.now());if(live.length)this.admissions.set(url,live);else this.admissions.delete(url);}
-        this.admissions.set(key,[...(this.admissions.get(key)||[]),{sourceOrigin:entry.sourceOrigin,execution:entry.execution,tabId:entry.tabId,epoch:entry.epoch,crossSiteRedirect:entry.crossSiteRedirect,redirectCount:entry.redirectCount,originTaint:entry.originTaint,expires:Date.now()+120000}]);
+        this.admissions.set(key,[...(this.admissions.get(key)||[]),{referer:entry.referer,revisit:entry.revisit,sourceOrigin:entry.sourceOrigin,execution:entry.execution,tabId:entry.tabId,epoch:entry.epoch,crossSiteRedirect:entry.crossSiteRedirect,redirectCount:entry.redirectCount,originTaint:entry.originTaint,expires:Date.now()+120000}]);
       }
       const headers={'Location':entry.url,'Cache-Control':'no-store','Referrer-Policy':'strict-origin-when-cross-origin'};
       if(!this.ingressIdentity)headers['Set-Cookie']=`${this.cookieName}=${this.authority.sign('auth',86400)}; Domain=${this.registry.domain}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${this.registry.protocol === 'https:' ? '; Secure' : ''}`;
@@ -1344,12 +1373,12 @@ class BrowserGateway {
         }
       } catch {}
       // Ad blocker (network): refuse a known ad/tracker host so the subresource
-      // never loads. Subresources only -- a top-level document navigation is
-      // left alone -- and never a Google-owned host (adblock.blocks guards the
+      // never loads. The page the user opened is left alone, with what it loads
+      // from its own site (amplitude.com is a site as well as a tracker), and never a Google-owned host (adblock.blocks guards the
       // whole Google family, so the carried session and YouTube video survive).
-      if (this.adblock && !upgrade && req.headers['sec-fetch-dest'] !== 'document') {
+      if (this.adblock && !upgrade) {
         try {
-          if (adblock.blocks(new URL(webUrl(parsed.destUrl)).hostname)) {
+          if (this.isAd(req,parsed)) {
             // An empty answer, not a network error: a page's CORS request (YouTube
             // asks doubleclick for an ad ID) gets the headers it needs to read it.
             const headers = {'Cache-Control': 'no-store'};
@@ -1401,6 +1430,11 @@ class BrowserGateway {
             if(tab.physical===physical)tabOwnNavigation=true;
             else return this.captureNavigation(req,res,parsed,tab);
           }
+          // A link that names no referrer (`rel="noreferrer"`, `Referrer-Policy: no-referrer`) leaves for
+          // another site with nothing to prove its page by. The address holds this tab's own secret and
+          // the toolbar still has to approve, so it may go, as a stranger: another site's cookies rules.
+          else if(auth && !source && !req.headers.referer && req.method==='GET' && req.headers['sec-fetch-site']==='same-site' && tab && leaseOk && tab.physical!==physical)
+            return this.captureNavigation(req,res,parsed,tab,{crossSiteRedirect:true});
           else return deny(res);
         }
         let grant=null;

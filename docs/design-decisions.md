@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_765 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_766 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -788,6 +788,7 @@ _765 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [The first row blurred under the status bar until a reload: our own recovery caused it](#the-first-row-blurred-under-the-status-bar-until-a-reload-our-own-recovery-caused-it)
 - [Browser Lite: nine faults found by using the top 100 sites instead of loading them](#browser-lite-nine-faults-found-by-using-the-top-100-sites-instead-of-loading-them)
 - [Browser Lite: the helper made for ChatGPT got us refused elsewhere, and its crash switched certificate checks off](#browser-lite-the-helper-made-for-chatgpt-got-us-refused-elsewhere-and-its-crash-switched-certificate-checks-off)
+- [Browser Lite: no referrer on Back, a dead `noreferrer` link, and sites our own ad blocker closed](#browser-lite-no-referrer-on-back-a-dead-noreferrer-link-and-sites-our-own-ad-blocker-closed)
 
 <!-- END TOC -->
 
@@ -28685,3 +28686,23 @@ its CONNECT answer (`X-VT-TLS: helper`) which tunnels those are, and only they a
 
 **Lesson.** One request per way proved nothing: apnews.com refused one, and half an hour later the other. Take turns and repeat.
 And a changed `tunnel-pool-patch.cjs` needs a new version number in its marker, or a build that reuses the engine keeps the old one.
+
+## Browser Lite: no referrer on Back, a dead `noreferrer` link, and sites our own ad blocker closed
+
+**Symptom (2027-01-01, top 100 sweep).** ebay.com: search the help pages, open a result, Back shows the help start page and
+the results are gone. Links with `rel="noreferrer"` to another site opened nothing (403). amplitude.com and mixpanel.com stayed
+blank. Tumblr blogs threw `__vt$loc is not defined`.
+
+**Cause.**
+- Back, Forward and Reload in Lite open the address anew through the toolbar, so the site got no `Referer`. eBay sends such a
+  visitor to the start page, in any browser. A link to another site went the same way and lost its referrer too.
+- The door took a navigation without a referrer for one it could not place.
+- The ad blocker spared "documents" by `Sec-Fetch-Dest: document`. In Lite every page is a frame, so no page ever was one.
+- Tumblr writes scripts before `<head>`; the runtime went in front of the first script *in* the head.
+
+**Fix.** The door notes per tab which referrer each page was fetched with, sends the same one again on Back, Forward and Reload
+(`revisit`), and hands it to the page as `document.referrer`. It is the door's own note, so a page cannot invent one. A
+`noreferrer` link goes through the toolbar's approval like any other, and counts as coming from another site. The ad blocker
+goes by the address's own type and spares a site's own files on its own pages. Checks: `check-referrer.py`.
+
+**Rejected.** Storing the referrer in the page's history entry: the page writes that, and could name any site it likes.

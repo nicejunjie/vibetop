@@ -13,6 +13,7 @@
     Object.defineProperty(window, 'cookieStore', {configurable: true, enumerable: true, get: () => store});
   } catch {}
   delete window.__vtBrowserConfig;
+  if(config.navigation?.referrer && window.__vtClient?.referrer)window.__vtClient.referrer.arrived=config.navigation.referrer;
   if(config.messageParent && window.__vtClient?.referrer)window.__vtClient.referrer.embedder=config.messageParent;
   // The engine seam (docs/plans/browser-lite-engine.md, "Decoupling the page code"):
   // the hammerhead path aliases it to the engine object (extra-url-attrs.js, the file

@@ -401,6 +401,16 @@ const source = http.createServer(async (req,res) => {
   if (req.url.startsWith('/feed')) {res.setHeader('Content-Type','text/html');res.end(`<!doctype html><meta name=viewport content="width=device-width"><title>feed</title><h1>Feed</h1><div id="rows"></div>
     <script>if(location.search.includes('own'))history.scrollRestoration='manual';if(location.search.includes('listen'))addEventListener('message',e=>{window.heard=e.data;},true);
     setTimeout(()=>{document.querySelector('#rows').innerHTML=Array.from({length:60},(_,i)=>'<p style="height:60px"><a id="a'+i+'" href="/feed-item?'+i+'">row '+i+'</a></p>').join('');},700)</script>`);return;}
+  if (req.url.startsWith('/came')) { // What the site is told about the page before, and what its script reads.
+    const quiet=req.url.includes('quiet');
+    res.writeHead(200,{'Content-Type':'text/html','Cache-Control':'no-store',...(quiet?{'Referrer-Policy':'same-origin'}:{})});
+    res.end('<!doctype html><title>came</title><p id="came">'+[req.url,req.headers.referer||'-',req.headers['sec-fetch-site']||'-'].join(' ')+' </p>'
+      +'<script>came.append(document.referrer||"-")</script><a id="near" href="/came?near">near</a> <a id="far" href="http://b.source-two.test/came?far">far</a>'
+      +' <a id="hush" rel="noreferrer" href="http://b.source-two.test/came?hush">hush</a> <a id="quiet" href="http://b.source-two.test/came?quiet">quiet</a>'
+      +' <a id="hop" href="http://a.source-one.test/hop-came">hop</a>');
+    return;
+  }
+  if (req.url==='/hop-came') {res.writeHead(302,{Location:'http://b.source-two.test/came?hop'});res.end();return;}
   if (req.url.startsWith('/refreshed')) {res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>there</title><p id="there">'+req.headers.host+req.url.replace('&','&amp;')+'</p>');return;}
   if (req.url === '/frames-redirect') {res.writeHead(302,{Location:'http://b.source-two.test/frames-plain?name=redirected'});res.end();return;}
   if (req.url.startsWith('/frames-plain?')) {

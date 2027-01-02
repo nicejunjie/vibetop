@@ -52,8 +52,9 @@ test('the site is told which page asked, in the addresses it is written in',()=>
     'only the origin across sites, which is what `strict-origin-when-cross-origin` sends');
   assert.equal(asked().referer,undefined,
     'a referer Lite cannot place names no page the site has seen, so it gets nothing rather than a realm address');
-  assert.equal(asked({referer:'https://shop.example/cart',headers:{referer:undefined}}).referer,undefined,
-    'and a request that wrote no referer does not acquire one');
+  const again=revisit=>asked({referer:'https://shop.example/cart',navigation:{sourceOrigin:null,revisit},headers:{'sec-fetch-site':'same-site'}});
+  assert.equal(again(true)['sec-fetch-site'],'same-origin','Back repeats what the first visit said');
+  assert.equal(again(false)['sec-fetch-site'],'none');
 });
 
 test('the site is told who is asking, in the currency it wrote its allow-list in',()=>{

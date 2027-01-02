@@ -143,7 +143,7 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   // The referring page, in the site's currency, whenever the tab named one. `null` — the door
   // could not place the referer — travels as no header, which is what a page with
   // `Referrer-Policy: no-referrer` sends and the answer no hot-link rule misreads.
-  if (header(headers, 'referer') && referer) out.referer = referer;
+  if (referer) out.referer = referer;
   // The requester's own origin, in the site's currency, whenever the tab said one (or is a
   // navigation POST, which the old engine also gives an origin to). A tainted navigation —
   // one that crossed a site on the way here — is `null`, because the tab really has stopped
@@ -171,7 +171,11 @@ function upstreamHeaders({headers = {}, cookie = null, referer = null, destinati
   // content. Measured against a header echo the same day: `same-site` through the door where the
   // same browser, going direct, sends nothing at all.
   if (out['sec-fetch-site']) {
-    if (navigation && navigation.sourceOrigin === null) out['sec-fetch-site'] = 'none';
+    if (navigation && navigation.sourceOrigin === null) {
+      out['sec-fetch-site'] = 'none';
+      // Back and Reload repeat the first visit's answer.
+      if (navigation.revisit && referer) try { out['sec-fetch-site'] = navigationFetchSite(null, new URL(referer).origin, new URL(destination).origin); } catch {}
+    }
     else if (reqOrigin && reqOrigin !== 'null') {
       try {
         out['sec-fetch-site'] = navigationFetchSite(navigation, reqOrigin, new URL(destination).origin);
