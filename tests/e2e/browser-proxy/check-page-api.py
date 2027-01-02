@@ -61,6 +61,9 @@ async def main():
             waited=await frame.evaluate("""()=>['cors-allow','cors-deny'].map(path=>{const x=new XMLHttpRequest;
               try{x.open('GET','http://b.source-two.test/'+path,false);x.send();return x.status}catch(e){return e.name}})""")
             assert waited==[200,'NetworkError'],waited
+            hopped=await frame.evaluate('''()=>new Promise(done=>{const x=new XMLHttpRequest;x.open('GET','http://b.source-two.test/cors-hop');
+              x.onload=()=>done(x.status);x.onerror=()=>done('error');x.send()})''')
+            assert hopped==200,hopped
             jar=await frame.evaluate("""()=>{document.cookie='first=1';const d=Object.getOwnPropertyDescriptor(Document.prototype,'cookie');
               Object.defineProperty(document,'cookie',{configurable:true,get:()=>d.get.call(document),set:v=>d.set.call(document,v)});
               document.cookie='second=2';return document.cookie}""")
@@ -73,7 +76,7 @@ async def main():
             await page.locator('#back').click();await expect(address).to_have_value('http://a.source-one.test/came?marked#pc')
             await page.locator('#back').click();await expect(address).to_have_value('http://a.source-one.test/came?start',timeout=10000)
             await browser.close()
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','cookie accessor','fragment while loading']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['style text','throwaway frame','timing list','impossible addresses','synchronous request','redirected request','cookie accessor','fragment while loading']}))
     finally:
         if proc.returncode is None:
             proc.terminate()

@@ -28808,8 +28808,11 @@ with and sometimes without the ad blocker.
 - When a page opens many connections at once the home router refuses every new one, each within 3 ms, for one to three seconds.
   The egress went through four addresses in 20 ms and gave up, and the page got a broken request. What was refused is now asked
   again after 0.4, 0.9 and 1.7 s (`egress.cjs`, `attempt`). Measured on cbsnews.com: 13 of 13 refused requests got through.
+- The pieces of that video are redirected from Google to CBS's server. WebKit sends such a request with `Origin: null`, as the
+  standard says, and without `Sec-Fetch-*`, and the door refused it: no video on iPhone. A GET or HEAD like that is now known by
+  its Referer, when that is a page of this session (`gateway.cjs`, `gate`); Chromium's was already judged by it.
 
 **Rejected.** Fewer connections at once: 30 were open when it happened, far below what a browser opens. A site that really
 refuses now takes 3 s to say so.
 
-Check: `egress.test.cjs`, `adblock-list.test.cjs`, `engine/request-path.test.js`.
+Check: `egress.test.cjs`, `adblock-list.test.cjs`, `engine/request-path.test.js`, `check-page-api.py` (redirected request).

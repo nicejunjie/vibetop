@@ -71,6 +71,8 @@ const source = http.createServer(async (req,res) => {
     res.setHeader('Content-Type','text/html');res.end(`<!doctype html><h1>Chain child</h1><script>parent.postMessage({ready:location.href},'http://a.source-one.test');addEventListener('message',e=>{e.source.postMessage({kind:Array.isArray(e.data)?'tag':e.data.kind},e.origin);});</script>`);return;
   }
   if (req.url === '/api' || req.url.startsWith('/cors')) {
+    if (req.url === '/cors-hop') {res.writeHead(302,{Location:'http://c.source-three.test/cors-any','Access-Control-Allow-Origin':'*'});res.end();return;}
+    if (req.url === '/cors-any') res.setHeader('Access-Control-Allow-Origin','*');
     if (req.url === '/cors-allow') res.setHeader('Access-Control-Allow-Origin','http://a.source-one.test');
     res.setHeader('Content-Type','application/json');
     res.end(JSON.stringify({site:own,cookie:req.headers.cookie || ''}));return;

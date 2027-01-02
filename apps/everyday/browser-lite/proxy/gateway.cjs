@@ -1442,7 +1442,10 @@ if(r.ok)setTimeout(()=>parent.postMessage({type:'vibetop-browser-kept',tabId:${J
       if(this.registry.isRealm && !upgrade && urls.parseResourceType(parsed.resourceType).isAjax
         && !Object.keys(req.headers).some(name=>name.startsWith('sec-fetch-')) && !/text\/html/i.test(req.headers.accept||'')) {
         let own=false;try{own=new URL(req.headers.referer).origin===physical;}catch{}
-        const from=!own && ['GET','HEAD'].includes(req.method) && req.headers.origin && req.headers.origin!==physical && this.registry.original(req.headers.origin);
+        // Nor does it with a request a second site redirected to a third (the pieces of cbsnews.com's live
+        // video). That one's `Origin` is `null`, as the standard has it, and the Referer names the page.
+        const asker=req.headers.origin==='null' ? req.headers.referer : req.headers.origin;
+        const from=!own && ['GET','HEAD'].includes(req.method) && asker && req.headers.origin && req.headers.origin!==physical && this.registry.original(asker);
         if(own ? auth : from)Object.assign(req.headers,{'sec-fetch-mode':'cors','sec-fetch-dest':'empty','sec-fetch-site':own?'same-origin':'same-site'});
       }
       if(this.registry.isRealm) {

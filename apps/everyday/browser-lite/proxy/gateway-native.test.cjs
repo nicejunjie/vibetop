@@ -666,6 +666,7 @@ describe('a request the native engine answers',{timeout:25000},()=>{
     assert.equal((await ask(typed('a'),{referer:null})).status,403,'and without it nobody is known to have');
     assert.equal((await ask(typed('a'),{referer:'https://elsewhere.example/'})).status,403);
     assert.equal((await ask(typed('a'),{referer:'https://elsewhere.example/',origin:'https://elsewhere.example'})).status,403,'an Origin that is no page of this session');
+    assert.equal((await ask(typed('a'),{referer:'https://elsewhere.example/',origin:'null'})).status,403,'nor a Referer that is none, after a redirect');
     assert.equal((await ask(typed('a'),{referer:page.location,bare:'text/html,*/*'})).status,403,
       'a browser too old for the headers navigates bare as well, and a page is not data');
     assert.equal((await ask(new URL(page.location),{referer:page.location})).status,403,'nor is an address that does not say it is');
