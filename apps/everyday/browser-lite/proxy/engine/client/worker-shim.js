@@ -212,7 +212,7 @@
       if (typeof value !== 'string') return value;    // Symbols and friends: the native call refuses them
       const ours = read(value);
       if (ours && ours.destUrl) return value;
-      if (!isProxiable(value)) return value;          // a data: dependency stays data:
+      if (!isProxiable(value) || realm.placeable && !realm.placeable(value)) return value;   // a data: dependency stays data:
       return url(realm.resolve(value), {resourceType: scriptType});
     }
 

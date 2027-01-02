@@ -169,6 +169,9 @@
       // read a realm document cannot virtualise at runtime). Without it a page that composes
       // `origin + '/api/log'` asks the door for a realm host as if it were a site, and the door has no
       // session to find in it — measured as YouTube's `att/log` POST, answered 400.
+      // The native call refuses what no browser can place (globo.com's player asks for `https://` and
+      // counts on the error); resolved, it was the page's own address and came back as a page.
+      if (realm.placeable && !realm.placeable(raw)) return {url: raw, destination: raw, credentials, input};
       const resolved = realm.resolve(raw);
       // `blob:` and `data:` are read by the browser itself; no door can answer them, and the codec would
       // drop the scheme and ask for what is left.

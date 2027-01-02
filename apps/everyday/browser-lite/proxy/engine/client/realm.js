@@ -166,6 +166,7 @@
 
     /** Whether a browser could place `value` at all; `resolve` answers where the page is when not. */
     function placeable(value){
+      if(value===null||value===undefined||value==='')return true;
       try{new URL(String(value),baseHref()||siteHref());return true;}catch{return false;}
     }
 
@@ -194,6 +195,7 @@
     }
 
     function assign(value,info={}) {
+      if(!placeable(value)&&typeof DOMException==='function')throw new DOMException("'"+value+"' is not a valid URL.",'SyntaxError');
       return move(new URL(resolve(value)),info);
     }
 

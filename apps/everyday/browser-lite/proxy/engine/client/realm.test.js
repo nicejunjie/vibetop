@@ -201,10 +201,10 @@ test('a realm is built from a destination, and says what it was not given', () =
   assert.throws(() => { const r = createRealm({ destination: 'https://site.example/' }); r.navigator(() => {}); r.location.href = '/x'; }, /no proxy-URL builder/);
 });
 
-test('an unparseable value leaves the page where it is', () => {
+test('an unparseable value is refused and leaves the page where it is', () => {
   const { realm: instance, sent } = realm();
-  instance.assign('http://');
-  assert.equal(sent.length, 0, 'a browser would not navigate either, and the realm does not throw at the caller');
+  assert.throws(() => instance.assign('http://'), { name: 'SyntaxError' }, 'as a browser does');
+  assert.equal(sent.length, 0);
   assert.equal(instance.destination, DESTINATION);
 });
 

@@ -1438,10 +1438,12 @@ if(r.ok)setTimeout(()=>parent.postMessage({type:'vibetop-browser-kept',tabId:${J
       // WebKit sends no Fetch Metadata with a synchronous XHR, and the Referer it does send is the
       // browser's own word that this realm's document asked. Not for a navigation, which a browser
       // too old for the headers would also send bare: that one asks for `text/html`.
-      if(this.registry.isRealm && !upgrade && auth && urls.parseResourceType(parsed.resourceType).isAjax
+      // From another site's page (intel.com reading its image host) it is the `Origin` that says who asks.
+      if(this.registry.isRealm && !upgrade && urls.parseResourceType(parsed.resourceType).isAjax
         && !Object.keys(req.headers).some(name=>name.startsWith('sec-fetch-')) && !/text\/html/i.test(req.headers.accept||'')) {
         let own=false;try{own=new URL(req.headers.referer).origin===physical;}catch{}
-        if(own)Object.assign(req.headers,{'sec-fetch-mode':'cors','sec-fetch-dest':'empty','sec-fetch-site':'same-origin'});
+        const from=!own && ['GET','HEAD'].includes(req.method) && req.headers.origin && req.headers.origin!==physical && this.registry.original(req.headers.origin);
+        if(own ? auth : from)Object.assign(req.headers,{'sec-fetch-mode':'cors','sec-fetch-dest':'empty','sec-fetch-site':own?'same-origin':'same-site'});
       }
       if(this.registry.isRealm) {
         let parent=false;try{parent=new URL(req.headers.referer).origin===this.parentOrigin;}catch{}

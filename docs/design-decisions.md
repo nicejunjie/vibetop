@@ -28782,6 +28782,12 @@ moment later, and its `postMessage` must be translated however the page calls it
   is now where the browser keeps it (`cookie.js`, `patch`).
 - avast.com writes `location.hash='pc'` while it loads. A browser counts that as the same stop; the toolbar's list added one.
   A fragment that changed before `load` and before any touch now takes the entry's place (`document-history.js`, `reconcile`).
+- globo.com's player asks for the address `https://` and counts on the browser refusing it. The shims resolved it to the page's
+  own address and the player got a page. What no browser can place is now handed over as written (`realm.placeable`), and the
+  browser refuses it; `location = 'https://'` throws, as it does there.
+- intel.com reads from its image host with a synchronous request and showed small pictures in Safari: WebKit sends no
+  `Sec-Fetch-*` with those, and the door let them pass only on the page's own address. Another site's page is now known by its
+  `Origin`, for GET and HEAD (`gateway.cjs`, `gate`).
 
 **Rejected.** Reading it off the browser's `history.length` (a replacement does not grow it): removing a frame shrinks it a
 moment later, and a real step then looked like none (`check-history-boundaries.py` caught it).

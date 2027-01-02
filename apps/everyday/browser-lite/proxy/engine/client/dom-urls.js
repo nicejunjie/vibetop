@@ -258,6 +258,7 @@
       if (value === '') return realm.site || realm.location.href;
       const ours = read(value);
       if (ours && ours.destUrl) return ours.destUrl;
+      if (realm.placeable && !realm.placeable(value)) return value;
       // Markup nobody rewrote (an XML document, a frame the page wrote into) resolves against
       // this realm's host, which stands for the site's.
       const resolved = realm.resolve(value);
@@ -301,6 +302,8 @@
       const ours = read(value);
       if (ours && ours.destUrl) return value;
       if (!isProxiable(value)) return value;
+      // `https://` and the like are for the browser to refuse. Resolved, it was this page's own address.
+      if (realm.placeable && !realm.placeable(value)) return value;
       return url(realm.resolve(value), typeOptions(where, element));
     }
 
