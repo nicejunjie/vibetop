@@ -569,6 +569,20 @@ describe('a request the native engine answers',{timeout:25000},()=>{
       'and the tab is handed a permission naming the address it is actually on: '+served.headers['access-control-allow-origin']);
   });
 
+  test('the ad blocker fails what a page asks for itself, and gives scripts an empty answer',async()=>{
+    const page=await door.open('/'),origin='https://'+page.host;
+    const at=(url,resourceType)=>new URL(registry.scope.run({authorization},()=>gateway.url(url,{context:mainContext(SITE),resourceType,credentials:1})));
+    gateway.applyPrefs({adblock:true});
+    try {
+      const refused=await door.get(at('https://dpm.demdex.net/id?d_ver=2','a'),{referer:page.location,origin,fetch:true});
+      assert.equal(refused.status,403);
+      assert.equal(refused.headers['access-control-allow-origin'],undefined,'so the browser calls onerror, which Adobe\'s library waits for');
+      const id=await door.get(at('https://googleads.g.doubleclick.net/pagead/id','a'),{referer:page.location,origin,fetch:true});
+      assert.equal(id.status,204,'YouTube asks for this every two minutes');assert.equal(id.headers['access-control-allow-origin'],origin);
+      assert.equal((await door.get(at('https://dpm.demdex.net/x.js','s'),{referer:page.location,script:true})).status,204);
+    } finally {gateway.applyPrefs({adblock:false});}
+  });
+
   test('a credentialed cross-realm POST survives its credentialless preflight and the CSRF check at the site',async()=>{
     // Two independent walls stood between a realm page and a credentialed cross-origin POST,
     // and the deployed door showed both on 2026-12-30 (Google's `clients6` widgets retried

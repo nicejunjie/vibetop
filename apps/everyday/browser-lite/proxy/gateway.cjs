@@ -1417,8 +1417,12 @@ if(r.ok)setTimeout(()=>parent.postMessage({type:'vibetop-browser-kept',tabId:${J
       if (this.adblock && !upgrade) {
         try {
           if (this.isAd(req,parsed)) {
-            // An empty answer, not a network error: a page's CORS request (YouTube
-            // asks doubleclick for an ad ID) gets the headers it needs to read it.
+            // What a page asks for by `fetch` or XHR fails, as with every ad blocker sites know. An empty
+            // answer is neither data nor an error: Adobe's visitor library waited 30 s on it, and
+            // foxnews.com's player with it. YouTube asks for its ad ID every two minutes and is content
+            // with nothing; so are scripts and pictures, where a failure brings up "turn off your blocker".
+            if (req.headers['sec-fetch-mode'] === 'cors' && req.headers['sec-fetch-dest'] === 'empty'
+              && !new URL(webUrl(parsed.destUrl)).pathname.startsWith('/pagead/id')) return deny(res);
             const headers = {'Cache-Control': 'no-store'};
             if (req.headers.origin) Object.assign(headers, {'Access-Control-Allow-Origin': req.headers.origin,
               'Access-Control-Allow-Credentials': 'true', 'Vary': 'Origin'});

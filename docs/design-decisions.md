@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_771 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_772 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -794,6 +794,7 @@ _771 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [Browser Lite: 180 cookies pushed our own login out, and look-alike objects that native functions refuse](#browser-lite-180-cookies-pushed-our-own-login-out-and-look-alike-objects-that-native-functions-refuse)
 - [Browser Lite: a cookie banner that came back every time, and Back caught on a `#` the page added itself](#browser-lite-a-cookie-banner-that-came-back-every-time-and-back-caught-on-a-the-page-added-itself)
 - [Browser Lite: a busy page lost requests to the home router, garbled `<meta charset=utf-8>`, and a live stream taken for an ad](#browser-lite-a-busy-page-lost-requests-to-the-home-router-garbled-meta-charsetutf-8-and-a-live-stream-taken-for-an-ad)
+- [Browser Lite: the ad blocker's empty answer held pages for 30 seconds](#browser-lite-the-ad-blockers-empty-answer-held-pages-for-30-seconds)
 
 <!-- END TOC -->
 
@@ -28816,3 +28817,20 @@ with and sometimes without the ad blocker.
 refuses now takes 3 s to say so.
 
 Check: `egress.test.cjs`, `adblock-list.test.cjs`, `engine/request-path.test.js`, `check-page-api.py` (redirected request).
+
+## Browser Lite: the ad blocker's empty answer held pages for 30 seconds
+
+**Symptom.** On foxnews.com the video player started without what the page should hand it ("omniture did not return after 5
+seconds").
+
+**Cause.** Adobe's visitor library asks `dpm.demdex.net/id`. The ad blocker answered `204` with nothing in it. The library takes
+a `200` or an error; on a 204 it does neither and waits out its own 30 seconds, and so does all that waits for it.
+
+**Fix.** What a page asks for by `fetch` or XHR from a blocked host now fails (403 without CORS, `onerror` in the page), as with
+any ad blocker sites are tested with. YouTube's `/pagead/id`, asked every two minutes, keeps the empty answer; so do scripts and
+pictures, where a failure is what "turn off your ad blocker" walls look for.
+
+**Not ours.** In Playwright's Linux WebKit that player still sticks, in a plain browser too, about every second time: the first
+`play()` of its autoplay test stays pending. Chromium plays it. Not tried on an iPhone.
+
+Check: `gateway-native.test.cjs`.
