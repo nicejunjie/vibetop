@@ -270,3 +270,14 @@ test('a script that is its own address is still a script', () => {
   for (const same of ['data:text/javascript,go()', 'data:application/json,{}', 'data:text/javascript,%E0%A4%A'])
     assert.equal(load(same), `<script type="module" src="${same}"></script>`);
 });
+
+test('a refresh is a navigation, whichever order its attributes come in', () => {
+  const url = value => 'P(' + value + ')';
+  assert.equal(rewriteHtml('<meta http-equiv="Refresh" content="0; url=/a?b=1&amp;c=2">', {url}), '<meta http-equiv="Refresh" content="0; url=P(/a?b=1&amp;c=2)">');
+  assert.equal(rewriteHtml("<META content='0;url=/a' HTTP-EQUIV=refresh>", {url}), "<META content='0;url=P(/a)' HTTP-EQUIV=refresh>");
+  assert.equal(rewriteHtml('<meta http-equiv=refresh content=0;url=/a>', {url}), '<meta http-equiv=refresh content=0;url=P(/a)>');
+  for (const same of ['<meta http-equiv="refresh" content="30">', '<meta name="description" content="0;url=/a">', '<meta http-equiv="Content-Type" content="text/html">'])
+    assert.equal(rewriteHtml(same, {url}), same);
+  const kept = rewriteHtml('<meta http-equiv="refresh" content="0;url=/a">', {url, keep: true});
+  assert.equal(rewriteHtml(kept, {url: value => value, restore: true}), '<meta http-equiv="refresh" content="0;url=/a">');
+});

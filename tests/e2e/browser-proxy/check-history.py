@@ -137,6 +137,22 @@ async def main():
             await page.locator('#back').click()
             await expect(page.locator('#address')).to_have_value('http://c.source-three.test/history')
             await expect(frame.locator('#route')).to_have_text('{"route":0}')
+            # Back between fragments moves `:target`, which some pages build their tabs on.
+            await child.evaluate('''()=>{
+                for(const id of ['tab-a','tab-b']){const e=document.createElement('span');e.id=id;document.body.prepend(e);}
+                window.target=()=>document.querySelector(':target')?.id??null;window.moves=[];
+                for(const name of ['popstate','hashchange'])addEventListener(name,e=>moves.push(name+' '+target()+' '+location.hash));
+                location.hash='tab-a';}''')
+            await expect(page.locator('#address')).to_have_value('http://c.source-three.test/history#tab-a')
+            await child.evaluate("()=>{location.hash='tab-b';}")
+            await expect(page.locator('#address')).to_have_value('http://c.source-three.test/history#tab-b')
+            await page.wait_for_timeout(200);await child.evaluate('()=>{moves.length=0;scrollTo(0,300);}')
+            for where,button in (('tab-a','#back'),('','#back'),('tab-a','#forward'),('tab-b','#forward')):
+                await page.locator(button).click()
+                await expect(page.locator('#address')).to_have_value('http://c.source-three.test/history'+(where and '#'+where))
+                await page.wait_for_timeout(150)
+                seen=await child.evaluate('()=>({target:target(),moves:moves.splice(0)})')
+                assert seen=={'target':where or None,'moves':[name+' '+(where or 'null')+' '+(where and '#'+where) for name in ('popstate','hashchange')]},seen
             # Bounded history keeps the latest entries without native joint pushes.
             native_length=await page.evaluate('history.length')
             await child.evaluate("""()=>{for(let i=0;i<60;i++)history.pushState({route:i},'',location.href);}""")
@@ -148,7 +164,7 @@ async def main():
             await page.screenshot(path=f'/tmp/vt-history-{engine}.png')
             assert page.url.startswith(config['parent']+'/app?')
             assert not errors,errors
-            print(json.dumps({'engine':engine,'status':'PASS','checks':['SPA push/replace','toolbar and site back/forward','unsaved draft and document identity','interleaved tabs','structured clone and errors','rapid traversal','auto/manual scroll','fragment reconciliation']}))
+            print(json.dumps({'engine':engine,'status':'PASS','checks':['SPA push/replace','toolbar and site back/forward','unsaved draft and document identity','interleaved tabs','structured clone and errors','rapid traversal','auto/manual scroll','fragment reconciliation','fragment target']}))
             await browser.close()
     finally:
         if proc.returncode is None:

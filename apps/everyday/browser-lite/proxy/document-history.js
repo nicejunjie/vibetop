@@ -44,7 +44,7 @@
     const replace=history.replaceState,rawReplace=native.historyReplaceState;
     const dispatch=native.dispatchEvent,Pop=window.PopStateEvent,Hash=window.HashChangeEvent;
     const scroll=window.scrollTo.bind(window),raf=window.requestAnimationFrame.bind(window);
-    const documentId=uuid();let entries=[],index=0,sequence=0,restoreGeneration=0;
+    const documentId=uuid();let entries=[],index=0,sequence=0,restoreGeneration=0,touched=0;
     const maxEntries=50;let extraDepth=0;
     function read(id=uuid()) {return {id,url:originalUrl(location.href),physical:location.href,state:clone(history.state),x:scrollX,y:scrollY,restoration:history.scrollRestoration};}
     entries.push(read());
@@ -86,12 +86,43 @@
     if('navigation' in window)try{delete window.navigation;if('navigation' in window)Object.defineProperty(window,'navigation',{configurable:true,value:undefined});}catch{}
     Object.defineProperty(history,'length',{configurable:true,get:()=>extraDepth+entries.length});
     native.addEventListener.call(document,'click',()=>saveScroll(),true);
+    // The browser's own events for the fragment step in `retarget`; the page gets ours instead.
+    let retargets=0;
+    for(const name of ['popstate','hashchange'])native.addEventListener.call(window,name,event=>{
+      if(!retargets||!event.isTrusted)return;
+      event.stopImmediatePropagation();
+      if(name==='hashchange')retargets--;
+    },true);
+    // replaceState leaves `:target` where it was, and pages build tabs and lightboxes on it alone.
+    // Only a fragment navigation moves it, so go there first and put state and address on top.
+    function retarget(physical) {
+      const from=new URL(location.href),to=new URL(physical);
+      if(from.hash===to.hash)return;
+      from.hash=to.hash='';if(from.href!==to.href)return;
+      const x=scrollX,y=scrollY;
+      retargets++;
+      try{location.replace(new URL(physical).hash?physical:physical.split('#')[0]+'#');}catch{retargets--;return;}
+      scroll({left:x,top:y,behavior:'instant'});
+    }
     native.addEventListener.call(window,'hashchange',()=>reconcile());
     native.addEventListener.call(window,'scroll',()=>{if(location.href===entries[index].physical)saveScroll();},{passive:true});
-    for(const event of ['wheel','touchstart','pointerdown','keydown'])native.addEventListener.call(window,event,()=>{restoreGeneration++;},{passive:true,capture:true});
+    for(const event of ['wheel','touchstart','pointerdown','keydown'])native.addEventListener.call(window,event,()=>{restoreGeneration++;touched++;},{passive:true,capture:true});
     return {
       documentId,
       setDepth(depth){if(Number.isSafeInteger(depth)&&depth>=0&&depth<=10000)extraDepth=depth;},
+      position(){return {entryId:entries[index].id,x:scrollX,y:scrollY};},
+      // Back to a document that has to load again: where its reader was. It is rarely tall enough
+      // yet, so keep at it while it loads, until the reader or the page itself moves it.
+      restore({x,y}) {
+        if(touched||!Number.isFinite(x)||!Number.isFinite(y))return;
+        const entry=entries[index].id,until=Date.now()+8000;let last=scrollY;
+        const step=()=>{
+          if(touched||entries[index].id!==entry||history.scrollRestoration!=='auto'||Math.abs(scrollY-last)>1)return;
+          scroll({left:x,top:y,behavior:'instant'});last=scrollY;
+          if(Date.now()<until && !(document.readyState==='complete' && Math.abs(last-y)<=1))native.setTimeout.call(window,step,100);
+        };
+        step();
+      },
       snapshot(){reconcile();return {documentId,sequence,index,entries:entries.map(({id,url})=>({id,url}))};},
       traverse({basisEntryId,targetEntryId}) {
         reconcile();
@@ -103,8 +134,9 @@
         // Replay the exact validated physical URL; regenerating it can change
         // its per-tab token or relay capability.
         if(new URL(target.physical).origin!==location.origin)throw new Error('History origin changed');
+        index=next;retarget(target.physical);
         rawReplace.call(history,target.state,'',target.physical);
-        index=next;history.scrollRestoration=target.restoration;
+        history.scrollRestoration=target.restoration;
         const beforeX=scrollX,beforeY=scrollY,desiredX=target.x,desiredY=target.y;
         announce('traverse');
         dispatch.call(window,new Pop('popstate',{state:history.state}));

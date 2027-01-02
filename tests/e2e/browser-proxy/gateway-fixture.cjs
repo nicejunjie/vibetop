@@ -384,6 +384,24 @@ const source = http.createServer(async (req,res) => {
     addEventListener('message',e=>{if(e.data==='ping '+r.name){r.pingFrom=e.origin;e.source.postMessage({report:r},'*')}});
     parent.postMessage({ready:r.name},'*');
   })()</scr`+`ipt>`;
+  // A page that moves itself on with a refresh, in every way a site can say it.
+  if (req.url.startsWith('/refresh?')) {
+    const to='http://b.source-two.test/refreshed?a=1&b=2',how=new URL(req.url,'http://x').searchParams.get('how');
+    const tag='<meta http-equiv="refresh" content="0;url='+to.replace('&','&amp;')+'">';
+    const scripted={property:"m.httpEquiv='refresh';m.content='0; url="+to+"';document.head.append(m)",
+      late:"document.head.append(m);m.setAttribute('content','0; url="+to+"');m.setAttribute('http-equiv','Refresh')",
+      markup:"document.head.insertAdjacentHTML('beforeend','<me'+"+JSON.stringify(tag.slice(3))+")"}[how];
+    res.writeHead(200,{'Content-Type':'text/html',...(how==='header'?{Refresh:'0; url='+to}:{})});
+    res.end('<!doctype html><head><title>'+how+'</title>'+(how==='tag'?tag:how==='relative'?'<meta content="0; URL=/refreshed?a=1&amp;b=2" http-equiv=refresh>':'')
+      +(scripted?'<script>const m=document.createElement("meta");'+scripted+'</script>':''));return;
+  }
+  // Fills itself after loading, as a feed does; `?own` puts itself where it wants, `?listen` has a
+  // capturing message listener, which runs before the toolbar's in a browser that keeps the order.
+  if (req.url.startsWith('/feed-item')) {res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>item</title><h1 id="item">item</h1>');return;}
+  if (req.url.startsWith('/feed')) {res.setHeader('Content-Type','text/html');res.end(`<!doctype html><meta name=viewport content="width=device-width"><title>feed</title><h1>Feed</h1><div id="rows"></div>
+    <script>if(location.search.includes('own'))history.scrollRestoration='manual';if(location.search.includes('listen'))addEventListener('message',e=>{window.heard=e.data;},true);
+    setTimeout(()=>{document.querySelector('#rows').innerHTML=Array.from({length:60},(_,i)=>'<p style="height:60px"><a id="a'+i+'" href="/feed-item?'+i+'">row '+i+'</a></p>').join('');},700)</script>`);return;}
+  if (req.url.startsWith('/refreshed')) {res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>there</title><p id="there">'+req.headers.host+req.url.replace('&','&amp;')+'</p>');return;}
   if (req.url === '/frames-redirect') {res.writeHead(302,{Location:'http://b.source-two.test/frames-plain?name=redirected'});res.end();return;}
   if (req.url.startsWith('/frames-plain?')) {
     let sent='';for await(const chunk of req)sent+=chunk;

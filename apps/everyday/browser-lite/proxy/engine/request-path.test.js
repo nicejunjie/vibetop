@@ -113,6 +113,10 @@ test('a meta declaration is read in both spellings, and only in the head', () =>
     'windows-1252');
   assert.equal(charsetFromMeta('<meta name=description content="no charset here">'), null);
   assert.equal(charsetFromMeta('<p>charset=iso-8859-1 in prose</p>'), null, 'a charset outside a tag is text');
+  const long = '<!doctype html><html><head><script>var a="<body>";' + 'x'.repeat(5000) + '</script>';
+  assert.equal(charsetFromMeta(long + '<title>t</title><meta charset="UTF-8"></head>'), 'utf-8', 'a head that opens with a long script (v.qq.com)');
+  assert.equal(charsetFromMeta(long + '</head><body><meta charset="gbk">'), null, 'past the head nobody looks');
+  assert.equal(charsetFromMeta(long + '<!-- <meta charset=gbk> --><script>"<meta charset=gbk>"</script><p>'), null);
 });
 
 test('a byte-order mark is recognised, and its absence is not an error', () => {

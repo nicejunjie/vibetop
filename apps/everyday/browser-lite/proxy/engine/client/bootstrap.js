@@ -335,7 +335,7 @@
     // context too, and "this window has no document" is not a failure of the bundle.
     // A sandboxed document has no cookies, and the browser is the one to say so.
     const cookies = globals.document && globals.origin !== 'null' ? createCookieShim({realm, document: globals.document, sessionId: session,
-      thirdParty: !!(config && config.thirdParty)}) : null;
+      thirdParty: !!(config && config.thirdParty), registrable: config ? config.registrable : undefined}) : null;
 
     // `document.referrer`, which the browser answers in realm currency: the referring page's whole
     // proxy address, session and signed capability included. The rule is Lite's own and the same on
@@ -351,7 +351,7 @@
     // rather than as a bundle that refuses to install. It answers from the realm rather than by
     // translating the raw value, so a `pushState` moves the address a page reads next
     // (`engine/client/document-uri.js`).
-    const documentUri = createDocumentUri({globals, realm, parse: codec.parseProxyUrl});
+    const documentUri = createDocumentUri({globals, realm, parse: codec.parseProxyUrl, registrable: config ? config.registrable : undefined});
 
     // What the browser remembers about how this document arrived (`engine/client/performance-shim.js`).
     // The navigation timing entry is the browser's own record of the address it navigated to — the

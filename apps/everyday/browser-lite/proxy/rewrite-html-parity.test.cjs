@@ -74,7 +74,6 @@ const AGREEMENTS=[
   '<a href="mailto:a@b.test">m</a>',
   '<a href="/x" ping="https://track.example/p" target="_blank">l</a>',
   '<a href="/x"><!-- <img src="c.png"> --></a>',
-  '<meta content="5; url=/next" http-equiv="refresh">',
   '<svg><image xlink:href="/i.svg"></image><use href="#i"></use></svg>',
 ];
 for(const html of AGREEMENTS){
@@ -84,6 +83,12 @@ for(const html of AGREEMENTS){
 }
 
 // And the rows where they do not, each with the reason it is allowed.
+test('a refresh whose address comes before `http-equiv` leaves the old engine\'s page, and not ours',()=>{
+  const html='<meta content="5; url=/next" http-equiv="refresh">';
+  assert.deepEqual(byHammerhead(html),[]);
+  assert.deepEqual(byNative(html),['/next'],'linkedin.com and pages.github.com forward this way');
+});
+
 test('`<img src>` is the client\'s in the old engine, and the scanner\'s here',()=>{
   // The old engine proxies an image's src only when the session has request-event
   // listeners — TestCafe's mocking API, which a browser never uses — so a served

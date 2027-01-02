@@ -124,13 +124,25 @@ function charsetFromMeta(html) {
   // declaration, it is a string in a page's own documentation. Both spellings count
   // — `<meta charset=x>` and the older `<meta http-equiv=Content-Type content=…>` —
   // and the first one that declares anything wins, as it does in a browser.
-  const head = String(html || '').slice(0, 4096);
-  for (const tag of head.matchAll(/<meta[^>]*>/gi)) {
-    const found = META_CHARSET.exec(tag[0]);
-    const label = found ? normalizeLabel(found[1]) : null;
+  const text = String(html || '');
+  for (const tag of text.slice(0, 4096).matchAll(/<meta[^>]*>/gi)) {
+    const label = metaLabel(tag[0]);
+    if (label) return label;
+  }
+  // Past that a browser reads on to the end of the head, and some heads open with a long script
+  // (v.qq.com declares at 4218). A script's own text is not markup.
+  for (const [tag, , name] of text.matchAll(/<!--[^]*?(?:-->|$)|<(script|style|title|noscript)\b[^]*?(?:<\/\1\s*>|$)|<\/?([a-z][^\s>/]*)[^>]*>/gi)) {
+    if (!name) continue;
+    if (!/^(?:html|head|meta|link|base|script|style|title|noscript|object)$/i.test(name) || /^<\/head/i.test(tag)) break;
+    const label = /^<meta$/i.test('<' + name) ? metaLabel(tag) : null;
     if (label) return label;
   }
   return null;
+}
+
+function metaLabel(tag) {
+  const found = META_CHARSET.exec(tag);
+  return found ? normalizeLabel(found[1]) : null;
 }
 
 function charsetFromBom(bytes) {

@@ -1,10 +1,10 @@
 (function(root,factory){
   if(typeof module==='object' && module.exports)
     module.exports=factory(require('./rewrite-css.cjs').rewriteCss,require('./rewrite-js.cjs').rewriteJs,
-      require('./srcset.cjs').splitCandidates);
+      require('./srcset.cjs').splitCandidates,require('./srcset.cjs').handleRefresh);
   else root.vibetopRewriteHtml=factory((root.vibetopRewriteCss||{}).rewriteCss,(root.vibetopRewriteJs||{}).rewriteJs,
-      (root.vibetopSrcset||{}).splitCandidates);
-})(typeof window==='object'?window:globalThis,function(rewriteCss,rewriteJs,splitCandidates){
+      (root.vibetopSrcset||{}).splitCandidates,(root.vibetopSrcset||{}).handleRefresh);
+})(typeof window==='object'?window:globalThis,function(rewriteCss,rewriteJs,splitCandidates,handleRefresh){
   'use strict';
   // HTML rewriting for the native engine: the URL-bearing attributes of a document,
   // the URLs inside `style` attributes and `<style>` bodies, and nothing else.
@@ -232,6 +232,15 @@
     return url(decodeEntities(value), where);
   }
 
+  // A document's own address, so it asks the door for what an `<a href>` asks for. Written without
+  // quotes the value would end at its first space.
+  function refreshValue(value, quote, url) {
+    const text = decodeEntities(value), held = handleRefresh(address => url(address, {tag: 'a', attribute: 'href'}), text);
+    if (held === text) return value;
+    const encoded = encodeAttributeValue(held).replace(/'/g, '&#39;');
+    return quote === '"' || quote === "'" ? encoded : encoded.replace(/\s+/g, '');
+  }
+
   // An import map is data the browser reads, but the data is addresses. Its keys are what
   // an `import` asks for, and every import in a served module asks by proxy address — so a key that
   // is an address gets that spelling (x.com maps last week's file names to this week's, and with
@@ -286,7 +295,7 @@
   // `<link href="/a" rel="import">` names an import whichever order the author wrote the two in,
   // and `<script type="module">import …</script>` says whether its body is a module whichever
   // order the two sit in. Only these tags need them today, so only they pay for walking twice.
-  const CONTEXT_ATTRIBUTES = {link: new Set(['rel', 'as']), script: new Set(['src', 'type'])};
+  const CONTEXT_ATTRIBUTES = {link: new Set(['rel', 'as']), script: new Set(['src', 'type']), meta: new Set(['http-equiv'])};
 
   // Both tables here are keyed by a name the *page* chose, so both are asked with an own-property
   // question — `CONTEXT_ATTRIBUTES.constructor` is `Object.prototype.constructor`, which is truthy and
@@ -462,7 +471,9 @@
       // around attributes reach the output as written and only a value ever changes.
       let body = html.slice(i, j), cursor = j, scan = j, end = html.length;
       const context = contextAttributes(html, j, tag);
-      const urlAttributes = hasOwn(URL_ATTRIBUTES, tag) ? URL_ATTRIBUTES[tag] : [];
+      // `<meta http-equiv="refresh" content="0; url=/next">` navigates the page like a link.
+      const refreshes = tag === 'meta' && lower(context['http-equiv']).trim() === 'refresh';
+      const urlAttributes = refreshes ? ['content'] : hasOwn(URL_ATTRIBUTES, tag) ? URL_ATTRIBUTES[tag] : [];
       const kept = restore ? keptValues(html, j) : null;
       if (framePage && tag === 'iframe') {
         const given = tagAttributes(html, j);
@@ -541,7 +552,8 @@
           scan = after; continue;
         }
         const where = {tag, attribute: name, ...context};
-        const rewritten = isStyle ? style(attribute.value, where) : rewriteAttributeValue(attribute.value, where, url);
+        const rewritten = isStyle ? style(attribute.value, where)
+          : refreshes ? refreshValue(attribute.value, html[attribute.valueStart - 1], url) : rewriteAttributeValue(attribute.value, where, url);
         body += html.slice(cursor, k) + (isStyle || rewritten === attribute.value ? '' : original(k, attribute))
           + html.slice(k, attribute.valueStart) + rewritten + html.slice(attribute.valueEnd, after);
         cursor = scan = after;

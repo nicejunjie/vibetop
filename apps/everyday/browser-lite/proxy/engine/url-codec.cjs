@@ -179,7 +179,7 @@
     if (options.reqOrigin) fields.push(encodeOrigin(options.reqOrigin));
     const descriptor = fields.join(DESCRIPTOR_SEPARATOR);
     const proxyProtocol = options.proxyProtocol || 'http:';
-    return `${proxyProtocol}//${options.proxyHostname}:${options.proxyPort}/${descriptor}/${normaliseDestination(destination)}`;
+    return `${proxyProtocol}//${options.proxyHostname}${options.proxyPort ? ':' + options.proxyPort : ''}/${descriptor}/${normaliseDestination(destination)}`;
   }
 
   // Read a proxy URL back. Returns null for anything that is not one — a plain

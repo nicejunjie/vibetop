@@ -42,7 +42,7 @@ function fakeJar(seed = '') {
   return { jar, put, get: () => [...jar].map(([name, value]) => name + '=' + value).join('; ') };
 }
 
-function harness({ seed = '', destination = 'https://site.example/a/b', sessionId = 'sess1', now = clock } = {}) {
+function harness({ seed = '', destination = 'https://site.example/a/b', sessionId = 'sess1', now = clock, registrable } = {}) {
   const store = fakeJar(seed);
   // The accessor sits on a prototype, as `cookie` sits on `Document.prototype`, so the
   // shim has to find it the way a browser's own lookup would.
@@ -52,7 +52,7 @@ function harness({ seed = '', destination = 'https://site.example/a/b', sessionI
   });
   const document = Object.create(proto);
   const realm = createRealm({ physical: HOST, destination, proxy: d => d });
-  const shim = createCookieShim({ realm, document, sessionId, now });
+  const shim = createCookieShim({ realm, document, sessionId, now, registrable });
   return { store, document, realm, shim, jar: store.jar, proto };
 }
 
@@ -288,4 +288,20 @@ test('the shim says what it is missing', () => {
   const realm = createRealm({ physical: HOST, destination: 'https://site.example/', proxy: d => d });
   assert.throws(() => createCookieShim({ realm }), /needs a document/);
   assert.throws(() => createCookieShim({ realm, document: {} }), /cookie accessor/);
+});
+
+test('a claim wider than the site is refused, as a browser refuses it: that is how pages find their own domain', () => {
+  const { shim } = harness({ destination: 'https://shop.gandi.net/en', registrable: 'gandi.net' });
+  shim.write('t=1; domain=net');
+  assert.equal(shim.read(), '', 'analytics tries `net` first and would file every later cookie there');
+  shim.write('t=1; domain=.gandi.net');
+  assert.equal(shim.read(), 't=1');
+  const suffix = harness({ destination: 'https://github.io/', registrable: '' });
+  suffix.shim.write('own=1; domain=github.io');
+  assert.equal(suffix.shim.read(), 'own=1', 'a suffix that is itself a site keeps a host-only cookie');
+  const unknown = harness({ destination: 'https://a.site.example/' });
+  unknown.shim.write('t=1; domain=example');
+  assert.equal(unknown.shim.read(), '', 'without the list, one label is never a domain');
+  unknown.shim.write('e=1; domain=; path=/');
+  assert.equal(unknown.shim.read(), 'e=1', 'an empty domain says nothing');
 });

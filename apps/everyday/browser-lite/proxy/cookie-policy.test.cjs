@@ -2,7 +2,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {hammerhead} = require('./engine.cjs');
-const {cookieView, sameSite} = require('./cookie-policy.cjs');
+const {cookieView, sameSite, registrableDomain} = require('./cookie-policy.cjs');
 const Cookies = hammerhead('session/cookies');
 function fixture() {
   const cookies = new Cookies();
@@ -16,6 +16,14 @@ test('schemeful site uses registrable domain, not physical proxy sibling', () =>
   assert.equal(sameSite('https://a.example.com', 'https://b.example.com'), true);
   assert.equal(sameSite('http://a.example.com', 'https://b.example.com'), false);
   assert.equal(sameSite('https://example.com', 'https://evil.com'), false);
+});
+test('the widest domain a site may set a cookie for', () => {
+  assert.equal(registrableDomain('shop.gandi.net'), 'gandi.net');
+  assert.equal(registrableDomain('www.bbc.co.uk'), 'bbc.co.uk');
+  assert.equal(registrableDomain('github.io'), '', 'a public suffix itself: its own host only');
+  assert.equal(registrableDomain('10.0.0.1'), undefined);
+  assert.equal(registrableDomain('[::1]'), undefined);
+  assert.equal(registrableDomain('localhost'), undefined);
 });
 test('cross-site resources only send explicit Secure SameSite=None', () => {
   const view = cookieView(fixture(), options);

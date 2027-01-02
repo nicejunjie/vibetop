@@ -87,5 +87,19 @@
     return handleUrlsSet.toString().replace(/\bSPLIT\b/g, '(' + splitCandidates.toString() + ')');
   }
 
-  return {splitCandidates, handleUrlsSet, inlineSource};
+  /**
+   * `handleRefresh(handler, value)` — the other value with an address inside it: `3; url=/next`, in
+   * `<meta http-equiv=refresh content>` and in a `Refresh` header. Read as the HTML standard does:
+   * seconds, a separator, `url=` or not, quotes or not. A bare `3` reloads the page and stays.
+   */
+  function handleRefresh(handler, value) {
+    const text = String(value);
+    const found = /^(\s*(?:\d+(?:\.[\d.]*)?|\.[\d.]*)(?:\s*[;,]\s*|\s+)(?:url\s*=\s*)?)(["']?)([\s\S]*)$/i.exec(text);
+    if (!found) return text;
+    const quoted = found[2] && found[3].includes(found[2]) ? found[3].slice(0, found[3].indexOf(found[2])) : found[3];
+    const address = quoted.trim(), target = address && handler(address);
+    return !address || target === address ? text : found[1] + target;
+  }
+
+  return {splitCandidates, handleUrlsSet, handleRefresh, inlineSource};
 });

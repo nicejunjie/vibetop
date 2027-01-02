@@ -631,7 +631,8 @@
         native.setAttribute.call(form,'target','_self');
       });
       native.addEventListener.call(window,'message',event=>{
-        if(event.source!==unwrapWindow(window.parent) || native.messageEventOriginGetter.call(event)!==config.parentOrigin)return;
+        // A listener before this one may have put the stand-in on the shared event.
+        if(unwrapWindow(event.source)!==unwrapWindow(window.parent) || native.messageEventOriginGetter.call(event)!==config.parentOrigin)return;
         const data=event.data;
         if(!data || data.type!=='vibetop-browser-control' || data.tabId!==config.navigation.tabId || data.epoch!==config.navigation.epoch)return;
         event.stopImmediatePropagation();
@@ -639,15 +640,19 @@
           nonce=data.nonce;previous='';update();
           for(const delta of queuedHistory)send({action:'history',nonce,documentId:journal.documentId,delta});queuedHistory=[];
         }else if(data.action==='depth' && data.nonce===nonce && data.documentId===journal.documentId)journal.setDepth(data.depth);
+        else if(data.action==='restore' && data.nonce===nonce && data.documentId===journal.documentId)journal.restore(data);
         else if(data.action==='traverse' && data.nonce===nonce && data.documentId===journal.documentId) {
           try{journal.traverse(data);send({action:'traversed',nonce,documentId:journal.documentId,requestId:data.requestId});}
           catch{send({action:'traversed',nonce,documentId:journal.documentId,requestId:data.requestId,failed:true});}
         }
-      });
+      },true);
       // The toolbar learns of a page-initiated navigation only when the next
       // document's bridge reports; on a slow link that is seconds of nothing.
       // beforeunload fires when the navigation starts, before any fetch.
-      native.addEventListener.call(window,'beforeunload',()=>{if(nonce)send({action:'navigating',nonce});});
+      let settle=0;
+      const scrolled=()=>{settle=0;if(nonce)send({action:'scroll',nonce,documentId:journal.documentId,...journal.position()});};
+      native.addEventListener.call(window,'scroll',()=>{if(!settle)settle=native.setTimeout.call(window,scrolled,250);},{passive:true});
+      native.addEventListener.call(window,'beforeunload',()=>{if(nonce){scrolled();send({action:'navigating',nonce});}});
       send({action:'ready'});
     }
     native.addEventListener.call(window,'load',update);

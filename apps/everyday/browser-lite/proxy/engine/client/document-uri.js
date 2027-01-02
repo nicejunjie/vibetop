@@ -102,11 +102,9 @@
   // have stored it on is not this document's; and a claim outside the site's family fails here with the
   // browser's own error rather than moving an origin the page cannot see.
   //
-  // What the check cannot be without a public-suffix list in the page bundle is *registrable*. A suffix
-  // claim has to contain a dot, which is what refuses `com` at `github.com` — the step a page walking
-  // down to its eTLD+1 takes, and which a browser refuses — but a `co.uk`-shaped public suffix of a site
-  // host is still accepted here where the browser would refuse it. Tightening that costs a PSL, not a
-  // line, and the cost of the looseness is one cookie written about a wider domain than the site has.
+  // Which claims are *registrable* the door says (`registrable`, from its public-suffix list): `com` at
+  // `github.com` and `co.uk` at a British site are refused, as a browser does. Without its word a claim
+  // has to contain a dot.
   //
   // A document that is not this one but stands on this realm's host is answered here too: an
   // `about:blank` or `srcdoc` frame the page made inherits its creator's origin and
@@ -138,7 +136,8 @@
    * - `parse`   — the codec's reader: proxy URL → `{destUrl}` for one of ours, `null` for anything
    *               else. Used for the documents that are not this one.
    */
-  function createDocumentUri({globals, realm, parse} = {}) {
+  function createDocumentUri({globals, realm, parse, registrable} = {}) {
+    const within = claimed => registrable === undefined || (!!registrable && (claimed === registrable || claimed.endsWith('.' + registrable)));
     if (!realm || !realm.destination) throw new Error('the document-uri sink needs the realm address');
     if (typeof parse !== 'function') throw new Error('the document-uri sink needs the codec reader');
     const document = globals && globals.document;
@@ -238,7 +237,7 @@
         // Nothing to check against (a realm address the URL parser would not take): the browser's own
         // rule is the only one there is.
         if (!current) return siteDomain = claimed || null;
-        if (claimed && (claimed === current || (claimed.includes('.') && current.endsWith('.' + claimed)))) {
+        if (claimed && (claimed === current || (claimed.includes('.') && current.endsWith('.' + claimed) && within(claimed)))) {
           siteDomain = claimed; return;
         }
         throw nonRegistrable();

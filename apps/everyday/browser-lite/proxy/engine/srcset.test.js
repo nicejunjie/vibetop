@@ -77,3 +77,13 @@ test('the HTML pass splits candidates with this parser, not with its own copy',(
   assert.equal(html.splitCandidates,splitCandidates,
     'two implementations of one browser rule is how two engines start serving one page differently');
 });
+
+test('handleRefresh reads the address out of a refresh, as a browser does', () => {
+  const {handleRefresh} = require('./srcset.cjs');
+  const mark = value => handleRefresh(address => '<' + address + '>', value);
+  for (const [value, wanted] of [
+    ['1;url=https://a.test', '1;url=<https://a.test>'], ['0; URL = /next?a=1;b=2 ', '0; URL = </next?a=1;b=2>'],
+    ["0;url='/a b'x", '0;url=</a b>'], ['0;/plain', '0;</plain>'], ['0 /spaced', '0 </spaced>'], ['0,url="/comma"', '0,url=</comma>'],
+    ['5', '5'], ['5;', '5;'], ['5; url=', '5; url='], ['never; url=/x', 'never; url=/x'],
+  ]) assert.equal(mark(value), wanted, value);
+});

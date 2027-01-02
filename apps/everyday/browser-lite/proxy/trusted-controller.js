@@ -10,8 +10,8 @@
     }catch{return false;}
   }
   class BrowserProxyController {
-    constructor({frame,request,onState=()=>{},onError=()=>{},onOpen=null,onHistory=()=>{},allowPopup=()=>false,onFrame=()=>{},onClose=()=>{},openerIndex=()=>undefined}) {
-      Object.assign(this,{frame,request,onState,onError,onOpen,onHistory,allowPopup,onFrame,onClose,openerIndex});this.state=null;this.serverState=null;this.sequence=0;this.approving=false;this.operations=Promise.resolve();
+    constructor({frame,request,onState=()=>{},onError=()=>{},onOpen=null,onHistory=()=>{},onScroll=()=>{},allowPopup=()=>false,onFrame=()=>{},onClose=()=>{},openerIndex=()=>undefined}) {
+      Object.assign(this,{frame,request,onState,onError,onOpen,onHistory,onScroll,allowPopup,onFrame,onClose,openerIndex});this.state=null;this.serverState=null;this.sequence=0;this.approving=false;this.operations=Promise.resolve();
       this.clientId=window.crypto.randomUUID();this.tabId=window.crypto.randomUUID();this.operation=0;this.pending=null;
       this.listener=event=>this.message(event);window.addEventListener('message',this.listener);
       this.loadListener=()=>{if(this.readyBeforeLoad)this.readyBeforeLoad=false;else this.attach();};this.frame.addEventListener?.('load',this.loadListener);
@@ -164,6 +164,9 @@
           const pending=this.traversal;this.traversal=null;clearTimeout(pending.timer);
           if(data.failed)pending.reject(new Error('The page could not go back or forward. Try again.'));else pending.resolve();
         }
+      } else if(data.type==='vibetop-browser' && data.action==='scroll') {
+        if(data.tabId===state.tabId && data.epoch===state.epoch && this.nonce && data.nonce===this.nonce && data.documentId===this.documentId
+          && typeof data.entryId==='string' && data.entryId.length<=128 && Number.isFinite(data.x) && Number.isFinite(data.y))this.onScroll(data.entryId,data.x,data.y);
       } else if(data.type==='vibetop-browser' && data.action==='history') {
         if(data.tabId===state.tabId && data.epoch===state.epoch && this.nonce && data.nonce===this.nonce
           && data.documentId===this.documentId && Number.isInteger(data.delta))this.onHistory(data.delta);

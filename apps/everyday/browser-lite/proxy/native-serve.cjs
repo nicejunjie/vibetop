@@ -36,6 +36,7 @@ const {injectScripts, dropMetaPolicy} = require('./engine/inject.cjs');
 const {decodeBody, DECODERS} = require('./native-upstream.cjs');
 const {WORKLET_PRELUDE} = require('./engine/rewrite-js.cjs');
 const {rewritePlaylist} = require('./hls-patch.cjs');
+const {handleRefresh} = require('./engine/srcset.cjs');
 
 // One turn of the event loop, as a promise.
 //
@@ -170,6 +171,11 @@ function createNativeServe({engine, inject = [], fetch, cache = null} = {}) {
         result.redirectTo = target;
       }
     }
+
+    // `Refresh: 0; url=/next` is the same move, said in a header.
+    if (upstream.headers.refresh) result.headers.refresh = handleRefresh(address => {
+      try { return engine.url(new URL(address, destination).href); } catch { return address; }
+    }, upstream.headers.refresh);
 
     // A body the pipeline does not read keeps everything it had — its bytes, its
     // `Content-Encoding`, its `Content-Range`, a video's `206` — and is never buffered:

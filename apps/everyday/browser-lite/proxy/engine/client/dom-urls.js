@@ -247,6 +247,7 @@
     // every candidate's URL and rejoins the list with its descriptors intact — the door's
     // own reading of the same attribute value.
     const splitLists = srcset && typeof srcset.handleUrlsSet === 'function' ? srcset.handleUrlsSet : null;
+    const refresh = srcset && typeof srcset.handleRefresh === 'function' ? srcset.handleRefresh : null;
 
     // What the page should see. Three shapes arrive: one of ours (the server wrote
     // it), a destination the page wrote itself, and a relative reference — which is
@@ -508,28 +509,35 @@
       const nativeSet = proto.setAttribute, nativeGet = proto.getAttribute;
       // What the attribute will hold for a value the page wrote, or the value itself.
       const isFrameDocument = (element, attr) => attr === 'srcdoc' && !!frameDocument && /^iframe$/i.test(element.tagName);
+      // A component's own `src` property is not the browser's: nothing loads it, and the component
+      // reads the value back and builds on it (reddit.com's comment sorting).
+      const owns = (element, attr) => PROPERTY.get(attr) in element && !String(element.tagName).includes('-');
       const heldFor = (element, attr, value) => {
         if (attr === 'srcdoc') return isFrameDocument(element, attr) ? frameDocument(value) : value;
         if (HANDLER_NAME.test(attr)) return code(String(value));
+        if (attr === 'content') return refresh && isMeta(element) && /^\s*refresh\s*$/i.test(nativeGet.call(element, 'http-equiv') || '')
+          ? refresh(address => attributeFor(address, {tag: 'a'}), value) : value;
         if (attr === 'xlink:href') return attributeFor(value, {tag: element.tagName});
-        if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element)
+        if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && owns(element, attr))
           return splitLists ? splitLists(attributeFor, value == null ? '' : String(value)) : value;
         return reflects(element, attr) ? attributeFor(value, {tag: element.tagName}, element) : value;
       };
-      const tracked = attr => URL_ATTRIBUTE_NAMES.has(attr) || URL_LIST_ATTRIBUTE_NAMES.has(attr)
+      // `content` is an address in one element only, and only once it says `http-equiv=refresh`.
+      const isMeta = element => String(element.tagName).toLowerCase() === 'meta';
+      const tracked = attr => attr === 'content' || URL_ATTRIBUTE_NAMES.has(attr) || URL_LIST_ATTRIBUTE_NAMES.has(attr)
         || attr === 'xlink:href' || attr === 'srcdoc' || HANDLER_NAME.test(attr);
       // What the page wrote for `attr`, given what the attribute holds.
       const writtenFor = (element, attr, raw) => {
         const kept = nativeGet.call(element, writtenName(attr));
         if (kept !== null) return kept;
         if (attr === 'srcdoc') return withoutStarter(raw);
-        if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element)
+        if (URL_LIST_ATTRIBUTE_NAMES.has(attr) && owns(element, attr))
           return splitLists ? splitLists(attributeDestination, raw) : raw;
         return attr === 'xlink:href' || reflects(element, attr) ? attributeDestination(raw) : raw;
       };
       const reflects = (element, name) => {
         const attr = String(name).toLowerCase();
-        return URL_ATTRIBUTE_NAMES.has(attr) && PROPERTY.get(attr) in element;
+        return URL_ATTRIBUTE_NAMES.has(attr) && owns(element, attr);
       };
       Object.defineProperty(proto, 'setAttribute', {
         configurable: true, writable: true, enumerable: proto.propertyIsEnumerable('setAttribute'),
@@ -539,6 +547,8 @@
           // `<iframe src=x>` in served markup reach the door saying the same thing.
           const attr = String(name).toLowerCase();
           if (arguments.length < 2 || !tracked(attr)) {
+            // Before the browser learns it is a refresh: it reads the address at that moment.
+            if (arguments.length > 1 && attr === 'http-equiv' && /^\s*refresh\s*$/i.test(value) && isMeta(this)) becomeRefresh(this);
             const set = nativeSet.apply(this, arguments);
             if (attr === 'rel' || attr === 'as') retypeLink(this);
             return set;
@@ -559,6 +569,19 @@
         },
       });
       const patched = ['Element.setAttribute', 'Element.getAttribute'], skipped = [];
+      function becomeRefresh(element) {
+        const raw = nativeGet.call(element, 'content');
+        const held = raw === null || !refresh ? raw : refresh(address => attributeFor(address, {tag: 'a'}), raw);
+        if (held === raw) return;
+        keepWritten(element, 'content', raw, held);
+        nativeSet.call(element, 'content', held);
+      }
+      const meta = globals.HTMLMetaElement && globals.HTMLMetaElement.prototype;
+      for (const [name, attr] of [['content', 'content'], ['httpEquiv', 'http-equiv']]) {
+        const native = meta && nativeAccessor(meta, name);
+        if (native) Object.defineProperty(meta, name, {configurable: true, enumerable: native.enumerable,
+          get() { return this.getAttribute(attr) || ''; }, set(value) { this.setAttribute(attr, value); }});
+      }
       // `link.href = x; link.rel = 'modulepreload'`: what the address is for is known last.
       const frame = globals.HTMLIFrameElement && globals.HTMLIFrameElement.prototype;
       const srcdoc = frameDocument && frame && nativeAccessor(frame, 'srcdoc');

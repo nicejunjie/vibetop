@@ -111,3 +111,8 @@ test('a host-and-port address already carries the slash a browser would add', ()
 });
 
 function parse(url) { return codec.parseProxyUrl(url); }
+
+test('no port, no colon: a site that takes an address apart puts it together without one', () => {
+  const url = codec.proxyUrl('https://site.example/a', {...REALM, proxyPort: '', sessionId: 's'});
+  assert.equal(url, 'https://bl-u1000-3f.vt-proxy.example.com/s/https://site.example/a');
+});

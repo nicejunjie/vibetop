@@ -21,7 +21,7 @@ and why it lost).
 
 ## Contents
 
-_763 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
+_764 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 
 - [Notes drafts use a revision for the saved Markdown body (2026-12-10)](#notes-drafts-use-a-revision-for-the-saved-markdown-body-2026-12-10)
 - [The terminal scheduler keeps pending messages through reboot (2026-12-11)](#the-terminal-scheduler-keeps-pending-messages-through-reboot-2026-12-11)
@@ -786,6 +786,7 @@ _763 entries. Generated — run `python3 tools/gen-dd-toc.py` after adding one._
 - [A long address is refused by nginx's default server, not by the site's own block](#a-long-address-is-refused-by-nginxs-default-server-not-by-the-sites-own-block)
 - [An iPad mini got the desktop's bars: three lines of usage, one open app, and a key bar with no keyboard](#an-ipad-mini-got-the-desktops-bars-three-lines-of-usage-one-open-app-and-a-key-bar-with-no-keyboard)
 - [The first row blurred under the status bar until a reload: our own recovery caused it](#the-first-row-blurred-under-the-status-bar-until-a-reload-our-own-recovery-caused-it)
+- [Browser Lite: nine faults found by using the top 100 sites instead of loading them](#browser-lite-nine-faults-found-by-using-the-top-100-sites-instead-of-loading-them)
 
 <!-- END TOC -->
 
@@ -28633,3 +28634,27 @@ colour. With the element kept rendered and nothing else changed, the same steps 
 
 **Lesson.** A bug of one iOS version needs that version: `xcodebuild -downloadPlatform iOS -buildVersion 27.0`, see
 `tests/ios-sim/README.md`. The first search ran on 27.2 only and found nothing.
+
+## Browser Lite: nine faults found by using the top 100 sites instead of loading them
+
+**How (2027-01-01).** Testers did the same steps (search, menus, Back, players) in Lite and in an ordinary browser side by
+side. Every site below loaded fine and would have passed a "does it open" sweep.
+
+| Site | Symptom | Cause | Fix |
+|---|---|---|---|
+| linkedin.com, pages.github.com | error page instead of the site | `<meta http-equiv=refresh>` and the `Refresh` header were not rewritten: the page left the proxy | rewritten in markup, header and when a script makes the tag |
+| v.qq.com, vkvideo.ru (WebKit) | Back in the toolbar does nothing | a page's capturing `message` listener runs before the bridge's; our shim had put the sender's stand-in on the shared event, and the bridge compared that with the real window | the bridge listens in the capture phase and unwraps both sides |
+| mozilla.org and every other site | Back and Reload start at the top | the position was kept within a document only | the page reports it, the toolbar keeps it per history entry, the next document goes there while it grows |
+| wordpress.org | wrong tab open after Back | `replaceState` does not move `:target` | a real fragment navigation first |
+| reddit.com | sorting comments: "Page not found" | `setAttribute('src')` was rewritten on any element that has a `src` property, components included; Reddit built on the value | elements with a hyphen in the name keep what the page wrote |
+| msn.com | search from an article does nothing | `form.submit()` fires no event, and a submit event never leaves a shadow tree; only the event at the window was seen | `submit()` is wrapped; the trees a click or key comes from are listened to |
+| gandi.net | no search results | pages find their own domain by trying a cookie on `net`, then `gandi.net`. We accepted `net`, filed the cookie there and the page could not read it later | the door tells the page its registrable domain |
+| v.qq.com | garbled title | the charset is declared at byte 4,218 and we read 4,096 | read on to the end of the head, skipping scripts, as browsers do |
+| reddit.com | addresses spelled `host:/path` | an empty port was still written with its colon; only visible without a port in the address, as in production | no port, no colon |
+
+**Rejected.** Going back to where the reader was when the page sets `history.scrollRestoration='manual'`: it does that itself.
+Rewriting component attributes and translating them back on read: the component gets the raw value in
+`attributeChangedCallback`, which cannot be intercepted for a class the page defines.
+
+**Not ours.** Yahoo's rate limit, an ad feed missing on t-online.de, the human checks on Pinterest, TikTok and Vimeo (the
+ordinary browser got them too). Tests: `check-back.py`, `check-refresh.py`, `check-history.py` in `tests/e2e/browser-proxy`.

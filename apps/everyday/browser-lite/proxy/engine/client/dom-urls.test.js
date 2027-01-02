@@ -519,7 +519,7 @@ function markup() {
   const { shim } = harness({ code: text => text.replace(/location/g, 'L(location)'), selector: text => 'S(' + text + ')' });
   class NamedNodeMap { constructor(list) { list.forEach((entry, i) => { this[i] = entry; }); this.length = list.length; } }
   class Element {
-    constructor(tagName) { this.tagName = tagName; this.held = new Map(); if (tagName === 'A') this.href = null; }
+    constructor(tagName) { this.tagName = tagName; this.held = new Map(); if (tagName === 'A' || tagName === 'X-PART') this.href = null; }
     setAttribute(name, value) { this.held.set(String(name).toLowerCase(), String(value)); }
     getAttribute(name) { const key = String(name).toLowerCase(); return this.held.has(key) ? this.held.get(key) : null; }
     removeAttribute(name) { this.held.delete(String(name).toLowerCase()); }
@@ -530,7 +530,7 @@ function markup() {
     querySelector(selector) { return selector; }
   }
   const report = shim.patchAttributes({ Element });
-  return { a: new Element('A'), div: new Element('DIV'), report };
+  return { a: new Element('A'), div: new Element('DIV'), part: new Element('X-PART'), report };
 }
 
 test('an attribute answers what the page wrote, not the address it became', () => {
@@ -547,6 +547,12 @@ test('an attribute answers what the page wrote, not the address it became', () =
   a.setAttribute('href', 'x');
   a.removeAttribute('href');
   assert.equal(a.held.size, 0);
+});
+
+test('a component with an `href` property of its own keeps what the page wrote', () => {
+  const { part } = markup();
+  part.setAttribute('href', '/next');
+  assert.equal(part.held.get('href'), '/next', 'nothing loads it, and the component builds on the value');
 });
 
 test('a handler written as an attribute is script, and an SVG icon has two spellings of href', () => {

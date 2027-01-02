@@ -29,6 +29,10 @@ VT_REALM_TEST=1 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-pro
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-ui.py webkit --drop-responses
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history.py chromium --slow
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history.py webkit
+VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-back.py chromium
+VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-back.py webkit
+VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-refresh.py chromium
+VT_BROWSER_ENGINE=native ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-refresh.py webkit
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-boundaries.py chromium
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-boundaries.py webkit
 ~/.cache/vibetop/lite-test/venv/bin/python tests/e2e/browser-proxy/check-history-retry.py chromium

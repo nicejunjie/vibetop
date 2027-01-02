@@ -8,6 +8,12 @@ function sameSite(a, b) {
     return a.protocol === b.protocol && site(a.hostname) === site(b.hostname);
   } catch { return false; }
 }
+// The widest domain `host` may set a cookie for: '' where it is a public suffix itself (github.io),
+// undefined where the list has no say (an address, a test name).
+function registrableDomain(host) {
+  if (require('node:net').isIP(host.replace(/^\[|\]$/g, ''))) return undefined;
+  try { return toughCookie.getPublicSuffix(host) || ''; } catch { return undefined; }
+}
 // A request-local view prevents anonymous concurrent CDN requests from changing
 // the authenticated document's cookie behavior. The stored jar remains shared.
 function cookieView(cookies, {role, credentials, sourceOrigin, targetOrigin, navigation = false, method = 'GET', sameSiteContext}) {
@@ -39,4 +45,4 @@ function cookieView(cookies, {role, credentials, sourceOrigin, targetOrigin, nav
   view.takePendingSyncCookies = () => []; // Never leak another document's cookies.
   return view;
 }
-module.exports = {sameSite, cookieView};
+module.exports = {sameSite, cookieView, registrableDomain};

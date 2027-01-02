@@ -103,9 +103,11 @@
    *                 session's copy is accepted.
    * - `thirdParty` — this document is embedded in another site, where a browser keeps only
    *                 `SameSite=None; Secure` cookies.
+   * - `registrable` — the widest domain this site may claim ('' = its own host only). Pages look
+   *                 for it by trying `net`, then `gandi.net`, and file every later cookie there.
    * - `now`       — the clock, injectable so expiry is testable without waiting.
    */
-  function createCookieShim({realm,document,sessionId=null,now=Date.now,thirdParty=false}={}) {
+  function createCookieShim({realm,document,sessionId=null,now=Date.now,thirdParty=false,registrable}={}) {
     let host='';
     try{host=new URL(realm.site||realm.location.href).hostname.toLowerCase();}catch{/* said below */}
     if(!host)throw new Error('the cookie shim needs a realm');
@@ -146,7 +148,10 @@
         const value=eq<0?'':attr.slice(eq+1).trim();
         if(key==='domain') {
           const claimed=value.replace(/^\.+/,'').toLowerCase();
-          if(!claimed||!domainMatches(host,claimed))return null;
+          if(!claimed)continue;   // as a browser does: `domain=` says nothing
+          if(!domainMatches(host,claimed))return null;
+          const wide=registrable===undefined?!claimed.includes('.'):!registrable||!domainMatches(claimed,registrable);
+          if(wide) {if(claimed!==host)return null;continue;}
           cookie.domain=claimed;cookie.hostOnly=false;
         }
         else if(key==='path') {if(value.charAt(0)==='/')cookie.path=value;}

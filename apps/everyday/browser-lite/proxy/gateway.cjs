@@ -62,7 +62,7 @@ if (!nativeDoor) {
   if(process.env.VT_BROWSER_DIAGNOSTICS==='1'){require('./stage-timing.cjs').installStageTiming(hammerhead('request-pipeline/stages'));require('./stage-timing.cjs').installRawCookieCheck(require('node:http'));}
 }
 const {requestOrigin, uniqueCookie, refererSite} = require('./origin-policy.cjs');
-const {cookieView,sameSite} = require('./cookie-policy.cjs');
+const {cookieView,sameSite,registrableDomain} = require('./cookie-policy.cjs');
 const {rewriteImportMap} = require('./import-map.cjs');
 const {framePolicies} = require('./frame-policy.cjs');
 const {authorizeRequest,sourceRecord} = require('./realm-gate.cjs');
@@ -378,6 +378,7 @@ class BrowserGateway {
       if(registry.isRealm && realm && !realm.resourceOnly) {
         config.documentOrigin = realm.origin;
         config.thirdParty = cookieContext(realm) === 'none';
+        config.registrable = registrableDomain(new URL(realm.origin).hostname);
         config.self = registry.map(realm.origin);
         config.realmHost = registry.realms.hostAffixes();
         config.resourceKey = registry.realms.resourceKey(realm.context).toString('base64url');
